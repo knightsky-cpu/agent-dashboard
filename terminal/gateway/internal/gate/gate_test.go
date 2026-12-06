@@ -54,6 +54,12 @@ func TestGateRejectsBeforeHandler(t *testing.T) {
 		{name: "duplicate_cookie", method: "GET", cookies: []string{"__Host-terminal=a; __Host-terminal=b"}, status: 400},
 		{name: "duplicate_other_cookie", method: "GET", cookies: []string{"a=1", "a=2"}, status: 400},
 		{name: "malformed_cookie", method: "GET", cookies: []string{"__Host-terminal=a; broken"}, status: 400},
+		{name: "invalid_cookie_name", method: "GET", cookies: []string{"bad name=value"}, status: 400},
+		{name: "invalid_cookie_value", method: "GET", cookies: []string{"__Host-terminal=bad\x01value"}, status: 400},
+		{name: "empty_cookie_header", method: "GET", cookies: []string{""}, status: 400},
+		{name: "empty_cookie_leading", method: "GET", cookies: []string{"; __Host-terminal=a"}, status: 400},
+		{name: "empty_cookie_middle", method: "GET", cookies: []string{"__Host-terminal=a;; other=b"}, status: 400},
+		{name: "empty_cookie_trailing", method: "GET", cookies: []string{"__Host-terminal=a;"}, status: 400},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -94,9 +100,10 @@ func TestGateRejectsBeforeHandler(t *testing.T) {
 
 func assertHeaders(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
+	headers := response.Result().Header
 	for key, want := range map[string]string{"Content-Security-Policy": "frame-ancestors 'none'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"} {
-		if response.Header().Get(key) != want {
-			t.Fatalf("%s = %q", key, response.Header().Get(key))
+		if headers.Get(key) != want {
+			t.Fatalf("committed %s = %q, want %q", key, headers.Get(key), want)
 		}
 	}
 }
@@ -211,21 +218,28 @@ func TestGateAuditDoesNotIncludeRequestSecrets(t *testing.T) {
 // A downstream response must not remove the boundary's security policy.
 func TestSecurityHeadersSurviveHandlerOverrides(t *testing.T) {
 	for _, writeHeader := range []bool{false, true} {
-		t.Run(map[bool]string{false: "implicit", true: "explicit"}[writeHeader], func(t *testing.T) {
-			handler := makeGate(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				for _, name := range []string{"Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy", "Cache-Control"} {
-					w.Header().Set(name, "unsafe")
-				}
-				if writeHeader {
-					w.WriteHeader(201)
-				} else {
-					w.Write([]byte("ok"))
-				}
-			}))
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, httptest.NewRequest("GET", origin+"/session", nil))
-			assertHeaders(t, response)
-		})
+		for _, remove := range []bool{false, true} {
+			name := map[bool]string{false: "implicit", true: "explicit"}[writeHeader] + "/" + map[bool]string{false: "overwrite", true: "delete"}[remove]
+			t.Run(name, func(t *testing.T) {
+				handler := makeGate(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					for _, name := range []string{"Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy", "Cache-Control"} {
+						if remove {
+							w.Header().Del(name)
+						} else {
+							w.Header().Set(name, "unsafe")
+						}
+					}
+					if writeHeader {
+						w.WriteHeader(201)
+					} else {
+						w.Write([]byte("ok"))
+					}
+				}))
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, httptest.NewRequest("GET", origin+"/session", nil))
+				assertHeaders(t, response)
+			})
+		}
 	}
 }
 
@@ -249,21 +263,32 @@ func TestGateBodyLimitBoundaryAndConcurrentCalls(t *testing.T) {
 
 func TestWriterUnwrapAndEmptyResponsesRetainHeaders(t *testing.T) {
 	for _, unwrap := range []bool{false, true} {
-		response := httptest.NewRecorder()
-		handler := makeGate(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "unsafe")
-			if unwrap {
-				wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
-				if !ok {
-					t.Fatal("writer cannot unwrap")
+		t.Run(map[bool]string{false: "empty", true: "unwrap"}[unwrap], func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler := makeGate(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, name := range []string{"Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy", "Cache-Control"} {
+					w.Header().Del(name)
 				}
-				if wrapped.Unwrap() != response || w.Header().Get("Cache-Control") != "no-store" {
-					t.Fatal("unwrap lost writer or security policy")
+				if unwrap {
+					wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
+					if !ok {
+						t.Fatal("writer cannot unwrap")
+					}
+					raw := wrapped.Unwrap()
+					if raw != response {
+						t.Fatal("unwrap lost writer")
+					}
+					// Commit through the raw writer, as an unwrapped controller may do.
+					raw.WriteHeader(http.StatusNoContent)
 				}
+			}))
+			handler.ServeHTTP(response, httptest.NewRequest("GET", origin+"/session", nil))
+			// Model net/http's implicit commit after an empty handler returns.
+			if !unwrap {
+				response.WriteHeader(http.StatusOK)
 			}
-		}))
-		handler.ServeHTTP(response, httptest.NewRequest("GET", origin+"/session", nil))
-		assertHeaders(t, response)
+			assertHeaders(t, response)
+		})
 	}
 }
 

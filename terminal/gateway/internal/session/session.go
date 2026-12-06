@@ -36,6 +36,9 @@ type ticket struct {
 	expires   time.Time
 	timer     Timer
 }
+
+const maxOutstandingTickets = 4
+
 type bootstrap struct {
 	digest    [32]byte
 	expires   time.Time
@@ -172,8 +175,19 @@ func (t *Table) Create(deviceID string) (Session, error) {
 	return item.Session, nil
 }
 
-// Allowed is also activity: an authorised frame refreshes only the idle timer.
+// Allowed checks validity without refreshing activity. Output-side checks must
+// never keep an idle session alive. Expiry still invalidates and fires OnEnd.
 func (t *Table) Allowed(id string) bool {
+	t.mu.Lock()
+	var ended []string
+	defer t.finish(&ended)
+	return t.validLocked(id, t.config.Now(), &ended) != nil
+}
+
+// Touch records client input and refreshes only the idle deadline of a live
+// session. The wiring pass must call this on lane W's client input frames;
+// output frames use Allowed. Neither method revives an ended session.
+func (t *Table) Touch(id string) bool {
 	t.mu.Lock()
 	var ended []string
 	defer t.finish(&ended)
@@ -297,6 +311,9 @@ func (t *Table) dropTicketLocked(value string) {
 	}
 }
 
+// MintTicket fails closed at four live, unconsumed tickets per session. Existing
+// tickets stay valid; consumption or expiry frees capacity. The sweep also
+// reclaims expired tickets when their timer callbacks have not run yet.
 func (t *Table) MintTicket(id string) (string, error) {
 	t.mu.Lock()
 	var ended []string
@@ -305,6 +322,17 @@ func (t *Table) MintTicket(id string) (string, error) {
 	item := t.validLocked(id, now, &ended)
 	if item == nil {
 		return "", errors.New("session unavailable")
+	}
+	outstanding := 0
+	for value, grant := range t.tickets {
+		if !now.Before(grant.expires) {
+			t.dropTicketLocked(value)
+		} else if grant.sessionID == id {
+			outstanding++
+		}
+	}
+	if outstanding >= maxOutstandingTickets {
+		return "", errors.New("outstanding ticket limit")
 	}
 	value, err := t.tokenLocked()
 	if err != nil {

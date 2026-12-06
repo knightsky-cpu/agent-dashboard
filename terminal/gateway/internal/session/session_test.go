@@ -6,6 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"strings"
 	"sync"
@@ -81,6 +84,121 @@ func newTable(t *testing.T) (*Table, *fakeClock) {
 	return table, clock
 }
 
+// Repeated output-side validity checks must not become client activity.
+func TestAllowedDoesNotRefreshIdleDeadline(t *testing.T) {
+	table, clock := newTable(t)
+	item, err := table.Create("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := 0
+	table.OnEnd(func(id string) {
+		ended++
+		if id != item.ID || table.Allowed(id) {
+			t.Error("expiry callback before invalidation")
+		}
+	})
+	for range 9 {
+		clock.Advance(time.Minute)
+		if !table.Allowed(item.ID) {
+			t.Fatal("session expired before idle deadline")
+		}
+		current, ok := table.Get(item.ID)
+		if !ok || current.LastUsed != item.LastUsed {
+			t.Fatal("Allowed refreshed LastUsed without client input")
+		}
+	}
+	clock.Advance(time.Minute)
+	if table.Allowed(item.ID) || ended != 1 {
+		t.Fatalf("output kept idle session alive; callbacks=%d", ended)
+	}
+}
+
+func TestTouchRefreshesIdleDeadline(t *testing.T) {
+	table, clock := newTable(t)
+	activity, ok := any(table).(interface{ Touch(string) bool })
+	if !ok {
+		t.Fatal("session table has no input-only Touch method")
+	}
+	item, err := table.Create("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := 0
+	table.OnEnd(func(string) { ended++ })
+	clock.Advance(9 * time.Minute)
+	if !activity.Touch(item.ID) {
+		t.Fatal("client input rejected on live session")
+	}
+	current, ok := table.Get(item.ID)
+	if !ok || current.LastUsed != clock.Now() || current.Created != item.Created {
+		t.Fatal("Touch did not refresh only LastUsed")
+	}
+	clock.Advance(9 * time.Minute)
+	if !table.Allowed(item.ID) || ended != 0 {
+		t.Fatal("input did not extend the idle deadline")
+	}
+	clock.Advance(time.Minute)
+	if activity.Touch(item.ID) || table.Allowed(item.ID) || ended != 1 {
+		t.Fatal("Touch revived expired session")
+	}
+}
+
+func TestTouchRejectsUnavailableSessions(t *testing.T) {
+	for _, action := range []string{"missing", "idle", "absolute", "rotate", "revoke", "device", "kill", "cleared_kill"} {
+		t.Run(action, func(t *testing.T) {
+			table, clock := newTable(t)
+			activity, ok := any(table).(interface{ Touch(string) bool })
+			if !ok {
+				t.Fatal("session table has no input-only Touch method")
+			}
+			item, err := table.Create("device-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := item.ID
+			ended := 0
+			table.OnEnd(func(string) { ended++ })
+			switch action {
+			case "missing":
+				id = "missing"
+			case "idle", "absolute":
+				// Delayed timers cannot let Touch revive an expired session.
+				clock.mu.Lock()
+				if action == "idle" {
+					clock.now = clock.now.Add(10 * time.Minute)
+				} else {
+					clock.now = clock.now.Add(time.Hour)
+				}
+				clock.mu.Unlock()
+			case "rotate":
+				if _, err := table.Rotate(id, StepUpRotation); err != nil {
+					t.Fatal(err)
+				}
+			case "revoke":
+				table.Revoke(id)
+			case "device":
+				table.RevokeDevice(item.DeviceID)
+			case "kill", "cleared_kill":
+				table.Kill()
+				if action == "cleared_kill" {
+					table.ClearKill()
+				}
+			}
+			if activity.Touch(id) || table.Allowed(id) {
+				t.Fatal("Touch accepted unavailable session")
+			}
+			wantEnded := 1
+			if action == "missing" {
+				wantEnded = 0
+			}
+			if ended != wantEnded {
+				t.Fatalf("end callbacks=%d, want=%d", ended, wantEnded)
+			}
+		})
+	}
+}
+
 // Client-supplied IDs or missing timestamps would break the first authorised use.
 func TestServerMintedSessionAndTimes(t *testing.T) {
 	table, clock := newTable(t)
@@ -100,7 +218,7 @@ func TestServerMintedSessionAndTimes(t *testing.T) {
 		t.Fatalf("snapshot=%+v", first)
 	}
 	clock.Advance(time.Minute)
-	if !table.Allowed(first.ID) || table.Allowed("client-chosen") {
+	if !table.Touch(first.ID) || table.Allowed("client-chosen") {
 		t.Fatal("validity check")
 	}
 	current, ok := table.Get(first.ID)
@@ -123,7 +241,7 @@ func TestIdleExpiryFiresCallbackWithoutTraffic(t *testing.T) {
 		ended = append(ended, id)
 	})
 	clock.Advance(9 * time.Minute)
-	if !table.Allowed(item.ID) {
+	if !table.Touch(item.ID) {
 		t.Fatal("expired before idle limit")
 	}
 	clock.Advance(9 * time.Minute)
@@ -150,7 +268,7 @@ func TestAbsoluteExpiryCannotBeExtended(t *testing.T) {
 	table.OnEnd(func(string) { ended++ })
 	for range 11 {
 		clock.Advance(5 * time.Minute)
-		if !table.Allowed(item.ID) {
+		if !table.Touch(item.ID) {
 			t.Fatal("early expiry")
 		}
 	}
@@ -217,7 +335,7 @@ func TestRotationInvalidatesOldIDAndKeepsAbsoluteDeadline(t *testing.T) {
 	}
 	for range 11 {
 		clock.Advance(5 * time.Minute)
-		if !table.Allowed(paired.ID) {
+		if !table.Touch(paired.ID) {
 			t.Fatal("early expiry")
 		}
 	}
@@ -338,6 +456,114 @@ func TestTicketsAreSessionBoundSingleUseAndShortLived(t *testing.T) {
 	}
 }
 
+// A fifth unconsumed ticket must fail closed, without retiring live tickets.
+func TestOutstandingTicketsCappedPerSession(t *testing.T) {
+	table, _ := newTable(t)
+	first, err := table.Create("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := table.Create("device-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tickets []string
+	for range 4 {
+		value, err := table.MintTicket(first.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tickets = append(tickets, value)
+	}
+	if value, err := table.MintTicket(first.ID); err == nil || value != "" || len(table.tickets) != 4 {
+		t.Fatal("fifth outstanding ticket did not fail closed")
+	}
+	if _, err := table.MintTicket(second.ID); err != nil {
+		t.Fatal("one session exhausted another session's capacity")
+	}
+	if !table.UseTicket(first.ID, tickets[0]) {
+		t.Fatal("cap failure retired an earlier ticket")
+	}
+	if _, err := table.MintTicket(first.ID); err != nil {
+		t.Fatal("consumption did not restore ticket capacity")
+	}
+	for _, value := range tickets[1:] {
+		if !table.UseTicket(first.ID, value) {
+			t.Fatal("cap failure retired an earlier ticket")
+		}
+	}
+}
+
+func TestTicketCapSerialisesConcurrentMinting(t *testing.T) {
+	table, _ := newTable(t)
+	item, err := table.Create("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var group sync.WaitGroup
+	var mu sync.Mutex
+	successes := 0
+	for range 40 {
+		group.Go(func() {
+			if _, err := table.MintTicket(item.ID); err == nil {
+				mu.Lock()
+				successes++
+				mu.Unlock()
+			}
+		})
+	}
+	group.Wait()
+	if successes != 4 || len(table.tickets) != 4 {
+		t.Fatalf("concurrent mints=%d resident tickets=%d, want=4", successes, len(table.tickets))
+	}
+}
+
+func TestMintTicketReclaimsExpiredCapacityWithDelayedTimers(t *testing.T) {
+	table, clock := newTable(t)
+	item, err := table.Create("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if _, err := table.MintTicket(item.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock.mu.Lock()
+	clock.now = clock.now.Add(10 * time.Second)
+	clock.mu.Unlock()
+	if _, err := table.MintTicket(item.ID); err != nil {
+		t.Fatal("expired tickets still occupy capacity when timers are delayed")
+	}
+	if len(table.tickets) != 1 {
+		t.Fatalf("expired tickets retained at mint: resident=%d, want=1", len(table.tickets))
+	}
+}
+
+// Use no tickets: the expiry callback itself must remove their map entries.
+func TestTicketExpiryRemovesUnusedTickets(t *testing.T) {
+	table, clock := newTable(t)
+	for _, device := range []string{"device-1", "device-2"} {
+		item, err := table.Create(device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := table.MintTicket(item.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	clock.Advance(9 * time.Second)
+	if len(table.tickets) != 4 {
+		t.Fatal("tickets removed before expiry")
+	}
+	clock.Advance(time.Second)
+	if len(table.tickets) != 0 {
+		t.Fatalf("unused expired tickets retained: resident=%d, want=0", len(table.tickets))
+	}
+}
+
 func TestSessionEndInvalidatesTicketsBeforeCallbacks(t *testing.T) {
 	for _, action := range []string{"revoke", "device", "rotate", "idle", "absolute", "kill"} {
 		t.Run(action, func(t *testing.T) {
@@ -368,7 +594,7 @@ func TestSessionEndInvalidatesTicketsBeforeCallbacks(t *testing.T) {
 			case "absolute":
 				for range 12 {
 					clock.Advance(5 * time.Minute)
-					table.Allowed(old.ID)
+					table.Touch(old.ID)
 				}
 			case "kill":
 				table.Kill()
@@ -430,6 +656,82 @@ func TestBootstrapWrongLengthsAndAttemptLockout(t *testing.T) {
 	if err != nil || !table.UseBootstrap(fresh) {
 		t.Fatal("local re-bootstrap did not reset lockout")
 	}
+}
+
+// Outcome tests cannot distinguish == from a constant-time comparison. This
+// security invariant checks the actual comparison expression in UseBootstrap;
+// the mutation check replaces it with string equality and must fail this test.
+func TestBootstrapComparisonUsesConstantTimeDigests(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "session.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subtleImport := false
+	for _, spec := range file.Imports {
+		if spec.Path.Value == `"crypto/subtle"` && spec.Name == nil {
+			subtleImport = true
+		}
+	}
+	if !subtleImport {
+		t.Fatal("bootstrap comparison must use crypto/subtle")
+	}
+	hashedInput, comparedDigests := false, false
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Name.Name != "UseBootstrap" {
+			continue
+		}
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			assignment, ok := node.(*ast.AssignStmt)
+			if !ok || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
+				return true
+			}
+			name, ok := assignment.Lhs[0].(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if name.Name == "digest" {
+				call, ok := assignment.Rhs[0].(*ast.CallExpr)
+				if ok && len(call.Args) == 1 && isIdent(call.Fun, "codeDigest") && isIdent(call.Args[0], "value") {
+					hashedInput = true
+				}
+			}
+			if name.Name != "matches" {
+				return true
+			}
+			comparison, ok := assignment.Rhs[0].(*ast.BinaryExpr)
+			if !ok || comparison.Op != token.EQL {
+				return true
+			}
+			one, ok := comparison.Y.(*ast.BasicLit)
+			if !ok || one.Kind != token.INT || one.Value != "1" {
+				return true
+			}
+			call, ok := comparison.X.(*ast.CallExpr)
+			if !ok || len(call.Args) != 2 {
+				return true
+			}
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || !isIdent(selector.X, "subtle") || selector.Sel.Name != "ConstantTimeCompare" || !isIdent(call.Args[1], "digest") {
+				return true
+			}
+			slice, ok := call.Args[0].(*ast.SliceExpr)
+			if !ok || slice.Low != nil || slice.High != nil || slice.Max != nil {
+				return true
+			}
+			expected, ok := slice.X.(*ast.SelectorExpr)
+			comparedDigests = ok && isIdent(expected.X, "code") && expected.Sel.Name == "digest"
+			return true
+		})
+	}
+	if !hashedInput || !comparedDigests {
+		t.Fatal("UseBootstrap must compare the stored digest and hashed input with subtle.ConstantTimeCompare")
+	}
+}
+
+func isIdent(expression ast.Expr, name string) bool {
+	identifier, ok := expression.(*ast.Ident)
+	return ok && identifier.Name == name
 }
 func wrongName(value string) string {
 	if len(value) == 0 {
@@ -504,7 +806,13 @@ func TestConcurrentConsumptionAndRevocation(t *testing.T) {
 	ended := 0
 	table.OnEnd(func(string) { mu.Lock(); ended++; mu.Unlock() })
 	for range 40 {
-		group.Go(func() { table.Allowed(item.ID); table.RevokeDevice(item.DeviceID); table.Revoke(item.ID); table.Kill() })
+		group.Go(func() {
+			table.Allowed(item.ID)
+			table.Touch(item.ID)
+			table.RevokeDevice(item.DeviceID)
+			table.Revoke(item.ID)
+			table.Kill()
+		})
 	}
 	group.Wait()
 	if table.Allowed(item.ID) || ended != 1 {
