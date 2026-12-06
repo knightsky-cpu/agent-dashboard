@@ -107,6 +107,7 @@ Next pass (proposal only): <...>
   - The server moves to a Linux machine later. Never remove or break Linux code paths, and never make tests depend on running on macOS.
   - Never change ports, bind addresses, URL routes or host checks; anything that affects where the server runs or how clients reach it is a stop.
   - **One exception (owner, 2026-12-06):** P1 pass H3 may add exactly three GET routes to `live.py`: `/events`, `/history` and `/snapshot`, as specified in `docs/p1-design.md` §7. All three sit behind the existing Host and `?k=` checks. Existing routes, ports, binds and checks stay frozen.
+  - **Second exception (owner, 2026-12-06): the P4 page routes.** GET only, behind the existing Host and `?k=` checks, with no port, bind or check change: `/ops`; `/view/<area>` for `machines`, `pipeline`, `graph`, `terminal` and `accounts`; `/ops/assets/…` (the page's own files under `skill/assets/ops/` only); `/accounts.json`; and `/rollups` for the history sparklines. `/view/terminal` is only ever a static link to the separate terminal origin (D44), never a terminal. The accounts feed behind `/accounts.json` runs no account command until the owner approves experiments E-A1 to E-A5; its own usage check is tagged and left out of Agent Activity.
 
 ## 8. Privacy: this repository is public
 
