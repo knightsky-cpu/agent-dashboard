@@ -211,7 +211,7 @@ function ensureSheet(doc) {
 // keeps rendering 'pulses' while any pulse is fresh, so a highlight clears on the first frame after PULSE_MS.
 export function mount(el, ctx) {
   const c = ctx || {};
-  const doc = el.ownerDocument, win = doc && doc.defaultView;
+  const doc = el.ownerDocument;
   const readUi = () => (typeof c.ui === 'function' ? c.ui() : c.ui) || {};
   const now = () => (typeof c.now === 'function' ? c.now() : Date.now());
   const grid = c.view === 'machines';
@@ -229,7 +229,6 @@ export function mount(el, ctx) {
       order = key;
       cache.clear();
       el.innerHTML = listHTML(state, { expanded, pulsing });
-      if (grid) layout();
       return;
     }
     for (const v of vs) {
@@ -245,15 +244,7 @@ export function mount(el, ctx) {
       cache.set(v.id, p);
     }
   }
-  // The focused view fills the viewport, so the tier grid is computed from the viewport (tiers.viewLayout
-  // takes the view's outer size and subtracts its own padding and heading).
-  function layout() {
-    const n = state && Array.isArray(state.machines) ? state.machines.length : 0;
-    const w = win ? win.innerWidth : 0, h = win ? win.innerHeight : 0;
-    const L = viewLayout('machines', w, h, { count: Math.max(1, n) });
-    el.style.gridTemplateColumns = 'repeat(' + L.cols + ',minmax(0,1fr))';
-    el.dataset.detail = L.detail;
-  }
+  // Focused cards keep their normal detail; the CSS auto-fill grid owns wrapping at the region width.
   function toggle(id) {
     const list = toggleDetails([...expanded], id);
     expanded = new Set(list);
@@ -295,14 +286,11 @@ export function mount(el, ctx) {
       if (first || d.has('machines') || d.has('hosts') || d.has('log') || d.has('ui')) paint();
       else if (changed.size) paint(changed);
     },
-    resize() {
-      if (grid) layout();
-    },
+    resize() {},
     destroy() {
       el.removeEventListener('click', onClick);
       el.removeEventListener('keydown', onKey);
       el.classList.remove('mcol', 'mgrid', 'mstack', 'rm');
-      el.style.gridTemplateColumns = '';
       el.innerHTML = '';
     },
   };

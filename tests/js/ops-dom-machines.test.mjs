@@ -9,7 +9,7 @@ import { initial, reduce } from '../../skill/assets/ops/js/store.js';
 import { PAL } from '../../skill/assets/ops/js/fmt.js';
 import {
   cpuGauge, gpuGauge, memGauge, detailRows, hhmm, machineModel, cardHTML, listHTML,
-  machinePulses, toggleDetails, expandedSet, gridStyle, PULSE_MS, EMPTY,
+  machinePulses, toggleDetails, expandedSet, gridStyle, PULSE_MS, EMPTY, mount,
 } from '../../skill/assets/ops/js/machines.js';
 
 const read = name => readFileSync(new URL('../fixtures/p4/' + name, import.meta.url), 'utf8');
@@ -221,4 +221,45 @@ test('grid for /view/machines from tiers.viewLayout: one column at 382x562', () 
   assert.match(gridStyle(382, 562, 5), /repeat\(1,/);
   assert.match(gridStyle(1440, 900, 5), /repeat\([2-5],/);
   assert.match(gridStyle(NaN, NaN, 5), /repeat\(1,/);
+});
+
+// Exercise the real mount lifecycle; this fake has no layout engine and proves no rendered fit.
+function mountedMachines(view) {
+  const win = { innerWidth: 382, innerHeight: 562 }, writes = [];
+  const el = { ownerDocument: { defaultView: win, querySelector: () => true }, dataset: {}, innerHTML: '',
+    style: new Proxy({}, { set(o, k, v) { writes.push([k, v]); o[k] = v; return true; } }),
+    classList: { add() {}, toggle() {}, remove() {} },
+    addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [] };
+  return { el, win, writes, handle: mount(el, { view, now: () => NOW }) };
+}
+
+test('LP5b F1: focused machine detail stays normal across height changes, rotations and record counts', () => {
+  const { el, win, handle } = mountedMachines('machines');
+  for (const count of [5, 1, 0, 12]) {
+    const machines = Array.from({ length: count }, (_, i) => ({ id: 'machine-' + i, agents: [] }));
+    handle.render({ machines }, new Set(['machines']));
+    for (const [w, h] of [[382, 562], [562, 382], [669, 786], [786, 669], [951, 669], [320, 200], [1440, 900]]) {
+      win.innerWidth = w; win.innerHeight = h;
+      handle.resize(w, h);
+      assert.ok(el.dataset.detail == null || el.dataset.detail === 'full', `${w}x${h}, ${count} cards: ${el.dataset.detail}`);
+    }
+  }
+  handle.destroy();
+});
+
+test('LP5b F2: focused machine render and resize leave CSS in charge of grid columns', () => {
+  const { handle, win, writes } = mountedMachines('machines');
+  for (const w of [382, 669, 1440, 320]) {
+    win.innerWidth = w;
+    handle.render({ machines: [{ id: 'alpha', agents: [] }] }, new Set(['machines']));
+    handle.resize(w, 562);
+  }
+  assert.deepEqual(writes.filter(([k]) => k === 'gridTemplateColumns'), []);
+  handle.destroy();
+  const ops = mountedMachines('ops');
+  ops.handle.render({ machines: [] }, new Set(['machines']));
+  ops.handle.resize(669, 382);
+  assert.deepEqual(ops.writes, []);
+  assert.equal(ops.el.dataset.detail, undefined);
+  ops.handle.destroy();
 });

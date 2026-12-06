@@ -12,7 +12,7 @@ import { layoutTree } from '../../skill/assets/ops/js/tree-layout.js';
 import { allocRing } from '../../skill/assets/ops/js/ring-layout.js';
 import {
   agentId, graphModel, selectedId, effState, dockSize, headerCounts, summary, lastEvent, pulseFx, newPulses,
-  glyph, SUB, PULSE_LIFE, STILL_LIFE, NO_FLIGHT,
+  glyph, SUB, PULSE_LIFE, STILL_LIFE, NO_FLIGHT, mount,
 } from '../../skill/assets/ops/js/dock.js';
 import { chipHTML, columnTags, treeOpts, KEY_TREE } from '../../skill/assets/ops/js/tree-view.js';
 import {
@@ -123,13 +123,47 @@ test('selectedId: the inspector ref maps to an agent id; machines, events and ju
 
 /* ---------------------------------------------------------------- dock.js: state and size ---------------------------------------------------------------- */
 
-test('effState: the /view/graph fill never collapses; max stays max', () => {
+test('LP5b F4: the scrolling focused graph never collapses or maximises; ops retains both states', () => {
   assert.equal(effState({ state: 'collapsed' }, false), 'collapsed');
   assert.equal(effState({ state: 'collapsed' }, true), 'expanded');
-  assert.equal(effState({ state: 'max' }, true), 'max');
+  assert.equal(effState({ state: 'max' }, true), 'expanded');
+  assert.equal(effState({ state: 'max' }, false), 'max');
   assert.equal(effState({ state: 'expanded' }, true), 'expanded');
   assert.equal(effState({ state: 'bogus' }, false), 'expanded');
   assert.equal(effState(null, false), 'expanded');
+});
+
+test('LP5b F4: focused Max is hidden and cannot make the header inert or steal focus, including hash state', () => {
+  for (const view of ['graph', 'ops']) {
+    const doc = { hidden: true };
+    const node = () => {
+      const children = new Map();
+      return { ownerDocument: doc, dataset: {}, hidden: false, inert: false, style: { setProperty() {} },
+        innerHTML: '', textContent: '', clientWidth: 0, clientHeight: 0, offsetHeight: 0,
+        classList: { add() {}, remove() {}, toggle() {} },
+        setAttribute() {}, addEventListener() {}, removeEventListener() {},
+        contains(other) { return other === this || [...children.values()].some(n => n.contains(other)); },
+        querySelector(s) { if (!children.has(s)) children.set(s, node()); return children.get(s); },
+        querySelectorAll: () => [], focus() { doc.activeElement = this; } };
+    };
+    const el = node(), header = node(), insp = node();
+    insp.id = 'insp';
+    el.parentElement = { children: [header, el, insp] };
+    doc.documentElement = node(); doc.activeElement = header;
+    doc.defaultView = { innerWidth: 669, innerHeight: 786, setTimeout: () => 1, clearTimeout() {},
+      addEventListener() {}, removeEventListener() {}, getComputedStyle: () => ({ fontSize: '16px' }) };
+    const ctx = { view, ui: { state: 'max', mode: 'tree' } }; // also covers an initial #state=max
+    const handle = mount(el, ctx);
+    handle.render({}, new Set(['ui']));
+    assert.equal(el.querySelector('.dk-max').hidden, view === 'graph', view + ' Max visibility');
+    assert.equal(header.inert, view === 'ops', view + ' header accessibility');
+    assert.equal(doc.activeElement, view === 'graph' ? header : el, view + ' focus');
+    ctx.ui = { state: 'expanded', mode: 'tree' };
+    handle.render({}, new Set(['ui']));
+    assert.equal(header.inert, false);
+    handle.destroy();
+    assert.equal(header.inert, false);
+  }
 });
 
 test('dockSize: expanded uses tiers.dockHeight; the body is the total minus header and footer', () => {

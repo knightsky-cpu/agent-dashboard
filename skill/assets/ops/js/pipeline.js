@@ -5,7 +5,7 @@
 // roles from the record's kind, not live stages. The helpers above mount() are pure and unit tested; mount()
 // (DOM, canvas) is covered by the headless checks.
 import { esc as escape, hex, MB } from './fmt.js';
-import { ROLES, viewLayout } from './tiers.js';
+import { ROLES, viewLayout, widthTier } from './tiers.js';
 import { rate as rateOf, emptyText } from './derive.js';
 import { INFERRED } from './provenance.js';
 import { machineOf, hostOf } from './views.js';
@@ -198,8 +198,13 @@ export function busInfo(state, nowMs, n) {
   };
 }
 
-// The pipeline arrangement for a w x h area: the focused view passes the viewport, /ops the element's own size.
+// Focused pages choose an arrangement by width; /ops retains its area sizing.
 export function arrangement(view, w, h) {
+  if (view === 'pipeline') {
+    const tier = widthTier(Number.isFinite(w) ? w : 0);
+    const mode = tier === 'fold' ? 'stack' : tier === 'narrow' ? 'band' : 'columns';
+    return { mode, strip: mode !== 'columns', tier, fit: true };
+  }
   const L = viewLayout('pipeline', w, h);
   return { mode: L.arrangement, strip: L.arrangement !== 'columns', tier: L.tier, activityW: L.activity.w,
     activityH: L.activity.h, roles: L.roles, fit: view === 'pipeline' };
@@ -287,12 +292,14 @@ export function mount(el, ctx) {
 
   function layout() {
     const fit = ctx.view === 'pipeline';
-    const w = fit ? win.innerWidth : size.w || el.clientWidth, h = fit ? win.innerHeight : size.h || el.clientHeight;
+    const w = fit ? win.innerWidth : size.w || el.clientWidth, h = fit ? null : size.h || el.clientHeight;
     A = arrangement(fit ? 'pipeline' : 'ops', w, h);
     root.dataset.mode = A.mode;
     root.classList.toggle('fit', fit);
-    root.style.setProperty('--aw', Math.max(96, Math.round(A.activityW)) + 'px');
-    root.style.setProperty('--ah', Math.max(96, Math.round(A.activityH)) + 'px');
+    if (!fit) {
+      root.style.setProperty('--aw', Math.max(96, Math.round(A.activityW)) + 'px');
+      root.style.setProperty('--ah', Math.max(96, Math.round(A.activityH)) + 'px');
+    }
     root.style.setProperty('--rw', ROLES.map(r => r.weight + 'fr').join(' '));
   }
 

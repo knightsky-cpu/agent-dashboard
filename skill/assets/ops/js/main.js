@@ -171,9 +171,8 @@ const loop = createLoop({
 // ---------- sizes ----------
 function fitGraph(r) {
   if (plan.view !== 'graph' || r.region.id !== 'dock') return false;
-  const tree = r.el.querySelector('.tr-in');
   const rem = parseFloat(getComputedStyle(root).fontSize) || 16;
-  const f = graphFrame(r.el.clientWidth, tree ? tree.scrollWidth : 0, rem);
+  const f = r.frame ? r.frame(r.el.clientWidth, rem) : graphFrame(r.el.clientWidth, 0, rem);
   const st = r.el.style;
   const values = { '--graph-height': f.height + 'px', '--tree-width': f.treeWidth + 'px', '--tree-height': f.treeHeight + 'px' };
   let changed = false;
@@ -205,7 +204,7 @@ doc.addEventListener('keydown', e => {
   const t = e.target || {};
   const a = keyAction({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, repeat: e.repeat,
     targetTag: t.tagName, editable: !!t.isContentEditable });
-  if (!a) return;
+  if (!a || (plan.view === 'graph' && a === 'max')) return;
   if (a === 'escape') {
     const inInsp = inspEl && open && inspEl.contains(doc.activeElement);
     const next = inInsp ? ui : step(ui, 'escape');

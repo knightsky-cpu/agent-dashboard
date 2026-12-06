@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { initial, reduce } from '../../skill/assets/ops/js/store.js';
 import { esc } from '../../skill/assets/ops/js/fmt.js';
 import { emptyText } from '../../skill/assets/ops/js/derive.js';
+import { ROLES } from '../../skill/assets/ops/js/tiers.js';
 import {
   roleOf, harnessOf, agentId, buildModel, cardHTML, glyph, pulseTargets, busInfo, traces, traceHTML,
   arrangement, portPos, legendShown, rememberJoins, CAPTION, TITLE, inspectRef, selectedId,
@@ -252,9 +253,33 @@ test('arrangement: columns from 900 px, a strip bus with stacked roles at fold w
   const mid = arrangement('pipeline', 951, 669);
   assert.equal(mid.mode, 'columns');
   assert.equal(mid.strip, false);
-  assert.ok(mid.activityW > 0);
+  assert.ok(arrangement('ops', 951, 669).activityW > 0);
   assert.equal(arrangement('ops', 1440, 900).mode, 'columns');
   assert.equal(arrangement('pipeline', NaN, NaN).mode, 'stack');
+});
+
+test('LP5b F5: focused pipeline arrangement depends only on width, with no height allocations', () => {
+  for (const w of [320, 382, 519, 520, 669, 899, 900, 951, 1180, 1440, 2300, NaN]) {
+    const short = arrangement('pipeline', w, 200), tall = arrangement('pipeline', w, 1800);
+    assert.deepEqual(short, tall, 'height-independent arrangement at ' + w);
+    assert.equal(short.activityH, undefined);
+    assert.equal(short.roles, undefined, 'focused CSS owns role widths and natural heights');
+  }
+});
+
+test('LP5b F5: focused pipeline layout never reads height or writes --ah; ops retains its dimensions', () => {
+  const start = source.indexOf('function layout()'), end = source.indexOf('/* ---- canvas:', start);
+  const code = source.slice(start, end) + '\nlayout()';
+  for (const view of ['pipeline', 'ops']) {
+    const props = new Map(), win = { innerWidth: 669 };
+    Object.defineProperty(win, 'innerHeight', { get() { throw new Error('focused viewport height was read'); } });
+    const root = { dataset: {}, classList: { toggle() {} }, style: { setProperty: (k, v) => props.set(k, v) } };
+    vm.runInNewContext(code, { ctx: { view }, win, size: { w: 669, h: 786 }, el: {}, root, arrangement, ROLES });
+    assert.equal(root.dataset.mode, 'band');
+    assert.equal(props.has('--ah'), view === 'ops');
+    assert.equal(props.has('--aw'), view === 'ops');
+    assert.ok(props.has('--rw'));
+  }
 });
 
 test('portPos: evenly spaced, inside the span, finite for degenerate input', () => {

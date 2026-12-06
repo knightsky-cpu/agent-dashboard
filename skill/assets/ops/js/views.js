@@ -111,6 +111,7 @@ export async function mountRegions(plan, io) {
       if (r.css) io.addSheet(r.css);
       const h = mod.mount(el, io.ctx(r)) || {};
       return { region: r, el, missing: false,
+        frame: typeof h.frame === 'function' ? h.frame.bind(h) : null,
         render: typeof h.render === 'function' ? h.render.bind(h) : NOOP.render,
         resize: typeof h.resize === 'function' ? h.resize.bind(h) : NOOP.resize,
         destroy: typeof h.destroy === 'function' ? h.destroy.bind(h) : NOOP.destroy };

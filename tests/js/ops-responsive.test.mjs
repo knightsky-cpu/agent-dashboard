@@ -2,7 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import * as views from '../../skill/assets/ops/js/views.js';
+import * as dock from '../../skill/assets/ops/js/dock.js';
+import { layoutTree } from '../../skill/assets/ops/js/tree-layout.js';
 
 const sheet = name => readFileSync(new URL('../../skill/assets/ops/' + name + '.css', import.meta.url), 'utf8');
 
@@ -158,6 +161,83 @@ test('LP5: graph frames derive from width, including a scaled tree that fits all
   assert.match(rule(css, '.app.scroll-view .rg'), /height:auto!important/);
   const main = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
   assert.match(main, /graphFrame\(/);
-  assert.match(main, /tree\.scrollWidth/);
+  assert.match(main, /r\.frame\(/);
   assert.match(main, /setProperty\('--tree-scale'/);
+});
+
+test('LP5b F3: graph fitting shrinks after a wide layout and after a large roster is removed', () => {
+  const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function fitGraph('), end = source.indexOf('const sized =', start);
+  const fit = vm.runInNewContext(source.slice(start, end) + '\nfitGraph', {
+    plan: { view: 'graph' }, root: {}, getComputedStyle: () => ({ fontSize: '16px' }), graphFrame: views.graphFrame,
+  });
+  const props = new Map(), small = { machines: [{ id: 'alpha' }], agents: [], edges: [] };
+  let model = small;
+  const style = { getPropertyValue: k => props.get(k) || '', setProperty: (k, v) => props.set(k, v) };
+  // scrollWidth includes the assigned CSS width, reproducing the LP5 feedback without a browser.
+  const tree = { get scrollWidth() { return Math.max(parseFloat(props.get('--tree-width')) || 0,
+    layoutTree(model, 1216, 320, 1, {}).contentW); } };
+  const region = { region: { id: 'dock' }, el: { clientWidth: 1416, style, querySelector: () => tree },
+    frame(w, rem) { return dock.treeFrame(model, w, rem, { touch: w < 1180 }); } };
+  fit(region);
+  assert.equal(parseFloat(props.get('--tree-width')), 1416);
+  for (const width of [366, 762, 645, 927, 538, 1416, 304]) {
+    region.el.clientWidth = width;
+    fit(region);
+    assert.equal(parseFloat(props.get('--tree-width')), Math.max(width, 1216), 'fresh natural width at ' + width);
+    assert.ok(Math.abs(Number(props.get('--tree-scale')) * parseFloat(props.get('--tree-width')) - width) < .001);
+  }
+  model = { ...small, agents: Array.from({ length: 80 }, (_, i) => ({ id: 'lane-' + i, kind: 'build', machine: 'alpha' })) };
+  fit(region);
+  const large = parseFloat(props.get('--tree-width'));
+  assert.ok(large > 1216, 'large rosters retain every tree column');
+  const laid = layoutTree(model, large, parseFloat(props.get('--tree-height')), 1, { touch: true });
+  assert.ok(laid.contentW <= large + .01, 'the model fits the independently measured frame');
+  model = small;
+  fit(region);
+  assert.equal(parseFloat(props.get('--tree-width')), 1216, 'removing roster columns shrinks the frame');
+  assert.equal(fit(region), false, 'stable frames cause no repeated CSS writes');
+});
+
+test('LP5b F3: region mounting preserves the graph frame method and its handle binding', async () => {
+  const handle = { rem: 20, frame(w, rem) { assert.equal(this, handle); return [w, rem]; } };
+  const [region] = await views.mountRegions(views.planFor('graph'), {
+    el: () => ({}), importer: async () => ({ mount: () => handle }), addSheet() {}, ctx: () => ({}),
+  });
+  assert.equal(typeof region.frame, 'function');
+  assert.deepEqual(region.frame(669, handle.rem), [669, 20]);
+});
+
+test('LP5b F3 coverage: model frames fit current columns at both root font sizes without mutating the model', () => {
+  for (const rem of [16, 20]) for (const count of [0, 5, 30, 80]) {
+    const model = { machines: [{ id: 'alpha' }], edges: [], agents: Array.from({ length: count }, (_, i) => ({
+      id: 'lane-' + i, kind: ['build', 'agy', 'verify'][i % 3], machine: 'alpha',
+    })) };
+    const before = JSON.stringify(model);
+    for (const width of [304, 366, 538, 645, 762, 927, 1416, 2300]) {
+      const opts = { touch: width < 1180 }, f = dock.treeFrame(model, width, rem, opts);
+      const g = layoutTree(model, f.treeWidth, f.treeHeight, rem / 16, opts);
+      assert.ok(g.contentW <= f.treeWidth + .01);
+      assert.ok(f.treeWidth >= 76 * rem);
+      assert.ok(Math.abs(f.treeWidth * f.scale - width) < .001);
+      assert.deepEqual(dock.treeFrame(model, width, rem, opts), f, 'deterministic geometry');
+    }
+    assert.equal(JSON.stringify(model), before);
+  }
+});
+
+test('LP5b F4: F leaves the focused graph UI and focus alone; ops still maximises', () => {
+  const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
+  const start = source.indexOf("doc.addEventListener('keydown',"), end = source.indexOf("addEventListener('hashchange'", start);
+  for (const view of ['graph', 'ops']) {
+    let handler, changed = 0, prevented = 0;
+    vm.runInNewContext(source.slice(start, end), {
+      doc: { addEventListener: (_, fn) => { handler = fn; } }, plan: { view },
+      keyAction: () => 'max', step: () => ({ state: 'max' }), ui: { state: 'expanded' },
+      setUi: () => changed++,
+    });
+    handler({ key: 'f', preventDefault: () => prevented++ });
+    assert.equal(changed, view === 'graph' ? 0 : 1, view);
+    assert.equal(prevented, view === 'graph' ? 0 : 1, view);
+  }
 });

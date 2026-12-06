@@ -1,5 +1,5 @@
 // The mission graph dock (contract §5, §6, §8), ported from the Option D prototype's GRAPH controller.
-// One panel, two views (Tree | Ring), three states (collapsed | expanded | max). In /view/graph it fills the view.
+// One panel, two views (Tree | Ring), three states on /ops. /view/graph stays expanded in page flow.
 // P1 honesty: no edges, nothing travels, no approval holds, so the counters are busy and waiting only; the live dot
 // and every pulse come from observed events only (the store makes pulses for nothing else); stale hosts never pulse.
 // The helpers above mount() are pure and unit tested; mount() (DOM) is covered by the headless checks.
@@ -8,7 +8,8 @@ import { counters, emptyText } from './derive.js';
 import { dockHeight, SUB_W } from './tiers.js';
 import { STATES, step, gripKey } from './ui-state.js';
 import { INFERRED, norm } from './provenance.js';
-import { machineOf, hostOf } from './views.js';
+import { machineOf, hostOf, graphFrame } from './views.js';
+import { layoutTree } from './tree-layout.js';
 import * as treeView from './tree-view.js';
 import * as ringView from './ring-view.js';
 
@@ -108,10 +109,23 @@ export function graphModel(state) {
       edges: [] } };
 }
 
-// The /view/graph dock fills its view and so never collapses; a maximised dock stays maximised.
+// Start from the current region width and model, never a previously assigned DOM width.
+// Dense rosters can exceed the minimum chip width; remeasure until their bounded gaps also fit.
+export function treeFrame(model, width, rem, opts) {
+  const u = Number.isFinite(rem) && rem > 0 ? rem / 16 : 1;
+  let f = graphFrame(width, 0, rem);
+  for (;;) {
+    const g = layoutTree(model, f.treeWidth, f.treeHeight, u, opts);
+    const needed = Math.ceil(g.contentW - .001); // ignore floating-point noise at the right edge
+    if (needed <= f.treeWidth) return f;
+    f = graphFrame(width, needed, rem);
+  }
+}
+
+// The scrolling focused graph has neither a collapsed strip nor a maximised overlay.
 export function effState(ui, fill) {
   const s = ui && STATES.includes(ui.state) ? ui.state : 'expanded';
-  return fill && s === 'collapsed' ? 'expanded' : s;
+  return fill ? 'expanded' : s;
 }
 
 // o: {ui, fill, vw, vh, rem, headerH, footH, bodyW}. total: the dock's height in px (null: CSS sizes it);
@@ -206,7 +220,7 @@ const FOOT_RING = '<span><i class="k-arc"></i>machine arc</span><span><b class="
 const DESC = 'One mission graph in two views. Tree: agents in tiers by their recorded kind, from the main coordinator through the coordinators, '
   + 'builders and Codex lanes in one row per machine, first-pass and verdict reviewers, to the merger and the owner. Ring: every agent on a ring '
   + 'of machine arcs. Routes between agents arrive with P2. Each agent is a button: Enter opens it in the inspector. '
-  + 'Keys: T tree, R ring, G collapse, F maximise, L shows or hides the legends, Escape back.';
+  + 'Keys: T tree, R ring, ';
 
 export function mount(el, ctx) {
   const doc = el.ownerDocument, win = doc.defaultView, html = doc.documentElement;
@@ -232,14 +246,16 @@ export function mount(el, ctx) {
     + '<button class="dk-btn dk-max" type="button" aria-pressed="false"><span class="ic mx" aria-hidden="true">⤢</span><span class="t">Max</span><kbd>F</kbd></button>'
     + '<button class="dk-btn dk-col" type="button" aria-expanded="true" aria-controls="dkBody"><span class="ic" aria-hidden="true">▾</span><span class="t">Hide</span><kbd>G</kbd></button>'
     + '</div></div>'
-    + '<p id="dkDesc" class="vh">' + DESC + '</p>'
+    + '<p id="dkDesc" class="vh">' + DESC + (fill ? '' : 'G collapse, F maximise, ')
+    + 'L shows or hides the legends, Escape back.</p>'
     + '<div class="dk-body" id="dkBody"><p class="dk-note" role="status" hidden></p>'
     + '<div class="dk-view" data-v="tree"></div><div class="dk-view" data-v="ring" hidden></div></div>'
     + '<div class="dk-ft">'
     + '<span class="dk-key" data-for="tree" role="note" aria-label="Tree view key">' + treeView.KEY_TREE + '</span>'
     + '<span class="dk-key" data-for="ring" role="note" aria-label="Ring view key">' + FOOT_RING + '</span>'
     + '<button type="button" class="lgb dk-lgc" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend<kbd aria-hidden="true">L</kbd></span></button>'
-    + '<span class="dk-keys" aria-hidden="true"><kbd>T</kbd>tree <kbd>R</kbd>ring ' + (fill ? '' : '<kbd>G</kbd>hide ') + '<kbd>F</kbd>max <kbd>L</kbd>legend <kbd>Esc</kbd>back</span>'
+    + '<span class="dk-keys" aria-hidden="true"><kbd>T</kbd>tree <kbd>R</kbd>ring ' + (fill ? '' : '<kbd>G</kbd>hide <kbd>F</kbd>max ')
+    + '<kbd>L</kbd>legend <kbd>Esc</kbd>back</span>'
     + '</div>';
   const q = s => el.querySelector(s);
   const R = { hd: q('.dk-hd'), grip: q('.dk-grip'), edge: q('.dk-edge'), live: q('.dk-live'), sub: q('.dk-sub'), sw: q('.dk-sw'),
@@ -247,7 +263,7 @@ export function mount(el, ctx) {
     body: q('.dk-body'), note: q('.dk-note'), ft: q('.dk-ft'), lgc: q('.dk-lgc'),
     views: { tree: q('.dk-view[data-v="tree"]'), ring: q('.dk-view[data-v="ring"]') } };
   const radios = [...R.sw.querySelectorAll('[role="radio"]')];
-  if (fill) { R.col.hidden = true; R.grip.hidden = true; R.edge.hidden = true; }
+  if (fill) { R.max.hidden = true; R.col.hidden = true; R.grip.hidden = true; R.edge.hidden = true; }
 
   let model = graphModel({}), last = null, fx = [], seen = 0, size = null, applied = '', dragH = 0, drag = null, swipe = null;
   let inerted = [], blinkT = 0, stillT = 0, hdrH = -1;
@@ -382,7 +398,7 @@ export function mount(el, ctx) {
     const r = t.closest('[role="radio"]');
     if (r && R.sw.contains(r)) { setUi(step(ui(), r.dataset.mode)); return; }
     if (t.closest('.dk-col')) { setUi(step(ui(), 'dock')); return; }
-    if (t.closest('.dk-max')) { setUi(step(ui(), 'max')); return; }
+    if (!fill && t.closest('.dk-max')) { setUi(step(ui(), 'max')); return; }
     if (t.closest('.dk-lgc')) { setUi({ legend: true }); }
   };
   const onSwKey = e => {
@@ -452,6 +468,7 @@ export function mount(el, ctx) {
 
   return {
     render,
+    frame(width, rem) { return treeFrame(model.tree, width, rem, treeView.treeOpts(win.innerWidth, state())); },
     resize(w, h) {
       size = null;
       if (last) render(last, new Set(['ui']));
