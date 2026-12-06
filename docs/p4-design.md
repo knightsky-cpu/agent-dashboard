@@ -264,7 +264,9 @@ inspector renderer/scroll lock, with no library, network call or new storage key
 machine, stable slots and historical scene evidence are transient per-document
 WeakMap state, so remounts, view switches, expansion and hidden pages always chain
 the previous scene. Store identity changes or a rewound event id clear historical
-evidence. Removed agents leave the current scene. The stale boundary wins over
+evidence and event effects while retaining angular slots. The layout reset option
+disables both carried evidence and stale-distance freezing for that one layout.
+Removed agents leave the current scene. The stale boundary wins over
 carried evidence newer than that boundary, even if the node becomes unobserved;
 carried evidence otherwise remains historical and is not re-resolved against a
 changed process roster. Without a stale boundary, distance freezes only when the
@@ -280,41 +282,71 @@ no observed activity. CPU has a nonzero missing-sample floor and is labelled
 capacity; re-quantising beyond 64 in one band remains outside that scene contract.
 
 A common solid-footprint scale per machine/stage fits CPU sizes into actual
-world-space gaps; perspective applies another common scale if the gaps are
-foreshortened. Relative CPU sizes within each band stay intact, measured positions
-never move to solve overlaps, and no pixel-radius floor can undo that separation.
-At crowded or edge-on angles solid points can become very small; names stay in the
-DOM list and focused labels. Soft busy glow can overlap. Machine centre spacing
-increases with the machine count so twelve outer shells plus maximum node sizes
-remain apart. Drawn footprints, rather than broad touch targets, are separated;
-canvas picking still chooses the front-most node within its touch radius.
+world-space gaps with a conservative quarter-gap budget for foreshortening at the
+default fly-in elevation. Projection never refits sizes from screen gaps, so
+orbiting changes only perspective, not the CPU scale. No pixel floor enlarges
+solid points in crowded bands. Edge-on 3D occlusion is handled by front-first
+picking, rather than pumping CPU sizes. The soft radial light uses the unfitted
+CPU size with the prototype's 2.5-pixel light floor; it can overlap while solid
+cores remain small. Busy light breathes independently of the solid footprint;
+stale clouds stay dim and still. Machine centre spacing increases with machine
+count so twelve unknown-age shells plus maximum node sizes remain apart. Picking
+uses at least the actual solid radius and a minimum of 14 pixels for mouse or 22
+for touch; a front disc covering the point wins over a closer centre behind it.
+
+The initial overview and Reset fit cluster bounds and label clearance to the
+canvas aspect. A resize refits an untouched overview; manual camera choices and
+fly-in stay transient across remounts. Camera-facing cluster plates show names,
+busy/agent counts and stale time. A small HUD key labels ↕ STAGE and ↔ IDLE TIME;
+a focused cloud adds PLAN, BUILD, REVIEW, MERGE and PERSON captions beside its
+bands. Agent labels use opaque plates with bounded, disjoint rectangles, trying
+alternate offsets before skipping a name. Focused/selected names get priority,
+then busy, review, waiting, idle and not running. The complete list remains in DOM.
 
 Drag orbits with inertia; pinch/wheel zooms; right drag or two fingers pan. An
 unfocused wheel scrolls the page; focus/touch engages scene zoom. Double-tapping a
 cloud or choosing its machine chip flies the camera in and filters the real DOM
-agent list. Reset view and 0 return to all machines. Camera controls are native
+agent list. A touch card open waits 330 ms for a second tap; a second tap, drag,
+multitouch, pointer cancellation and destruction clear that pending open. Mouse
+clicks and Enter open immediately. Reset view and 0 return to all machines.
+Camera controls are native
 44-pixel-minimum buttons. With the scene focused, arrows orbit, plus/minus zoom,
 1–9 choose machines and Enter opens the focused or first agent. Every agent name
 is independently reachable by Tab without using the canvas.
 
 Each newly observed, attributed live event gets a core-to-node comet, deduplicated
-by event id and expiring against its original timestamp. Backfill alone never
-animates; inferred and stale nodes never emit trails. Optional event-order ribbons
-say "event order, not a message between agents". There is no links switch or fake
+by event id and expiring against its observation timestamp. Age and animation
+eligibility use the event's own time plus the host offset (hub minus host seconds)
+when available; without an offset the event time is used directly. Missing event
+time stays unknown, never replaced by ingest/receipt time. A fresh live pulse and
+an event time within the five-second window are both required; motion trails last
+2.4 seconds. Delayed old events retain their measured age and do not animate.
+Backfill alone never animates; inferred and stale nodes never emit trails.
+Optional event-order ribbons
+say "event order, not a message between agents"; a first event, expired
+predecessor or repeated-agent event uses a core comet instead of a self-ribbon.
+There is no links switch or fake
 agent relationship. Stale labels say "stale since HH:MM", or "time unknown" when
 the boundary is absent. Stale nodes have no breathing glow. Reduced motion disables
 comets, flights, inertia, auto-rotation and animation loops; observed events get a
-static highlight cleared by one expiry timer. Idle auto-rotation stops on interaction
-and can be toggled with a button. Draws and pointer bursts share a 60-fps cap;
+static highlight described by the caption, cleared by one expiry timer that
+re-arms until every mark expires. Auto-rotation stops on interaction; its pressed
+state reflects actual rotation, and one click resumes it. Draws and pointer bursts
+share the rAF timestamp with a 15 ms tolerance (60 Hz every frame, 120 Hz about
+every other frame). Canvas dimensions are written only on actual size changes;
 stationary scenes draw only on change. Page visibility, intersection visibility,
 the active-view predicate and unmount stop the loop.
 
 On the focused view and ops at 1180 pixels or below, nodes open a top-aligned
 pop-out using the existing inspector details. Wide ops delegates to its inspector.
 The pop-out contains overscroll, clears top/bottom safe areas and the floating
-bottom bar, traps Tab, owns page shortcuts and closes by button, backdrop or
+bottom bar, traps Tab in both directions including container/outside focus, owns
+page shortcuts and closes by button, backdrop or
 Escape. Every open starts at the top; live details refresh preserves reading
-position. All closes, roster removal, view deactivation and unmount release the shared scroll lock
+position. Agent and machine names use bidi isolation in rows; the pop-out header
+is isolated locally without changing the shared inspector module. Rebuilt machine
+controls retain focus by action as well as by machine/node. All closes, roster
+removal, view deactivation and unmount release the shared scroll lock
 and restore focus to the opener or a surviving fallback. Ordinary page geometry
 is square below 520 pixels and 16:10 above, based only on width. Lists and controls
 follow in natural flow; inside the existing expanded dock frame the host scrolls

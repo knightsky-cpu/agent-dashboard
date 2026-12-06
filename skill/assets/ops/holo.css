@@ -42,3 +42,7 @@
 .dk-view.hv-host{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
 .app.scroll-view .dk-view.hv-host{height:auto;min-height:0;overflow:visible}
 .app.scroll-view>#dock.dock.fill[data-state="max"] .dk-view.hv-host{height:100%;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}
+
+.hv-axis{position:absolute;left:14px;bottom:14px;pointer-events:none;display:grid;gap:4px;font:600 12px/1.4 var(--mono,monospace);color:#dfe3f7}
+.hv-axis span{background:#05070fe6;border-left:2px solid #e8ecff;padding:2px 6px}.hv-axis span:first-child{border-color:#00ffa3;color:#c9f7e6}
+.hv bdi{unicode-bidi:isolate}

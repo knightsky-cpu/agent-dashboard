@@ -105,18 +105,20 @@ const state = () => ({ machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff'
   agents: [{ id: 'one', name: 'lane-001', kind: 'build', status: 'busy', provenance: 'reported', procs: [] },
     { id: 'two', name: 'lane-002', kind: 'review', status: 'off', provenance: 'reported', procs: [] }],
   unrecorded: [{ name: 'scratch', tool: 'codex', proc: { cpu: 4 } }] }], hosts: {}, hostMap: {}, log: [], pulses: [], lastId: 0 });
-function setup({ view = 'graph', width = 382, reduced = false } = {}) {
+function setup({ view = 'graph', width = 382, reduced = false, initialRender = true } = {}) {
   assert.equal(typeof holo.mount, 'function', 'Holo renderer mount is available');
   const x = dom(), { doc, el } = x, win = doc.defaultView;
   let now = NOW, shown = true, rm = reduced, next = 0, perf = 0;
-  const queue = new Map(), draws = [], observers = [];
+  const queue = new Map(), draws = [], observers = [], timers = new Map();
+  win.setTimeout = (fn, delay) => { timers.set(++next, { fn, at: now + delay }); return next; };
+  win.clearTimeout = id => timers.delete(id);
   win.innerWidth = width; win.devicePixelRatio = 3;
   win.requestAnimationFrame = fn => { queue.set(++next, fn); return next; };
   win.cancelAnimationFrame = id => queue.delete(id);
   win.performance = { now: () => perf };
   win.ResizeObserver = class { constructor(fn) { this.fn = fn; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } };
   win.IntersectionObserver = class { constructor(fn) { this.fn = fn; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } };
-  const paint = new Proxy({}, { get(o, k) { return k in o ? o[k] : (...args) => draws.push({ op: k, args, fill: o.fillStyle, stroke: o.strokeStyle, alpha: o.globalAlpha, width: o.lineWidth }); } });
+  const paint = new Proxy({ measureText: text => ({ width: String(text).length * 7 }), createRadialGradient: () => ({ addColorStop() {} }) }, { get(o, k) { return k in o ? o[k] : (...args) => draws.push({ op: k, args, fill: o.fillStyle, stroke: o.strokeStyle, alpha: o.globalAlpha, width: o.lineWidth, blur: o.shadowBlur }); } });
   const create = doc.createElement;
   doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.getContext = () => paint; return e; };
   // innerHTML in the synthetic DOM constructs directly, so expose canvas context on its prototype too.
@@ -128,10 +130,12 @@ function setup({ view = 'graph', width = 382, reduced = false } = {}) {
   const size = () => { const scene = el.querySelector('.hv-scene'); scene.clientWidth = width; scene.clientHeight = width < 520 ? width : width * 10 / 16; };
   size();
   const render = () => handle.render(s, new Set(['machines', 'agents', 'hosts', 'log', 'pulses', 'ui']));
-  const tick = (dt = 20) => { now += dt; perf += dt; const fns = [...queue.values()]; queue.clear(); for (const fn of fns) fn(perf); };
+  const tick = (dt = 20) => { now += dt; perf += dt; const fns = [...queue.values()]; queue.clear(); for (const fn of fns) fn(perf);
+    for (const [id, timer] of [...timers]) if (timer.at <= now && timers.has(id)) { timers.delete(id); timer.fn(); }
+  };
   const remount = () => { handle.destroy(); handle = holo.mount(el, ctx); size(); render(); };
-  render();
-  return { ...x, win, ctx, draws, queue, observers, picked, render, tick, remount,
+  if (initialRender) render();
+  return { ...x, win, ctx, draws, queue, observers, timers, picked, render, tick, remount,
     get handle() { return handle; }, get s() { return s; }, set s(v) { s = v; },
     set shown(v) { shown = v; }, set rm(v) { rm = v; }, set now(v) { now = v; },
     q: sel => el.querySelector(sel) };
@@ -142,7 +146,7 @@ const seenEvent = (s, id = 1, pid = 42, at = NOW) => {
   const a = s.machines[0].agents[0];
   a.procs = [{ label: a.name, tool: 'claude', pids: [pid], cpu: 4 }];
   s.hosts.alpha = { sample: { procs: a.procs } }; s.hostMap = { 'source-1': 'alpha' };
-  s.log.push({ id, host: 'alpha', kind: 'session.update', ts_ingest: at / 1000,
+  s.log.push({ id, host: 'alpha', kind: 'session.update', ts: at / 1000, ts_ingest: at / 1000,
     provenance: 'observed', joinKey: { harness: 'claude', hostId: 'source-1', pid } });
   s.pulses.push({ id, host: 'alpha', agent: a.name, kind: 'session.update', at }); s.lastId = id;
 };
@@ -165,7 +169,7 @@ test('Holo mount exposes width-derived canvas, real machine controls and all acc
 test('camera buttons and keyboard orbit, zoom, reset and fly to a machine without changing the page UI', () => {
   const x = setup({ reduced: true }), stage = x.q('.hv-scene'), before = readout(x);
   fire(stage, 'keydown', { key: 'ArrowRight' }); assert.notEqual(readout(x), before);
-  fire(stage, 'keydown', { key: '+' }); assert.match(readout(x), /R 896/);
+  fire(stage, 'keydown', { key: '+' }); assert.equal(Number(readout(x).match(/R (\d+)/)[1]), Math.round(Number(before.match(/R (\d+)/)[1]) * .8));
   fire(stage, 'keydown', { key: '1' }); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'true');
   assert.match(x.q('.hv-agents').getAttribute('aria-label'), /Alpha/);
   fire(stage, 'keydown', { key: '0' }); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false');
@@ -286,7 +290,7 @@ test('hostile names, ids and colours are escaped; private fields are never read 
   x.render(); assert.match(x.q('.hv-agents').innerHTML, /&lt;script&gt;/);
   assert.equal(x.el.querySelectorAll('img').length, 0); assert.equal(x.el.querySelectorAll('script').length, 0);
   assert.doesNotMatch(x.el.innerHTML, /style=/);
-  click(x, '[data-action="order"]'); assert.match(x.q('.hv-caption').textContent, /event order, not a message between agents/);
+  click(x, '[data-action="order"]'); assert.match(x.q('.hv-caption').textContent, /static highlight/);
   x.handle.destroy();
 });
 
@@ -335,6 +339,7 @@ test('fifty near-core nodes keep disjoint projected solid footprints at phone an
 test('actual canvas positions retain resident slots after a colliding arrival and remount', () => {
   const x = setup({ reduced: true });
   x.s.machines[0].unrecorded = [];
+  x.s.machines[0].agents[0].status = 'wait';
   const first = layoutHolo(x.s, NOW), resident = first.byId.one;
   let newcomer;
   for (let i = 0; i < 10000 && !newcomer; i++) {
@@ -344,11 +349,12 @@ test('actual canvas positions retain resident slots after a colliding arrival an
   assert.ok(newcomer, 'synthetic collision was found');
   x.render();
   x.s.machines[0].agents.push({ id: newcomer.id, name: newcomer.name, kind: 'build', provenance: 'reported' });
-  const expected = project(resident.position, camera(), { width: 382, height: 382 });
-  const unchained = project(layoutHolo(x.s, NOW).byId.one.position, camera(), { width: 382, height: 382 });
+  const cam = holo.fitOverview ? holo.fitOverview(first, camera(), { width: 382, height: 382 }) : camera();
+  const expected = project(resident.position, cam, { width: 382, height: 382 });
+  const unchained = project(layoutHolo(x.s, NOW).byId.one.position, cam, { width: 382, height: 382 });
   assert.notEqual(expected.x, unchained.x, 'this roster actually detects a missing previous scene');
   x.draws.length = 0; x.remount();
-  assert.ok(x.draws.some(d => d.op === 'arc' && Math.abs(d.args[0] - expected.x) < 1e-9 && Math.abs(d.args[1] - expected.y) < 1e-9), 'resident is drawn at its retained slot');
+  assert.ok(x.draws.some(d => d.op === 'arc' && d.stroke === '#ff9a5c' && Math.abs(d.args[0] - expected.x) < 1e-9 && Math.abs(d.args[1] - expected.y) < 1e-9), 'resident is drawn at its retained slot');
   x.handle.destroy();
 });
 
@@ -370,29 +376,30 @@ test('real drawing emits one fading comet per observed event, with no history re
 test('event-order mode draws only between two observed live agents, with its explicit non-message caption', () => {
   const x = setup(); click(x, '[data-action="order"]');
   seenEvent(x.s); x.render(); x.draws.length = 0; x.tick(20);
-  assert.equal(x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5).length, 0, 'first event has no predecessor');
+  assert.equal(x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5).length, 14, 'first event falls back to a core comet');
   const p = { label: 'lane-002', tool: 'claude', pids: [43], cpu: 4 };
   x.s.machines[0].agents[1].procs = [p]; x.s.hosts.alpha.sample.procs.push(p);
-  x.s.log.push({ id: 2, host: 'alpha', kind: 'session.update', ts_ingest: NOW / 1000,
+  x.s.log.push({ id: 2, host: 'alpha', kind: 'session.update', ts: NOW / 1000, ts_ingest: NOW / 1000,
     provenance: 'observed', joinKey: { harness: 'claude', hostId: 'source-1', pid: 43 } });
   x.s.pulses.push({ id: 2, host: 'alpha', agent: 'lane-002', kind: 'session.update', at: NOW + 20 });
   x.s.lastId = 2; x.render(); x.draws.length = 0; x.tick(20);
-  assert.equal(x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5).length, 14);
+  assert.equal(x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5).length, 28);
   assert.match(x.q('.hv-caption').textContent, /event order, not a message between agents/);
   x.handle.destroy();
 });
 
 test('canvas tap and Enter open an agent; a double-tapped empty cluster core flies in', () => {
   const x = setup({ reduced: true }), cv = x.q('canvas');
-  const scene = layoutHolo(x.s, NOW), point = project(scene.byId.one.position, camera(), { width: 382, height: 382 });
+  const scene = layoutHolo(x.s, NOW), cam = holo.fitOverview ? holo.fitOverview(scene, camera(), { width: 382, height: 382 }) : camera();
+  const point = project(scene.byId.one.position, cam, { width: 382, height: 382 });
   const tap = (p, id = 1) => {
     const e = { pointerId: id, pointerType: 'touch', button: 0, clientX: p.x, clientY: p.y };
     fire(cv, 'pointerdown', e); fire(cv, 'pointerup', e);
   };
-  tap(point); assert.equal(x.q('.hv-pop').hidden, false); click(x, '[data-close]');
+  tap(point); assert.equal(x.q('.hv-pop').hidden, true); x.tick(331); assert.equal(x.q('.hv-pop').hidden, false); click(x, '[data-close]');
   fire(x.q('.hv-scene'), 'keydown', { key: 'Enter' }); assert.equal(x.q('.hv-pop').hidden, false); click(x, '[data-close]');
   x.tick(400);
-  const core = project(scene.clusters[0].centre, camera(), { width: 382, height: 382 });
+  const core = project(scene.clusters[0].centre, cam, { width: 382, height: 382 });
   tap(core); tap(core); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'true');
   assert.match(readout(x), /R 430/); x.handle.destroy();
 });
@@ -447,4 +454,259 @@ for (const reduced of [false, true]) test(`inactive view releases its modal scro
   assert.equal(x.q('.hv-pop').hidden, true, 'a hidden view cannot keep a modal open');
   assert.equal(x.doc.documentElement.classList.contains('card-open'), false);
   assert.equal(x.queue.size, 0); x.handle.destroy();
+});
+
+const tapAt = (x, p, type = 'touch') => {
+  const cv = x.q('canvas'), e = { pointerId: 1, pointerType: type, button: 0, clientX: p.x, clientY: p.y };
+  fire(cv, 'pointerdown', e); fire(cv, 'pointerup', e);
+};
+const overviewCam = x => holo.fitOverview ? holo.fitOverview(layoutHolo(x.s, NOW), camera(), { width: x.q('.hv-scene').clientWidth, height: x.q('.hv-scene').clientHeight }) : camera();
+const trailsOf = x => x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5);
+
+test('modal Tab wraps both boundaries and treats container/outside focus as outside in both directions', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); click(x, '[data-node="one"]');
+  const dialog = x.q('.hv-dialog'), first = dialog.querySelector('button'), extra = x.doc.createElement('button');
+  dialog.append(extra);
+  for (const [origin, shift, expected] of [[first, true, extra], [extra, false, first], [dialog, true, extra], [dialog, false, first], [x.doc.body, true, extra], [x.doc.body, false, first]]) {
+    origin.focus(); const e = fire(dialog, 'keydown', { key: 'Tab', shiftKey: shift });
+    assert.equal(e.defaultPrevented, true); assert.equal(x.doc.activeElement, expected);
+  }
+  first.focus(); assert.equal(fire(first, 'keydown', { key: 'Tab' }).defaultPrevented, undefined, 'interior native Tab remains native');
+  extra.focus(); assert.equal(fire(extra, 'keydown', { key: 'Tab', shiftKey: true }).defaultPrevented, undefined);
+});
+
+test('all gestures, keys and buttons before initial render are harmless', t => {
+  const x = setup({ initialRender: false, reduced: true }); t.after(() => x.handle.destroy());
+  assert.doesNotThrow(() => {
+    tapAt(x, { x: 100, y: 100 }); tapAt(x, { x: 100, y: 100 });
+    for (const key of ['0', '1', '9', 'Enter', 'ArrowLeft', '+', '-']) fire(x.q('.hv-scene'), 'keydown', { key });
+    for (const b of x.el.querySelectorAll('[data-action]')) fire(b, 'click');
+    x.handle.resize(); x.render();
+  });
+});
+
+for (const gap of [16.66, 16.67, 1000 / 120]) test(`rAF draws the expected cadence at ${gap} ms using a single clock`, t => {
+  const x = setup(); t.after(() => x.handle.destroy()); x.draws.length = 0;
+  for (let i = 0; i < 60; i++) x.tick(gap);
+  const frames = x.draws.filter(d => d.op === 'clearRect').length;
+  assert.equal(frames, gap < 10 ? 30 : 60);
+});
+
+test('same-size render never writes bitmap dimensions; actual resize writes only changed dimensions', t => {
+  const x = setup(); t.after(() => x.handle.destroy()); const cv = x.q('canvas'), writes = [];
+  for (const key of ['width', 'height']) {
+    let value = cv[key]; Object.defineProperty(cv, key, { get: () => value, set: v => { value = v; writes.push(key); } });
+  }
+  x.render(); x.handle.resize(); assert.deepEqual(writes, []);
+  x.q('.hv-scene').clientWidth += 10; x.handle.resize(); assert.deepEqual(writes, ['width']);
+});
+
+test('touch waits for double tap and cancels card opening on fly-in, movement, cancel and destroy', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 382, height: 382 });
+  tapAt(x, p); assert.equal(x.q('.hv-pop').hidden, true); x.tick(100); tapAt(x, p);
+  assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'true'); x.tick(400); assert.equal(x.q('.hv-pop').hidden, true);
+  click(x, '[data-action="reset"]');
+  tapAt(x, p); x.tick(331); assert.equal(x.q('.hv-pop').hidden, false); click(x, '[data-close]');
+  tapAt(x, p, 'mouse'); assert.equal(x.q('.hv-pop').hidden, false, 'mouse is immediate'); click(x, '[data-close]');
+  x.tick(400); tapAt(x, p);
+  const e = { pointerId: 2, pointerType: 'touch', button: 0, clientX: p.x, clientY: p.y };
+  fire(x.q('canvas'), 'pointerdown', e); fire(x.q('canvas'), 'pointermove', { ...e, clientX: p.x + 50 }); fire(x.q('canvas'), 'pointercancel', e);
+  x.tick(400); assert.equal(x.q('.hv-pop').hidden, true, 'drag/cancel clears pending open');
+  tapAt(x, p); x.handle.destroy(); assert.equal(x.timers.size, 0);
+});
+
+test('canvas picking includes drawn discs, prioritises the front and retains mouse/touch minima', () => {
+  assert.equal(typeof holo.pickNode, 'function');
+  const nodes = [{ id: 'front', x: 0, y: 0, radius: 50, depth: 10 }, { id: 'back', x: 40, y: 0, radius: 10, depth: 20 }];
+  assert.equal(holo.pickNode(nodes, { x: 40, y: 0 }, 14)?.id, 'front');
+  assert.equal(holo.pickNode(nodes.slice(1), { x: 54, y: 0 }, 14)?.id, 'back');
+  assert.equal(holo.pickNode(nodes.slice(1), { x: 62, y: 0 }, 22)?.id, 'back');
+  assert.equal(holo.pickNode(nodes.slice(1), { x: 62.1, y: 0 }, 22), null);
+});
+
+test('enlarged visible node opens from its rim at fly-in zoom', t => {
+  const x = setup({ reduced: true, width: 1440 }); t.after(() => x.handle.destroy());
+  x.s.machines[0].unrecorded = []; x.s.machines[0].agents = [x.s.machines[0].agents[0]];
+  x.s.machines[0].agents[0].procs = [{ cpu: 400 }]; x.render(); click(x, '[data-machine]');
+  const scene = layoutHolo(x.s, NOW), p = holo.projectNodes(scene, camera({ radius: 430, pan: scene.clusters[0].centre }), { width: 1440, height: 900 })[0];
+  assert.ok(p.radius > 14); tapAt(x, { x: p.x + p.radius * .95, y: p.y }, 'mouse');
+  assert.equal(x.q('.hv-pop').hidden, false);
+});
+
+test('band CPU radius divided by perspective scale stays constant throughout orbit', () => {
+  const s = state(); s.machines[0].unrecorded = [];
+  s.machines[0].agents = Array.from({ length: 6 }, (_, i) => ({ id: `n${i}`, name: `lane-${i}`, kind: 'build', procs: [{ cpu: i * 50 }] }));
+  const scene = layoutHolo(s, NOW);
+  for (let i = 0; i < 80; i++) for (const p of holo.projectNodes(scene, camera({ radius: 430, azimuth: i * Math.PI / 40, pan: scene.clusters[0].centre }), { width: 704, height: 440 })) {
+    assert.ok(Math.abs(p.radius / p.scale - p.node.radius) < 1e-9, 'no screen-gap fit changes the CPU footprint');
+  }
+});
+
+for (const width of [382, 704, 786, 1440]) test(`overview fits cluster bounds into the aspect at ${width}px`, () => {
+  assert.equal(typeof holo.fitOverview, 'function'); const s = state();
+  s.machines = Array.from({ length: 5 }, (_, i) => ({ ...s.machines[0], id: `machine-${i}`, agents: [] }));
+  const scene = layoutHolo(s, NOW), view = { width, height: width < 520 ? width : width * 10 / 16 };
+  const cam = holo.fitOverview(scene, camera(), view), pts = scene.clusters.flatMap(m => [-118, 118].flatMap(dx => [-118, 118].flatMap(dz => [-88, 132].map(y => project([m.centre[0] + dx, y, m.centre[2] + dz], cam, view)))));
+  assert.ok(pts.every(p => p && p.x >= 10 && p.x <= width - 10 && p.y >= 30 && p.y <= view.height - 20));
+  const coverage = (Math.max(...pts.map(p => p.x)) - Math.min(...pts.map(p => p.x))) / width;
+  assert.ok(coverage > (width < 520 ? .65 : .45), `clouds fill the scene: ${coverage}`);
+});
+
+test('prototype glow breathes independently of CPU footprint and stops on stale/reduced motion', t => {
+  const x = setup(); t.after(() => x.handle.destroy());
+  const glows = () => x.draws.filter(d => d.op === 'createRadialGradient');
+  // The gradient itself is recorded by the harness below through a wrapper.
+  const paint = x.q('canvas').getContext('2d');
+  paint.createRadialGradient = (...args) => { x.draws.push({ op: 'createRadialGradient', args }); return { addColorStop() {} }; };
+  x.draws.length = 0; x.tick(20); const first = glows().map(d => d.args[5]);
+  assert.ok(first.length > 0, 'soft radial glow is drawn');
+  x.draws.length = 0; x.tick(500); assert.notDeepEqual(glows().map(d => d.args[5]), first, 'busy glow breathes');
+  x.rm = true; x.render(); assert.equal(x.queue.size, 0);
+  x.s.hosts.alpha = { stale: true }; x.draws.length = 0; x.render(); assert.equal(glows().length, 0, 'stale cloud has no moving or bright halo');
+});
+
+test('label rectangles never overlap, priority is selected then busy, waiting, idle, off; all names stay in DOM', t => {
+  assert.equal(typeof holo.placeLabels, 'function');
+  const p = status => ({ id: status, x: 90, y: 150, radius: 5, depth: 400, node: { machine: 'alpha', status, name: status } });
+  const points = ['off', 'idle', 'wait', 'busy'].map(p), scene = { byMachine: { alpha: {} } };
+  const labels = holo.placeLabels(points, { width: 382, height: 382 }, { focus: 'alpha', node: 'off' }, text => text.length * 7, [], scene);
+  assert.equal(labels[0].id, 'off');
+  assert.deepEqual(labels.slice(1).map(l => l.id), ['busy', 'wait', 'idle']);
+  for (let i = 0; i < labels.length; i++) for (const b of labels.slice(i + 1)) {
+    const a = labels[i]; assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+  }
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); click(x, '[data-machine]');
+  assert.equal(x.el.querySelectorAll('[data-node]').length, 3);
+});
+
+test('HUD axis key, focused band labels and cluster counts are present', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  assert.match(x.q('.hv-axis')?.textContent || '', /↕ STAGE.*↔ IDLE TIME/);
+  assert.ok(x.draws.some(d => d.op === 'fillText' && d.args[0] === '1 busy · 3 agents'));
+  click(x, '[data-machine]');
+  for (const name of ['PLAN', 'BUILD', 'REVIEW', 'MERGE', 'PERSON']) assert.ok(x.draws.some(d => d.op === 'fillText' && d.args[0] === name), name);
+});
+
+test('reduced-motion mark expiry re-arms until the last mark expires, captions describe still highlights', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  assert.match(x.q('.hv-caption').textContent, /static highlight/); click(x, '[data-action="order"]'); assert.match(x.q('.hv-caption').textContent, /static highlight/);
+  seenEvent(x.s); x.render(); x.tick(2000);
+  x.s.machines[0].agents.reverse(); seenEvent(x.s, 2, 43, NOW + 2000); x.render();
+  x.tick(3000); assert.equal(x.timers.size, 1, 'later mark keeps an expiry timer');
+  x.draws.length = 0; x.tick(2000);
+  assert.equal(x.timers.size, 0); assert.equal(x.draws.filter(d => d.op === 'stroke' && d.stroke === '#e8ecff').length, 0);
+});
+
+test('drag exposes stopped Auto rotate and one click resumes it', t => {
+  const x = setup(); t.after(() => x.handle.destroy());
+  fire(x.q('canvas'), 'pointerdown', { pointerId: 1, clientX: 30, clientY: 30, button: 0 });
+  fire(x.q('canvas'), 'pointermove', { pointerId: 1, clientX: 80, clientY: 30 });
+  fire(x.q('canvas'), 'pointerup', { pointerId: 1, clientX: 80, clientY: 30 });
+  assert.equal(x.q('[data-action="auto"]').getAttribute('aria-pressed'), 'false');
+  click(x, '[data-action="auto"]'); assert.equal(x.q('[data-action="auto"]').getAttribute('aria-pressed'), 'true');
+  const before = readout(x); x.tick(1000); assert.notEqual(readout(x), before);
+});
+
+test('All machines retains focus after rebuilding; a stage-only change refreshes rows', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); click(x, '[data-machine]');
+  x.q('[data-action="all"]').focus(); click(x, '[data-action="all"]');
+  assert.equal(x.doc.activeElement.dataset.action, 'all');
+  x.s.machines[0].agents[0].kind = 'plan'; x.render(); assert.match(x.q('[data-node="one"]').textContent, /plan/);
+});
+
+for (const reset of ['storeId', 'lastId']) test(`reset ${reset} retains distinct resident placement while clearing evidence`, t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  x.s.machines[0].unrecorded = []; x.s.machines[0].agents = [{ id: 'one', name: 'lane-1', kind: 'build', status: 'wait', provenance: 'reported', procs: [] }];
+  x.s.storeId = 'store-a'; x.s.lastId = 10; x.render();
+  const first = layoutHolo(x.s, NOW); let arrival;
+  for (let i = 0; i < 10000 && !arrival; i++) {
+    const a = { id: `!arrival-${i}`, name: 'lane-2', kind: 'build', status: 'busy', provenance: 'reported', procs: [] };
+    if (layoutHolo({ ...x.s, machines: [{ ...x.s.machines[0], agents: [a] }] }, NOW).nodes[0].slot === first.byId.one.slot) arrival = a;
+  }
+  assert.ok(arrival); x.s.machines[0].agents.push(arrival); x.draws.length = 0; x.render();
+  const point = x.draws.find(d => d.op === 'arc' && d.stroke === '#ff9a5c').args.slice(0, 2);
+  const expected = project(layoutHolo(x.s, NOW, first).byId.one.position, overviewCam(x), { width: 382, height: 382 });
+  assert.deepEqual(point, [expected.x, expected.y], 'pre-reset resident has the chained slot');
+  if (reset === 'storeId') x.s.storeId = 'store-b'; else x.s.lastId = 0;
+  x.draws.length = 0; x.render();
+  assert.deepEqual(x.draws.find(d => d.op === 'arc' && d.stroke === '#ff9a5c').args.slice(0, 2), point);
+});
+
+test('event-order repeated-agent and expired-predecessor events fall back to core comets', t => {
+  const x = setup(); t.after(() => x.handle.destroy()); click(x, '[data-action="order"]');
+  seenEvent(x.s); x.render(); x.draws.length = 0; x.tick(400);
+  assert.equal(trailsOf(x).length, 14);
+  const firstStart = x.draws.filter(d => d.op === 'moveTo' && d.width === 1.5)[0].args;
+  seenEvent(x.s, 2, 42, NOW + 400); x.render(); x.draws.length = 0; x.tick(20);
+  const starts = x.draws.filter(d => d.op === 'moveTo' && d.width === 1.5);
+  assert.equal(starts.length, 28); assert.ok(Math.hypot(starts.at(-14).args[0] - firstStart[0], starts.at(-14).args[1] - firstStart[1]) < 2, 'same-agent successor starts at core');
+  x.tick(5100); seenEvent(x.s, 3, 42, NOW + 5520); x.render(); x.draws.length = 0; x.tick(20); assert.equal(trailsOf(x).length, 14);
+});
+
+test('prototype key names are ignored, outlines stroke once with stale dimming, latest visibility wins, destroyed resize is inert', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  for (const key of ['constructor', '__proto__', 'toString']) assert.equal(fire(x.q('.hv-scene'), 'keydown', { key }).defaultPrevented, undefined);
+  x.s.hosts.alpha = { stale: true }; x.draws.length = 0; x.render();
+  const outlines = x.draws.filter(d => d.op === 'stroke' && d.stroke === '#aa795d'); assert.equal(outlines.length, 1); assert.ok(outlines[0].alpha <= .55);
+  x.rm = false; x.s.hosts.alpha.stale = false; x.render();
+  const io = x.observers.find(o => o instanceof x.win.IntersectionObserver); io.fn([{ isIntersecting: true }, { isIntersecting: false }]); assert.equal(x.queue.size, 0);
+  io.fn([{ isIntersecting: false }, { isIntersecting: true }]); assert.equal(x.queue.size, 1);
+  x.handle.destroy(); const n = x.draws.length; assert.doesNotThrow(() => x.handle.resize()); assert.equal(x.draws.length, n);
+});
+
+test('agent and machine names are isolated from trusted row and pop-out header text', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  x.s.machines[0].name = 'Alpha\u202e'; x.s.machines[0].agents[0].name = '<lane>\u202e'; x.render();
+  const row = x.q('[data-node="one"]');
+  assert.match(x.q('.hv-agents').innerHTML, /<bdi>&lt;lane&gt;\u202e<\/bdi>/); assert.match(x.q('.hv-agents').innerHTML, /<bdi>Alpha\u202e<\/bdi>/);
+  click(x, '[data-node="one"]'); assert.ok(x.q('.hv-details h2').querySelector('bdi'));
+});
+
+test('staggered static marks each expire without another store render', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); seenEvent(x.s); x.render(); x.tick(2000);
+  x.s.machines[0].agents.reverse(); seenEvent(x.s, 2, 43, NOW + 2000); x.render();
+  x.tick(3000); assert.equal(x.timers.size, 1); x.draws.length = 0; x.tick(2000);
+  assert.equal(x.draws.filter(d => d.op === 'stroke' && d.stroke === '#e8ecff').length, 0);
+});
+test('stage-only changes invalidate the accessible roster', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.s.machines[0].agents[0].kind = 'plan'; x.render();
+  assert.match(x.q('[data-node="one"]').textContent, /plan/);
+});
+test('stale inferred and off points receive exactly one attenuated outline', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.s.hosts.alpha = { stale: true }; x.draws.length = 0; x.render();
+  const strokes = x.draws.filter(d => d.op === 'stroke' && d.stroke === '#aa795d');
+  assert.equal(strokes.length, 1); assert.ok(strokes[0].alpha <= .55);
+});
+test('the latest intersection entry controls the render loop', t => {
+  const x = setup(); t.after(() => x.handle.destroy());
+  const io = x.observers.find(o => o instanceof x.win.IntersectionObserver);
+  io.fn([{ isIntersecting: true }, { isIntersecting: false }]); assert.equal(x.queue.size, 0);
+  io.fn([{ isIntersecting: false }, { isIntersecting: true }]); assert.equal(x.queue.size, 1);
+});
+test('resize after destroy does nothing', () => {
+  const x = setup({ reduced: true }), stage = x.q('.hv-scene'); x.handle.destroy();
+  stage.getBoundingClientRect = () => { throw Error('measured destroyed scene'); };
+  assert.doesNotThrow(() => x.handle.resize());
+});
+
+test('crowded solid footprints keep prototype-sized soft light without enlarging the solid cores', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  x.s.machines[0].unrecorded = [];
+  x.s.machines[0].agents = Array.from({ length: 50 }, (_, i) => ({ id: `crowd-${i}`, name: `lane-${i}`, kind: 'build', status: 'busy', provenance: 'reported', procs: [{ cpu: 400 }] }));
+  const radii = [], paint = x.q('canvas').getContext('2d');
+  paint.createRadialGradient = (...args) => { radii.push(args[5]); return { addColorStop() {} }; };
+  x.render(); assert.equal(radii.length, 50); assert.ok(radii.every(r => r >= 13.5), 'soft light retains the prototype floor independently of cramped solids');
+});
+
+test('short hex colours produce valid radial gradient stops', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.s.machines[0].color = '#0cf';
+  const stops = [], paint = x.q('canvas').getContext('2d');
+  paint.createRadialGradient = () => ({ addColorStop(at, color) { stops.push(color); assert.match(color, /^#[0-9a-f]{8}$/i); } });
+  assert.doesNotThrow(() => x.render()); assert.ok(stops.length > 0);
+});
+
+test('an inferred record without a matching process card closes safely', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.s.machines[0].agents[0].provenance = 'inferred'; x.render();
+  assert.doesNotThrow(() => click(x, '[data-node="one"]')); assert.equal(x.q('.hv-pop').hidden, true);
 });

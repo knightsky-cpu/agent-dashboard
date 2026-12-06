@@ -17,29 +17,61 @@ const refOf = n => ({ type: n.provenance === 'inferred' ? 'unrecorded' : 'agent'
 const controls = [['left', 'Orbit left', '←'], ['right', 'Orbit right', '→'], ['up', 'Orbit up', '↑'],
   ['down', 'Orbit down', '↓'], ['in', 'Zoom in', '+'], ['out', 'Zoom out', '−'], ['reset', 'Reset view', 'Reset view']];
 
-// Perspective can foreshorten gaps even when world-space footprints do not touch.
-// Use a common additional screen scale per band, preserving CPU ratios. Never add
-// a minimum pixel radius that would make a crowded near-core band overlap again.
+// CPU footprints are fitted once in world space by layoutHolo; perspective alone
+// changes their screen size. Never recompute a fit from camera-dependent gaps.
 export function projectNodes(scene, cam, viewport) {
-  const out = scene.nodes.flatMap(node => {
+  return scene.nodes.flatMap(node => {
     const p = project(node.position, cam, viewport);
     return p ? [{ ...p, id: node.id, node, radius: node.radius * p.scale }] : [];
-  });
-  const groups = new Map();
-  for (const p of out) {
-    const key = JSON.stringify([p.node.machine, p.node.stage]);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(p);
+  }).sort((a, b) => b.depth - a.depth);
+}
+
+// Disc geometry and minimum target sizes share the same front-first picker.
+export function pickNode(nodes, point, minimum = 22) {
+  const hits = nodes.filter(n => hitTest([n], point, Math.max(minimum, n.radius || 0)));
+  return hits.sort((a, b) => a.depth - b.depth
+    || Math.hypot(a.x - point.x, a.y - point.y) - Math.hypot(b.x - point.x, b.y - point.y))[0] || null;
+}
+
+// Fit cluster shells and their labels into this canvas's aspect, not the page's
+// viewport height. Bounds depend on machines, not a transient event's idle age.
+export function fitOverview(scene, cam, view) {
+  if (!scene?.clusters.length || !view.width || !view.height) return camera(cam);
+  const centres = scene.clusters.map(m => m.centre);
+  const pan = [0, 1, 2].map(i => i === 1 ? 24
+    : (Math.min(...centres.map(c => c[i])) + Math.max(...centres.map(c => c[i]))) / 2);
+  const matrix = cameraMatrix(cam), tangent = Math.tan(Math.PI / 6);
+  let radius = 150;
+  for (const c of centres) for (const dx of [-136, 136]) for (const dz of [-136, 136]) for (const y of [-112, 158]) {
+    const p = [c[0] + dx - pan[0], y - pan[1], c[2] + dz - pan[2]];
+    const [x, up, z] = [0, 3, 6].map(k => p.reduce((n, v, i) => n + v * matrix[k + i], 0));
+    radius = Math.max(radius, z + Math.max(Math.abs(x) / (tangent * view.width / view.height * .9), Math.abs(up) / (tangent * .72)));
   }
-  for (const group of groups.values()) {
-    let fit = 1;
-    for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
-      const a = group[i], b = group[j], radii = a.radius + b.radius;
-      if (radii > 0) fit = Math.min(fit, 0.9 * Math.hypot(a.x - b.x, a.y - b.y) / radii);
+  return camera({ ...cam, pan, radius });
+}
+
+const overlaps = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+// Labels have opaque plates, are bounded by the canvas, and reserve space in
+// selection/status priority. Every omitted name remains in the real DOM list.
+export function placeLabels(points, view, focus, measure, reserved = []) {
+  const rank = { busy: 0, review: 1, wait: 2, idle: 3, off: 4 };
+  const candidates = points.filter(p => p.id === focus.node || p.node.machine === focus.focus)
+    .sort((a, b) => Number(b.id === focus.node) - Number(a.id === focus.node)
+      || (rank[a.node.status] ?? 3) - (rank[b.node.status] ?? 3) || a.depth - b.depth);
+  const placed = reserved.slice(), labels = [];
+  for (const p of candidates) {
+    const text = prefix(p.node) + p.node.name, width = Math.min(view.width - 8, measure(text) + 14), height = 22;
+    let chosen = null;
+    search: for (const dy of [-11, -35, 13, -59, 37]) for (const side of [1, -1]) {
+      const x = Math.max(4, Math.min(view.width - width - 4, side === 1 ? p.x + p.radius + 7 : p.x - p.radius - 7 - width));
+      const y = Math.max(4, Math.min(view.height - height - 4, p.y + dy));
+      const rect = { x, y, width, height };
+      if (!placed.some(r => overlaps(rect, r))) { chosen = rect; break search; }
     }
-    for (const p of group) p.radius *= fit;
+    if (!chosen) continue;
+    placed.push(chosen); labels.push({ ...chosen, id: p.id, text });
   }
-  return out.sort((a, b) => b.depth - a.depth);
+  return labels;
 }
 
 export function mount(el, ctx) {
@@ -47,12 +79,13 @@ export function mount(el, ctx) {
   el.classList.add('hv-host');
   let mem = memories.get(doc);
   if (!mem) {
-    mem = { scene: null, cam: camera(), focus: null, node: null, seen: 0, lastId: null, storeId: null, auto: true, order: false };
+    mem = { scene: null, cam: camera(), focus: null, node: null, seen: 0, lastId: null, storeId: null, auto: true, order: false, fit: true, fitKey: null };
     memories.set(doc, mem);
   }
   el.innerHTML = '<div class="hv"><div class="hv-scene" tabindex="0" role="group" aria-label="Holo Space camera. Arrows orbit; plus and minus zoom; zero shows all; one to nine fly to machines; Enter opens an agent.">'
     + '<canvas aria-hidden="true"></canvas><i class="hv-br hv-tl" aria-hidden="true"></i><i class="hv-br hv-tr" aria-hidden="true"></i><i class="hv-br hv-bl" aria-hidden="true"></i><i class="hv-br hv-brt" aria-hidden="true"></i>'
-    + '<output class="hv-camera" aria-live="off" aria-label="Camera position"></output><span class="hv-focus"></span></div>'
+    + '<output class="hv-camera" aria-live="off" aria-label="Camera position"></output><span class="hv-focus"></span>'
+    + '<div class="hv-axis" aria-label="Position axes"><span>↕ STAGE</span><span>↔ IDLE TIME</span></div></div>'
     + '<div class="hv-controls" role="group" aria-label="Camera controls">'
     + controls.map(([action, label, glyph]) => '<button type="button" data-action="' + action + '" aria-label="' + label + '">' + glyph + '</button>').join('')
     + '<button type="button" data-action="auto" aria-pressed="false">Auto rotate</button>'
@@ -66,7 +99,7 @@ export function mount(el, ctx) {
   const q = s => el.querySelector(s), stage = q('.hv-scene'), cv = q('canvas'), paint = cv.getContext('2d');
   const bar = q('.hv-machines'), agents = q('.hv-agents'), output = q('.hv-camera'), focusOutput = q('.hv-focus');
   const pop = q('.hv-pop'), dialog = q('.hv-dialog'), details = q('.hv-details');
-  let last = null, destroyed = false, visible = true, raf = 0, frameAt = null, lastLayout = 0, stillTimer = 0;
+  let last = null, destroyed = false, visible = true, raf = 0, frameAt = null, lastLayout = 0, stillTimer = 0, tapTimer = 0;
   let velocity = {}, flight = null, projected = [], popId = null, opener = null, unlock = null, domSig = '';
   let lastDrawAt = -Infinity, drawWanted = false;
   let width = 0, height = 0, dpr = 1, touched = false, pointers = new Map(), gesture = null, lastTap = null;
@@ -83,17 +116,24 @@ export function mount(el, ctx) {
     const r = stage.getBoundingClientRect();
     width = Math.max(0, r.width); height = Math.max(0, r.height);
     dpr = Math.min(1.5, Math.max(1, ctx.dpr ? ctx.dpr() : win.devicePixelRatio || 1));
-    cv.width = Math.round(width * dpr); cv.height = Math.round(height * dpr);
+    const w = Math.round(width * dpr), h = Math.round(height * dpr);
+    if (cv.width !== w) { cv.width = w; lastDrawAt = -Infinity; }
+    if (cv.height !== h) { cv.height = h; lastDrawAt = -Infinity; }
+    const key = JSON.stringify([width, height, mem.scene?.clusters.map(m => m.centre)]);
+    if (mem.fit && mem.fitKey !== key && mem.scene) {
+      mem.cam = fitOverview(mem.scene, mem.cam, { width, height }); mem.fitKey = key;
+    }
   }
   function layout() {
     if (!last) return;
     const storeId = last.storeId ?? null;
-    if ((storeId !== null && mem.storeId !== null && storeId !== mem.storeId)
-      || (Number.isFinite(last.lastId) && Number.isFinite(mem.lastId) && last.lastId < mem.lastId)) {
-      mem.scene = null; mem.seen = 0; marks.clear(); effects = []; previousEvent = null;
+    const resetEvidence = (storeId !== null && mem.storeId !== null && storeId !== mem.storeId)
+      || (Number.isFinite(last.lastId) && Number.isFinite(mem.lastId) && last.lastId < mem.lastId);
+    if (resetEvidence) {
+      mem.seen = 0; marks.clear(); effects = []; previousEvent = null;
     }
     mem.storeId = storeId; mem.lastId = last.lastId;
-    mem.scene = layoutHolo(last, now(), mem.scene); lastLayout = now();
+    mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence }); lastLayout = now();
     if (mem.focus && !mem.scene.byMachine[mem.focus]) mem.focus = null;
     if (mem.node && !mem.scene.byId[mem.node]) mem.node = null;
     const valid = id => {
@@ -108,7 +148,8 @@ export function mount(el, ctx) {
       mem.seen = comet.id;
       if (rm()) marks.set(comet.node, comet.at);
       else if (now() - comet.at < 2400) {
-        effects.push({ ...comet, fromNode: mem.order ? previousEvent?.node : null, order: mem.order });
+        const fromNode = mem.order && previousEvent?.node !== comet.node ? previousEvent?.node : null;
+        effects.push({ ...comet, fromNode: fromNode || null });
       }
       previousEvent = comet;
     }
@@ -119,7 +160,7 @@ export function mount(el, ctx) {
     const focus = element.contains(doc.activeElement) ? { ...doc.activeElement.dataset } : null;
     element.innerHTML = html;
     if (focus) {
-      const key = focus.node !== undefined ? 'node' : 'machine', value = focus[key];
+      const key = focus.node !== undefined ? 'node' : focus.machine !== undefined ? 'machine' : 'action', value = focus[key];
       const restored = [...element.querySelectorAll('[data-' + key + ']')].find(b => b.dataset[key] === value);
       (restored || stage).focus({ preventScroll: true });
     }
@@ -127,35 +168,37 @@ export function mount(el, ctx) {
   function dom() {
     const scene = mem.scene;
     if (!scene) return;
-    const sig = JSON.stringify([scene.clusters, scene.nodes.map(n => [n.id, n.name, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), mem.auto, mem.order]);
+    const sig = JSON.stringify([scene.clusters, scene.nodes.map(n => [n.id, n.name, n.stage, n.machine, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), rotating(), mem.order]);
     if (sig !== domSig) {
       domSig = sig;
       replace(bar, '<button type="button" data-action="all" aria-pressed="' + (!mem.focus) + '">0 · All machines</button>'
         + scene.clusters.map((m, i) => '<button type="button" data-machine="' + esc(m.id) + '" data-color="' + hex(m.color) + '" aria-pressed="' + (mem.focus === m.id) + '"><b>'
-          + esc((i < 9 ? i + 1 + ' · ' : '') + m.name) + '</b><span>' + esc(staleText(m) || scene.nodes.filter(n => n.machine === m.id).length + ' agents') + '</span></button>').join(''));
+          + esc(i < 9 ? i + 1 + ' · ' : '') + '<bdi>' + esc(m.name) + '</bdi>' + '</b><span>' + esc(staleText(m) || scene.nodes.filter(n => n.machine === m.id).length + ' agents') + '</span></button>').join(''));
       for (const b of bar.querySelectorAll('[data-color]')) b.style.setProperty('--c', hex(b.dataset.color));
       agents.setAttribute('aria-label', mem.focus ? 'Agents on ' + scene.byMachine[mem.focus].name : 'All agents');
       const nodes = scene.nodes.filter(n => !mem.focus || n.machine === mem.focus);
-      replace(agents, '<h3>' + esc(mem.focus ? scene.byMachine[mem.focus].name + ' · agents' : 'All agents') + '</h3>'
+      replace(agents, '<h3>' + (mem.focus ? '<bdi>' + esc(scene.byMachine[mem.focus].name) + '</bdi> · agents' : 'All agents') + '</h3>'
         + (nodes.length ? nodes.map(n => {
           const m = scene.byMachine[n.machine], inferred = n.provenance === 'inferred';
           return '<button type="button" class="hv-node' + (inferred ? ' hv-inferred' : '') + (m.stale ? ' hv-stale' : '') + '" data-node="' + esc(n.id)
-            + '" aria-haspopup="dialog"><b>' + esc(prefix(n) + n.name) + '</b><span>'
-            + esc(m.name + ' · ' + n.stage + ' · ' + (n.status === 'off' ? 'not running' : n.status || 'status unavailable')) + '</span><span>'
+            + '" aria-haspopup="dialog"><b>' + esc(prefix(n)) + '<bdi>' + esc(n.name) + '</bdi></b><span><bdi>'
+            + esc(m.name) + '</bdi>' + esc(' · ' + n.stage + ' · ' + (n.status === 'off' ? 'not running' : n.status || 'status unavailable')) + '</span><span>'
             + esc((n.cpu === null ? 'no sample' : n.cpu.toFixed(1) + '% CPU') + ' · ' + (n.observed ? 'observed activity' : 'no observed activity')
               + (m.stale ? ' · ' + staleText(m) : '') + (inferred ? ' · inferred, not in records' : '')) + '</span></button>';
         }).join('') : '<p>No agents in this view.</p>'));
-      q('[data-action="auto"]').setAttribute('aria-pressed', String(mem.auto && !rm()));
+      q('[data-action="auto"]').setAttribute('aria-pressed', String(rotating()));
       q('[data-action="auto"]').disabled = rm();
       q('[data-action="order"]').setAttribute('aria-pressed', String(mem.order));
-      q('.hv-caption').textContent = mem.order
+      q('.hv-caption').textContent = rm()
+        ? 'Observed events receive a static highlight. No links between agents are recorded.'
+        : mem.order
         ? 'Observed event order, not a message between agents. Ribbons fade after each event.'
         : 'Observed events send a comet from the machine core. No links between agents are recorded.';
     }
     const degrees = v => Math.round(v * 180 / Math.PI);
     output.textContent = 'CAM θ ' + String((degrees(mem.cam.azimuth) + 360) % 360).padStart(3, '0') + '° · φ '
       + (mem.cam.elevation >= 0 ? '+' : '−') + Math.abs(degrees(mem.cam.elevation)) + '° · R ' + Math.round(mem.cam.radius);
-    focusOutput.textContent = mem.focus ? 'FOCUS · ' + scene.byMachine[mem.focus].name : 'ALL MACHINES';
+    focusOutput.innerHTML = mem.focus ? 'FOCUS · <bdi>' + esc(scene.byMachine[mem.focus].name) + '</bdi>' : 'ALL MACHINES';
   }
   const viewport = () => ({ width, height });
   function line(a, b, color, alpha = 1, weight = 1) {
@@ -168,11 +211,14 @@ export function mount(el, ctx) {
     paint.globalAlpha = alpha; paint.strokeStyle = paint.fillStyle = hex(color);
     paint.beginPath(); paint.arc(p.x, p.y, radius, 0, TAU); if (fill) paint.fill(); else paint.stroke();
   }
-  function draw() {
+  function draw(at = lastDrawAt) {
     if (!active() || !mem.scene || !paint || !width || !height) return;
-    if (!rm() && perf() - lastDrawAt < 1000 / 60) { drawWanted = true; request(); return; }
-    lastDrawAt = perf(); drawWanted = false;
-    const scene = mem.scene, t = now(), view = viewport();
+    if (!rm() && Number.isFinite(lastDrawAt) && at - lastDrawAt < 15) { drawWanted = true; request(); return; }
+    lastDrawAt = Number.isFinite(at) ? at : 0; drawWanted = false;
+    const scene = mem.scene, t = now(), view = viewport(), reserved = [
+      { x: 0, y: 0, width: Math.min(width, 330), height: 74 },
+      { x: 0, y: height - 66, width: 158, height: 66 },
+    ];
     paint.setTransform(dpr, 0, 0, dpr, 0, 0); paint.clearRect(0, 0, width, height);
     // Faint shared holographic floor; never rings or decks around a cluster.
     for (let i = -8; i <= 8; i++) {
@@ -187,8 +233,15 @@ export function mount(el, ctx) {
       const label = project([m.centre[0], 132, m.centre[2]], mem.cam, view);
       if (label) {
         paint.font = '600 13px system-ui'; paint.textAlign = 'center'; paint.globalAlpha = 1;
-        paint.fillStyle = '#e8ecff'; paint.fillText(m.name, label.x, label.y, Math.max(40, width - 20));
-        if (m.stale) { paint.font = '12px system-ui'; paint.fillText(staleText(m), label.x, label.y + 15, Math.max(40, width - 20)); }
+        const count = scene.nodes.filter(n => n.machine === m.id);
+        const sub = count.filter(n => n.status === 'busy').length + ' busy · ' + count.length + ' agents';
+        const w = Math.min(width - 8, Math.max(paint.measureText(m.name).width, paint.measureText(sub).width) + 16);
+        const r = { x: Math.max(4, Math.min(width - w - 4, label.x - w / 2)), y: Math.max(76, Math.min(height - 42, label.y - 28)), width: w, height: m.stale ? 54 : 38 };
+        paint.fillStyle = '#05070f'; paint.fillRect(r.x, r.y, r.width, r.height);
+        paint.fillStyle = '#e8ecff'; paint.fillText(m.name, r.x + w / 2, r.y + 14, w - 8);
+        paint.font = '12px system-ui'; paint.fillText(sub, r.x + w / 2, r.y + 30, w - 8);
+        if (m.stale) paint.fillText(staleText(m), r.x + w / 2, r.y + 46, w - 8);
+        reserved.push(r);
       }
     }
     projected = projectNodes(scene, mem.cam, view);
@@ -197,26 +250,52 @@ export function mount(el, ctx) {
       const col = m.stale ? (inferred ? '#aa795d' : '#7a83a8') : inferred || n.status === 'wait' ? '#ff9a5c'
         : n.status === 'off' ? '#5d678f' : n.status === 'review' ? '#ffd21f' : hex(m.color);
       const fog = Math.max(0.25, Math.min(1, mem.cam.radius / p.depth));
-      const breathe = n.status === 'busy' && !m.stale && !rm() ? 0.8 + 0.2 * Math.sin(t / 950) : 1;
+      const breathe = n.status === 'busy' && !m.stale && !rm() ? .5 + .5 * Math.sin(t / 950 + n.slot) : .5;
       paint.lineWidth = 1; paint.shadowColor = col;
-      paint.shadowBlur = m.stale || n.status === 'off' ? 0 : n.status === 'busy' ? 14 * breathe : 4;
-      paint.setLineDash(inferred ? [3, 3] : []);
-      circle(p, p.radius, col, !inferred && n.status !== 'off', fog * (m.stale || n.status === 'idle' ? 0.55 : breathe));
-      if (inferred || n.status === 'off') circle(p, p.radius, col, false, fog);
-      paint.setLineDash([]); paint.shadowBlur = 0;
-      if (mem.node === n.id || mem.focus === n.machine) {
-        paint.font = '13px system-ui'; paint.textAlign = 'left'; paint.fillStyle = '#e8ecff'; paint.globalAlpha = 1;
-        paint.fillText(prefix(n) + n.name, Math.max(4, Math.min(width - 30, p.x + p.radius + 7)), Math.max(16, Math.min(height - 6, p.y)), width - 12);
+      paint.shadowBlur = 0;
+      if (!m.stale && !inferred && n.status !== 'off') {
+        // Soft light can overlap; the CPU-encoded solid footprint never breathes.
+        const lightRadius = Math.max(2.5, n.size * p.scale);
+        const glow = lightRadius * (n.status === 'busy' ? 5.4 + 1.6 * breathe : n.status === 'idle' ? 3.6 : 4.6);
+        const gradient = paint.createRadialGradient(p.x, p.y, 0, p.x, p.y, glow);
+        const rgb = col.length === 4 ? '#' + [...col.slice(1)].map(c => c + c).join('') : col;
+        gradient.addColorStop(0, rgb + 'c0'); gradient.addColorStop(.2, rgb + '60'); gradient.addColorStop(1, rgb + '00');
+        paint.fillStyle = gradient; paint.globalAlpha = fog * (n.status === 'busy' ? .55 + .35 * breathe : n.status === 'idle' ? .26 : .65);
+        paint.fillRect(p.x - glow, p.y - glow, glow * 2, glow * 2);
       }
+      paint.setLineDash(inferred ? [3, 3] : []);
+      circle(p, p.radius, col, !inferred && n.status !== 'off', fog * (m.stale || n.status === 'idle' ? 0.55 : 1));
+      paint.setLineDash([]); paint.shadowBlur = 0;
       if (marks.has(n.id) || mem.node === n.id) {
         paint.lineWidth = 1.5; circle(p, p.radius + 5, '#e8ecff', false);
       }
+    }
+    paint.font = '13px system-ui'; paint.textAlign = 'left';
+    const focused = scene.byMachine[mem.focus];
+    if (focused) {
+      const matrix = cameraMatrix(mem.cam);
+      const captions = [[88, 'PLAN'], [44, 'BUILD'], [0, 'REVIEW'], [-44, 'MERGE'], [-88, 'PERSON']].flatMap(([y, text]) => {
+        const p = project([focused.centre[0] + matrix[0] * 142, y, focused.centre[2] + matrix[2] * 142], mem.cam, view);
+        return p ? [{ ...p, text }] : [];
+      }).sort((a, b) => a.y - b.y);
+      let bottom = 76;
+      for (let i = 0; i < captions.length; i++) {
+        const p = captions[i];
+        const r = { x: Math.max(4, Math.min(width - 72, p.x)), y: Math.max(bottom, Math.min(height - (captions.length - i) * 24 - 6, p.y - 11)), width: 68, height: 20 };
+        paint.fillStyle = '#05070f'; paint.globalAlpha = 1; paint.fillRect(r.x, r.y, r.width, r.height);
+        paint.fillStyle = '#c9d0f0'; paint.fillText(p.text, r.x + 4, r.y + 14);
+        reserved.push(r); bottom = r.y + 24;
+      }
+    }
+    const labels = placeLabels(projected, view, mem, text => paint.measureText(text).width, reserved);
+    for (const label of labels) {
+      paint.globalAlpha = 1; paint.fillStyle = '#05070f'; paint.fillRect(label.x, label.y, label.width, label.height);
+      paint.fillStyle = '#e8ecff'; paint.fillText(label.text, label.x + 7, label.y + 15, label.width - 14);
     }
     for (const e of effects) {
       const n = scene.byId[e.node], m = scene.byMachine[n.machine];
       const a = e.fromNode ? scene.byId[e.fromNode].position : m.centre, b = n.position;
       const age = t - e.at, progress = Math.min(1, Math.max(0, age / 800));
-      if (e.order && !e.fromNode) continue;
       const point = k => project(a.map((v, i) => v + (b[i] - v) * k + (i === 1 ? 80 * k * (1 - k) : 0)), mem.cam, view);
       const fade = Math.max(0, 1 - age / 2400);
       for (let i = 1; i <= 14; i++) {
@@ -236,7 +315,7 @@ export function mount(el, ctx) {
     raf = 0;
     if (!active() || rm()) { if (ctx.active && !ctx.active()) closeCard(false); stop(); return; }
     const dt = frameAt === null ? 1000 / 60 : at - frameAt;
-    if (dt < 1000 / 60) { request(); return; }
+    if (at - lastDrawAt < 15) { request(); return; }
     frameAt = at;
     if (flight) {
       const k = Math.min(1, (perf() - flight.at) / 900);
@@ -246,10 +325,11 @@ export function mount(el, ctx) {
       if (mem.auto && !touched && mem.scene?.clusters.some(m => !m.stale)) mem.cam = orbit(mem.cam, { azimuth: dt * 0.000035 });
     }
     if (now() - lastLayout >= 400 || effects.length) layout();
-    draw(); if (animating()) request();
+    draw(at); if (animating()) request();
   }
   function refresh() { dom(); draw(); if (!rm() && animating()) request(); else stop(); }
-  function interact() { touched = true; flight = null; velocity = {}; }
+  function interact() { touched = true; mem.fit = false; flight = null; velocity = {}; }
+  const rotating = () => mem.auto && !touched && !rm() && !!mem.scene?.clusters.some(m => !m.stale);
   function move(target) {
     interact();
     if (rm()) mem.cam = camera(target);
@@ -263,12 +343,12 @@ export function mount(el, ctx) {
   }
   function overview(reset = false) {
     mem.focus = null; mem.node = null;
-    const span = Math.max(330, ...(mem.scene?.clusters || []).map(m => Math.hypot(...m.centre)));
-    move({ ...camera(), azimuth: reset ? camera().azimuth : mem.cam.azimuth, radius: Math.max(1120, span * 3), pan: [0, 0, 0] });
+    move(fitOverview(mem.scene, { ...camera(), azimuth: reset ? camera().azimuth : mem.cam.azimuth }, viewport()));
+    mem.fit = true; mem.fitKey = null;
   }
   function action(name) {
     if (name === 'reset' || name === 'all') { overview(name === 'reset'); return; }
-    if (name === 'auto') { mem.auto = !mem.auto; touched = false; refresh(); return; }
+    if (name === 'auto') { mem.auto = !rotating(); touched = false; refresh(); return; }
     if (name === 'order') { mem.order = !mem.order; effects = []; previousEvent = null; refresh(); return; }
     const delta = { left: { azimuth: 0.26 }, right: { azimuth: -0.26 }, up: { elevation: 0.16 }, down: { elevation: -0.16 },
       in: { radius: -mem.cam.radius * 0.2 }, out: { radius: mem.cam.radius * 0.25 } }[name];
@@ -287,7 +367,9 @@ export function mount(el, ctx) {
   function cardHTML() {
     const node = mem.scene?.byId[popId];
     if (!node) { closeCard(); return; }
-    const html = inspectorHTML(last, refOf(node), ctx);
+    // Isolate the untrusted header name locally; shared inspector changes belong
+    // to lane P. The renderer already escapes every header field.
+    const html = inspectorHTML(last, refOf(node), ctx)?.replace(/(<h2>)([\s\S]*?)(<\/h2>)/, '$1<bdi>$2</bdi>$3');
     if (!html) { closeCard(); return; }
     if (details.innerHTML !== html) {
       const closeFocused = details.contains(doc.activeElement), top = dialog.scrollTop;
@@ -325,7 +407,7 @@ export function mount(el, ctx) {
   on(stage, 'keydown', e => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.repeat || e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     const actions = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', '+': 'in', '=': 'in', '-': 'out', '−': 'out' };
-    if (actions[e.key]) action(actions[e.key]);
+    if (Object.hasOwn(actions, e.key)) action(actions[e.key]);
     else if (e.key === '0') overview();
     else if (/^[1-9]$/.test(e.key)) { const m = mem.scene?.clusters[Number(e.key) - 1]; if (m) fly(m.id); else return; }
     else if (e.key === 'Enter') { const n = mem.scene?.byId[mem.node] || mem.scene?.nodes.find(n => !mem.focus || n.machine === mem.focus); if (n) openCard(n.id, true); }
@@ -338,7 +420,8 @@ export function mount(el, ctx) {
     if (e.key === 'Escape') { e.preventDefault(); closeCard(); }
     else if (e.key === 'Tab') {
       const buttons = [...dialog.querySelectorAll('button')], first = buttons[0], end = buttons.at(-1);
-      if (first && (e.shiftKey ? doc.activeElement === first || !dialog.contains(doc.activeElement) : doc.activeElement === end || !dialog.contains(doc.activeElement))) {
+      const outside = doc.activeElement === dialog || !dialog.contains(doc.activeElement);
+      if (first && (outside || (e.shiftKey ? doc.activeElement === first : doc.activeElement === end))) {
         e.preventDefault(); (e.shiftKey ? end : first).focus({ preventScroll: true });
       }
     }
@@ -355,13 +438,14 @@ export function mount(el, ctx) {
     if (pointers.size === 1) gesture = { pan: e.button === 2, moved: 0, multi: false, at: perf(), start: perf(), last: perf() };
     else {
       const [a, b] = [...pointers.values()];
-      gesture.multi = true; gesture.pinch = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      cancelTap(); gesture.multi = true; gesture.pinch = Math.hypot(a.x - b.x, a.y - b.y) || 1;
     }
   });
   on(cv, 'pointermove', e => {
     const old = pointers.get(e.pointerId); if (!old || !gesture) return;
     const p = point(e), dx = p.x - old.x, dy = p.y - old.y;
     pointers.set(e.pointerId, p); gesture.moved += Math.abs(dx) + Math.abs(dy);
+    if (gesture.moved >= 8) cancelTap();
     const dt = Math.max(8, perf() - gesture.last); gesture.last = perf();
     if (pointers.size > 1) {
       const [a, b] = [...pointers.values()], distance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
@@ -375,23 +459,33 @@ export function mount(el, ctx) {
     }
     refresh();
   });
+  function cancelTap() { win.clearTimeout(tapTimer); tapTimer = 0; lastTap = null; }
   function endPointer(e) {
     if (!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
     if (cv.hasPointerCapture?.(e.pointerId)) cv.releasePointerCapture(e.pointerId);
-    if (e.type !== 'pointerup') velocity = {};
+    if (e.type !== 'pointerup') { velocity = {}; cancelTap(); }
     if (!pointers.size && gesture) {
       if (e.type === 'pointerup' && !gesture.multi && gesture.moved < 8 && perf() - gesture.start < 450 && !gesture.pan) {
         velocity = {}; const p = point(e), at = perf();
-        if (lastTap && at - lastTap.at < 330 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 34) {
-          const clouds = mem.scene.clusters.flatMap(m => {
+        if (e.pointerType !== 'mouse' && lastTap && at - lastTap.at < 330 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 34) {
+          cancelTap();
+          const clouds = (mem.scene?.clusters || []).flatMap(m => {
             const sc = project(m.centre, mem.cam, viewport()); return sc ? [{ ...sc, id: m.id, radius: m.radius * sc.scale }] : [];
           });
           const hit = clouds.filter(c => Math.hypot(c.x - p.x, c.y - p.y) <= Math.max(22, c.radius)).sort((a, b) => a.depth - b.depth)[0];
           if (hit) fly(hit.id); lastTap = null;
         } else {
-          lastTap = { ...p, at }; const node = hitTest(projected, p, e.pointerType === 'mouse' ? 14 : 22);
-          if (node) openCard(node.id);
+          cancelTap();
+          const node = pickNode(projected, p, e.pointerType === 'mouse' ? 14 : 22);
+          if (e.pointerType === 'mouse') { if (node) openCard(node.id); }
+          else {
+            lastTap = { ...p, at };
+            tapTimer = win.setTimeout(() => {
+              tapTimer = 0; lastTap = null;
+              if (!destroyed && active() && node) openCard(node.id);
+            }, 330);
+          }
         }
       } else if (gesture.pan || gesture.multi || perf() - gesture.last > 90) velocity = {};
       gesture = null;
@@ -413,23 +507,28 @@ export function mount(el, ctx) {
     if (rm()) { flight = null; velocity = {}; effects = []; stop(); }
     if (!active()) { if (ctx.active && !ctx.active()) closeCard(false); stop(); return; }
     refresh();
-    win.clearTimeout(stillTimer);
-    if (rm() && marks.size) {
+    scheduleMarks();
+  }
+  function scheduleMarks() {
+    win.clearTimeout(stillTimer); stillTimer = 0;
+    if (!destroyed && rm() && marks.size) {
       const end = Math.min(...marks.values()) + 5000;
-      stillTimer = win.setTimeout(() => { stillTimer = 0; if (!destroyed) { layout(); refresh(); } }, Math.max(1, end - now()));
+      stillTimer = win.setTimeout(() => {
+        stillTimer = 0; if (!destroyed) { layout(); refresh(); scheduleMarks(); }
+      }, Math.max(1, end - now()));
     }
   }
   on(doc, 'visibilitychange', () => { if (!active()) stop(); else if (last) render(last); });
   const ro = win.ResizeObserver ? new win.ResizeObserver(() => { measure(); refresh(); }) : null;
   const io = win.IntersectionObserver ? new win.IntersectionObserver(entries => {
-    visible = entries.some(e => e.isIntersecting); if (!active()) stop(); else if (last) render(last);
+    visible = entries.at(-1)?.isIntersecting ?? visible; if (!active()) stop(); else if (last) render(last);
   }) : null;
   ro?.observe(stage); io?.observe(stage);
   return {
     render,
-    resize() { measure(); refresh(); },
+    resize() { if (destroyed) return; measure(); refresh(); },
     destroy() {
-      closeCard(); destroyed = true; stop(); win.clearTimeout(stillTimer);
+      closeCard(); destroyed = true; stop(); win.clearTimeout(stillTimer); cancelTap();
       for (const id of pointers.keys()) if (cv.hasPointerCapture?.(id)) cv.releasePointerCapture(id);
       pointers.clear(); ro?.disconnect(); io?.disconnect(); bindings.forEach(remove => remove()); el.classList.remove('hv-host'); el.innerHTML = '';
     },

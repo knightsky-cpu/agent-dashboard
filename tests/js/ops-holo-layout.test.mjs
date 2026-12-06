@@ -124,7 +124,7 @@ test('last observed time drives capped idle distance, future clocks clamp age an
 
 test('comets require both an attributed live pulse and its observed log event; no guessed joins', () => {
   const s = state([agent('lane-1'), agent('lane-2')]);
-  observe(s, 1, 'lane-1', 1900);
+  observe(s, 1, 'lane-1', NOW / 1000);
   observe(s, 2, 'lane-2', 1950, 'inferred');
   observe(s, 3, 'lane-2', 1950, 'reported');
   observe(s, 4, null);
@@ -141,13 +141,13 @@ test('comets require both an attributed live pulse and its observed log event; n
   assert.deepEqual(result.comets[0].from, result.clusters[0].centre);
   assert.deepEqual(result.comets[0].to, result.nodes[0].position);
   assert.equal(result.comets[0].at, NOW);
-  assert.equal(result.nodes[0].lastObserved, 1900000);
+  assert.equal(result.nodes[0].lastObserved, NOW);
   assert.equal(result.nodes[1].lastObserved, null);
   assert.deepEqual(holo.layoutHolo(s, NOW + 5000).comets, []);
-  assert.equal(holo.layoutHolo(s, NOW + 5000).nodes[0].lastObserved, 1900000, 'expiry stops animation, not retained event knowledge');
+  assert.equal(holo.layoutHolo(s, NOW + 5000).nodes[0].lastObserved, NOW, 'expiry stops animation, not retained event knowledge');
 });
 
-test('event times use hub ingestion before host time, keep newest and never synthesize missing time', () => {
+test('event times use observation before ingestion, keep newest and never synthesize missing time', () => {
   const s = state([agent('lane-1'), agent('no-time')]);
   observe(s, 1, 'lane-1', 1800);
   observe(s, 2, 'lane-1', 1900);
@@ -155,7 +155,7 @@ test('event times use hub ingestion before host time, keep newest and never synt
   s.log[1].ts_ingest = null;
   observe(s, 3, 'no-time', null);
   const result = scene(s);
-  assert.equal(result.nodes[0].lastObserved, 1990000);
+  assert.equal(result.nodes[0].lastObserved, 1900000);
   assert.equal(result.nodes[1].lastObserved, null);
 });
 
@@ -181,7 +181,7 @@ test('stale clusters never emit comets and freeze idle distance at stale-since',
 test('inferred nodes never acquire observed time or comets even when a pulse names them', () => {
   const s = state([agent('inferred', 'build', { provenance: 'inferred' }), agent('recorded')]);
   s.machines[0].unrecorded.push({ name: 'scratch', tool: 'codex', proc: { cpu: 5 } });
-  observe(s, 1, 'inferred'); observe(s, 2, 'scratch'); observe(s, 3, 'recorded');
+  observe(s, 1, 'inferred'); observe(s, 2, 'scratch'); observe(s, 3, 'recorded', NOW / 1000);
   const result = scene(s);
   assert.deepEqual(result.comets.map(c => c.id), [3]);
   assert.ok(result.nodes.filter(n => n.provenance === 'inferred').every(n => n.lastObserved === null && n.appearance.prefix === '≈ '));
@@ -189,7 +189,7 @@ test('inferred nodes never acquire observed time or comets even when a pulse nam
 
 test('ambiguous same-machine names do not attach an event to either node', () => {
   const s = state([agent('lane-1', 'build', { id: 'one' }), agent('lane-1', 'build', { id: 'two' }), agent('unique')]);
-  observe(s, 1, 'lane-1'); observe(s, 2, 'unique');
+  observe(s, 1, 'lane-1'); observe(s, 2, 'unique', NOW / 1000);
   const result = scene(s);
   assert.deepEqual(result.comets.map(c => c.id), [2]);
   assert.ok(result.nodes.filter(n => n.name === 'lane-1').every(n => n.lastObserved === null));
@@ -207,10 +207,10 @@ test('store reducer output supplies Claude activity in live and history; Codex r
   assert.equal(live.pulses[0].agent, 'lane-1');
   const model = scene(live);
   assert.deepEqual(model.comets.map(c => c.id), [1]);
-  assert.equal(model.nodes[0].lastObserved, 1999500);
+  assert.equal(model.nodes[0].lastObserved, 1999000);
   const backfill = reduce(s, { type: 'history', body: { events: [{ ...event.env, id: 1 }] }, now: NOW });
   assert.deepEqual(scene(backfill).comets, []);
-  assert.equal(scene(backfill).nodes[0].lastObserved, 1999500);
+  assert.equal(scene(backfill).nodes[0].lastObserved, 1999000);
   const codex = reduce(s, { ...event, type: 'event', env: { ...event.env,
     kind: 'turn.end', data: { harness: 'codex' } } });
   assert.equal(codex.pulses[0].agent, null);
@@ -498,7 +498,7 @@ test('LH2 fifty near-core CPU footprints are separated in world units without ch
     id: `crowd-${i}`, procs: [{ label: `lane-${String(i).padStart(3, '0')}`, tool: 'claude', cpu: i % 2 ? 400 : 0, pids: [i + 10] }],
   }));
   const s = { ...state(roster), hostMap: { 'source-1': 'alpha' }, hosts: { alpha: { sample: { procs: roster.flatMap(a => a.procs) } } } };
-  for (let i = 0; i < 50; i++) s.log.push({ id: i, host: 'alpha', kind: 'session.update', ts_ingest: NOW / 1000,
+  for (let i = 0; i < 50; i++) s.log.push({ id: i, host: 'alpha', kind: 'session.update', ts: NOW / 1000, ts_ingest: NOW / 1000,
     provenance: 'observed', joinKey: { hostId: 'source-1', harness: 'claude', pid: i + 10 } });
   const model = freeze(scene(s));
   for (const a of model.nodes) {
@@ -525,4 +525,41 @@ test('LH2 up to twelve machine outer shells including their largest nodes never 
     }
     assert.deepEqual(scene(s).clusters, model.clusters);
   }
+});
+
+for (const offset of [null, 30, -30]) test(`LH2b late event uses its own clock with host offset ${offset}`, () => {
+  let s = reducerState();
+  s.hosts.alpha.offset = offset;
+  const eventAt = NOW - 3600000;
+  const e = { ...envelope(1, 42, eventAt), ts_ingest: NOW / 1000 };
+  s = liveEvent(s, e, NOW);
+  const model = holo.layoutHolo(s, NOW), expected = eventAt + (offset ?? 0) * 1000;
+  assert.equal(model.nodes[0].lastObserved, expected);
+  assert.equal(model.nodes[0].distance, 100);
+  assert.deepEqual(model.comets, []);
+});
+
+test('LH2b corrected event clocks gate comets at both edges, not receipt or ingestion', () => {
+  for (const [eventAt, offset, eligible] of [[NOW - 31000, 30, true], [NOW + 29000, -30, true], [NOW - 5000, 0, false], [NOW + 1, 0, false]]) {
+    let s = reducerState(); s.hosts.alpha.offset = offset;
+    s = liveEvent(s, { ...envelope(1, 42, eventAt), ts_ingest: NOW / 1000 }, NOW);
+    const model = holo.layoutHolo(s, NOW);
+    assert.equal(model.comets.length, eligible ? 1 : 0);
+    if (eligible) assert.equal(model.comets[0].at, eventAt + offset * 1000);
+  }
+});
+
+test('LH2b absent event time is unknown even with an ingest time and a pulse', () => {
+  let s = reducerState(); s = liveEvent(s, { ...envelope(1, 42), ts: null, ts_ingest: NOW / 1000 }, NOW);
+  const model = holo.layoutHolo(s, NOW);
+  assert.equal(model.nodes[0].lastObserved, null); assert.deepEqual(model.comets, []);
+});
+
+test('LH2b reset option retains slots but neither frozen distance nor historical evidence', () => {
+  let s = reducerState(); s = liveEvent(s, envelope(1, 42), NOW);
+  const prior = holo.layoutHolo(s, NOW);
+  s.log = []; s.pulses = []; s.hosts.alpha.stale = true;
+  const next = holo.layoutHolo(s, NOW + 1000, prior, { resetEvidence: true });
+  assert.equal(next.nodes[0].slot, prior.nodes[0].slot);
+  assert.equal(next.nodes[0].lastObserved, null); assert.equal(next.nodes[0].observed, false); assert.equal(next.nodes[0].distance, 118);
 });

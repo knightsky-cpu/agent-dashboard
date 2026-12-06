@@ -82,7 +82,7 @@ function nodeOf(a, cluster, inferred) {
 // eviction, and freeze already-placed nodes when staleSince is absent. First
 // renders use liveAt as the last known clock, else unknown age. Removed agents
 // leave no cache behind; no prior evidence creates a new animation.
-export function layoutHolo(state, now, previous = null) {
+export function layoutHolo(state, now, previous = null, { resetEvidence = false } = {}) {
   const clusters = [], nodes = [], byMachine = Object.create(null), byId = Object.create(null);
   const merged = new Map();
   for (const m of list(state?.machines).filter(m => m && typeof m.id === 'string')) {
@@ -119,7 +119,7 @@ export function layoutHolo(state, now, previous = null) {
     byName.set(key, byName.has(key) ? null : node);
   }
   const events = new Map(list(state?.log).filter(e => e && typeof e === 'object').map(e => [e.id, e]));
-  const joins = new Map(), attributed = new Map();
+  const joins = new Map(), attributed = new Map(), eventTimes = new Map();
   for (const event of events.values()) {
     const key = event.joinKey, host = own(state?.hostMap, key?.hostId);
     if (event.provenance !== 'observed' || key?.harness !== 'claude' || !number(key.pid) || typeof host !== 'string'
@@ -139,8 +139,12 @@ export function layoutHolo(state, now, previous = null) {
     }
     const node = joins.get(host).get(key.pid);
     if (!node) continue; // byName contains recorded nodes only
-    const cluster = byMachine[host], seconds = number(event.ts_ingest) ? event.ts_ingest : event.ts;
-    const ms = number(seconds) ? seconds * 1000 : null, time = number(ms) ? ms : null;
+    // Event time is the observation clock. Offset is hub minus host (seconds);
+    // ingest/receipt time cannot turn a delayed backlog into current activity.
+    const cluster = byMachine[host], offset = own(own(state?.hosts, host), 'offset');
+    const ms = number(event.ts) ? (event.ts + (number(offset) ? offset : 0)) * 1000 : null;
+    const time = number(ms) ? ms : null;
+    eventTimes.set(event.id, time);
     if (cluster.stale && cluster.staleSince !== null && time !== null && time > cluster.staleSince) continue;
     attributed.set(event.id, node);
     if (time !== null) node.lastObserved = Math.max(node.lastObserved ?? -Infinity, time);
@@ -153,8 +157,10 @@ export function layoutHolo(state, now, previous = null) {
     const node = attributed.get(event.id);
     if (!node || node.name !== pulse.agent) continue;
     const cluster = byMachine[node.machine];
-    if (!cluster.stale && number(now) && number(pulse.at) && now >= pulse.at && now - pulse.at < 5000 && !seen.has(pulse.id)) {
-      pending.push({ id: pulse.id, node: node.id, machine: node.machine, at: pulse.at });
+    const at = eventTimes.get(event.id);
+    if (!cluster.stale && number(now) && number(at) && now >= at && now - at < 5000
+      && number(pulse.at) && now >= pulse.at && now - pulse.at < 5000 && !seen.has(pulse.id)) {
+      pending.push({ id: pulse.id, node: node.id, machine: node.machine, at });
       seen.add(pulse.id);
     }
   }
@@ -162,7 +168,8 @@ export function layoutHolo(state, now, previous = null) {
   for (const node of nodes) {
     const cluster = byMachine[node.machine], clock = cluster.stale ? cluster.staleSince ?? state?.liveAt : now;
     const prior = own(previous?.byId, node.id);
-    const same = prior?.machine === node.machine && prior.name === node.name;
+    // A store reset keeps the previous placement, but never its evidence or freeze.
+    const same = !resetEvidence && prior?.machine === node.machine && prior.name === node.name;
     // The stale boundary wins over persistence: evidence newer than that boundary
     // is inadmissible, even if this makes a previously observed node unknown.
     // Carried evidence is historical; roster/process changes do not re-resolve it.
@@ -182,8 +189,11 @@ export function layoutHolo(state, now, previous = null) {
   }
   // Slot angles and age distances retain their meaning. A common footprint scale
   // per machine/stage keeps CPU ratios while fitting solid nodes into the actual
-  // world-space gaps, including the narrow inner shell at 50 agents. The renderer
-  // projects radius, never imposing a pixel floor that would undo this bound.
+  // world-space gaps, including the narrow inner shell at 50 agents. A conservative
+  // quarter-gap budget also leaves room for foreshortening at the default fly-in
+  // elevation. This scale never depends on the camera. Edge-on 3D occlusion is
+  // resolved front-first, not by changing the CPU channel as the camera turns.
+  // The renderer projects radius, with no pixel floor that undoes separation.
   const groups = new Map();
   for (const node of nodes) {
     const key = JSON.stringify([node.machine, node.stage]);
@@ -195,7 +205,7 @@ export function layoutHolo(state, now, previous = null) {
     for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
       const a = group[i], b = group[j];
       const gap = Math.hypot(...a.position.map((v, k) => v - b.position[k]));
-      fit = Math.min(fit, 0.85 * gap / (a.size + b.size));
+      fit = Math.min(fit, 0.25 * gap / (a.size + b.size));
     }
     for (const node of group) node.radius = node.size * fit;
   }
