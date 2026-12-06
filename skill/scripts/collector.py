@@ -121,6 +121,7 @@ def _events(stream):
             event = json.loads(line, parse_constant=_reject_constant)
             if not _finite_values(event):
                 continue
+            _json_line(event).encode("utf-8")
         except (ValueError, UnicodeError, RecursionError):
             continue
         if isinstance(event, dict) and type(event.get("host_seq")) is int:
@@ -128,12 +129,16 @@ def _events(stream):
 
 
 def _finite_values(value):
-    if isinstance(value, float):
-        return math.isfinite(value)
-    if isinstance(value, dict):
-        return all(_finite_values(item) for item in value.values())
-    if isinstance(value, list):
-        return all(_finite_values(item) for item in value)
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return False
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
     return True
 
 
@@ -235,12 +240,15 @@ class Spool:
                 raise
         finally:
             os.close(descriptor)
-        segments = _segments(self.folder)
+        try:
+            segments = _segments(self.folder)
+        except OSError:
+            return
         for _, old_path in segments[:-self.config["max_segments"]]:
             try:
                 old_path.unlink()
             except OSError:
-                continue
+                break
 
     def close(self):
         if self._lock is not None:

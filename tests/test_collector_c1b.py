@@ -138,10 +138,14 @@ class C1bTests(CollectorCase):
             return unlink(path, *args, **kwargs)
         with patch.object(Path, "unlink", fail_oldest):
             writer.emit("heartbeat", {}, 1, 2)
-        self.assertEqual(attempted, ["seg-000000000001.jsonl", "seg-000000000002.jsonl",
-                                     "seg-000000000003.jsonl"])
+        self.assertEqual(attempted, ["seg-000000000001.jsonl"])
         self.assertEqual(sorted(path.name for path in writer.folder.iterdir()),
-                         ["seg-000000000001.jsonl", "seg-000000000004.jsonl"])
+                         ["seg-000000000001.jsonl", "seg-000000000002.jsonl",
+                          "seg-000000000003.jsonl", "seg-000000000004.jsonl"])
+        code, objects, err = self.read("read 0")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(objects[0]["first_seq"], 1)
+        self.assertEqual([event["host_seq"] for event in objects[1:]], [1, 2, 3, 4])
         writer.emit("heartbeat", {}, 1, 2)
         self.assertEqual([path.name for path in writer.folder.iterdir()], ["seg-000000000005.jsonl"])
         self.assertEqual(self.read("read 0")[1][-1]["host_seq"], 5)
