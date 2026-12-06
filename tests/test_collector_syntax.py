@@ -40,10 +40,10 @@ class SyntaxTests(unittest.TestCase):
     def test_lane_sources_obey_python39_style(self):
         paths = [ROOT / "skill/scripts/probe.py", ROOT / "skill/scripts/collector.py"]
         paths.extend(sorted((ROOT / "tests").glob("test_probe_*.py")))
+        paths.extend(sorted((ROOT / "tests").glob("test_collector_*.py")))
         for path in paths:
-            if path.name == "collector.py" and not path.exists():
-                continue
             with self.subTest(path=path.name):
+                self.assertTrue(path.exists(), "%s missing" % path.name)
                 self.assertEqual(violations(path.read_text()), [])
 
     def test_guard_detects_forbidden_forms(self):

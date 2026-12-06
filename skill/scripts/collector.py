@@ -2,6 +2,7 @@
 """Local event spool and read-only pull protocol. Real readers are injected."""
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -35,7 +36,7 @@ def _cap_strings(value):
         return value[:200]
     if isinstance(value, dict):
         return {_cap_strings(key): _cap_strings(item) for key, item in value.items()}
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_cap_strings(item) for item in value]
     return value
 
@@ -43,12 +44,15 @@ def _cap_strings(value):
 def _depth(value):
     if isinstance(value, dict):
         return 1 + max((_depth(item) for item in value.values()), default=0)
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return 1 + max((_depth(item) for item in value), default=0)
     return 0
 
 
 def _clean_data(kind, data):
+    if kind == "adapter.unsupported" and data.get("reason") not in (
+            "missing or mistyped field", "first line not session_meta", "line too long"):
+        raise ValueError("invalid unsupported reason")
     keys = DATA_KEYS[kind]
     if kind.startswith("session.") and data.get("harness") == "codex":
         keys = {"harness", "session_id", "version"}
@@ -76,6 +80,21 @@ def _reject_constant(value):
     raise ValueError("non-finite number")
 
 
+def _valid_boot_id(value):
+    return isinstance(value, str) and len(value) <= 64
+
+
+def _validate_state(state):
+    if (not isinstance(state, dict)
+            or not isinstance(state.get("epoch"), str)
+            or re.fullmatch(r"[0-9a-f]{32}", state["epoch"]) is None
+            or not _valid_boot_id(state.get("boot_id"))
+            or type(state.get("host_seq")) is not int or state["host_seq"] < 0
+            or any(not isinstance(state.get(key), dict) for key in ("claude", "codex", "procs"))):
+        raise ValueError("invalid state")
+    return state
+
+
 def _load_json(path):
     with open(path, "rb") as stream:
         return json.load(stream, parse_constant=_reject_constant)
@@ -100,10 +119,22 @@ def _events(stream):
             continue
         try:
             event = json.loads(line, parse_constant=_reject_constant)
-        except (ValueError, UnicodeError):
+            if not _finite_values(event):
+                continue
+        except (ValueError, UnicodeError, RecursionError):
             continue
         if isinstance(event, dict) and type(event.get("host_seq")) is int:
             yield event
+
+
+def _finite_values(value):
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, dict):
+        return all(_finite_values(item) for item in value.values())
+    if isinstance(value, list):
+        return all(_finite_values(item) for item in value)
+    return True
 
 
 class Spool:
@@ -111,6 +142,7 @@ class Spool:
         self.home = Path(home)
         self.folder = self.home / "spool"
         self._lock = None
+        self._damaged = False
         for folder in (self.home, self.folder):
             os.makedirs(folder, exist_ok=True)
             os.chmod(folder, 0o700)
@@ -124,15 +156,20 @@ class Spool:
             host_id = self.config.get("host_id")
             if not isinstance(host_id, str) or re.fullmatch(r"[a-z0-9-]{1,32}", host_id) is None:
                 raise ValueError("invalid host_id")
+            if not _valid_boot_id(boot_id_value):
+                raise ValueError("invalid boot_id")
+            for key in ("max_segments", "max_segment_bytes"):
+                if type(self.config[key]) is not int or self.config[key] < 1:
+                    raise ValueError("invalid config limit")
             state_path = self.home / "state.json"
             try:
-                self.state = _load_json(state_path)
+                self.state = _validate_state(_load_json(state_path))
             except FileNotFoundError:
                 self.state = {"epoch": secrets.token_hex(16), "boot_id": "", "host_seq": 0,
                               "claude": {}, "codex": {}, "procs": {}}
                 for _, path in _segments(self.folder):
                     path.unlink()
-            except (OSError, ValueError, UnicodeError):
+            except (OSError, ValueError, UnicodeError, RecursionError):
                 raise RuntimeError("state unreadable") from None
             segments = _segments(self.folder)
             if segments:
@@ -160,6 +197,8 @@ class Spool:
             os.replace(path, self.home / "state.json")
 
     def emit(self, kind, data, now, mono, provenance="observed", adapter="collector", version="1"):
+        if self._damaged:
+            raise RuntimeError("spool damaged")
         if kind not in DATA_KEYS:
             raise ValueError("invalid collector kind")
         sequence = self.state["host_seq"] + 1
@@ -188,13 +227,20 @@ class Spool:
                         raise OSError("short write")
                     remaining = remaining[written:]
             except BaseException:
-                os.ftruncate(descriptor, before)
+                try:
+                    os.ftruncate(descriptor, before)
+                except Exception:
+                    self._damaged = True
+                    raise
                 raise
         finally:
             os.close(descriptor)
         segments = _segments(self.folder)
         for _, old_path in segments[:-self.config["max_segments"]]:
-            old_path.unlink()
+            try:
+                old_path.unlink()
+            except OSError:
+                continue
 
     def close(self):
         if self._lock is not None:
@@ -209,32 +255,41 @@ def read_command(text, home, out, err, now):
         return 2
     since = int(request[1])
     maximum = int(request[2]) if request[2] is not None else 5000
+    try:
+        return _read_reply(since, maximum, home, out, err, now)
+    except Exception:
+        err.write("read failed\n")
+        return 1
+
+
+def _read_reply(since, maximum, home, out, err, now):
     home = Path(home)
     try:
         config = _load_json(home / "config.json")
-        state = _load_json(home / "state.json")
-        if not isinstance(config, dict) or not isinstance(state, dict):
+        state = _validate_state(_load_json(home / "state.json"))
+        if not isinstance(config, dict):
             raise ValueError("invalid metadata")
         host = config["host_id"]
         epoch, boot, reserved = state["epoch"], state["boot_id"], state["host_seq"]
-        if (not isinstance(host, str) or re.fullmatch(r"[a-z0-9-]{1,32}", host) is None
-                or not isinstance(epoch, str) or re.fullmatch(r"[0-9a-f]{32}", epoch) is None
-                or not isinstance(boot, str) or len(boot) > 64
-                or type(reserved) is not int or reserved < 0):
+        if not isinstance(host, str) or re.fullmatch(r"[a-z0-9-]{1,32}", host) is None:
             raise ValueError("invalid metadata")
-    except (OSError, ValueError, UnicodeError, KeyError):
+    except (OSError, ValueError, UnicodeError, KeyError, RecursionError):
         err.write("not initialized\n")
         return 3
     segments = _segments(home / "spool")
     last = reserved
-    if segments:
+    for _, path in reversed(segments):
+        complete = None
         try:
-            with open(segments[-1][1], "rb") as stream:
+            with open(path, "rb") as stream:
                 for event in _events(stream):
                     if event.get("epoch") == epoch:
-                        last = event["host_seq"]
+                        complete = event["host_seq"]
         except FileNotFoundError:
-            pass
+            continue
+        if complete is not None:
+            last = complete
+            break
     header = {"v": 1, "host_id": host, "epoch": epoch, "boot_id": boot,
               "first_seq": segments[0][0] if segments else last + 1,
               "last_seq": last, "now": float(round(now, 3))}
@@ -261,6 +316,14 @@ def read_command(text, home, out, err, now):
     return 0
 
 
+class _UTF8Output:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        return self.stream.buffer.write(text.encode("utf-8"))
+
+
 def main(argv, environ):
     if len(argv) < 2 or argv[1] != "read":
         return 2
@@ -268,15 +331,19 @@ def main(argv, environ):
     if home is None:
         home = os.path.expanduser("~/.lab-collector")
     request = environ.get("SSH_ORIGINAL_COMMAND", " ".join(argv[1:]))
-    return read_command(request, home, sys.stdout, sys.stderr, time.time())
+    return read_command(request, home, _UTF8Output(sys.stdout), sys.stderr, time.time())
 
 
 def boot_id(darwin, read_file, run_cmd):
     try:
         if darwin:
-            return run_cmd(["sysctl", "-n", "kern.bootsessionuuid"]).strip()
-        return read_file("/proc/sys/kernel/random/boot_id").strip()
-    except OSError:
+            value = run_cmd(["sysctl", "-n", "kern.bootsessionuuid"])
+        else:
+            value = read_file("/proc/sys/kernel/random/boot_id")
+        if isinstance(value, str):
+            value = value.strip()
+        return value if _valid_boot_id(value) else ""
+    except Exception:
         return ""
 
 

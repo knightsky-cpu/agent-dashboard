@@ -103,7 +103,7 @@ class ReadTests(CollectorCase):
     def test_limit_stops_before_opening_later_segments(self):
         self.fixture()
         later = self.home / "spool/seg-000000000048.jsonl"
-        later.write_bytes(b"")
+        later.write_bytes((json.dumps(dict(self.expected[-1], host_seq=48)) + "\n").encode())
         # The newest segment must be read for the header; no other later segment
         # should be opened once the requested number of events is emitted.
         middle = self.home / "spool/seg-000000000045.jsonl"
@@ -221,14 +221,17 @@ class DispatchTests(CollectorCase):
             environ = {"LAB_COLLECTOR_HOME": str(self.home)}
             if original is not None:
                 environ["SSH_ORIGINAL_COMMAND"] = original
-            out, err = io.StringIO(), io.StringIO()
+            raw, err = io.BytesIO(), io.StringIO()
+            out = io.TextIOWrapper(raw, encoding="utf-8")
+            self.addCleanup(out.close)
             with ExitStack() as stack:
                 stack.enter_context(patch.object(sys, "stdout", out))
                 stack.enter_context(patch.object(sys, "stderr", err))
                 stack.enter_context(patch("builtins.__import__", side_effect=no_probe))
                 stack.enter_context(patch.object(self.collector.time, "time", return_value=1000.1236))
                 self.assertEqual(self.collector.main(argv, environ), 0)
-            objects = [json.loads(line) for line in out.getvalue().splitlines()]
+            out.flush()
+            objects = [json.loads(line) for line in raw.getvalue().decode("utf-8").splitlines()]
             self.assertEqual(objects[0]["now"], 1000.124)
             self.assertEqual([event["host_seq"] for event in objects[1:]], [1])
             self.assertEqual(err.getvalue(), "")
