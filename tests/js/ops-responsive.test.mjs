@@ -69,15 +69,21 @@ test('LP4: intermediate machine rows auto-fit any count and retain five compact 
   assert.equal(Math.floor((available + gap) / (min + gap)), 5);
 });
 
-test('LP4: non-focused activity uses content height through 1180px; desktop sizing remains', () => {
+test('LP6c: activity containers use content height in every arrangement and viewport', () => {
   const css = sheet('pipeline');
-  const compact = media(css, '(max-width:1180px)');
-  assert.match(rule(compact, '.pl:not(.fit)[data-mode="band"],.pl:not(.fit)[data-mode="stack"]'), /grid-template-rows:auto auto/);
-  assert.match(rule(compact, '.pl:not(.fit) .pl-bus'), /align-self:start/);
-  const rail = rule(compact, '.pl:not(.fit)[data-mode="band"] .pl-rail,.pl:not(.fit)[data-mode="stack"] .pl-rail');
-  assert.match(rail, /flex:none/);
-  assert.match(rail, /height:2\.75rem/);
-  assert.match(rule(css, '.pl[data-mode="band"],.pl[data-mode="stack"]'), /grid-template-rows:var\(--ah,6rem\) minmax\(0,1fr\)/);
+  assert.match(rule(css, '.pl[data-mode="band"],.pl[data-mode="stack"]'), /grid-template-rows:auto auto/);
+  const bus = rule(css, '.pl-bus');
+  assert.match(bus, /overflow:visible/);
+  assert.match(bus, /align-self:start/);
+  assert.match(rule(css, '.pl .pl-activity'), /flex:none/);
+  // No viewport-dependent override can reintroduce the old clipping row.
+  assert.doesNotMatch(css, /grid-template-rows:[^;}]*var\(--ah/);
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (/(?:\.pl-bus|\.pl-activity)/.test(selector)) {
+      assert.doesNotMatch(body, /overflow(?:-y)?:hidden|(?:max-)?height:var\(--ah/);
+    }
+  }
+  // The columns-tier rail sizing and its vertical draw algorithm stay unchanged.
   assert.match(rule(css, '.pl:not(.fit)[data-mode="columns"] .pl-rail'), /min-height:calc\(var\(--np,8\)/);
 });
 

@@ -165,8 +165,8 @@ Text uses a fixed AA-contrast card palette rather than the machine accent; idle,
 full text opacity with muted borders and accents. Every card body field is at least 13 px through 900 px.
 Machine colours remain on glyphs, borders and ports; inferred entries retain dashed orange styling and `≈`.
 
-Each role header is a native button with pressed/expanded states. Selecting it shows only that role as one
-full-width list; the Roles header names it. All roles or Escape returns to all five roles and focuses the
+Each role header is an h3 containing a native button with pressed/expanded states. Selecting it shows
+only that role as one full-width list; the Roles header names it. All roles or Escape returns to all five roles and focuses the
 role's header. Run log and Agent Activity have native show/hide buttons. The collapsed log retains its
 event count, including zero or feed-off counts; expanding restores the existing bounded log scroller.
 Collapsed Activity retains the port count, events/minute (or No recent events), and machine colour key in
@@ -176,19 +176,24 @@ existing `lab-ops-ui` localStorage record. They default to all roles and both pa
 data, selection or popover details are persisted.
 
 The bus's numbered ports are native buttons over the canvas rail, with CSSOM rectangles shared by the
-trunk junctions and the machine-lane connections (LP6b). Targets are at least 44×44 CSS px. Focused
-pipeline views use the full rail width at every tier, with multiple joined bus rows when the targets
+trunk junctions and the machine-lane connections (LP6b), in a named Agent ports group. Targets are at
+least 44×44 CSS px. Focused pipeline views use the full rail width at every tier, with multiple joined bus rows when the targets
 cannot fit in one row. The desktop /ops side bus keeps its vertical arrangement with the same target
 minimum. Rail height comes from width, port count and machine lanes, never viewport height; it cannot
-flex-grow or shrink separately from the drawing. Resize, the rail's ResizeObserver, roster changes and
-button-markup replacement recompute positions. Each wrapped row retains its machine lanes, breaks and
+flex-grow or shrink separately from the drawing. In every /ops arrangement, the bus container takes
+the natural height of its header, rail and key without clipping. Band and stack rows use content height
+at every viewport width, including desktop viewports whose pipeline region is under 900 px. The
+columns-tier vertical rail height is unchanged by LP6c. Stale ports use muted AA text and dimmed borders;
+inferred stale ports retain the orange dashed border and ≈. Resize, the rail's ResizeObserver, roster
+changes and button-markup replacement recompute positions. Each wrapped row retains its machine lanes, breaks and
 observed-event highlights. The canvas retains machine membership lanes and junctions. A port opens one
 larger dialog over the page using the existing inspector's full details plus role, port, process summary
 and stale label. Inferred ports open their inferred process details. The close button, backdrop tap or
 Escape dismisses it and returns focus to the port, including after a port-list rerender; if the agent
-disappears, it closes and focuses the Activity toggle. Tab stays within the dialog. Escape closes the
-popover before role focus and leaves an existing inspector's dismissal to its own handler; modifier,
-repeat and editable shortcut exclusions remain. Render updates refresh the open details. No feed,
+disappears, it closes and focuses the Activity toggle. Tab stays within the dialog. Escape closes one
+layer at a time: the port pop-out, then an open inspector, then a maximised dock, then role focus. The
+inspector closes before dock restoration regardless of where focus is; role focus stays set until the
+dock is restored. Modifier, repeat and editable shortcut exclusions remain. Render updates refresh the open details. No feed,
 network, CSP, route or event-attribution change is involved. Contrast arithmetic, source layout guards,
 state persistence and synthetic DOM interactions are automated evidence; rendered phone layout remains
 the lead's visual check under the LP6 brief.

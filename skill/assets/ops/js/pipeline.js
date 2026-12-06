@@ -243,14 +243,14 @@ export function mount(el, ctx) {
     + '<div id="activity-content" class="pl-activity">'
     + '<p class="pl-note" hidden></p>'
     + '<div class="pl-rail"><canvas aria-hidden="true"></canvas><div class="pl-fx" aria-hidden="true"></div>'
-    + '<div class="pl-ports" aria-label="Agent ports"></div></div>'
+    + '<div class="pl-ports" role="group" aria-label="Agent ports"></div></div>'
     + '<div class="pl-key buskey" role="note" aria-label="' + TITLE + ' key">' + KEY_HTML + '</div>'
     + '<button type="button" class="lgb pl-lgc" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend</span></button>'
     + '</div></section>'
     + '<div class="pl-roles"><div class="pl-rh"><span class="ttl" data-role-title>Roles</span><span class="pl-cap">' + CAPTION + '</span>'
     + '<button type="button" data-all-roles hidden>All roles</button></div><div class="pl-cols">'
     + ROLES.map((r, i) => '<section class="sg" data-role="' + r.id + '" aria-label="Role ' + (i + 1) + ', ' + r.label + '">'
-      + '<button type="button" class="sgh" data-role-focus="' + r.id + '" aria-pressed="false" aria-expanded="true" aria-controls="role-' + r.id + '"><span class="sn">' + (i + 1) + '</span><span class="role-label" role="heading" aria-level="3">' + r.label + '</span><span class="sc"><span data-cnt></span><span class="strip" data-strip></span></span></button>'
+      + '<h3 class="pl-role-heading"><button type="button" class="sgh" data-role-focus="' + r.id + '" aria-pressed="false" aria-expanded="true" aria-controls="role-' + r.id + '"><span class="sn">' + (i + 1) + '</span><span class="role-label">' + r.label + '</span><span class="sc"><span data-cnt></span><span class="strip" data-strip></span></span></button></h3>'
       + '<div class="cards" id="role-' + r.id + '" data-cards></div>'
       + '<div class="trace" aria-label="Recent events for this role"><ol data-trace></ol></div></section>').join('')
     + '</div></div><div class="pl-popover" hidden><section class="insp pl-pop-card" role="dialog" aria-modal="true" tabindex="-1"></section></div>';
@@ -348,7 +348,7 @@ export function mount(el, ctx) {
     const escape = keyAction({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, repeat: e.repeat,
       targetTag: e.target && e.target.tagName, editable: !!(e.target && e.target.isContentEditable) }) === 'escape';
     if (escape && popId) { e.preventDefault(); e.stopPropagation(); closePopover(); }
-    else if (escape && ui().role && !(ctx.selected && ctx.selected())) { e.preventDefault(); e.stopPropagation(); clearRole(); }
+    else if (escape && ui().role && ui().state !== 'max' && !(ctx.selected && ctx.selected())) { e.preventDefault(); e.stopPropagation(); clearRole(); }
     else if (e.key === 'Tab' && popId) {
       const buttons = [...R.dialog.querySelectorAll('button')];
       const first = buttons[0], end = buttons[buttons.length - 1];

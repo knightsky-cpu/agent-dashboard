@@ -2,15 +2,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { mount as pipeline } from '../../skill/assets/ops/js/pipeline.js';
 import { mount as panels } from '../../skill/assets/ops/js/panels.js';
-import { defaults, load, save } from '../../skill/assets/ops/js/ui-state.js';
+import { defaults, load, save, keyAction, step } from '../../skill/assets/ops/js/ui-state.js';
 
 class Element {
   constructor(tag, doc) {
     this.tagName = tag.toUpperCase(); this.ownerDocument = doc; this.children = []; this.attrs = {}; this.dataset = {};
-    this.handlers = {}; this.hidden = false; this.clientWidth = 0; this.clientHeight = 0; this._text = '';
-    this.style = { setProperty() {} };
+    this.handlers = {}; this.captureHandlers = {}; this.hidden = false; this.clientWidth = 0; this.clientHeight = 0; this._text = '';
+    this.style = { setProperty(k, v) { this[k] = v; } };
     this.classList = { contains: c => this.className.split(/\s+/).includes(c),
       add: c => { if (!this.classList.contains(c)) this.className += ' ' + c; },
       remove: c => { this.className = this.className.split(/\s+/).filter(x => x !== c).join(' '); },
@@ -64,8 +65,8 @@ class Element {
   get innerHTML() { return this._html || ''; }
   set textContent(v) { this._text = String(v); this.children = []; }
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
-  addEventListener(k, fn) { (this.handlers[k] ||= new Set()).add(fn); }
-  removeEventListener(k, fn) { this.handlers[k]?.delete(fn); }
+  addEventListener(k, fn, capture = false) { ((capture ? this.captureHandlers : this.handlers)[k] ||= new Set()).add(fn); }
+  removeEventListener(k, fn, capture = false) { (capture ? this.captureHandlers : this.handlers)[k]?.delete(fn); }
   focus() { this.ownerDocument.activeElement = this; }
 }
 function dom() {
@@ -79,7 +80,13 @@ function dom() {
 }
 function fire(target, type, extra = {}) {
   const e = { target, key: '', preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra };
-  for (let n = target; n; n = n.parentNode) {
+  const path = [];
+  for (let n = target; n; n = n.parentNode) path.push(n);
+  for (const n of path.slice().reverse()) {
+    for (const fn of n.captureHandlers[type] || []) fn(e);
+    if (e.stopped) return e;
+  }
+  for (const n of path) {
     for (const fn of n.handlers[type] || []) fn(e);
     if (e.stopped) break;
   }
@@ -252,13 +259,92 @@ test('LP6: collapsing an empty or disabled log still shows the event count', () 
 });
 
 test('LP6: native button labels use valid phrasing content with role heading semantics', () => {
-  const x = setup();
-  for (const b of x.el.querySelectorAll('[data-role-focus]')) {
-    assert.ok(b.querySelector('h3') === null, 'button content is phrasing');
-    assert.ok(b.querySelector('[role="heading"][aria-level="3"]'));
-    assert.equal(b.getAttribute('type'), 'button');
+  for (const view of ['pipeline', 'ops']) {
+    const x = setup(view), buttons = x.el.querySelectorAll('button[data-role-focus]');
+    assert.equal(buttons.length, 5, 'all five native role buttons exist');
+    for (const b of buttons) {
+      assert.equal(b.parentNode.tagName, 'H3', 'native heading contains the button');
+      assert.ok(b.querySelector('h3') === null, 'button content is phrasing');
+      assert.ok(b.querySelector('[role="heading"]') === null, 'no heading flattened inside a button');
+      assert.equal(b.getAttribute('type'), 'button');
+      assert.ok(b.querySelector('.role-label').textContent.length > 0);
+    }
+    x.handle.destroy();
   }
-  x.handle.destroy();
+});
+
+test('LP6c: Agent ports has a named group for populated and empty rosters', () => {
+  for (const view of ['pipeline', 'ops']) {
+    const x = setup(view), group = x.el.querySelector('.pl-ports');
+    assert.equal(group.getAttribute('role'), 'group');
+    assert.equal(group.getAttribute('aria-label'), 'Agent ports');
+    assert.equal(group.querySelectorAll('button[data-port]').length, 3);
+    x.s.machines = []; x.handle.render(x.s, new Set(['machines']));
+    assert.equal(group.getAttribute('role'), 'group');
+    assert.equal(group.querySelectorAll('button[data-port]').length, 0);
+    x.handle.destroy();
+  }
+});
+
+// Bind the page's actual listener alongside pipeline's actual capture listener.
+// status.js is server-generated, so evaluate only the key wiring as ops-responsive does.
+function pageKeys(x) {
+  const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
+  const start = source.indexOf("doc.addEventListener('keydown',"), end = source.indexOf("addEventListener('hashchange'", start);
+  let open = null;
+  x.ctx.selected = () => open;
+  x.ctx.openInspector = ref => { open = ref; };
+  const inspEl = x.doc.createElement('section'); x.doc.body.append(inspEl);
+  vm.runInNewContext(source.slice(start, end), {
+    doc: x.doc, plan: { view: 'ops' }, keyAction, step, inspEl,
+    get ui() { return x.ctx.ui; }, get open() { return open; },
+    setUi: patch => x.ctx.setUi(patch), openInspector: x.ctx.openInspector,
+  });
+  return inspEl;
+}
+
+test('LP6c: ops Escape restores max before clearing a remembered role', () => {
+  for (const prior of ['expanded', 'collapsed']) {
+    const x = setup('ops'); pageKeys(x);
+    x.ctx.setUi({ role: 'build', state: prior }); x.render();
+    assert.equal(load(x.storage).role, 'build');
+    fire(x.doc.body, 'keydown', { key: 'f' }); x.render();
+    assert.equal(x.ctx.ui.state, 'max');
+    x.doc.body.focus();
+    const first = fire(x.doc.body, 'keydown', { key: 'Escape' }); x.render();
+    assert.equal(first.stopped, undefined, 'capture passes Escape to the dock');
+    assert.equal(x.ctx.ui.state, prior, 'first Escape restores the previous dock state');
+    assert.equal(x.ctx.ui.role, 'build');
+    assert.equal(x.doc.activeElement, x.doc.body, 'role focus does not move behind the dock');
+    fire(x.doc.body, 'keydown', { key: 'Escape' }); x.render();
+    assert.equal(x.ctx.ui.role, null);
+    assert.equal(x.ctx.ui.state, prior);
+    assert.equal(x.doc.activeElement, x.el.querySelector('[data-role-focus="build"]'));
+    x.handle.destroy();
+    assert.equal(x.doc.captureHandlers.keydown.size, 0, 'capture listener is removed');
+  }
+});
+
+test('LP6c: Escape closes pop-out, inspector, max, then role one at a time regardless of inspector focus', () => {
+  for (const inside of [false, true]) {
+    const x = setup('ops'), insp = pageKeys(x);
+    x.ctx.setUi({ role: 'build' });
+    fire(x.doc.body, 'keydown', { key: 'f' });
+    x.ctx.openInspector({ type: 'machine', id: 'alpha' });
+    fire(x.el.querySelector('[data-port]'), 'click');
+    fire(x.doc.body, 'keydown', { key: 'Escape' });
+    assert.equal(x.el.querySelector('.pl-popover').hidden, true);
+    assert.ok(x.ctx.selected()); assert.equal(x.ctx.ui.state, 'max'); assert.equal(x.ctx.ui.role, 'build');
+    (inside ? insp : x.doc.body).focus();
+    fire(x.doc.activeElement, 'keydown', { key: 'Escape' });
+    assert.equal(x.ctx.selected(), null, 'inspector closes before restoring max');
+    assert.equal(x.ctx.ui.state, 'max'); assert.equal(x.ctx.ui.role, 'build');
+    fire(x.doc.body, 'keydown', { key: 'Escape' });
+    assert.equal(x.ctx.ui.state, 'expanded'); assert.equal(x.ctx.ui.role, 'build');
+    fire(x.doc.body, 'keydown', { key: 'Escape' });
+    assert.equal(x.ctx.ui.role, null);
+    x.handle.destroy();
+  }
 });
 
 test('LP6: Escape dismisses only the popover before role focus, leaves inspector shortcuts intact', () => {
@@ -401,6 +487,27 @@ test('LP6b: desktop ops column uses joined vertical targets sized from the roste
   x.handle.destroy();
 });
 
+test('LP6c: ops band row budgets the header, joined rail and key above the old viewport breakpoint', () => {
+  for (const viewport of [1181, 1194, 1259]) {
+    const x = geometrySetup('ops', 830, viewport, 16);
+    x.handle.resize(830, 600);
+    assert.equal(x.el.querySelector('.pl').dataset.mode, 'band');
+    const rects = assertJoined(x);
+    assert.equal(new Set(rects.map(r => r.top)).size, 2, 'sixteen ports wrap over two bus rows');
+    const rail = x.el.querySelector('.pl-rail').clientHeight;
+    // Synthetic wrapped header/key measurements, with the actual rail from mount().
+    // This is a row-budget/source regression, not a browser layout measurement.
+    const header = 44 + 2 * 11 * 1.4 + 8, key = 3 * 11 * 1.35 + 4;
+    const needed = header + rail + key;
+    const p = css('pipeline');
+    const rowRule = p.match(/\.pl\[data-mode="band"\],\.pl\[data-mode="stack"\]\{([^}]+)\}/)[1];
+    const rowSpec = rowRule.match(/grid-template-rows:([^;]+)/)[1];
+    const available = rowSpec === 'auto auto' ? needed : parseFloat(x.el.querySelector('.pl').style['--ah']);
+    assert.ok(available >= needed, `bus row ${available}px must contain header + rail + key ${needed}px`);
+    x.handle.destroy();
+  }
+});
+
 
 test('LP6b: actual wide and narrow button rectangles retain at least 44px targets', () => {
   for (const width of [296, 927]) {
@@ -429,6 +536,61 @@ test('LP6b: CSS keeps the rail at its roster height and overlays native targets 
   assert.match(p, /\.pl-port\{[^}]*position:absolute;box-sizing:border-box/);
   assert.match(p, /\.pl-port\.prov-inferred\{[^}]*border-style:dashed/);
   assert.doesNotMatch(p, /\.pl-port\.stale\{[^}]*border-color:/, 'stale borders must not override inferred orange');
+});
+
+// Resolve the small set of port class rules and their palette, including sRGB border mixes.
+function portStyle(port) {
+  const p = css('pipeline'), vars = { ...declarations(css('theme')), ...declarations(p) };
+  const resolve = value => {
+    if (value.startsWith('var(')) return resolve(vars[value.slice(4, -1)]);
+    const mix = value.match(/^color-mix\(in srgb,(var\(--[\w-]+\)) (\d+)%,(var\(--[\w-]+\))\)$/);
+    if (!mix) return value;
+    const a = resolve(mix[1]).slice(1).match(/../g).map(v => parseInt(v, 16));
+    const b = resolve(mix[3]).slice(1).match(/../g).map(v => parseInt(v, 16));
+    return '#' + a.map((v, i) => Math.round(v * Number(mix[2]) / 100 + b[i] * (1 - Number(mix[2]) / 100)).toString(16).padStart(2, '0')).join('');
+  };
+  const result = {}, priority = {};
+  for (const [, selector, body] of p.matchAll(/(?:^|\n)(\.pl-port[^{}]*)\{([^{}]*)\}/g)) {
+    const excluded = [...selector.matchAll(/:not\(([^)]+)\)/g)].some(([, s]) => port.matches(s));
+    if (excluded || !port.matches(selector.replace(/:not\([^)]+\)/g, ''))) continue;
+    const specificity = [...selector.matchAll(/\.[\w-]+/g)].length;
+    for (const declaration of body.split(';')) {
+      const [key, value] = declaration.split(':');
+      if (!key || !value || (priority[key] ?? -1) > specificity) continue;
+      priority[key] = specificity; result[key] = resolve(value.trim());
+    }
+  }
+  result.background = resolve(vars['--card-bg']);
+  return result;
+}
+
+test('LP6c: stale reported and inferred ports look stale while keeping AA text and orange inference', () => {
+  for (const view of ['pipeline', 'ops']) {
+    const x = setup(view), fresh = new Map();
+    for (const p of x.el.querySelectorAll('[data-port]')) fresh.set(p.dataset.port, portStyle(p));
+    x.s.hostMap = { synthetic: 'alpha' };
+    x.s.hosts = { alpha: { hostId: 'synthetic', stale: true, staleSince: 900 } };
+    x.handle.render(x.s, new Set(['hosts']));
+    const ports = x.el.querySelectorAll('[data-port]');
+    assert.ok(ports.some(p => p.classList.contains('prov-inferred')));
+    assert.ok(ports.some(p => !p.classList.contains('prov-inferred')));
+    for (const p of ports) {
+      assert.ok(p.classList.contains('stale'));
+      const before = fresh.get(p.dataset.port), after = portStyle(p);
+      assert.notEqual(after.color, before.color, 'stale port text differs from fresh text');
+      assert.ok(contrast(after.color, after.background) >= 4.5, 'stale port text meets AA');
+      assert.match(p.getAttribute('aria-label'), /stale since/);
+      assert.notEqual(after['border-color'], before['border-color'], 'stale border is dimmed');
+      if (p.classList.contains('prov-inferred')) {
+        assert.equal(after['border-style'], 'dashed');
+        assert.ok(lum(after['border-color']) < lum(before['border-color']));
+        const [r, g, b] = after['border-color'].slice(1).match(/../g).map(v => parseInt(v, 16));
+        assert.ok(r > g && g > b, 'dimmed inferred border stays orange');
+        assert.match(p.textContent, /≈/);
+      }
+    }
+    x.handle.destroy();
+  }
 });
 
 

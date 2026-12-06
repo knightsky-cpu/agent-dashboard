@@ -207,10 +207,9 @@ doc.addEventListener('keydown', e => {
     targetTag: t.tagName, editable: !!t.isContentEditable });
   if (!a || (plan.view === 'graph' && a === 'max')) return;
   if (a === 'escape') {
-    const inInsp = inspEl && open && inspEl.contains(doc.activeElement);
-    const next = inInsp ? ui : step(ui, 'escape');
+    if (open) { openInspector(null); return; }
+    const next = step(ui, 'escape');
     if (next !== ui) setUi(next);
-    else if (open) openInspector(null);
     return;
   }
   e.preventDefault();
