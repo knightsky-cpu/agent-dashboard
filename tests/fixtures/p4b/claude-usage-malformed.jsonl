@@ -1,0 +1,2 @@
+{"type": "system", "subtype": "init"}
+{"type": "usage_report", "limits": [{"kind": "weekly_all", "group": "group-a", "percent": "forty-two user@example.com", "resets_at": "2026-12-10T00:00:00Z", "severity": "normal", "is_active": true}]}

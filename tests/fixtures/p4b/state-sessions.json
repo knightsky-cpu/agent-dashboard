@@ -1,0 +1,64 @@
+{
+  "sessions": {
+    "alpha|s-a1": {
+      "host": "alpha", "harness": "codex", "sessionId": "s-a1", "agent": null, "status": null, "ended": false,
+      "usage": {
+        "harness": "codex", "session_id": "s-a1",
+        "total_tokens": 700000, "input_tokens": 640000, "output_tokens": 60000, "context_window": 256000,
+        "last_input_tokens": 64000,
+        "rate_limits": {
+          "primary": {"used_percent": 42, "window_minutes": 300, "resets_at": 1796566440},
+          "secondary": {"used_percent": 81, "window_minutes": 10080, "resets_at": 1796832000}
+        }
+      },
+      "usageTs": 1796556600,
+      "turns": 3, "lastTurnMs": null, "compactions": 0
+    },
+    "bravo|s-b1": {
+      "host": "bravo", "harness": "codex", "sessionId": "s-b1", "agent": null, "status": null, "ended": false,
+      "usage": {
+        "harness": "codex", "session_id": "s-b1",
+        "total_tokens": 2100000, "input_tokens": 2000000, "output_tokens": 100000, "context_window": 256000,
+        "last_input_tokens": 200000,
+        "rate_limits": {
+          "primary": {"used_percent": 12, "window_minutes": 300, "resets_at": 1796559000},
+          "secondary": {"used_percent": 96, "window_minutes": 10080, "resets_at": 1796990400}
+        }
+      },
+      "usageTs": 1796557680,
+      "turns": 9, "lastTurnMs": 41000, "compactions": 1
+    },
+    "bravo|s-b2": {
+      "host": "bravo", "harness": "codex", "sessionId": "s-b2", "agent": null, "status": null, "ended": false,
+      "usage": {"harness": "codex", "session_id": "s-b2", "input_tokens": 1000, "last_input_tokens": 1000, "context_window": 0},
+      "usageTs": 1796558340,
+      "turns": 1, "lastTurnMs": null, "compactions": 0
+    },
+    "bravo|s-b3": {
+      "host": "bravo", "harness": "codex", "sessionId": "s-b3", "agent": null, "status": null, "ended": false,
+      "usage": {"harness": "codex", "session_id": "s-b3", "input_tokens": 900000, "context_window": 256000},
+      "usageTs": 1796556000,
+      "turns": 12, "lastTurnMs": null, "compactions": 0
+    },
+    "h-golf|s-g1": {
+      "host": "h-golf", "machine": "golf", "harness": "codex", "sessionId": "s-g1", "agent": null, "status": null, "ended": false,
+      "usage": {
+        "harness": "codex", "session_id": "s-g1", "input_tokens": 50000, "last_input_tokens": 20000, "context_window": 200000,
+        "rate_limits": {"primary": {"used_percent": 5, "window_minutes": 300, "resets_at": 1796566440}}
+      },
+      "usageTs": 1796554800,
+      "turns": 2, "lastTurnMs": null, "compactions": 0
+    },
+    "bravo|c-1": {
+      "host": "bravo", "harness": "claude", "sessionId": "c-1", "agent": "lane-1", "status": "busy", "ended": false,
+      "usage": null, "usageTs": null,
+      "turns": 0, "lastTurnMs": null, "compactions": 0
+    },
+    "charlie|s-c0": {
+      "host": "charlie", "harness": "codex", "sessionId": "s-c0", "agent": null, "status": null, "ended": false,
+      "usage": null, "usageTs": null, "turns": 0, "lastTurnMs": null, "compactions": 0
+    },
+    "delta|x": null,
+    "echo|y": 7
+  }
+}

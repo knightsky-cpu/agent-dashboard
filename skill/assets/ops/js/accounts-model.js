@@ -1,0 +1,325 @@
+// accounts-model.js: pure model for the P4b accounts and usage panel.
+// No DOM, no I/O. Contract: docs/p4b-accounts.md §3.
+// Times: `now` and every time this module returns are epoch milliseconds.
+// Inputs may carry epoch seconds (server `as_of`, Codex `ts`/`resets_at`) or ISO strings; toMs() normalises.
+
+/** Severity colours (theme.css: --n1, --review, --wait, --idle). */
+export const COLOURS = Object.freeze({
+  ok: '#00e5ff',
+  amber: '#ffd21f',
+  orange: '#ff7a2f',
+  none: '#5d678f',
+});
+
+const AMBER_AT = 80;
+const ORANGE_AT = 95;
+
+// Claude's own severity words. Anything else falls back to the thresholds.
+const SEVERITY = Object.freeze({
+  normal: 'ok', ok: 'ok', low: 'ok', info: 'ok', none: 'ok',
+  warning: 'amber', warn: 'amber', medium: 'amber', elevated: 'amber',
+  critical: 'orange', high: 'orange', error: 'orange', exceeded: 'orange', danger: 'orange',
+});
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const str = (v) => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
+const own = (o) => (isObj(o) ? Object.keys(o) : []);
+
+/** Epoch seconds or ms, or an ISO date string, to epoch ms; null when unusable. */
+export function toMs(v) {
+  const n = num(v);
+  if (n !== null) return n < 1e11 ? n * 1000 : n;
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) {
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : null;
+  }
+  return null;
+}
+
+/**
+ * Severity level for a meter: 'ok' | 'amber' | 'orange' | 'none'.
+ * No usable percent gives 'none' (grey), even with a severity word. Otherwise a known `severity` word
+ * (Claude's own) wins; else amber at >= 80 % and orange at >= 95 %, judged on the rounded percent shown.
+ */
+export function level(percent, severity) {
+  const p = num(percent);
+  if (p === null) return 'none'; // no reading is grey, whatever the severity says
+  if (typeof severity === 'string') {
+    const s = SEVERITY[severity.trim().toLowerCase()];
+    if (s) return s;
+  }
+  const r = Math.round(p);
+  if (r >= ORANGE_AT) return 'orange';
+  if (r >= AMBER_AT) return 'amber';
+  return 'ok';
+}
+
+/** "resets in 2 h 14 min", "resets in 3 d 4 h", "reset due", or '' when unknown. */
+export function resetsIn(resetsAt, now) {
+  const t = toMs(resetsAt);
+  const n = num(now);
+  if (t === null || n === null) return '';
+  const ms = t - n;
+  if (ms <= 0) return 'reset due';
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return 'resets in under 1 min';
+  const d = Math.floor(mins / 1440);
+  const h = Math.floor((mins % 1440) / 60);
+  const m = mins % 60;
+  if (d > 0) return `resets in ${d} d${h ? ` ${h} h` : ''}`;
+  if (h > 0) return `resets in ${h} h${m ? ` ${m} min` : ''}`;
+  return `resets in ${m} min`;
+}
+
+// Only the parts of P1 token.usage.rate_limits the contract carries (p1-design §4): primary and secondary,
+// each {used_percent, window_minutes, resets_at}. plan_type and resets_in_seconds are never sent.
+function windowOf(w) {
+  if (!isObj(w)) return null;
+  return { used_percent: w.used_percent, window_minutes: w.window_minutes, resets_at: w.resets_at };
+}
+
+const UNKNOWN_MACHINE = 'unknown machine';
+
+/**
+ * THE adapter for the store's Codex data. Every read of Codex sessions goes through here.
+ * Shape (docs/p4-design.md §6): state.sessions = {"<host_id>|<session_id>": {hostId, host, machine?, harness,
+ *   sessionId, usage: <P1 token.usage data>, usageTs: envelope ts, epoch s}}. Only harness "codex" with a
+ *   usage object is read. The label is the machine id the store mapped from /snapshot machine_id
+ *   (session.machine if present, else session.host); an unmapped host (host null) is "unknown machine".
+ *   Never the raw host_id and never a hostname. Context uses usage.last_input_tokens (the newest turn),
+ *   never the cumulative input_tokens. Anything odd is skipped; never throws.
+ * Returns every session record, newest first, normalised:
+ *   {machine, session, ts(ms|null), limits: {primary, secondary} | null, input, window}
+ */
+function codexSessions(state) {
+  const out = [];
+  const st = isObj(state) ? state : {};
+  const sessions = isObj(st.sessions) ? st.sessions : null;
+  for (const key of own(sessions)) {
+    const s = sessions[key];
+    if (!isObj(s) || s.harness !== 'codex' || !isObj(s.usage)) continue;
+    const bar = key.indexOf('|');
+    const machine = str(s.machine) ?? str(s.host) ?? UNKNOWN_MACHINE; // never the raw host_id key
+    const session = str(s.sessionId) ?? (bar > 0 && bar < key.length - 1 ? key.slice(bar + 1) : null);
+    if (session === null) continue;
+    const u = s.usage;
+    const rl = isObj(u.rate_limits) ? u.rate_limits : {};
+    const primary = windowOf(rl.primary);
+    const secondary = windowOf(rl.secondary);
+    out.push({
+      machine,
+      session,
+      ts: toMs(s.usageTs),
+      limits: primary || secondary ? { primary, secondary } : null,
+      input: num(u.last_input_tokens),
+      window: num(u.context_window),
+    });
+  }
+  out.sort((a, b) => (b.ts ?? -Infinity) - (a.ts ?? -Infinity)
+    || (a.machine < b.machine ? -1 : a.machine > b.machine ? 1 : 0)
+    || (a.session < b.session ? -1 : a.session > b.session ? 1 : 0));
+  return out;
+}
+
+/** Dated Codex rate-limit readings, newest first: [{machine, session, ts, primary, secondary}]. */
+export function codexLimits(state) {
+  return codexSessions(state)
+    .filter((s) => s.limits && s.ts !== null)
+    .map((s) => ({
+      machine: s.machine,
+      session: s.session,
+      ts: s.ts,
+      primary: s.limits.primary,
+      secondary: s.limits.secondary,
+    }));
+}
+
+const NAMES = Object.freeze({ claude: 'Claude', codex: 'Codex', agy: 'agy' });
+const ORDER = ['claude', 'codex', 'agy'];
+const NOTES = Object.freeze({
+  ok: '',
+  unsupported: 'Reading format not recognised',
+  error: 'Reading failed',
+  pending: 'Waiting for the first reading',
+});
+const DASH = '—';
+const NOT_YET = 'not available until P2';
+
+/** "under 1 min ago", "12 min ago", "1 h 30 min ago", "2 d ago". */
+function ago(ts, now) {
+  const mins = Math.floor(Math.max(0, now - ts) / 60000);
+  if (mins < 1) return 'under 1 min ago';
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 2880) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return `${h} h${m ? ` ${m} min` : ''} ago`;
+  }
+  return `${Math.floor(mins / 1440)} d ago`;
+}
+
+/** 'wk' | '5h' | null, from a meter's label text. */
+function windowTag(text) {
+  if (/week/i.test(text)) return 'wk';
+  if (/five|5\s*-?\s*h|session/i.test(text)) return '5h';
+  return null;
+}
+
+function meter({ label, percent, resetsAt, severity, active, window }, now) {
+  const raw = num(percent);
+  const p = raw === null ? null : Math.max(0, raw); // a negative reading is shown as 0 %
+  const lv = level(p, severity);
+  return {
+    label,
+    percent: p,
+    text: p === null ? DASH : `${Math.round(p)}%`,
+    fill: p === null ? 0 : Math.min(100, p),
+    resets: resetsIn(resetsAt, now),
+    level: lv,
+    colour: COLOURS[lv],
+    active: active !== false,
+    window,
+  };
+}
+
+// The exact form accounts_feed.mask_email produces: one character, "•••", "@", one character, "•••", ".tld".
+const MASKED = /^[A-Za-z0-9]•••@[A-Za-z0-9]•••\.[A-Za-z]{2,24}$/;
+
+/** Only the exact server mask (or "hidden") is passed on; anything else becomes "hidden" (D-A1). */
+export function safeEmail(v) {
+  if (v === undefined || v === null) return null;
+  return typeof v === 'string' && (v === 'hidden' || MASKED.test(v)) ? v : 'hidden';
+}
+
+function account(a) {
+  const o = isObj(a) ? a : {};
+  return {
+    email: safeEmail(o.email),
+    plan: str(o.plan) ?? str(o.plan_tier) ?? str(o.planTier)
+      ?? str(o.subscription_type) ?? str(o.subscriptionType),
+    org: typeof o.has_org === 'boolean' ? o.has_org : null,
+  };
+}
+
+function serverCard(p, now) {
+  const provider = p.provider;
+  const status = Object.prototype.hasOwnProperty.call(NOTES, p.status) ? p.status : 'unsupported';
+  const rows = Array.isArray(p.meters) ? p.meters.filter(isObj) : [];
+  const meters = rows.map((r) => {
+    const kind = str(r.kind);
+    const group = str(r.group);
+    const label = provider === 'claude'
+      ? (kind ?? group ?? 'usage')
+      : ([group, kind].filter(Boolean).join(' · ') || 'usage');
+    return meter({
+      label,
+      percent: r.percent ?? r.percent_used ?? r.used_percent,
+      resetsAt: r.resets_at ?? r.reset_time,
+      severity: provider === 'claude' ? r.severity : undefined, // Claude's own severity only
+      active: r.is_active,
+      window: windowTag(`${kind ?? ''} ${group ?? ''}`),
+    }, now);
+  });
+  const asOf = toMs(p.as_of);
+  return {
+    provider,
+    name: NAMES[provider],
+    account: account(p.account),
+    meters,
+    status,
+    asOf,
+    asOfText: asOf === null ? '' : `as of ${ago(asOf, now)}`,
+    note: NOTES[status],
+  };
+}
+
+function codexWindow(w, fallback) {
+  const mins = num(w && w.window_minutes);
+  if (mins === null || mins <= 0) return { label: `${fallback} window`, window: null };
+  if (mins === 10080) return { label: 'Weekly window', window: 'wk' };
+  if (mins % 1440 === 0) return { label: `${mins / 1440} d window`, window: null };
+  if (mins % 60 === 0) return { label: `${mins / 60} h window`, window: mins === 300 ? '5h' : null };
+  return { label: `${mins} min window`, window: null };
+}
+
+function codexCard(state, now) {
+  const r = codexLimits(state)[0];
+  const card = {
+    provider: 'codex',
+    name: NAMES.codex,
+    account: { email: null, plan: null, org: null }, // P1 sends no plan for Codex
+    meters: [],
+    status: r ? 'ok' : 'none',
+    asOf: r ? r.ts : null,
+    asOfText: r ? `from the last Codex turn on ${r.machine}, ${ago(r.ts, now)}` : '',
+    note: r ? '' : 'No Codex turn seen yet',
+  };
+  if (!r) return card;
+  for (const [w, fallback] of [[r.primary, 'Primary'], [r.secondary, 'Secondary']]) {
+    if (!w) continue;
+    const win = codexWindow(w, fallback);
+    card.meters.push(meter({
+      label: win.label,
+      percent: w.used_percent,
+      resetsAt: w.resets_at,
+      active: true,
+      window: win.window, // no severity: thresholds only outside Claude
+    }, now));
+  }
+  return card;
+}
+
+/**
+ * One card per provider, ordered Claude, Codex, agy. Claude and agy come from the /accounts.json body
+ * (only when `enabled` is true; first entry per provider wins); Codex always comes from the store.
+ */
+export function cards(serverBody, state, now) {
+  const found = {};
+  if (isObj(serverBody) && serverBody.enabled === true && Array.isArray(serverBody.providers)) {
+    for (const p of serverBody.providers) {
+      if (!isObj(p) || (p.provider !== 'claude' && p.provider !== 'agy')) continue;
+      if (!found[p.provider]) found[p.provider] = serverCard(p, now);
+    }
+  }
+  found.codex = codexCard(state, now);
+  return ORDER.filter((k) => found[k]).map((k) => found[k]);
+}
+
+/** Header chip text, e.g. "Claude 42% wk"; "Accounts" when no card has a reading. */
+export function chip(cs) {
+  if (!Array.isArray(cs)) return 'Accounts';
+  for (const c of cs) {
+    if (!isObj(c) || !Array.isArray(c.meters)) continue;
+    const ms = c.meters.filter((m) => isObj(m) && m.percent !== null && num(m.percent) !== null);
+    const m = ms.find((x) => x.window === 'wk' && x.active)
+      || ms.find((x) => x.window === 'wk')
+      || ms[0];
+    if (m) return [c.name, m.text, m.window].filter(Boolean).join(' ');
+  }
+  return 'Accounts';
+}
+
+/**
+ * Context use per session. Codex: last_input_tokens (newest turn) / context_window, an estimate marked "≈",
+ * newest first; a dash when last_input_tokens is absent (the cumulative input_tokens is never used).
+ * Claude and agy: one row each, "not available until P2".
+ */
+export function contexts(state) {
+  const rows = codexSessions(state).map((s) => {
+    const ok = s.input !== null && s.window !== null && s.window > 0 && s.input >= 0;
+    const percent = ok ? (s.input / s.window) * 100 : null;
+    return {
+      provider: 'codex',
+      machine: s.machine,
+      session: s.session,
+      percent,
+      text: percent === null ? DASH : `≈ ${Math.round(percent)}%`,
+      estimate: true,
+    };
+  });
+  for (const provider of ['claude', 'agy']) {
+    rows.push({ provider, machine: null, session: null, percent: null, text: NOT_YET, estimate: false });
+  }
+  return rows;
+}

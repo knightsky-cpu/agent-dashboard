@@ -1,0 +1,231 @@
+// accounts-panel.js: DOM side of the P4b accounts and usage panel (docs/p4b-accounts.md §3).
+// Self-contained: its own esc, no import from p4/ops modules. Renders HTML strings into el and
+// handles clicks by delegation on el, so the DOM surface is innerHTML + add/removeEventListener.
+//
+// ctx = {fetchJSON(path) -> Promise, getState() -> store state, subscribe(fn) -> unsubscribe,
+//        openPanel(), and optional overrides: model, now, setInterval, clearInterval,
+//        setTimeout, clearTimeout}.
+
+// The pure model is loaded lazily so a missing or broken model never stops the page;
+// ctx.model overrides it (tests, or a page that already holds the module).
+let realModel = null;
+try { realModel = await import('./accounts-model.js'); } catch (_) { realModel = null; }
+
+const POLL_MS = 5 * 60 * 1000; // D-A4: usage every 5 min
+const COOLDOWN_MS = 60 * 1000; // D-A4: on-demand refresh at most once per 60 s
+const PATH = '/accounts.json';
+const OFF_TEXT = 'Account readings are off until the owner approves them';
+const FAIL_TEXT = 'Account readings unavailable right now';
+const EMPTY_TEXT = 'No account data yet';
+const TONES = new Set(['ok', 'amber', 'orange', 'none']);
+
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function str(v) { return typeof v === 'string' ? v : (typeof v === 'number' && Number.isFinite(v) ? String(v) : ''); }
+
+function tone(m) {
+  for (const k of ['level', 'tone', 'colour', 'color']) {
+    const t = typeof m[k] === 'string' ? m[k].toLowerCase() : '';
+    if (TONES.has(t)) return t;
+  }
+  return '';
+}
+
+function hex(v) { return typeof v === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(v) ? v : ''; }
+
+function num(v) { return typeof v === 'number' && Number.isFinite(v) ? v : null; }
+
+// One meter row. m: {label, text, percent, fill, level|tone, colour, resets, active, approx|estimate}.
+function meterHtml(m, label) {
+  const pct = num(m.percent);
+  const fill = num(m.fill);
+  const n = pct === null ? null : Math.max(0, Math.min(100, Math.round(fill !== null ? fill : pct)));
+  // no reading: grey (tone-none), whatever level or colour came with it
+  const t = n === null ? 'none' : tone(m);
+  const c = n === null ? '' : (hex(m.colour) || hex(m.color));
+  const off = m.active === false;
+  const cls = 'acc-m' + (t ? ' tone-' + t : '') + (off ? ' acc-m-off' : '') + (n === null ? ' acc-m-none' : '');
+  const colour = c ? ` data-c="${c}"` : ''; // applied through the CSSOM (paintStyles): CSP has no unsafe-inline
+  const approx = m.approx === true || m.estimate === true;
+  const val = str(m.text) || (pct === null ? '—' : (approx ? '≈ ' : '') + Math.round(pct) + '%');
+  const side = [str(m.resets) || str(m.resetsText), off ? 'inactive' : ''].filter(Boolean).join(' · ');
+  return `<div class="${cls}"${colour}><div class="acc-m-top"><span class="acc-m-l">${esc(label)}</span>`
+    + `<span class="acc-m-v">${esc(val)}</span></div>`
+    + (n === null ? '' : `<div class="acc-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${n}"`
+      + ` aria-valuetext="${esc(val + ' used')}" aria-label="${esc(label)}"><i data-w="${n}"></i></div>`)
+    + (side ? `<div class="acc-m-r">${esc(side)}</div>` : '') + '</div>';
+}
+
+// The exact form the server mask produces (accounts_feed.mask_email), as in accounts-model.js.
+const MASKED = /^[A-Za-z0-9]•••@[A-Za-z0-9]•••\.[A-Za-z]{2,24}$/;
+// Belt and braces for D-A1: an email that is not the exact mask is shown as "hidden".
+function email(v) {
+  const e = str(v);
+  return !e || e === 'hidden' || MASKED.test(e) ? e : 'hidden';
+}
+
+// account is {email, plan, org} from the model (org is only a boolean), or a plain string.
+function accountParts(c) {
+  const a = c.account;
+  if (a && typeof a === 'object') {
+    return [email(a.email), str(a.plan) || str(c.plan), a.org === true ? 'organisation' : ''].filter(Boolean);
+  }
+  const t = str(a);
+  return [t.includes('@') ? email(t) : t, str(c.plan)].filter(Boolean);
+}
+
+const QUIET = new Set(['', 'ok', 'none']);
+
+function cardHtml(c) {
+  if (!c || typeof c !== 'object') return '';
+  const title = str(c.name) || str(c.title) || str(c.label) || str(c.provider) || 'Account';
+  const status = str(c.status);
+  const sub = accountParts(c);
+  const note = str(c.note);
+  const asOf = str(c.asOfText) || (typeof c.asOf === 'string' ? c.asOf : '');
+  const meters = Array.isArray(c.meters) ? c.meters.filter((m) => m && typeof m === 'object') : [];
+  const provider = str(c.provider).toLowerCase().replace(/[^a-z0-9-]/g, '');
+  return `<article class="acc-card${provider ? ' acc-' + provider : ''}">`
+    + `<header class="acc-card-h"><h3>${esc(title)}</h3>`
+    + (QUIET.has(status) ? '' : `<span class="acc-st">${esc(status)}</span>`) + '</header>'
+    + (sub.length ? `<p class="acc-sub">${sub.map(esc).join(' · ')}</p>` : '')
+    + (meters.length ? '<div class="acc-meters">'
+      + meters.map((m) => meterHtml(m, str(m.label) || str(m.kind) || 'Usage')).join('') + '</div>' : '')
+    + (note ? `<p class="acc-note">${esc(note)}</p>` : '')
+    + (asOf ? `<p class="acc-asof">${esc(asOf)}</p>` : '')
+    + '</article>';
+}
+
+const PROVIDER_NAMES = { claude: 'Claude', codex: 'Codex', agy: 'agy' };
+
+// The page's CSP allows no inline style attributes, so colours and bar widths travel as data-c / data-w
+// and are written through the CSSOM after each paint. Both are re-checked here: hex only, 0-100 only.
+function paintStyles(el) {
+  if (!el || typeof el.querySelectorAll !== 'function') return;
+  for (const node of el.querySelectorAll('[data-c]')) {
+    const c = hex(node.getAttribute('data-c'));
+    if (c) node.style.setProperty('--c', c);
+  }
+  for (const node of el.querySelectorAll('[data-w]')) {
+    const w = Number(node.getAttribute('data-w'));
+    if (Number.isFinite(w)) node.style.width = Math.max(0, Math.min(100, Math.round(w))) + '%';
+  }
+}
+
+function contextHtml(x) {
+  if (!x || typeof x !== 'object') return '';
+  const where = [str(x.machine), str(x.session)].filter(Boolean).join(' · ');
+  const prov = str(x.provider);
+  const label = str(x.label) || where || PROVIDER_NAMES[prov] || prov || 'session';
+  const head = str(x.harness) ? label + ' · ' + str(x.harness) : label;
+  if (num(x.percent) !== null) {
+    const m = Object.assign({}, x, { approx: x.approx !== false && x.estimate !== false });
+    return `<li class="acc-ctx">${meterHtml(m, head)}</li>`;
+  }
+  return `<li class="acc-ctx acc-ctx-na"><span class="acc-m-l">${esc(head)}</span>`
+    + `<span class="acc-m-v">${esc(str(x.text) || 'not available until P2')}</span></li>`;
+}
+
+function safe(fn, fallback) {
+  try { const v = fn(); return v === undefined ? fallback : v; } catch (_) { return fallback; }
+}
+
+// Shared lifecycle: load on mount, poll every 5 min, re-render on store changes, clean up.
+function controller(el, ctx, render, onAct) {
+  const model = ctx.model || realModel || {};
+  const timers = {
+    si: ctx.setInterval || ((f, ms) => globalThis.setInterval(f, ms)),
+    ci: ctx.clearInterval || ((id) => globalThis.clearInterval(id)),
+    st: ctx.setTimeout || ((f, ms) => globalThis.setTimeout(f, ms)),
+    ct: ctx.clearTimeout || ((id) => globalThis.clearTimeout(id)),
+  };
+  const now = () => (ctx.now ? ctx.now() : Date.now());
+  // seq numbers every request; applied is the newest request whose reply was used. A reply to a request
+  // started before that one is out of order and dropped.
+  const s = { body: null, failed: false, loaded: false, dead: false, timers, seq: 0, applied: 0 };
+
+  const view = () => {
+    const state = safe(() => (ctx.getState ? ctx.getState() : undefined), undefined);
+    const cs = safe(() => (typeof model.cards === 'function' ? model.cards(s.body, state, now()) : []), []);
+    return { state, cards: Array.isArray(cs) ? cs : [] };
+  };
+  const paint = () => {
+    if (s.dead) return;
+    el.innerHTML = render(s, view(), model);
+    paintStyles(el);
+  };
+  const load = (path) => {
+    const id = ++s.seq;
+    const fresh = () => {
+      if (s.dead || id < s.applied) return false;
+      s.applied = id;
+      return true;
+    };
+    return Promise.resolve()
+      .then(() => ctx.fetchJSON(path))
+      .then((b) => { if (!fresh()) return; s.body = b && typeof b === 'object' ? b : null; s.failed = !s.body; s.loaded = true; paint(); },
+        () => { if (!fresh()) return; s.failed = true; s.loaded = true; paint(); });
+  };
+
+  const onClick = (evt) => {
+    const t = evt && evt.target && typeof evt.target.closest === 'function' ? evt.target.closest('[data-act]') : null;
+    const act = t && typeof t.getAttribute === 'function' ? t.getAttribute('data-act') : null;
+    if (act) onAct(act, { s, load, paint });
+  };
+  el.addEventListener('click', onClick);
+  const unsub = ctx.subscribe ? ctx.subscribe(() => paint()) : null;
+  const iv = timers.si(() => { load(PATH); }, POLL_MS);
+  paint();
+  load(PATH);
+
+  return {
+    update: paint,
+    destroy() {
+      if (s.dead) return;
+      s.dead = true;
+      if (typeof unsub === 'function') unsub();
+      timers.ci(iv);
+      if (s.cooldown != null) { timers.ct(s.cooldown); s.cooldown = null; }
+      el.removeEventListener('click', onClick);
+    },
+  };
+}
+
+export function mountAccountsChip(el, ctx) {
+  return controller(el, ctx, (s, v, model) => {
+    const text = str(safe(() => (typeof model.chip === 'function' ? model.chip(v.cards) : ''), '')) || 'Accounts';
+    return `<button type="button" class="acc-chip" data-act="open" aria-label="${esc(text + ': open the accounts panel')}">${esc(text)}</button>`;
+  }, (act) => {
+    if (act === 'open' && typeof ctx.openPanel === 'function') ctx.openPanel();
+  });
+}
+
+export function mountAccountsPanel(el, ctx) {
+  return controller(el, ctx, (s, v, model) => {
+    const cooling = s.cooldown != null;
+    let msg = '';
+    if (s.body && s.body.enabled === false) msg = OFF_TEXT;
+    else if (s.failed) msg = FAIL_TEXT;
+    const ctxs = safe(() => (typeof model.contexts === 'function' ? model.contexts(v.state) : []), []);
+    const list = Array.isArray(ctxs) ? ctxs : [];
+    return '<section class="acc-panel" aria-label="Accounts and usage">'
+      + '<header class="acc-head"><h2 class="acc-ttl">Accounts &amp; usage</h2>'
+      + `<button type="button" class="acc-refresh" data-act="refresh"${cooling ? ' disabled aria-disabled="true"' : ''}>`
+      + (cooling ? 'Refreshed' : 'Refresh') + '</button></header>'
+      + (msg ? `<p class="acc-msg" role="status">${esc(msg)}</p>` : '')
+      + '<div class="acc-cards">'
+      + (v.cards.length ? v.cards.map(cardHtml).join('') : (s.loaded ? `<p class="acc-empty">${esc(EMPTY_TEXT)}</p>` : '<p class="acc-empty">Loading…</p>'))
+      + '</div>'
+      + (list.length ? '<section class="acc-ctxs" aria-label="Context per session"><h3>Context per session</h3><ul>'
+        + list.map(contextHtml).join('') + '</ul></section>' : '')
+      + '</section>';
+  }, (act, { s, load, paint }) => {
+    if (act !== 'refresh' || s.cooldown != null || s.dead) return;
+    s.cooldown = s.timers.st(() => { s.cooldown = null; paint(); }, COOLDOWN_MS);
+    paint();
+    load(PATH + '?refresh=1');
+  });
+}

@@ -1,0 +1,28 @@
+{
+  "enabled": true,
+  "providers": [
+    {
+      "provider": "claude",
+      "account": {"email": "u•••@e•••.com", "plan": "plan-a", "has_org": true, "logged_in": true},
+      "meters": [
+        {"kind": "session", "group": "five_hour", "percent": 18, "resets_at": "2026-12-06T14:14:00Z", "severity": "normal", "is_active": true},
+        {"kind": "weekly_all", "group": "weekly", "percent": 42, "resets_at": "2026-12-09T16:00:00Z", "severity": "normal", "is_active": true},
+        {"kind": "weekly_scoped", "group": "weekly", "percent": 61, "resets_at": "2026-12-09T16:00:00Z", "severity": "warning", "is_active": false}
+      ],
+      "as_of": 1796558100.5,
+      "status": "ok"
+    },
+    {
+      "provider": "agy",
+      "account": {},
+      "meters": [
+        {"group": "Gemini Models", "kind": "Weekly", "percent": 25, "resets_at": "2026-12-10T00:00:00Z"},
+        {"group": "Gemini Models", "kind": "Five Hour", "percent": 80, "resets_at": "2026-12-06T13:00:00Z"},
+        {"group": "Claude and GPT models", "kind": "Weekly", "percent": 95, "resets_at": "2026-12-10T00:00:00Z"},
+        {"group": "Claude and GPT models", "kind": "Five Hour", "percent": 0, "resets_at": "2026-12-06T13:00:00Z"}
+      ],
+      "as_of": 1796558400,
+      "status": "ok"
+    }
+  ]
+}

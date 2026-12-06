@@ -1,0 +1,10 @@
+{
+  "loggedIn": true,
+  "authMethod": "method-a",
+  "apiProvider": "provider-a",
+  "email": "user@example.com",
+  "orgName": "Example Org Alpha",
+  "subscriptionType": "plan-a",
+  "planTier": "tier-1",
+  "loginExpiresAt": "2027-01-01T00:00:00Z"
+}

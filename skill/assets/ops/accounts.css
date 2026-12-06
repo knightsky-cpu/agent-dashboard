@@ -1,0 +1,86 @@
+/* accounts.css: the P4b accounts and usage panel and its header chip (docs/p4b-accounts.md §3).
+   Matte black tokens copied from the workshop theme (proposal-2026-12-06/workshop/theme.css);
+   scoped to the panel and chip so the file also works without the page theme.
+   Layout: full-width card stack below 900 px (fits 382x562 with no sideways scroll),
+   two columns from 900 px. */
+.acc-panel, .acc-chip {
+  --panel: #0a0d1c; --edge: #1c2340; --ink: #e8ecff; --dim: #8d96bf; --faint: #3a4268;
+  --review: #ffd21f; --wait: #ff7a2f; --idle: #5d678f; --n1: #00e5ff;
+  --acc-mono: ui-monospace, Menlo, monospace; --acc-disp: system-ui, sans-serif;
+}
+.acc-panel, .acc-panel * { box-sizing: border-box; min-width: 0; }
+.acc-panel {
+  color: var(--ink); font: 14px/1.45 var(--acc-disp);
+  max-width: 100%; overflow-wrap: anywhere;
+  display: flex; flex-direction: column; gap: .6rem;
+}
+.acc-panel h2, .acc-panel h3, .acc-panel p, .acc-panel ul { margin: 0; }
+
+.acc-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.acc-ttl { font: 700 13px/1.1 var(--acc-disp); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+.acc-refresh {
+  font: 600 12px/1 var(--acc-disp); color: var(--ink); background: transparent;
+  border: 1px solid var(--edge); border-radius: 8px; padding: .5rem .8rem; min-height: 36px; cursor: pointer;
+}
+.acc-refresh:hover, .acc-refresh:focus-visible { border-color: var(--n1); outline: none; box-shadow: 0 0 8px #00e5ff55; }
+.acc-refresh[disabled] { color: var(--dim); border-color: var(--faint); cursor: default; box-shadow: none; }
+
+.acc-msg { color: var(--review); font-size: 13px; border: 1px dashed var(--faint); border-radius: 8px; padding: .4rem .6rem; }
+.acc-empty { color: var(--dim); font-size: 13px; }
+
+.acc-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+.acc-card {
+  background: var(--panel); border: 1px solid var(--edge); border-radius: 10px;
+  padding: .6rem .7rem; display: flex; flex-direction: column; gap: .45rem;
+}
+.acc-card-h { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.acc-card-h h3 { font: 700 15px/1.2 var(--acc-disp); letter-spacing: .04em; }
+.acc-st { font-size: 12px; color: var(--wait); border: 1px solid currentColor; border-radius: 9px; padding: 0 .45rem; }
+.acc-sub { color: var(--dim); font: 12.5px/1.4 var(--acc-mono); }
+.acc-note, .acc-asof { color: var(--dim); font-size: 12px; }
+
+.acc-meters { display: flex; flex-direction: column; gap: .45rem; }
+.acc-m { --c: var(--n1); display: flex; flex-direction: column; gap: .2rem; }
+.acc-m-top { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; font-size: 12.5px; }
+/* the label takes the rest of the row and wraps; the value does not shrink (so "150%" never breaks)
+   but is capped at 60 % of the row, and only text longer than that wraps */
+.acc-m-l { color: var(--ink); flex: 1 1 auto; }
+.acc-m-v { flex: 0 0 auto; max-width: 60%; text-align: right;
+  font: 600 12.5px/1.4 var(--acc-mono); font-variant-numeric: tabular-nums; color: var(--c); }
+.acc-m-r { color: var(--dim); font-size: 11.5px; }
+.acc-bar { height: 8px; border-radius: 4px; background: #ffffff10; overflow: hidden; }
+.acc-bar i { display: block; height: 100%; max-width: 100%; border-radius: 4px; background: var(--c); box-shadow: 0 0 10px var(--c); }
+/* no reading: grey, whatever severity came with it (accounts-model.js level 'none') */
+.acc-m.acc-m-none { --c: var(--idle); }
+.acc-m-none .acc-m-v { color: var(--idle); font-weight: 400; }
+.acc-m-off { opacity: .6; }
+
+/* colour levels from accounts-model.js (Claude severity, else amber >= 80 %, orange >= 95 %) */
+.tone-ok { --c: var(--n1); }
+.tone-amber { --c: var(--review); }
+.tone-orange { --c: var(--wait); }
+.tone-none { --c: var(--idle); }
+
+.acc-ctxs h3 { font: 700 12px/1.2 var(--acc-disp); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin-bottom: .35rem; }
+.acc-ctxs ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: .4rem; }
+.acc-ctx-na { display: flex; justify-content: space-between; gap: .5rem; font-size: 12.5px; }
+.acc-ctx-na .acc-m-v { color: var(--dim); font-weight: 400; }
+
+/* header chip: "Claude 42% wk"; opens the panel */
+.acc-chip {
+  all: unset; box-sizing: border-box; cursor: pointer; max-width: 100%; overflow-wrap: anywhere;
+  font: 600 12px/1.2 var(--acc-disp); color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--n1) 50%, var(--edge)); border-radius: 10px; padding: .2rem .55rem;
+}
+.acc-chip:hover, .acc-chip:focus-visible { border-color: var(--n1); box-shadow: 0 0 8px #00e5ff80; }
+
+@media (min-width: 900px) {
+  .acc-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (pointer: coarse) {
+  .acc-refresh, .acc-chip { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .acc-panel *, .acc-chip { transition: none !important; animation: none !important; }
+}

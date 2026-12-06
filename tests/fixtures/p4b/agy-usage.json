@@ -1,0 +1,12 @@
+{
+  "groups": [
+    {"name": "Gemini Models", "buckets": [
+      {"name": "Weekly", "remaining_fraction": 0.75, "reset_time": "2026-12-11T00:00:00Z"},
+      {"name": "Five Hour", "remaining_fraction": 0.04, "reset_time": "2026-12-06T16:00:00Z"}
+    ]},
+    {"name": "Claude and GPT models", "buckets": [
+      {"name": "Weekly", "remaining_fraction": 0.5, "reset_time": "2026-12-11T00:00:00Z"},
+      {"name": "Five Hour", "remaining_fraction": 1.0, "reset_time": "2026-12-06T17:00:00Z"}
+    ]}
+  ]
+}

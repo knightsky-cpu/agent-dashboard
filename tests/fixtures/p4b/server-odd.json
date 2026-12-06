@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "providers": [
+    {"provider": "claude", "account": {"email": "user@example.com"}, "meters": "lots", "as_of": "soon", "status": "unsupported"},
+    {"provider": "agy", "status": "pending"},
+    {"provider": "mystery", "status": "ok", "meters": []},
+    null,
+    {"provider": "agy", "status": "error", "meters": [{"group": "Gemini Models", "kind": "Weekly", "percent": null}]}
+  ]
+}

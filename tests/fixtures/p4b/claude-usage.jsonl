@@ -1,0 +1,4 @@
+{"type": "system", "subtype": "init", "model": "model-a"}
+{"type": "usage_report", "limits": [{"kind": "weekly_all", "group": "group-a", "percent": 10, "resets_at": "2026-12-09T00:00:00Z", "severity": "normal", "is_active": true}], "extra_usage": null}
+{"type": "usage_report", "limits": [{"kind": "weekly_all", "group": "group-a", "percent": 42, "resets_at": "2026-12-10T00:00:00Z", "severity": "normal", "is_active": true, "note": "dropped-field"}, {"kind": "weekly_scoped", "group": "group-b", "percent": 81.5, "resets_at": "2026-12-10T00:00:00Z", "severity": "warning", "is_active": false}, {"kind": "five_hour", "group": "group-a", "percent": 7, "resets_at": "2026-12-06T15:00:00Z", "severity": "normal", "is_active": true}], "extra_usage": {"credits": 12.5, "owner": "user@example.com"}}
+{"type": "result", "subtype": "success", "num_turns": 0, "total_cost_usd": 0}

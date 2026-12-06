@@ -1,0 +1,421 @@
+"""Accounts and usage feed for the dashboard (P4b, docs/p4b-accounts.md section 2).
+
+Python 3.9, standard library only.
+
+The feed runs three fixed, read-only account commands on a cadence, parses
+their output into a small allow-listed shape and serves it at /accounts.json.
+
+- It ships disabled: a disabled feed never calls its runner.
+- Commands are fixed argv tuples, never built from input, never run in a shell.
+- Parsers fail closed: an unknown shape gives {"status": "unsupported"} and
+  never a guess or any of the raw text.
+- Emails are masked at once and the raw value dropped; the organisation name
+  is reduced to a boolean.
+"""
+import json
+import math
+import re
+import subprocess
+import threading
+
+CLAUDE_ACCOUNT_ARGV = ("claude", "auth", "status", "--json")
+CLAUDE_USAGE_ARGV = ("claude", "-p", "/usage", "--output-format",
+                     "stream-json", "--no-session-persistence")
+AGY_USAGE_ARGV = ("agy", "usage", "--json")
+
+USAGE_EVERY = 300        # seconds, D-A4
+ACCOUNT_EVERY = 1800     # seconds, D-A4
+REFRESH_FLOOR = 60       # seconds between forced refreshes, D-A4
+TICK_EVERY = 30          # seconds between the feed thread's steps (R8)
+RUN_TIMEOUT = 30         # seconds per command
+OUTPUT_CAP = 1024 * 1024  # bytes of stdout kept per command
+
+DOT = "•••"
+
+
+def _alnum(text):
+    return text.isascii() and text.isalnum()
+
+
+def mask_email(value):
+    """Mask an address as "u•••@e•••.com"; anything odd gives "hidden"."""
+    if not isinstance(value, str) or value.count("@") != 1:
+        return "hidden"
+    local, domain = value.split("@")
+    name, dot, tld = domain.rpartition(".")
+    if not local or not name or not dot or not tld or not _alnum(tld):
+        return "hidden"
+    if not _alnum(local[0]) or not _alnum(name[0]):
+        return "hidden"
+    return local[0] + DOT + "@" + name[0] + DOT + "." + tld
+
+
+# ---------------------------------------------------------------- parsers
+
+UNSUPPORTED = {"status": "unsupported"}
+MAX_TEXT = 64
+# Kept free text: plain words, ids and ISO times only; markup and '@' fail closed.
+TEXT_RE = re.compile(r"[A-Za-z0-9 _.:+-]{1,%d}" % MAX_TEXT)
+
+AGY_GROUPS = ("Gemini Models", "Claude and GPT models")
+AGY_BUCKETS = ("Weekly", "Five Hour")
+
+
+class _Unsupported(Exception):
+    """Raised inside a parser; turned into UNSUPPORTED, never carrying text."""
+
+
+def _json(raw):
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, AttributeError):
+        raise _Unsupported()
+
+
+def _text(value, optional=False):
+    """A short string in TEXT_RE's conservative charset, or None when optional."""
+    if value is None and optional:
+        return None
+    if not isinstance(value, str) or not TEXT_RE.fullmatch(value):
+        raise _Unsupported()
+    return value
+
+
+def _number(value, low, high):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _Unsupported()
+    if not math.isfinite(value) or not low <= value <= high:
+        raise _Unsupported()
+    return value
+
+
+def _time(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _number(value, 0, 1e11)
+    return _text(value, optional=True)
+
+
+def _fail_closed(parse):
+    def wrapped(raw):
+        try:
+            return parse(raw)
+        except Exception:  # _Unsupported, and RecursionError etc. from odd input
+            return dict(UNSUPPORTED)
+    wrapped.__name__ = parse.__name__
+    wrapped.__doc__ = parse.__doc__
+    return wrapped
+
+
+@_fail_closed
+def parse_claude_account(raw):
+    """`claude auth status --json` → {"status": "ok", "account": {...}}."""
+    data = _json(raw)
+    if not isinstance(data, dict) or not isinstance(data.get("loggedIn"), bool):
+        raise _Unsupported()
+    org = data.get("orgName")
+    if org is not None and not isinstance(org, str):
+        raise _Unsupported()
+    return {"status": "ok", "account": {
+        "email": mask_email(data.get("email")),
+        "logged_in": data["loggedIn"],
+        "plan": _text(data.get("subscriptionType"), optional=True),
+        "plan_tier": _text(data.get("planTier"), optional=True),
+        "has_org": bool(org),
+    }}
+
+
+def _claude_row(row):
+    if not isinstance(row, dict) or not isinstance(row.get("is_active"), bool):
+        raise _Unsupported()
+    return {
+        "kind": _text(row.get("kind")),
+        "group": _text(row.get("group"), optional=True),
+        "percent": _number(row.get("percent"), 0, 100),
+        "resets_at": _time(row.get("resets_at")),
+        "severity": _text(row.get("severity"), optional=True),
+        "is_active": row["is_active"],
+    }
+
+
+@_fail_closed
+def parse_claude_usage(raw):
+    """`claude -p /usage` stream-json → the last usage report's meters.
+
+    Assumed shape (synthetic, to be checked in E-A1 before enabling): one
+    line {"type": "usage_report", "limits": [rows], "extra_usage": {...}|null}.
+    """
+    try:
+        text = raw.decode("utf-8")
+    except (UnicodeDecodeError, AttributeError):
+        raise _Unsupported()
+    report = None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            raise _Unsupported()
+        if not isinstance(item, dict):
+            raise _Unsupported()
+        if item.get("type") == "usage_report":
+            report = item
+    if report is None or not isinstance(report.get("limits"), list):
+        raise _Unsupported()
+    extra = report.get("extra_usage")
+    if extra is not None and not isinstance(extra, dict):
+        raise _Unsupported()
+    return {"status": "ok",
+            "meters": [_claude_row(row) for row in report["limits"]],
+            "has_extra_usage": extra is not None}
+
+
+@_fail_closed
+def parse_agy_usage(raw):
+    """`agy usage --json` → percent used per known group and bucket.
+
+    Assumed shape (synthetic, to be checked in E-A3 before enabling):
+    {"groups": [{"name", "buckets": [{"name", "remaining_fraction", "reset_time"}]}]}.
+    """
+    data = _json(raw)
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list) or not groups:
+        raise _Unsupported()
+    meters = []
+    for group in groups:
+        if not isinstance(group, dict) or group.get("name") not in AGY_GROUPS:
+            raise _Unsupported()
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list) or not buckets:
+            raise _Unsupported()
+        for bucket in buckets:
+            if not isinstance(bucket, dict) or bucket.get("name") not in AGY_BUCKETS:
+                raise _Unsupported()
+            left = _number(bucket.get("remaining_fraction"), 0, 1)
+            meters.append({"group": group["name"], "kind": bucket["name"],
+                           "percent": round((1 - left) * 100, 1),
+                           "resets_at": _time(bucket.get("reset_time"))})
+    return {"status": "ok", "meters": meters}
+
+
+# ---------------------------------------------------------------- runner
+
+FIXED_COMMANDS = (CLAUDE_ACCOUNT_ARGV, CLAUDE_USAGE_ARGV, AGY_USAGE_ARGV)
+
+
+def subprocess_runner(argv, timeout):
+    """Run one of the fixed commands: no shell, no stdin, no stderr.
+
+    Returns (returncode, stdout_bytes). A timeout gives (None, b""); a
+    missing or unrunnable command gives (127, b""). Stdout is cut just past
+    OUTPUT_CAP so the feed can tell the output was too large.
+    """
+    if not isinstance(argv, (list, tuple)) or tuple(argv) not in FIXED_COMMANDS:
+        raise ValueError("not a fixed accounts command")
+    try:
+        done = subprocess.run(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=timeout, shell=False,
+                              check=False)
+    except subprocess.TimeoutExpired:
+        return None, b""
+    except OSError:
+        return 127, b""
+    return done.returncode, (done.stdout or b"")[:OUTPUT_CAP + 1]
+
+
+# ---------------------------------------------------------------- feed
+
+class _Job:
+    def __init__(self, argv, every, parse):
+        self.argv, self.every, self.parse = argv, every, parse
+        self.last_run = None   # time of the last attempt, good or bad
+        self.running = False
+        self.status = "pending"
+        self.error = None      # short fixed code, never command output
+        self.good = None       # last good parse result
+        self.as_of = None      # time of the last good reading
+
+
+class Feed:
+    """Cache, cadence and route for the three account commands."""
+
+    def __init__(self, runner, clock, enabled=False):
+        self.runner, self.clock, self.enabled = runner, clock, bool(enabled)
+        self.jobs = {
+            "claude_account": _Job(CLAUDE_ACCOUNT_ARGV, ACCOUNT_EVERY, parse_claude_account),
+            "claude_usage": _Job(CLAUDE_USAGE_ARGV, USAGE_EVERY, parse_claude_usage),
+            "agy_usage": _Job(AGY_USAGE_ARGV, USAGE_EVERY, parse_agy_usage),
+        }
+        self.last_forced = None
+        self.refresh_wanted = False
+        self.lock = threading.Lock()
+        self._wake = threading.Event()
+
+    def _claim(self, now, force):
+        """Mark due jobs as running and return them (under the lock)."""
+        chosen = []
+        for job in self.jobs.values():
+            due = job.last_run is None or now - job.last_run >= job.every
+            if not job.running and (force or due):
+                job.running, job.last_run = True, now
+                chosen.append(job)
+        return chosen
+
+    def _run(self, job, now):
+        try:
+            code, out = self.runner(list(job.argv), RUN_TIMEOUT)
+        except Exception:
+            code, out, error = None, b"", "runner"
+        else:
+            error = None
+        if error is None:
+            if code is None:
+                error = "timeout"
+            elif code != 0:
+                error = "exit"
+            elif not isinstance(out, bytes) or len(out) > OUTPUT_CAP:
+                error = "too_large"
+        result = None
+        if error is None:
+            try:
+                result = job.parse(out)
+                if not isinstance(result, dict):
+                    raise TypeError("parse result")
+            except Exception:
+                error = "parse"
+        with self.lock:
+            job.running = False
+            if error:
+                job.status, job.error = "error", error
+            elif result.get("status") != "ok":
+                job.status, job.error = "unsupported", None
+            else:
+                job.status, job.error, job.good, job.as_of = "ok", None, result, now
+
+    def _run_all(self, jobs, now):
+        for job in jobs:
+            self._run(job, now)
+        return [job.argv for job in jobs]
+
+    def tick(self, now):
+        """Run whatever is due. Returns the argv tuples that ran."""
+        if not self.enabled:
+            return []
+        with self.lock:
+            jobs = self._claim(now, force=False)
+        return self._run_all(jobs, now)
+
+    def request_refresh(self, now):
+        """Ask the feed thread for a forced refresh of usage and account.
+
+        Runs nothing itself. Honours the REFRESH_FLOOR between forced
+        refreshes; returns True when the request was accepted.
+        """
+        if not self.enabled:
+            return False
+        with self.lock:
+            if self.last_forced is not None and now - self.last_forced < REFRESH_FLOOR:
+                return False
+            self.last_forced = now
+            self.refresh_wanted = True
+        self._wake.set()
+        return True
+
+    def step(self, now):
+        """One pass of the feed thread: a requested refresh, else whatever is due."""
+        if not self.enabled:
+            return []
+        with self.lock:
+            force, self.refresh_wanted = self.refresh_wanted, False
+            jobs = self._claim(now, force=force)
+        return self._run_all(jobs, now)
+
+    def run(self, stop):
+        """The feed thread: step, then sleep TICK_EVERY seconds or until a refresh is asked.
+
+        Never raises. Returns once `stop` is set (within TICK_EVERY seconds,
+        or at once when the caller also sets the wake event).
+        """
+        while not stop.is_set():
+            try:
+                self.step(self.clock())
+            except Exception:
+                pass
+            self._wake.wait(TICK_EVERY)
+            self._wake.clear()
+
+    def start(self, stop, thread_factory=threading.Thread):
+        """Start run(stop) on its own daemon thread. A disabled feed starts nothing."""
+        if not self.enabled:
+            return None
+        thread = thread_factory(target=self.run, args=(stop,), name="accounts-feed", daemon=True)
+        thread.start()
+        return thread
+
+    @staticmethod
+    def _combine(jobs):
+        statuses = [job.status for job in jobs]
+        for status in ("error", "unsupported", "pending"):
+            if status in statuses:
+                return status
+        return "ok"
+
+    def _provider(self, name, usage, account=None):
+        parts = [usage] if account is None else [account, usage]
+        item = {
+            "provider": name,
+            "account": dict(account.good["account"]) if account and account.good else {},
+            "meters": [dict(m) for m in usage.good["meters"]] if usage.good else [],
+            "as_of": usage.as_of,
+            "status": self._combine(parts),
+        }
+        errors = [job.error for job in parts if job.status == "error"]
+        if errors:
+            item["error"] = errors[0]
+        if account is not None:
+            item["account_as_of"] = account.as_of
+            item["has_extra_usage"] = bool(usage.good and usage.good["has_extra_usage"])
+        return item
+
+    def body(self):
+        if not self.enabled:
+            return {"enabled": False, "providers": []}
+        with self.lock:
+            jobs = self.jobs
+            return {"enabled": True, "providers": [
+                self._provider("claude", jobs["claude_usage"], jobs["claude_account"]),
+                self._provider("agy", jobs["agy_usage"]),
+            ]}
+
+    def route(self, path, query):
+        """`/accounts.json[?refresh=1]` → (bytes, content type); else None."""
+        if path != "/accounts.json":
+            return None
+        if "refresh=1" in (query or "").split("&"):
+            self.request_refresh(self.clock())  # the feed thread runs it; answer from the cache now
+        return json.dumps(self.body(), sort_keys=True).encode("ascii"), "application/json"
+
+    HEADERS = (
+        ("Cache-Control", "no-store"),
+        ("Referrer-Policy", "no-referrer"),
+        ("X-Content-Type-Options", "nosniff"),
+    )
+
+    def send(self, handler, path, query):
+        """Answer /accounts.json on a BaseHTTPRequestHandler and return True; else False.
+
+        live.py calls this before its `body = kind = None` line and returns
+        when it is True (docs/p4b-accounts.md section 5).
+        """
+        hit = self.route(path, query)
+        if hit is None:
+            return False
+        raw, kind = hit
+        handler.send_response(200)
+        handler.send_header("Content-Type", kind)
+        handler.send_header("Content-Length", str(len(raw)))
+        for name, value in self.HEADERS:
+            handler.send_header(name, value)
+        handler.end_headers()
+        handler.wfile.write(raw)
+        return True

@@ -1,0 +1,14 @@
+{
+  "sessions": {
+    "echo|s-e1": null,
+    "echo|s-e2": {"host": "echo", "harness": "codex", "sessionId": "s-e2", "usage": {"rate_limits": "full"}, "usageTs": 1796558100},
+    "echo|s-e3": {"host": "echo", "harness": "codex", "sessionId": "s-e3", "usage": {"rate_limits": {"primary": {"used_percent": "NaN"}}}, "usageTs": "yesterday"},
+    "echo|s-e4": {"host": "echo", "harness": "codex", "sessionId": "s-e4", "usage": {"rate_limits": {"primary": {"used_percent": null, "window_minutes": 300}}}, "usageTs": 1796558100},
+    "foxtrot|s-f1": {"host": "foxtrot", "harness": "codex", "sessionId": "s-f1", "usage": "x", "usageTs": 1796558100},
+    "|": {"harness": "codex", "usage": {}, "usageTs": 1796558100},
+    "hotel|": {"harness": "codex", "usage": {}, "usageTs": 1796558100}
+  },
+  "codex": {
+    "kilo": {"sessions": {"s-k1": {"limits": {"primary": {"used_percent": 99, "window_minutes": 300}}, "ts": 1796558300}}}
+  }
+}
