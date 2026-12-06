@@ -3,8 +3,10 @@ package term
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -175,10 +177,34 @@ func TestSlowConsumerBackpressure(t *testing.T) {
 }
 
 func TestCloseDrainsBeforeMasterClose(t *testing.T) {
+	for _, shell := range []string{"sh", "dash", "bash"} {
+		t.Run(shell, func(t *testing.T) {
+			path := "/bin/sh"
+			if shell != "sh" {
+				var err error
+				path, err = exec.LookPath(shell)
+				if err != nil {
+					t.Skip("optional shell is not installed")
+				}
+			}
+			closeDrainsBeforeMasterClose(t, path, 0)
+		})
+	}
+}
+
+// Cleanup success must not hide an explicit child failure in Wait.
+func TestClosePreservesNonzeroChildExit(t *testing.T) {
+	closeDrainsBeforeMasterClose(t, "/bin/sh", 7)
+}
+
+func closeDrainsBeforeMasterClose(t *testing.T, shell string, exitCode int) {
+	t.Helper()
 	marker := filepath.Join(t.TempDir(), "drained")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	process, err := Start(ctx, []string{"/bin/sh", "-c", `stty -opost; trap 'dd if=/dev/zero bs=65536 count=16 2>/dev/null; printf drained > "$1"; exit' HUP; printf ready; read value`, "shell", marker}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
+	// A bare exit inherits the interrupted read's status in dash. Choose the
+	// trap's status explicitly, and only mark success after the entire write.
+	process, err := Start(ctx, []string{shell, "-c", `stty -opost; trap 'dd if=/dev/zero bs=65536 count=16 2>/dev/null || exit 9; printf drained > "$1" || exit 10; exit "$2"' HUP; printf ready; read value`, "shell", marker, strconv.Itoa(exitCode)}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,11 +219,45 @@ func TestCloseDrainsBeforeMasterClose(t *testing.T) {
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "drained" {
 		t.Fatalf("child could not finish its shutdown output: %q, %v", data, err)
 	}
-	if err := process.Wait(ctx); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		err := process.Wait(ctx)
+		if exitCode == 0 {
+			if err != nil {
+				t.Fatalf("successful shutdown Wait: %v", err)
+			}
+		} else {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != exitCode {
+				t.Fatalf("Wait = %v; want child exit %d", err, exitCode)
+			}
+		}
 	}
 	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
 		t.Fatal("child remains after close")
+	}
+	if _, err := io.Copy(io.Discard, process); err != nil {
+		t.Fatalf("drain did not reach EOF: %v", err)
+	}
+	if _, err := process.pair.Master.Read(make([]byte, 1)); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("master remains open after drain: %v", err)
+	}
+}
+
+func TestWaitPreservesNaturalNonzeroChildExit(t *testing.T) {
+	process := startShell(t, `exit 7`)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for range 2 {
+		var exitErr *exec.ExitError
+		if err := process.Wait(ctx); !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 {
+			t.Fatalf("Wait = %v; want child exit 7", err)
+		}
+		if err := process.Close(); err != nil {
+			t.Fatalf("cleanup of failed child: %v", err)
+		}
+	}
+	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
+		t.Fatal("failed child remains after Wait")
 	}
 }
 

@@ -92,7 +92,11 @@ func Start(ctx context.Context, args []string, options Options) (*Process, error
 
 func (p *Process) PID() int { return p.cmd.Process.Pid }
 
-// Wait never depends on a reader consuming terminal output.
+// Wait waits for the child to be reaped, independently of terminal output.
+// It returns the child's exit status from exec.Cmd.Wait, including non-zero or
+// signaled exits after Close. Such exits do not mean cleanup failed: Close
+// reports cleanup errors separately. Repeated calls retain the child result.
+// If ctx ends before the child is reaped, Wait returns ctx.Err().
 func (p *Process) Wait(ctx context.Context) error {
 	select {
 	case <-p.childDone:
