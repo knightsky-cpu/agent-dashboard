@@ -1,10 +1,10 @@
 # P4 routes: spec for the P1 lead
 
-Track 2 · branch `p4/ops`. Implements `docs/p4-design.md` §2-§3. Nothing in `live.py` changes until the owner grants the exception below and the P1 lead adds the lines below.
+Track 2 · branch `p4/ops`, continued in lane P. Implements `docs/p4-design.md` §2-§3. LP2 wires these routes into `live.py` under the owner exception in AGENTS.md §7. Visual and WebKit checks remain the lead's before integration.
 
 ## Wiring
 
-Add `import ops_routes` next to live.py's other imports (both files sit in `skill/scripts/`). Then, in `Handler.do_GET`, add these six lines right after the `?k=` check: after the `return` under `hmac.compare_digest`, and **before** live.py's `body = kind = None` line. The snippet sends the whole response and returns, so that line (which would reset anything assigned earlier) never runs for an ops route.
+`import ops_routes` sits next to live.py's other imports (both files sit in `skill/scripts/`). In `Handler.do_GET`, these six lines run right after the `?k=` check: after the `return` under `hmac.compare_digest`, and **before** the existing P1 dispatch and live.py's `body = kind = None` line. The snippet sends the whole response and returns, so that line (which would reset anything assigned earlier) never runs for an ops route. The disabled accounts feed's early return follows this block (`docs/p4b-accounts.md` §5).
 
 ```python
         hit = ops_routes.respond(path)
@@ -66,7 +66,7 @@ Content-Security-Policy: default-src 'self'; script-src 'nonce-<n>' 'strict-dyna
 
 Assets (`.js`, `.css`): `Content-Security-Policy: default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. It only matters if an asset URL is opened as a document.
 
-**WebKit check (required before integration).** Only headless Chromium has run this policy. The lab-ops-ios session must load each keyed `/view/*` and `/ops` in WebKit (the iOS Simulator) and confirm: the import map applies (module requests carry `?k=`), no CSP violation is reported, and styles apply. The P1 lead does not wire the snippet until that passes.
+**WebKit check (required before integration).** Only headless Chromium has run this policy. The lab-ops-ios session must load each keyed `/view/*` and `/ops` in WebKit (the iOS Simulator) and confirm: the import map applies (module requests carry `?k=`), no CSP violation is reported, and styles apply. LP2 supplies the wiring for review; it does not perform or establish this integration check.
 
 ## The boot script
 
@@ -79,16 +79,16 @@ With no key it adds no `k=`. The names come from its `data-modules` and `data-cs
 
 **Where the key appears.** Only in: the import map, the resource URLs the boot script writes (stylesheets and the main module), the stylesheet URLs `main.js` adds with `fmt.withKey`, every `fetch` and `EventSource` URL (`fmt.withKey`), and the `href` of links between views, which are built with `fmt.withKey` so a plain browser or wallboard keeps the key when it follows them. `Referrer-Policy: no-referrer` keeps it out of any `Referer`. It is never rendered as visible text, logged, put in `localStorage`, or sent to another origin.
 
-## Owner exception needed (one request)
+## Owner exception (granted in AGENTS.md §7)
 
-P1's exception covered `/events`, `/history` and `/snapshot` only. P4 needs one more owner exception, asked for once, for all of these GET routes, each behind live.py's existing Host and `?k=` checks:
+P1's exception covered `/events`, `/history` and `/snapshot` only. The P4 owner exception also covers these GET routes, each behind live.py's existing Host and `?k=` checks. LP2 wires the built routes only; `/rollups` remains unbuilt and returns 404.
 
 | Route | Status |
 |---|---|
 | `/ops` | built (this file) |
 | `/view/machines`, `/view/pipeline`, `/view/graph`, `/view/terminal`, `/view/accounts` | built; `/view/terminal` is only a static link to the terminal origin (D44 a), never a terminal host (D46 b) |
 | `/ops/assets/<name>.css`, `/ops/assets/js/<name>.js` (and the generated `status.js`) | built |
-| `/accounts.json` | built on branch `p4/accounts` (its `docs/p4b-accounts.md`); same early-return wiring as above |
+| `/accounts.json` | wired in LP2 with the feed disabled (`docs/p4b-accounts.md`); same early-return wiring as above |
 | `GET /rollups?host=<host_id>&res=60\|900&since=<bucket>` | **proposed, not built** |
 
 **Proposed `/rollups`** (for machine sparklines; until it exists the page shows current values only):
@@ -103,3 +103,5 @@ mkdir -p .tmp/t2 && TMPDIR="$PWD/.tmp/t2" python3 -I -m unittest discover -s tes
 ```
 
 `tests/test_ops_routes.py` also runs the snippet above from this file against a fake handler, so keep it the first `python` block.
+
+`tests/test_ops_wiring.py` drives the real `live.Handler` with fake transports and synthetic state, without sockets. It covers every page and installed asset, authentication, raw invalid paths and escaping symlinks, per-response nonce/body matching, disabled accounts and refresh, and the unchanged classic and P1 responses.

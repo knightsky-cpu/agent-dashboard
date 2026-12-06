@@ -494,7 +494,7 @@ class WiringDocTests(unittest.TestCase):
     def test_doc_drops_the_csp2_fallback_and_names_the_owner_exception(self):
         doc = (ROOT / "docs" / "p4-routes.md").read_text(encoding="utf-8")
         self.assertNotIn("fallback for browsers without CSP3", doc)
-        self.assertIn("## Owner exception needed (one request)", doc)
+        self.assertIn("## Owner exception (granted in AGENTS.md §7)", doc)
         for needle in ("GET /rollups?host=", "WebKit", "lab-ops-ios", "fmt.withKey", "body = kind = None"):
             self.assertIn(needle, doc)
 

@@ -8,10 +8,10 @@ Track 2 · branch `p4/ops` · 2026-12-06. This is the contract every Track 2 pas
 - **D11:** 3D is an optional showcase, off by default and never on the wallboard. P4 builds no 3D.
 - **D14:** the classic page keeps its 3+2 layout and is not touched.
 - **D44 (a) / D46 (b):** the terminal lives only on its own origin; the dashboard shows static links to it, and no terminal route is ever reachable through the dashboard server.
-- **Shipping:** the new page has its own routes, behind the same Host and `?k=` checks, under one owner exception (`docs/p4-routes.md`, "Owner exception needed"). `/` stays the classic page until the owner says otherwise.
+- **Shipping:** the new page has its own routes, behind the same Host and `?k=` checks, under the P4 owner exception in AGENTS.md §7 (`docs/p4-routes.md`, "Owner exception"). `/` stays the classic page until the owner says otherwise.
 - **Fonts:** not vendored yet (needs approval). Font stacks fall back to local fonts: `--disp` and `--text` use `system-ui`, `--mono` uses `ui-monospace, Menlo`. No request leaves the server's origin.
 
-## 1. Files (all new; nothing existing is edited)
+## 1. Files (Track 2 additions; LP2 also wires live.py)
 
 ```
 skill/assets/ops/index.html        page shell; one template for /ops and every /view/<area>
@@ -23,10 +23,11 @@ skill/assets/ops/panels.css
 skill/assets/ops/dock.css
 skill/assets/ops/accounts.css      arrives from p4/accounts (P4b); absent on p4/ops
 skill/assets/ops/js/*.js           ES modules (pure ones listed in §4; DOM ones in §5)
-skill/scripts/ops_routes.py        route helper that live.py calls (P1 lead wires it)
-docs/p4-routes.md                  the route spec for the P1 lead and the owner exception request
+skill/scripts/ops_routes.py        route helper that live.py calls (wired in LP2)
+docs/p4-routes.md                  the route spec and the granted P4 owner exception
 tests/js/ops-*.test.mjs            node --test, no packages
 tests/test_ops_routes.py           unittest, Python 3.9, python3 -I
+tests/test_ops_wiring.py           LP2 real-handler integration, fake transports, no sockets
 tests/fixtures/p4/                 synthetic data only, P1-shaped (see its README)
 tests/tools/ops_dev_server.py      dev and test server, 127.0.0.1, ports 8800-8849 only
 ```

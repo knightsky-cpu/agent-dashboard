@@ -35,6 +35,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build import render  # noqa: E402
 from snapshot import collect  # noqa: E402
 from chat import read_feed  # noqa: E402
+import accounts_feed  # noqa: E402
+import ops_routes  # noqa: E402
+
+# Account experiments are not approved; serve only the disabled body, with no worker.
+ACCOUNTS = accounts_feed.Feed(accounts_feed.subprocess_runner, time.time, enabled=False)
 
 STATE = {"payload": b"{}", "page": b"", "key": None, "phone": None, "hosts": set(), "chat": None,
          "hub": None}
@@ -215,6 +220,14 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(given.encode(), key.encode()):
                 self.send_error(404)
                 return
+        hit = ops_routes.respond(path)
+        if hit is not None:
+            self.send_response(200)
+            for name, value in [("Content-Type", hit[1]), ("Content-Length", str(len(hit[0])))] + hit[2]:
+                self.send_header(name, value)
+            self.end_headers(); self.wfile.write(hit[0]); return
+        if ACCOUNTS.send(self, path, query):
+            return
         if path in ("/events", "/history", "/snapshot"):
             self.hub_GET(path, query)
             return

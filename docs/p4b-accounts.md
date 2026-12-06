@@ -41,7 +41,7 @@ tests/fixtures/p4b/                    synthetic command outputs and bodies
 - **Refresh requests:** `request_refresh(now)` only sets `refresh_wanted` and wakes the thread. It refuses (returns False) within 60 s of the previous accepted request (`REFRESH_FLOOR`).
 - **Route:** `route(path, query) → (bytes, content_type) | None` for `/accounts.json`. With `?refresh=1` it calls `request_refresh(clock())` and still returns the **cached** body at once; the new reading appears on a later poll. Disabled feed: `{"enabled": false, "providers": []}`. Enabled: `{"enabled": true, "providers": [{"provider": "claude"|"agy", "account": {...masked}, "meters": [...], "as_of": float, "status": "ok"|"unsupported"|"error"|"pending"}]}`.
 - `send(handler, path, query) → bool` answers `/accounts.json` on a `BaseHTTPRequestHandler` (200, `Content-Type`, `Content-Length`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`) and returns True; any other path returns False and touches nothing.
-- The route is wired into `live.py` by the P1 lead (spec in §5). This branch does not edit `live.py`.
+- LP2 wires the route into `live.py` with the feed disabled (spec in §5). No account command or feed thread starts.
 
 ## 3. Browser
 
@@ -64,23 +64,25 @@ tests/fixtures/p4b/                    synthetic command outputs and bodies
 - No token, key or `auth.json` content is ever read.
 - Fixtures are invented: `user@example.com`, plan names like `plan-a`, percentages chosen by hand.
 
-## 5. Wiring (for the P1 lead, after the owner approves E-A1 to E-A5)
+## 5. Wiring (LP2; feed disabled)
 
-Nothing is wired and the feed stays **disabled** (`enabled=False`, no thread, no command) until the owner approves E-A1 to E-A5.
+LP2 wires `/accounts.json` under the P4 route exception in AGENTS.md §7. The feed stays **disabled** (`enabled=False`, no thread, no command) until the owner approves E-A1 to E-A5. Serving the disabled body does not enable those experiments.
 
 1. `import accounts_feed` sits with the other imports at the top of `live.py` (both files are in `skill/scripts/`).
-2. In `Handler.do_GET`, add these two lines right after the `?k=` check (after the `return` under `hmac.compare_digest`) and **before** live.py's `body = kind = None` line. `send` writes the whole response, so the handler returns before that line could reset anything (R4). Any other path returns False and falls through unchanged.
+2. In `Handler.do_GET`, these two lines run after the Host and `?k=` checks and the ops response block, and **before** the existing P1 dispatch and live.py's `body = kind = None` line. `send` writes the whole response, so the handler returns before that line could reset anything (R4). Any other path returns False and falls through unchanged.
 
 ```python
         if ACCOUNTS.send(self, path, query):
             return
 ```
 
-3. At start-up: `ACCOUNTS = accounts_feed.Feed(accounts_feed.subprocess_runner, time.time, enabled=<owner decision>)`, then `ACCOUNTS.start(<live.py's stop event>)`. Do **not** call `tick` from live.py's refresh loop: the feed has its own thread (R8).
+3. At module start-up: `ACCOUNTS = accounts_feed.Feed(accounts_feed.subprocess_runner, time.time, enabled=False)`. LP2 never calls `start`, `tick` or `step`: no worker is needed to serve the disabled body. Enabling readings and starting the feed's own worker are outside LP2 and require the experiment approvals. Do **not** call `tick` from live.py's refresh loop (R8).
 
 `tests/test_accounts_feed.py` (`WiringTests`) reads the python block above from this file, puts it into a fake `BaseHTTPRequestHandler` shaped like live.py's `do_GET` (key check, the snippet, `body = kind = None`, a 404 fallback) and checks that `/accounts.json` gets a 200 with the feed's body, that `?refresh=1` runs no command, that other paths still reach the old routes, and that a request without the key is still a 404.
+
+`tests/test_ops_wiring.py` also exercises the real `live.Handler` and a fresh import of `live.py` with external commands and thread starts guarded. The production feed is disabled, and both plain and refresh requests return `{"enabled": false, "providers": []}`.
 
 ## 6. Open questions for the owner
 
 - **The 5-minute `claude -p /usage` poll is a headless Claude session.** It runs the user's hooks like any other session. Once P2 hooks exist, that session will report itself and show in Agent Activity every 5 minutes. Should it be hidden there (for example by a marker the hooks recognise), or shown as what it is? This needs an owner decision before E-A1 is run.
-- E-A1 to E-A5 are still not approved. Until they are, `/accounts.json` is not wired into `live.py`, the feed is disabled, and no account command has ever been run.
+- E-A1 to E-A5 are still not approved. `/accounts.json` is wired to the disabled feed; readings stay off, with no feed thread or account command.
