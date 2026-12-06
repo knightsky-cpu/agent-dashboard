@@ -47,6 +47,7 @@ def ssh_runner(argv, timeout=20, max_bytes=MAX_REPLY_BYTES):
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, start_new_session=True)
     data = bytearray()
+    capped = False
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
@@ -59,23 +60,31 @@ def ssh_runner(argv, timeout=20, max_bytes=MAX_REPLY_BYTES):
                     break
                 data.extend(chunk)
                 if len(data) > max_bytes:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    return process.wait(timeout=20), bytes(data), True
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("pull timed out")
-        try:
-            return process.wait(timeout=remaining), bytes(data), False
-        except subprocess.TimeoutExpired:
-            raise TimeoutError("pull timed out") from None
+                    capped = True
+                    break
+        if not capped:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("pull timed out")
+            try:
+                process.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError("pull timed out") from None
     finally:
-        # The leader can exit while a descendant still holds stdout open.
+        # An unreaped leader reserves its pid/group id, even after it exits.
+        # Never signal after wait() has released that id for reuse.
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait(timeout=20)
-        process.stdout.close()
+            if process.returncode is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+        finally:
+            try:
+                process.wait(timeout=20)
+            finally:
+                process.stdout.close()
+    return process.returncode, bytes(data), capped
 
 
 def reply_lines(data, capped):

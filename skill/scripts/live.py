@@ -18,6 +18,7 @@ import argparse
 import hmac
 import json
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -33,8 +34,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build import render  # noqa: E402
 from snapshot import collect  # noqa: E402
 from chat import read_feed  # noqa: E402
-import hub_store  # noqa: E402
-from hub_pull import Puller, select_machines, ssh_runner  # noqa: E402
 
 STATE = {"payload": b"{}", "page": b"", "key": None, "phone": None, "hosts": set(), "chat": None,
          "hub": None}
@@ -47,6 +46,9 @@ SSE_CLIENTS = 0
 
 
 def start_hub(folder, runner, thread_factory):
+    import hub_store
+    from hub_pull import Puller, select_machines
+
     machines = json.loads((Path(folder) / "dashboard.json").read_text())["machines"]
     selected, skipped = select_machines(machines)
     for item in skipped:
@@ -68,6 +70,8 @@ def initialize_hub(folder):
     """Keep startup failure local; the existing dashboard remains available."""
     STATE["hub"] = None
     try:
+        from hub_pull import ssh_runner
+
         STATE["hub"] = start_hub(folder, ssh_runner, threading.Thread)
     except Exception as exc:
         print("hub failed:", type(exc).__name__, flush=True)
@@ -76,6 +80,12 @@ def initialize_hub(folder):
 def _hub_json(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False,
                       allow_nan=False).encode("utf-8")
+
+
+def _hub_integer(value):
+    if re.fullmatch(r"-?[0-9]{1,19}", value) is None:
+        raise ValueError("invalid integer")
+    return int(value)
 
 
 def sse_stream(store, since, write, stopped, sleep, poll=SSE_POLL, ping=SSE_PING):
@@ -229,10 +239,10 @@ class Handler(BaseHTTPRequestHandler):
         store, puller = hub
         try:
             params = parse_qs(query, keep_blank_values=True)
-            since = max(0, int(params["since"][-1])) if "since" in params else None
-            limit = max(1, min(1000, int(params.get("limit", ["1000"])[-1])))
+            since = max(0, _hub_integer(params["since"][-1])) if "since" in params else None
+            limit = max(1, min(1000, _hub_integer(params.get("limit", ["1000"])[-1])))
             last_event = self.headers.get("Last-Event-ID")
-            last_event = max(0, int(last_event)) if last_event is not None else None
+            last_event = max(0, _hub_integer(last_event)) if last_event is not None else None
         except ValueError:
             self.send_error(400)
             return

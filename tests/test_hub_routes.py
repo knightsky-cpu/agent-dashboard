@@ -1,5 +1,7 @@
 """Hub startup and HTTP tests with invented data and no sockets or probes."""
 import contextlib
+import builtins
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -8,6 +10,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+from urllib.parse import quote
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,8 +60,8 @@ class HubRouteTests(unittest.TestCase):
                    "data": {} if data is None else data} for seq in range(1, count + 1)]
         store.ingest("alpha", header, (json.dumps(event, allow_nan=False) for event in events), 0, 100.0)
 
-    def handler(self, path, key=True, headers=None, host="alpha", writer=None):
-        handler = live.Handler.__new__(live.Handler)
+    def handler(self, path, key=True, headers=None, host="alpha", writer=None, module=live):
+        handler = module.Handler.__new__(module.Handler)
         handler.path = path + (("&" if "?" in path else "?") + "k=invented-key" if key else "")
         handler.headers = dict({"Host": host}, **(headers or {}))
         handler.client_address = ("alpha", 0)
@@ -112,6 +115,41 @@ class HubRouteTests(unittest.TestCase):
         self.assertIsNone(live.STATE["hub"])
         self.assertEqual(output.call_args.args, ("hub failed:", "ValueError"))
 
+    def test_hub_import_failure_keeps_dashboard_available(self):
+        self.config([self.machine()])
+        real_import = builtins.__import__
+        for missing in ("hub_store", "hub_pull", "sqlite3"):
+            with self.subTest(missing=missing):
+                def guarded_import(name, *args, **kwargs):
+                    if name == missing:
+                        raise ImportError("private detail")
+                    return real_import(name, *args, **kwargs)
+
+                with mock.patch.dict(sys.modules):
+                    sys.modules.pop("hub_store", None)
+                    sys.modules.pop("hub_pull", None)
+                    spec = importlib.util.spec_from_file_location("live_import_test",
+                                                                  ROOT / "skill" / "scripts" / "live.py")
+                    module = importlib.util.module_from_spec(spec)
+                    with mock.patch("builtins.__import__", side_effect=guarded_import):
+                        spec.loader.exec_module(module)
+                        module.STATE["hub"] = object()
+                        with mock.patch("builtins.print") as output:
+                            module.initialize_hub(self.temp)
+                    self.assertIsNone(module.STATE["hub"])
+                    output.assert_called_once_with("hub failed:", "ImportError", flush=True)
+                    # The old collection path is retained; never run real probes.
+                    with mock.patch.object(module, "collect",
+                                           return_value=({"machines": []}, {"taken": 100.0})) as collect:
+                        with mock.patch.object(module, "render", return_value="page"):
+                            module.refresh(self.temp)
+                    collect.assert_called_once_with(self.temp)
+                    module.STATE.update(key="invented-key", hosts={"alpha"})
+                    for path in ("/live.json", "/events", "/history", "/snapshot"):
+                        handler = self.handler(path, module=module)
+                        handler.do_GET()
+                        self.assert_status(handler, 200 if path == "/live.json" else 404)
+
     def test_new_routes_obey_existing_host_and_key_checks(self):
         self.hub()
         for path in ("/events", "/history", "/snapshot"):
@@ -157,6 +195,34 @@ class HubRouteTests(unittest.TestCase):
             handler = self.handler(path, headers={"Last-Event-ID": "bad"})
             handler.do_GET()
             self.assert_status(handler, 400)
+
+    def test_new_routes_require_bounded_ascii_integer_spelling(self):
+        self.hub()
+        with mock.patch.object(live, "sse_stream", return_value=None):
+            for path in ("/events", "/history", "/snapshot"):
+                for parameter in ("since", "limit", "Last-Event-ID"):
+                    for value in (" 1 ", "1_0", "+5", "\u0661", "1" * 20, "1\n", "-"):
+                        with self.subTest(path=path, parameter=parameter, value=value):
+                            if parameter == "Last-Event-ID":
+                                handler = self.handler(path, headers={parameter: value})
+                            else:
+                                handler = self.handler(path + "?" + parameter + "=" + quote(value, safe=""))
+                            handler.do_GET()
+                            self.assert_status(handler, 400)
+
+    def test_new_routes_accept_signed_ascii_integer_boundaries(self):
+        self.hub()
+        with mock.patch.object(live, "sse_stream", return_value=None):
+            for path in ("/events", "/history", "/snapshot"):
+                for parameter in ("since", "limit", "Last-Event-ID"):
+                    for value in ("0", "-1", "9" * 19, "-" + "9" * 19):
+                        with self.subTest(path=path, parameter=parameter, value=value):
+                            if parameter == "Last-Event-ID":
+                                handler = self.handler(path, headers={parameter: value})
+                            else:
+                                handler = self.handler(path + "?" + parameter + "=" + value)
+                            handler.do_GET()
+                            self.assert_status(handler, 200)
 
     def test_snapshot_merges_machine_ids_without_aliases_or_mutating_store(self):
         store = self.hub()

@@ -248,6 +248,94 @@ class PullTests(unittest.TestCase):
                     else:
                         self.fail("descendant pipe never reached EOF")
 
+        # Drain to EOF without wait()/poll(): the synthetic child exits before
+        # the cap/deadline decision. Inject macOS's error on every platform.
+        real_read = os.read
+        real_selector = selectors.DefaultSelector
+        for mode, kill_error in (("cap", PermissionError), ("timeout", PermissionError),
+                                 ("cap", ProcessLookupError), ("timeout", ProcessLookupError),
+                                 ("cap", OSError)):
+            with self.subTest(exited_child=mode, kill_error=kill_error.__name__):
+                def read_after_exit(fd, size):
+                    chunk = real_read(fd, size)
+                    while real_read(fd, 65536):
+                        pass
+                    return chunk
+
+                def deadline_selector():
+                    selector = real_selector()
+                    def select(remaining):
+                        children[-1].stdout.read()
+                        return []
+                    selector.select = select
+                    return selector
+
+                result, error = None, None
+                try:
+                    with contextlib.ExitStack() as patches:
+                        patches.enter_context(mock.patch.object(self.module.subprocess, "Popen",
+                                                                side_effect=spawn))
+                        patches.enter_context(mock.patch.object(self.module.os, "killpg",
+                                                                side_effect=kill_error("synthetic")))
+                        if mode == "cap":
+                            patches.enter_context(mock.patch.object(self.module.os, "read",
+                                                                    side_effect=read_after_exit))
+                        else:
+                            patches.enter_context(mock.patch.object(self.module.selectors, "DefaultSelector",
+                                                                    side_effect=deadline_selector))
+                        try:
+                            result = self.module.ssh_runner(
+                                [sys.executable, "-I", "-c", "import os; os.write(1, b'x' * 4096)"],
+                                timeout=5, max_bytes=1024)
+                        except Exception as exc:
+                            error = exc
+                finally:
+                    child = children[-1]
+                    reaped, closed = child.returncode is not None, child.stdout.closed
+                    # Keep even the RED run from leaking its synthetic resources.
+                    child.wait(timeout=5)
+                    child.stdout.close()
+                self.assertTrue(reaped, "runner did not reap the exited child")
+                self.assertTrue(closed, "runner did not close its pipe")
+                if kill_error is OSError:
+                    self.assertIsInstance(error, OSError)
+                elif mode == "timeout":
+                    self.assertIsInstance(error, TimeoutError)
+                else:
+                    self.assertIsNone(error)
+                    self.assertEqual(result, (0, b'x' * 1025, True))
+
+        real_killpg = os.killpg
+        for mode in ("normal", "cap", "timeout", "closed_pipe_timeout"):
+            with self.subTest(kill_order=mode):
+                signals_after_reap = []
+                def owned_killpg(pid, sig):
+                    reaped = children[-1].returncode is not None
+                    signals_after_reap.append(reaped)
+                    # Record an unsafe attempt without signalling a reused id.
+                    if not reaped:
+                        return real_killpg(pid, sig)
+
+                code = "import os; os.write(1, b'x' * 4096)"
+                if mode in ("timeout", "closed_pipe_timeout"):
+                    code = "import time; time.sleep(60)"
+                    if mode == "closed_pipe_timeout":
+                        code = "import os; os.close(1); " + code
+                with mock.patch.object(self.module.subprocess, "Popen", side_effect=spawn):
+                    with mock.patch.object(self.module.os, "killpg", side_effect=owned_killpg):
+                        if mode in ("timeout", "closed_pipe_timeout"):
+                            with self.assertRaises(TimeoutError):
+                                self.module.ssh_runner([sys.executable, "-I", "-c", code], timeout=0.1)
+                        else:
+                            result = self.module.ssh_runner([sys.executable, "-I", "-c", code],
+                                timeout=5, max_bytes=1024 if mode == "cap" else 8192)
+                            self.assertEqual(result[2], mode == "cap")
+                self.assertNotIn(True, signals_after_reap, "killpg called after wait reaped the leader")
+                if mode != "normal":
+                    self.assertEqual(signals_after_reap, [False])
+                self.assertIsNotNone(children[-1].returncode)
+                self.assertTrue(children[-1].stdout.closed)
+
     def test_pull_once_success_uses_exact_argv_cursor_then_marks_ok(self):
         store = self.store()
         store.ingest("alpha", self.header(), [json.dumps(self.event())], 0, 99.0)
