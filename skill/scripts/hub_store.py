@@ -32,11 +32,44 @@ def _number(value):
 
 
 def _string(value, limit=64):
-    return isinstance(value, str) and len(value) <= limit
+    if not isinstance(value, str) or len(value) > limit:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _sqlite_number(value):
+    return _number(value) and (not _integer(value) or -(2 ** 63) <= value < 2 ** 63)
+
+
+def _validate_host_id(host_id):
+    if not isinstance(host_id, str) or re.fullmatch(HOST_PATTERN, host_id) is None:
+        raise ValueError("invalid configured host_id")
 
 
 def _reject_constant(value):
     raise ValueError("non-finite JSON number")
+
+
+def _parse_int(value):
+    if len(value.lstrip("-")) > 20:
+        raise ValueError("JSON integer too long")
+    return int(value)
+
+
+def _check_finite(value):
+    # Check discarded fields too, without serializing the untrusted envelope.
+    if isinstance(value, dict):
+        for item in value.values():
+            _check_finite(item)
+    elif isinstance(value, list):
+        for item in value:
+            _check_finite(item)
+    elif type(value) is float and not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
 
 
 def _json(value):
@@ -57,9 +90,21 @@ def _clean(value, depth=1, max_depth=None):
     return value
 
 
+def _check_data_keys(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str) or len(key) > 200:
+                raise ValueError("invalid data key")
+            _check_data_keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            _check_data_keys(item)
+
+
 def _data(kind, data):
     if not isinstance(data, dict):
         raise ValueError("data must be an object")
+    _check_data_keys(data)
 
     def required(fields):
         if any(key not in data or not check(data[key]) for key, check in fields.items()):
@@ -114,14 +159,18 @@ def _data(kind, data):
                 result[key] = data[key]
         limits = data.get("rate_limits")
         if isinstance(limits, dict):
-            result["rate_limits"] = {}
+            cleaned_limits = {}
             for name in ("primary", "secondary"):
                 limit = limits.get(name)
                 if isinstance(limit, dict):
-                    result["rate_limits"][name] = {
+                    fields = {
                         key: limit[key] for key, check in (("used_percent", _number),
                         ("window_minutes", _integer), ("resets_at", _integer))
                         if key in limit and check(limit[key])}
+                    if fields:
+                        cleaned_limits[name] = fields
+            if cleaned_limits:
+                result["rate_limits"] = cleaned_limits
     return _clean(result)
 
 
@@ -133,7 +182,7 @@ def _envelope(event, host_id, header, since, previous):
             or kind not in COLLECTOR_KINDS or event.get("host_id") != host_id
             or event.get("epoch") != header["epoch"] or not _integer(seq)
             or not since < seq <= header["last_seq"] or seq <= previous
-            or not _number(event.get("ts")) or not _number(event.get("mono"))
+            or not _sqlite_number(event.get("ts")) or not _number(event.get("mono"))
             or not _string(event.get("boot_id"))
             or event.get("provenance") not in ("observed", "inferred")
             or not isinstance(source, dict) or not _string(source.get("adapter"))
@@ -199,9 +248,9 @@ class Store:
                       "source": {"adapter": "hub", "version": "1"}, "data": data}, now)
 
     def ingest(self, host_id, header, raw_lines, since, now):
+        _validate_host_id(host_id)
         try:
-            if (not isinstance(header, dict) or not isinstance(host_id, str)
-                    or re.fullmatch(HOST_PATTERN, host_id) is None
+            if (not isinstance(header, dict)
                     or type(header.get("v")) is not int or header["v"] != 1
                     or header.get("host_id") != host_id
                     or not isinstance(header.get("epoch"), str)
@@ -232,24 +281,26 @@ class Store:
                                 {"old_epoch": host["epoch"], "new_epoch": header["epoch"]}, now)
                 if since != 0:
                     return 0, 0, True
+            cursor = since
             if header["first_seq"] > since + 1:
                 self._hub_event(host_id, header, "gap",
                                 {"from_seq": since + 1, "to_seq": header["first_seq"] - 1}, now)
+                cursor = header["first_seq"] - 1
 
-            inserted, rejected, cursor, previous = 0, 0, since, since
+            inserted, rejected, previous = 0, 0, since
             for line in raw_lines:
                 event = None
                 seq = None
                 try:
                     if len(line if isinstance(line, bytes) else line.encode("utf-8")) > 262144:
                         raise ValueError("line too long")
-                    event = json.loads(line, parse_constant=_reject_constant)
+                    event = json.loads(line, parse_constant=_reject_constant, parse_int=_parse_int)
                     if not isinstance(event, dict):
                         raise ValueError("event must be an object")
                     seq = event.get("host_seq")
                     if _integer(seq) and since < seq <= header["last_seq"]:
                         cursor = max(cursor, seq)
-                    _json(event)  # json.loads also accepts exponent overflow (for example 1e999).
+                    _check_finite(event)
                     body = _envelope(event, host_id, header, since, previous)
                     _json(body).encode("utf-8")
                 except Exception:
@@ -269,6 +320,7 @@ class Store:
             return inserted, rejected, cursor < header["last_seq"]
 
     def record_error(self, host_id, kind, now):
+        _validate_host_id(host_id)
         if (not isinstance(kind, str) or (kind not in
                 ("timeout", "bad header", "not initialized", "refused")
                 and re.fullmatch(r"exit -?[0-9]{1,10}", kind) is None)):
@@ -279,6 +331,7 @@ class Store:
             self._error(host_id, kind, now)
 
     def mark_ok(self, host_id, now, t_before, t_after, header_now):
+        _validate_host_id(host_id)
         if not all(_number(value) for value in (now, t_before, t_after, header_now)):
             raise ValueError("invalid time")
         with self.lock, self.db:

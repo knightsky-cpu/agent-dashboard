@@ -83,6 +83,17 @@ class StoreTests(unittest.TestCase):
         self.open_store()
         self.assertTrue((self.temp / "state" / "hub.sqlite").is_file())
 
+    def test_open_secures_preexisting_database_with_world_readable_mode(self):
+        path = self.temp / "state" / "hub.sqlite"
+        store = self.open_store(path)
+        self.ingest(store, [self.event()])
+        store.db.close()
+        path.chmod(0o644)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+        reopened = self.open_store(path)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual([body["host_seq"] for body in self.bodies(reopened)], [1])
+
     def test_fixture_ingests_eight_events_without_gap_and_duplicates_are_ignored(self):
         store = self.open_store()
         header, lines = self.fixture()
@@ -113,6 +124,17 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.bodies(store)[1]["data"], {"from_seq": 2, "to_seq": 4})
         self.assertEqual(self.host(store)["boot_id"], "boot-2")
 
+    def test_repeated_empty_spool_records_gap_once_and_advances_cursor(self):
+        store = self.open_store()
+        self.ingest(store, [self.event(seq) for seq in range(1, 11)], self.header(last=10))
+        header = self.header(first=61, last=60)
+        for _ in range(3):
+            since = self.host(store)["last_seq"]
+            self.assertEqual(self.ingest(store, [], header, since=since), (0, 0, False))
+            self.assertEqual(self.host(store)["last_seq"], 60)
+        gaps = [body["data"] for body in self.bodies(store) if body["kind"] == "gap"]
+        self.assertEqual(gaps, [{"from_seq": 11, "to_seq": 60}])
+
     def test_rejected_trailing_line_advances_cursor_without_repull(self):
         store = self.open_store()
         self.assertEqual(self.ingest(store, [self.event(), self.event(2, kind="gap")],
@@ -126,6 +148,17 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.host(store)["last_seq"], 4)
         self.assertEqual(self.ingest(store, [], self.header(first=5, last=4), since=4),
                          (0, 0, False))
+
+    def test_since_above_header_in_same_epoch_keeps_cursor_and_stores_nothing(self):
+        store = self.open_store()
+        self.ingest(store, [self.event(10)], self.header(last=10), since=9)
+        before = self.bodies(store)
+        for events in ([], [self.event(5), self.event(11)]):
+            with self.subTest(events=bool(events)):
+                self.assertEqual(self.ingest(store, events, self.header(last=5), since=10),
+                                 (0, len(events), False))
+                self.assertEqual(self.host(store)["last_seq"], 10)
+                self.assertEqual(self.bodies(store), before)
 
     def test_partial_reply_requests_repull_and_out_of_range_seq_cannot_advance_cursor(self):
         store = self.open_store()
@@ -202,6 +235,18 @@ class StoreTests(unittest.TestCase):
             self.ingest(store, [], now=float("nan"))
         self.assertEqual(self.bodies(store), [])
 
+    def test_header_strings_must_be_utf8_storable_and_record_bad_header(self):
+        store = self.open_store()
+        for field in ("boot_id", "host_id", "epoch"):
+            with self.subTest(field=field):
+                header = dict(self.header(), **{field: "\ud800"})
+                with self.assertRaises(self.module.BadHeader):
+                    self.ingest(store, [self.event()], header)
+                self.assertEqual(self.bodies(store), [])
+                self.assertEqual(self.host(store)["last_error"], "bad header")
+                self.assertIsNone(self.host(store)["last_ok"])
+                self.assertIsNone(self.host(store)["epoch"])
+
     def assert_rejected(self, repull=False, **changes):
         store = self.open_store()
         self.assertEqual(self.ingest(store, [self.event(**changes)]), (0, 1, repull))
@@ -247,6 +292,27 @@ class StoreTests(unittest.TestCase):
         data = {"sys": {"a": {"b": {"c": {"d": {"e": {"f": 1}}}}}}}
         self.assert_rejected(kind="host.sample", data=data)
 
+    def test_data_dictionary_keys_are_strings_capped_at_two_hundred_without_truncation(self):
+        for index, location in enumerate((lambda value: {"sys": value},
+                                           lambda value: {"procs": [{"nested": value}]})):
+            with self.subTest(location=index):
+                store = self.open_store(self.temp / str(index) / "hub.sqlite")
+                data = location({"x" * 201: 1})
+                self.assertEqual(self.ingest(store, [self.event(kind="host.sample", data=data)]),
+                                 (0, 1, False))
+                self.assertEqual(self.bodies(store), [])
+                allowed = location({"x" * 200: "y" * 201})
+                self.assertEqual(self.ingest(store, [self.event(2, "host.sample", allowed)],
+                                             self.header(last=2), since=1), (1, 0, False))
+                self.assertEqual(self.bodies(store)[0]["data"], location({"x" * 200: "y" * 200}))
+        for kind in ("heartbeat", "host.sample"):
+            store = self.open_store(self.temp / kind / "hub.sqlite")
+            self.assertEqual(self.ingest(store, [self.event(kind=kind, data={"x" * 201: 1})]),
+                             (0, 1, False))
+            self.assertEqual(self.bodies(store), [])
+        with self.assertRaises(ValueError):
+            self.module._data("host.sample", {"sys": {7: "value"}})
+
     def test_reject_sample_over_sixty_four_kib_after_cleaning(self):
         self.assert_rejected(kind="host.sample", data={"procs": ["x" * 200] * 400})
 
@@ -275,6 +341,24 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.bodies(store)[0]["data"],
                          {"harness": "codex", "session_id": "synthetic-session", "input_tokens": 8,
                           "rate_limits": {"primary": {"used_percent": 2.5, "resets_at": 200}}})
+
+    def test_token_usage_omits_empty_rate_limits_and_empty_windows(self):
+        cases = [({}, {}),
+                 ({"primary": {}, "secondary": {}}, {}),
+                 ({"primary": {"window_minutes": False},
+                   "secondary": {"used_percent": "bad", "resets_at": None}}, {}),
+                 ({"primary": {"used_percent": 0}, "secondary": {}},
+                  {"rate_limits": {"primary": {"used_percent": 0}}}),
+                 ({"primary": {}, "secondary": {"window_minutes": 0, "resets_at": 0}},
+                  {"rate_limits": {"secondary": {"window_minutes": 0, "resets_at": 0}}}),
+                 ({"unexpected": {"used_percent": 1}}, {}),
+                 (None, {}), ([], {})]
+        for index, (limits, expected) in enumerate(cases):
+            with self.subTest(limits=limits):
+                store = self.open_store(self.temp / str(index) / "hub.sqlite")
+                self.assertEqual(self.ingest(store, [self.event(kind="token.usage", data={
+                    "rate_limits": limits})]), (1, 0, False))
+                self.assertEqual(self.bodies(store)[0]["data"], expected)
 
     def test_remaining_collector_data_shapes_and_optional_claude_strings(self):
         store = self.open_store()
@@ -334,6 +418,26 @@ class StoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.record_error("alpha", kind, 120.0)
         self.assertEqual(self.host(store)["last_error"], "exit 255")
+
+    def test_configured_host_id_is_validated_before_every_public_write(self):
+        store = self.open_store()
+        self.ingest(store, [self.event()])
+        before = store.snapshot(100.0, 3)
+        changes = store.db.total_changes
+        for method in ("ingest", "record_error", "mark_ok"):
+            for host_id in (None, 7, [], "", "Alpha", "alpha\n", "x" * 33):
+                with self.subTest(method=method, host_id=host_id):
+                    with self.assertRaises(ValueError) as raised:
+                        if method == "ingest":
+                            store.ingest(host_id, self.header(), [], 0, 100.0)
+                        elif method == "record_error":
+                            store.record_error(host_id, "timeout", 100.0)
+                        else:
+                            store.mark_ok(host_id, 100.0, 100.0, 100.0, 100.0)
+                    self.assertNotIsInstance(raised.exception, self.module.BadHeader)
+                    self.assertEqual(store.db.total_changes, changes)
+                    self.assertEqual(store.snapshot(100.0, 3), before)
+                    self.assertEqual(len(self.bodies(store)), 1)
 
     def test_mark_ok_uses_midpoint_offsets_and_discards_roundtrips_over_two_seconds(self):
         store = self.open_store()
@@ -531,6 +635,23 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.bodies(store), [])
         self.assertEqual(store.snapshot(100.0, 3), {"last_id": 0, "hosts": {}})
 
+    def test_sqlite_integer_overflow_rejects_one_line_and_next_pull_is_unaffected(self):
+        for index, timestamp in enumerate((10 ** 20, 2 ** 63, -(2 ** 63) - 1)):
+            for kind in ("heartbeat", "host.sample"):
+                with self.subTest(timestamp=timestamp, kind=kind):
+                    store = self.open_store(self.temp / str(index) / kind / "hub.sqlite")
+                    events = [self.event(), self.event(2, kind, ts=timestamp), self.event(3)]
+                    self.assertEqual(self.ingest(store, events, self.header(last=3)), (2, 1, False))
+                    self.assertEqual(self.host(store)["last_seq"], 3)
+                    self.assertIsNone(self.host(store)["latest_sample"])
+                    self.assertEqual(self.ingest(store, [self.event(4)], self.header(last=4),
+                                                 since=3), (1, 0, False))
+                    self.assertEqual([body["host_seq"] for body in self.bodies(store)], [1, 3, 4])
+        store = self.open_store(self.temp / "boundaries" / "hub.sqlite")
+        self.assertEqual(self.ingest(store, [self.event(ts=2 ** 63 - 1),
+                                             self.event(2, ts=-(2 ** 63))],
+                                     self.header(last=2)), (2, 0, False))
+
     def test_sample_with_six_nested_containers_is_accepted(self):
         store = self.open_store()
         data = {"sys": {"a": {"b": {"c": {"d": {"e": 1}}}}}}
@@ -543,6 +664,33 @@ class StoreTests(unittest.TestCase):
         line = json.dumps(event).replace('"used_percent": 1.0', '"used_percent": 1e999')
         self.assertEqual(store.ingest("alpha", self.header(), [line], 0, 100.0), (0, 1, False))
         self.assertEqual(self.bodies(store), [])
+
+    def test_integer_parser_is_bounded_and_only_rebuilt_bodies_are_serialized(self):
+        store = self.open_store()
+        valid = self.event(extra="discarded")
+        with mock.patch.object(self.module.json, "loads", wraps=json.loads) as loads:
+            with mock.patch.object(self.module, "_json", wraps=self.module._json) as serialize:
+                self.assertEqual(self.ingest(store, [valid]), (1, 0, False))
+        hook = loads.call_args.kwargs.get("parse_int")
+        self.assertIsNotNone(hook, "every event line must supply a bounded parse_int hook")
+        self.assertEqual(hook("9" * 20), int("9" * 20))
+        for literal in ("9" * 21, "9" * 10000, "-" + "9" * 21):
+            with self.subTest(length=len(literal)):
+                with self.assertRaises(ValueError):
+                    hook(literal)
+        self.assertTrue(serialize.call_args_list)
+        for call in serialize.call_args_list:
+            self.assertNotIn("extra", call.args[0])
+        oversized = json.dumps(self.event(2, extra=0)).replace('"extra": 0', '"extra": ' + "9" * 10000)
+        self.assertEqual(store.ingest("alpha", self.header(last=2), [oversized], 1, 100.0),
+                         (0, 1, True))
+        self.assertEqual(self.host(store)["last_seq"], 1)
+        for index, suffix in enumerate(('"extra": 1e999', '"extra": {"nested": [1e999]}')):
+            with self.subTest(nonfinite=index):
+                line = json.dumps(self.event(2, extra=0)).replace('"extra": 0', suffix)
+                self.assertEqual(store.ingest("alpha", self.header(last=2), [line], 1, 100.0),
+                                 (0, 1, False))
+        self.assertEqual([body["host_seq"] for body in self.bodies(store)], [1])
 
     def test_large_finite_offsets_keep_a_finite_even_median(self):
         store = self.open_store()
