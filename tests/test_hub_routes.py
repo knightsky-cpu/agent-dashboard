@@ -143,7 +143,7 @@ class HubRouteTests(unittest.TestCase):
                                            return_value=({"machines": []}, {"taken": 100.0})) as collect:
                         with mock.patch.object(module, "render", return_value="page"):
                             module.refresh(self.temp)
-                    collect.assert_called_once_with(self.temp)
+                    collect.assert_called_once_with(self.temp, hub=None)
                     module.STATE.update(key="invented-key", hosts={"alpha"})
                     for path in ("/live.json", "/events", "/history", "/snapshot"):
                         handler = self.handler(path, module=module)
