@@ -100,6 +100,12 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN, unless i
 
 ### C2 · the sampler and process identity
 
+0. **Fixes from the C1 final review (in `collector.py`, each with its own RED test first):**
+   - the `token.usage` allow-list gains `last_input_tokens` (int), per design §4;
+   - `read` parses each segment line at most once per request (the header scan and the event output share the parsed newest segment);
+   - a `state.json` whose `boot_id` cannot be encoded as UTF-8 is unreadable state (exit 3, "not initialized"), not "read failed";
+   - a `config.json` that is not a JSON object raises `ValueError`, like other bad config.
+
 1. **`probe.py` gains pids (the only change to `probe.py`).** In `processes()`, each group keeps `"pids": sorted(<its root pids>)` instead of discarding `roots`. RED first, in a new `tests/test_collector_probe_pids.py`, using `processes(False)` with patched readers like the A2 wiring test.
 1b. **`load_probe(bin_dir)`** uses `importlib.util.spec_from_file_location("probe", os.path.join(bin_dir, "probe.py"))`.
    - **The test:** a child `sys.executable -I -B` process with `timeout=30` loads a **fake** `probe.py` from a temporary folder. This is the documented exception to the subprocess guard.
