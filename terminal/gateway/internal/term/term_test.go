@@ -1,0 +1,259 @@
+package term
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func startShell(t *testing.T, script string) *Process {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	process, err := Start(ctx, []string{"/bin/sh", "-c", script}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
+	if err != nil {
+		t.Fatalf("start terminal: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := process.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+	return process
+}
+
+// Removing Setsid/Setctty or either environment override breaks the child-visible result.
+func TestEnvironmentControllingTerminalAndIndependentReap(t *testing.T) {
+	process := startShell(t, `test -t 0 && test -t 1 && test -t 2 || exit 7; printf '%s/%s' "$TERM" "$COLORTERM"`)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := process.Wait(ctx); err != nil {
+		t.Fatalf("reap independently of consumer: %v", err)
+	}
+	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
+		t.Fatalf("child is still present after Wait: %v", err)
+	}
+	output, err := io.ReadAll(process)
+	if err != nil || string(output) != "xterm-256color/truecolor" {
+		t.Fatalf("output = %q, %v", output, err)
+	}
+}
+
+func TestInvalidStart(t *testing.T) {
+	for _, args := range [][]string{nil, {"/no-such-terminal-command"}} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, err := Start(ctx, args, Options{Rows: 24, Cols: 80})
+		cancel()
+		if err == nil {
+			t.Fatalf("started invalid command %v", args)
+		}
+	}
+}
+
+func TestResizeReachesSlave(t *testing.T) {
+	process := startShell(t, `stty -echo; printf ready; read value; stty size`)
+	ready := make([]byte, 5)
+	if _, err := io.ReadFull(process, ready); err != nil || string(ready) != "ready" {
+		t.Fatalf("ready = %q, %v", ready, err)
+	}
+	if err := process.Resize(43, 119); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := process.Write([]byte("continue\n")); err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(process)
+	if err != nil || strings.TrimSpace(string(output)) != "43 119" {
+		t.Fatalf("size = %q, %v", output, err)
+	}
+}
+
+func TestByteExactSplitUTF8(t *testing.T) {
+	process := startShell(t, `stty raw -echo -opost; printf ready; dd bs=1 count=8 2>/dev/null`)
+	ready := make([]byte, 5)
+	if _, err := io.ReadFull(process, ready); err != nil || string(ready) != "ready" {
+		t.Fatalf("ready = %q, %v", ready, err)
+	}
+	want := []byte{0, 13, 10, 0xf0, 0x9f, 0x98, 0x80, 0xff}
+	for _, data := range [][]byte{want[:4], want[4:6], want[6:]} {
+		if _, err := process.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	output, err := io.ReadAll(process)
+	if err != nil || string(output) != string(want) {
+		t.Fatalf("echo = %x, %v; want %x", output, err, want)
+	}
+}
+
+type zeroCounter int64
+
+func (count *zeroCounter) Write(data []byte) (int, error) {
+	if !bytes.Equal(data, make([]byte, len(data))) {
+		return 0, io.ErrUnexpectedEOF
+	}
+	*count += zeroCounter(len(data))
+	return len(data), nil
+}
+
+// Catch lost tail bytes and an unbounded output queue with a streaming consumer.
+func TestFloodCompleteBoundedMemoryAndCPU(t *testing.T) {
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var usageBefore, usageAfter syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usageBefore); err != nil {
+		t.Fatal(err)
+	}
+	process := startShell(t, `stty -opost; dd if=/dev/zero bs=65536 count=800 2>/dev/null`)
+	var count zeroCounter
+	buffer := make([]byte, 32768)
+	peak := before.HeapAlloc
+	for {
+		n, err := process.Read(buffer)
+		if _, writeErr := count.Write(buffer[:n]); writeErr != nil {
+			t.Fatal("non-zero byte in synthetic flood")
+		}
+		var current runtime.MemStats
+		runtime.ReadMemStats(&current)
+		if current.HeapAlloc > peak {
+			peak = current.HeapAlloc
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count != 50*1024*1024 {
+		t.Fatalf("flood bytes = %d", count)
+	}
+	if peak > before.HeapAlloc+24*1024*1024 {
+		t.Fatal("retained flood memory exceeded the bounded streaming budget")
+	}
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usageAfter); err != nil {
+		t.Fatal(err)
+	}
+	cpuMicros := (usageAfter.Utime.Sec-usageBefore.Utime.Sec)*1000000 + int64(usageAfter.Utime.Usec-usageBefore.Utime.Usec)
+	if cpuMicros > 8*1000000 {
+		t.Fatal("synthetic flood exceeded its CPU budget")
+	}
+}
+
+func TestSlowConsumerBackpressure(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "complete")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	process, err := Start(ctx, []string{"/bin/sh", "-c", `stty -opost; dd if=/dev/zero bs=65536 count=64 2>/dev/null; printf done > "$1"`, "shell", marker}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Close()
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("writer finished while the consumer was stalled")
+	}
+	count, err := io.Copy(io.Discard, process)
+	if err != nil || count != 4*1024*1024 {
+		t.Fatalf("drained bytes = %d, %v", count, err)
+	}
+	if err := process.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "done" {
+		t.Fatalf("completion marker = %q, %v", data, err)
+	}
+}
+
+func TestCloseDrainsBeforeMasterClose(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "drained")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	process, err := Start(ctx, []string{"/bin/sh", "-c", `stty -opost; trap 'dd if=/dev/zero bs=65536 count=16 2>/dev/null; printf drained > "$1"; exit' HUP; printf ready; read value`, "shell", marker}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Close()
+	ready := make([]byte, 5)
+	if _, err := io.ReadFull(process, ready); err != nil || string(ready) != "ready" {
+		t.Fatalf("ready = %q, %v", ready, err)
+	}
+	if err := process.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "drained" {
+		t.Fatalf("child could not finish its shutdown output: %q, %v", data, err)
+	}
+	if err := process.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
+		t.Fatal("child remains after close")
+	}
+}
+
+func TestCloseSignalsForegroundGroupAndReaps(t *testing.T) {
+	process := startShell(t, `set -m; trap 'wait; exit' HUP TERM; sleep 30 & child=$!; printf '%s\n' "$child"; fg >/dev/null`)
+	var line []byte
+	one := []byte{0}
+	for len(line) < 32 {
+		if _, err := io.ReadFull(process, one); err != nil {
+			t.Fatal(err)
+		}
+		if one[0] == '\n' {
+			break
+		}
+		line = append(line, one[0])
+	}
+	child, err := strconv.Atoi(strings.TrimSpace(string(line)))
+	if err != nil {
+		t.Fatalf("synthetic child identifier: %v", err)
+	}
+	group, err := syscall.Getpgid(child)
+	if err != nil || group == process.PID() {
+		t.Fatal("test did not create a separate foreground process group")
+	}
+	if err := process.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for syscall.Kill(child, 0) != syscall.ESRCH && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if err := syscall.Kill(child, 0); err != syscall.ESRCH {
+		t.Fatal("foreground child remains after close")
+	}
+	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
+		t.Fatal("shell remains after close")
+	}
+}
+
+func TestCloseEscalatesAndIsIdempotent(t *testing.T) {
+	process := startShell(t, `trap '' HUP TERM; printf ready; while :; do :; done`)
+	ready := make([]byte, 5)
+	if _, err := io.ReadFull(process, ready); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if err := process.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(started) > 2*time.Second {
+		t.Fatal("close exceeded its time limit")
+	}
+	if err := process.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
+		t.Fatal("unreaped shell after forced close")
+	}
+}

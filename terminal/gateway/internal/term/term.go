@@ -1,0 +1,222 @@
+// Package term runs a command in its own session on a controlling PTY.
+package term
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/pty"
+)
+
+const readSize = 32 * 1024
+
+type Options struct {
+	Rows, Cols   uint16
+	Env          []string
+	CloseTimeout time.Duration
+}
+
+type Process struct {
+	pair       *pty.Pair
+	cmd        *exec.Cmd
+	output     chan []byte
+	closing    chan struct{}
+	readDone   chan struct{}
+	childDone  chan struct{}
+	closeDone  chan struct{}
+	closeOnce  sync.Once
+	readMu     sync.Mutex
+	pending    []byte
+	readErr    error
+	waitErr    error
+	closeErr   error
+	closeLimit time.Duration
+}
+
+func Start(ctx context.Context, args []string, options Options) (*Process, error) {
+	if len(args) == 0 || args[0] == "" {
+		return nil, errors.New("a terminal command is required")
+	}
+	if options.Rows == 0 || options.Cols == 0 || options.CloseTimeout < 0 {
+		return nil, errors.New("invalid terminal options")
+	}
+	if options.CloseTimeout == 0 {
+		options.CloseTimeout = 2 * time.Second
+	}
+	pair, err := pty.Open()
+	if err != nil {
+		return nil, err
+	}
+	if err := pair.Resize(options.Rows, options.Cols); err != nil {
+		pair.Close()
+		return nil, err
+	}
+	process := &Process{
+		pair: pair, output: make(chan []byte, 2), closing: make(chan struct{}),
+		readDone: make(chan struct{}), childDone: make(chan struct{}),
+		closeDone: make(chan struct{}), closeLimit: options.CloseTimeout,
+	}
+	command := exec.CommandContext(ctx, args[0], args[1:]...)
+	command.Stdin, command.Stdout, command.Stderr = pair.Slave, pair.Slave, pair.Slave
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	baseEnv := options.Env
+	if baseEnv == nil {
+		baseEnv = os.Environ()
+	}
+	command.Env = append(append([]string(nil), baseEnv...), "TERM=xterm-256color", "COLORTERM=truecolor")
+	// CommandContext must terminate the terminal job, rather than just the shell.
+	command.Cancel = func() error {
+		go process.Close()
+		return nil
+	}
+	process.cmd = command
+	if err := command.Start(); err != nil {
+		pair.Close()
+		return nil, err
+	}
+	pair.Slave.Close()
+	go func() {
+		process.waitErr = command.Wait()
+		close(process.childDone)
+	}()
+	go process.pump()
+	return process, nil
+}
+
+func (p *Process) PID() int { return p.cmd.Process.Pid }
+
+// Wait never depends on a reader consuming terminal output.
+func (p *Process) Wait(ctx context.Context) error {
+	select {
+	case <-p.childDone:
+		return p.waitErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *Process) pump() {
+	defer close(p.readDone)
+	defer close(p.output)
+	for {
+		buffer := make([]byte, readSize)
+		n, err := p.pair.Master.Read(buffer)
+		if n != 0 {
+			select {
+			case <-p.closing:
+				// A disconnected consumer must not prevent draining to EOF.
+			case p.output <- buffer[:n]:
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, syscall.EIO) {
+				p.readErr = io.EOF
+			} else {
+				p.readErr = err
+			}
+			return
+		}
+		// Darwin can return tiny PTY reads under a flood. Yield to let them
+		// coalesce. Linux must read without this pause (decision rule 12).
+		if runtime.GOOS == "darwin" {
+			time.Sleep(100 * time.Microsecond)
+		}
+	}
+}
+
+func (p *Process) Read(buffer []byte) (int, error) {
+	if len(buffer) == 0 {
+		return 0, nil
+	}
+	p.readMu.Lock()
+	defer p.readMu.Unlock()
+	if len(p.pending) == 0 {
+		data, ok := <-p.output
+		if !ok {
+			return 0, p.readErr
+		}
+		p.pending = data
+	}
+	n := copy(buffer, p.pending)
+	p.pending = p.pending[n:]
+	return n, nil
+}
+
+func (p *Process) Write(buffer []byte) (int, error) {
+	select {
+	case <-p.closing:
+		return 0, os.ErrClosed
+	default:
+		return p.pair.Master.Write(buffer)
+	}
+}
+
+func (p *Process) Resize(rows, cols uint16) error { return p.pair.Resize(rows, cols) }
+
+func (p *Process) signalJob(signal syscall.Signal, groups map[int]bool) {
+	if group, err := p.pair.ForegroundGroup(); err == nil && group > 1 {
+		groups[group] = true
+	}
+	groups[p.PID()] = true
+	for group := range groups {
+		_ = syscall.Kill(-group, signal)
+	}
+}
+
+// Close releases back-pressure, signals the foreground job and shell group,
+// drains through EOF, and reaps independently. A stuck slave has a hard limit.
+func (p *Process) Close() error {
+	p.closeOnce.Do(func() {
+		defer close(p.closeDone)
+		close(p.closing)
+		child, reader := p.childDone, p.readDone
+		select {
+		case <-child:
+			child = nil
+		default:
+		}
+		select {
+		case <-reader:
+			reader = nil
+		default:
+		}
+		if child == nil && reader == nil {
+			p.closeErr = p.pair.Master.Close()
+			return
+		}
+		groups := make(map[int]bool)
+		p.signalJob(syscall.SIGHUP, groups)
+		terminate := time.NewTimer(p.closeLimit / 4)
+		kill := time.NewTimer(p.closeLimit / 2)
+		deadline := time.NewTimer(p.closeLimit)
+		defer terminate.Stop()
+		defer kill.Stop()
+		defer deadline.Stop()
+		for child != nil || reader != nil {
+			select {
+			case <-child:
+				child = nil
+			case <-reader:
+				reader = nil
+			case <-terminate.C:
+				p.signalJob(syscall.SIGTERM, groups)
+			case <-kill.C:
+				p.signalJob(syscall.SIGKILL, groups)
+			case <-deadline.C:
+				p.closeErr = context.DeadlineExceeded
+				p.pair.Master.Close()
+				return
+			}
+		}
+		p.closeErr = p.pair.Master.Close()
+	})
+	<-p.closeDone
+	return p.closeErr
+}

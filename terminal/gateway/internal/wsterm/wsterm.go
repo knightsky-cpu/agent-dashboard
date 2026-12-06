@@ -1,0 +1,331 @@
+// Package wsterm bridges an already-authorised session to a terminal. It does
+// not authenticate requests or mint sessions; those are the HTTP gate's job.
+package wsterm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	maxMessage  = 64 * 1024
+	outputRead  = 16 * 1024
+	batchWindow = 2 * time.Millisecond
+	closeWindow = 250 * time.Millisecond
+)
+
+// Gate is checked immediately before each message's bytes or control action
+// can reach the terminal, and before each outbound data frame.
+// Wire session.OnEnd to Bridge.End for immediate closure of idle sockets.
+type Gate interface{ Allowed(sessionID string) bool }
+
+// Close must interrupt blocked Read and Write calls and drain the underlying
+// PTY within a bounded time. The terminal process package satisfies this seam.
+type Terminal interface {
+	io.ReadWriteCloser
+	Resize(rows, cols uint16) error
+}
+
+type Bridge struct {
+	origin   string
+	pattern  string
+	gate     Gate
+	mu       sync.Mutex
+	stopped  bool
+	sockets  map[*socket]struct{}
+	requests sync.WaitGroup
+}
+
+func New(origin string, gate Gate) (*Bridge, error) {
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(origin, "*?\\") || gate == nil {
+		return nil, errors.New("an exact HTTP origin and session gate are required")
+	}
+	// OriginPatterns is a glob API. Escape IPv6 brackets rather than making
+	// them a character class. The exact header check below is also required:
+	// the library allows a matching request Host regardless of the scheme.
+	pattern := strings.NewReplacer("[", "\\[", "]", "\\]").Replace(origin)
+	return &Bridge{origin: origin, pattern: pattern, gate: gate, sockets: make(map[*socket]struct{})}, nil
+}
+
+// Handler binds one terminal to one accepted socket. The caller retains the
+// terminal if the upgrade is rejected; ownership transfers on acceptance.
+func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
+	var used atomic.Bool
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origins := r.Header.Values("Origin")
+		if len(origins) != 1 || origins[0] != b.origin || sessionID == "" || terminal == nil || !b.gate.Allowed(sessionID) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if !used.CompareAndSwap(false, true) {
+			http.Error(w, "terminal already attached", http.StatusConflict)
+			return
+		}
+		b.mu.Lock()
+		if b.stopped {
+			b.mu.Unlock()
+			http.Error(w, "gateway shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		b.requests.Add(1)
+		b.mu.Unlock()
+		defer b.requests.Done()
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{b.pattern}, CompressionMode: websocket.CompressionDisabled})
+		if err != nil {
+			used.Store(false)
+			return
+		}
+		conn.SetReadLimit(maxMessage)
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		s := &socket{bridge: b, id: sessionID, terminal: terminal, conn: conn, ctx: ctx, cancel: cancel, stopping: make(chan struct{}), closed: make(chan struct{}), terminalDone: make(chan struct{})}
+		b.mu.Lock()
+		b.sockets[s] = struct{}{}
+		stopped := b.stopped
+		b.mu.Unlock()
+		defer func() { b.mu.Lock(); delete(b.sockets, s); b.mu.Unlock() }()
+		if stopped {
+			s.stop(websocket.StatusGoingAway)
+		} else {
+			s.allowed()
+		}
+		chunks := make(chan outputChunk) // No unbounded application output queue.
+		var workers sync.WaitGroup
+		workers.Add(4)
+		go func() { defer workers.Done(); s.readInput() }()
+		go func() { defer workers.Done(); s.readOutput(chunks) }()
+		go func() { defer workers.Done(); s.writeOutput(chunks) }()
+		go func() {
+			defer workers.Done()
+			select {
+			case <-ctx.Done():
+				s.stop(websocket.StatusGoingAway)
+			case <-s.closed:
+			}
+		}()
+		<-s.closed
+		workers.Wait()
+		<-s.terminalDone
+	})
+}
+
+// End is the session table's OnEnd callback: revoke, rotation and expiry all
+// end every socket for that session, including a socket with no traffic.
+func (b *Bridge) End(sessionID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for s := range b.sockets {
+		if s.id == sessionID {
+			s.stop(websocket.StatusPolicyViolation)
+		}
+	}
+}
+
+func (b *Bridge) Shutdown(ctx context.Context) error {
+	b.mu.Lock()
+	b.stopped = true
+	for s := range b.sockets {
+		s.stop(websocket.StatusGoingAway)
+	}
+	b.mu.Unlock()
+	done := make(chan struct{})
+	go func() { b.requests.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type socket struct {
+	bridge       *Bridge
+	id           string
+	terminal     Terminal
+	conn         *websocket.Conn
+	ctx          context.Context
+	cancel       context.CancelFunc
+	once         sync.Once
+	stopping     chan struct{}
+	closed       chan struct{}
+	terminalDone chan struct{}
+}
+
+func (s *socket) stop(code websocket.StatusCode) {
+	s.once.Do(func() {
+		close(s.stopping)
+		go func() { defer close(s.terminalDone); _ = s.terminal.Close() }()
+		go func() {
+			// A peer that stops reading must not delay revocation or shutdown.
+			timer := time.AfterFunc(closeWindow, func() { _ = s.conn.CloseNow() })
+			_ = s.conn.Close(code, "")
+			timer.Stop()
+			s.cancel()
+			close(s.closed)
+		}()
+	})
+}
+
+func (s *socket) allowed() bool {
+	select {
+	case <-s.stopping:
+		return false
+	default:
+	}
+	if !s.bridge.gate.Allowed(s.id) {
+		s.stop(websocket.StatusPolicyViolation)
+		return false
+	}
+	return true
+}
+
+func (s *socket) readInput() {
+	for s.allowed() {
+		kind, data, err := s.conn.Read(s.ctx)
+		if err != nil {
+			s.stop(websocket.StatusNormalClosure)
+			return
+		}
+		// Read assembles a fragmented message without touching the terminal.
+		// Recheck after its final fragment, before acting on any of its bytes.
+		if !s.allowed() {
+			return
+		}
+		if kind == websocket.MessageText {
+			rows, cols, err := resizeMessage(data)
+			if err != nil {
+				s.stop(websocket.StatusPolicyViolation)
+				return
+			}
+			if !s.allowed() {
+				return
+			}
+			if err := s.terminal.Resize(rows, cols); err != nil {
+				s.stop(websocket.StatusGoingAway)
+				return
+			}
+			continue
+		}
+		for len(data) > 0 {
+			if !s.allowed() {
+				return
+			}
+			n, err := s.terminal.Write(data)
+			if n < 0 || n > len(data) || err != nil || n == 0 {
+				s.stop(websocket.StatusGoingAway)
+				return
+			}
+			data = data[n:]
+		}
+	}
+}
+
+func resizeMessage(data []byte) (uint16, uint16, error) {
+	var value struct {
+		Type string `json:"type"`
+		Rows uint16 `json:"rows"`
+		Cols uint16 `json:"cols"`
+	}
+	if len(data) > 1024 {
+		return 0, 0, errors.New("control message too large")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return 0, 0, err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF || value.Type != "resize" || value.Rows == 0 || value.Cols == 0 {
+		return 0, 0, errors.New("invalid resize control")
+	}
+	return value.Rows, value.Cols, nil
+}
+
+type outputChunk struct {
+	data []byte
+	err  error
+}
+
+func (s *socket) readOutput(chunks chan<- outputChunk) {
+	for s.allowed() {
+		data := make([]byte, outputRead)
+		n, err := s.terminal.Read(data)
+		select {
+		case chunks <- outputChunk{data[:n], err}:
+		case <-s.stopping:
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (s *socket) writeOutput(chunks <-chan outputChunk) {
+	buffer := make([]byte, 0, maxMessage)
+	timer := time.NewTimer(batchWindow)
+	timer.Stop()
+	defer timer.Stop()
+	var tick <-chan time.Time
+	flush := func() bool {
+		if len(buffer) == 0 {
+			return true
+		}
+		if !s.allowed() {
+			return false
+		}
+		if err := s.conn.Write(s.ctx, websocket.MessageBinary, buffer); err != nil {
+			s.stop(websocket.StatusGoingAway)
+			return false
+		}
+		buffer = buffer[:0]
+		timer.Stop()
+		tick = nil
+		return true
+	}
+	for {
+		select {
+		case <-s.stopping:
+			return
+		case chunk := <-chunks:
+			if len(buffer)+len(chunk.data) > maxMessage && !flush() {
+				return
+			}
+			buffer = append(buffer, chunk.data...)
+			if chunk.err != nil {
+				if !flush() {
+					return
+				}
+				if errors.Is(chunk.err, io.EOF) {
+					s.stop(websocket.StatusNormalClosure)
+				} else {
+					s.stop(websocket.StatusGoingAway)
+				}
+				return
+			}
+			if len(buffer) == maxMessage {
+				if !flush() {
+					return
+				}
+			} else if len(buffer) > 0 && tick == nil {
+				timer.Reset(batchWindow)
+				tick = timer.C
+			}
+		case <-tick:
+			if !flush() {
+				return
+			}
+		}
+	}
+}
