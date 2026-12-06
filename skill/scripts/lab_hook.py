@@ -20,18 +20,32 @@ RETRY_SLEEP = 0.0005
 def _address_free(value):
     if not value.strip() or value != value.strip():
         return False
-    for part in value.split(" "):
-        # Check both forms: stripping a port from ::1 would hide the address.
-        for candidate in (part.removesuffix("."), re.sub(r":\d+$", "", part).removesuffix(".")):
-            if (re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", candidate)
-                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", candidate)
-                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", candidate)):
+    # Refuse four numeric parts anywhere, including hex and leading-zero forms.
+    # Bare integers and two/three-part numbers are valid task ids, intentionally.
+    number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
+    if re.search(number + r"(?:\." + number + r"){3}", value):
+        return False
+    for part in re.split(r"[\s\[\]/]+", value):
+        pending, checked = [part], set()
+        while pending:
+            candidate = pending.pop()
+            if not candidate or candidate in checked:
+                continue
+            checked.add(candidate)
+            if (re.fullmatch(r"(?:[0-9A-Fa-f]{1,2}:){5}[0-9A-Fa-f]{1,2}", candidate)
+                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", candidate)
+                    or re.fullmatch(r"[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}", candidate)):
                 return False
             try:
-                ipaddress.ip_address(candidate)
+                ipaddress.IPv6Address(candidate)
             except ValueError:
-                continue
-            return False
+                pass
+            else:
+                return False
+            # Check the original too: stripping a port from ::1 hides its address.
+            # Try each removal in any order, including a dangling port colon.
+            pending.extend((candidate.rstrip("."), candidate.split("%", 1)[0],
+                            re.sub(r":[0-9]*$", "", candidate)))
     return True
 
 
@@ -137,7 +151,7 @@ def _append(home, session, raw):
                 if attempt:
                     time.sleep(RETRY_SLEEP)
                 try:
-                    descriptor = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT |
+                    descriptor = os.open(name, os.O_RDWR | os.O_APPEND | os.O_CREAT |
                                          os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=inbox)
                 except FileNotFoundError:
                     continue
@@ -157,11 +171,16 @@ def _append(home, session, raw):
                     if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
                         continue
                     info = os.fstat(descriptor)
-                    if info.st_size + len(raw) > MAX_FILE_BYTES:
+                    # Under LOCK_EX, an unfinished line belongs to a dead writer.
+                    # Separate it in the same write so it cannot swallow this event.
+                    append_raw = raw
+                    if info.st_size and os.pread(descriptor, 1, info.st_size - 1) != b"\n":
+                        append_raw = b"\n" + raw
+                    if info.st_size + len(append_raw) > MAX_FILE_BYTES:
                         return
                     os.fchmod(descriptor, 0o600)
                     try:
-                        if os.write(descriptor, raw) != len(raw):
+                        if os.write(descriptor, append_raw) != len(append_raw):
                             raise OSError("short write")
                     except BaseException:
                         os.ftruncate(descriptor, info.st_size)

@@ -22,7 +22,22 @@ HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invali
                     "192.0.2.1:8080", "2001:db8::1", "::1", "::ffff:192.0.2.1",
                     "aa:bb:cc:dd:ee:ff", "host 192.0.2.1", "192.0.2.1.", "   ",
                     " alpha", "alpha ", "192.0.2.1:8080 [abcd]", "2001:db8::1 [abcd]",
-                    "host 2001:db8::1", "aa-bb-cc-dd-ee-ff")
+                    "host 2001:db8::1", "aa-bb-cc-dd-ee-ff",
+                    "host-192.0.2.1", "host_192.0.2.1", "host/192.0.2.1", "x:192.0.2.1",
+                    "lane-192.0.2.1", "a.192.0.2.1", "192.0.2.1-x", "host:192.0.2.1:22",
+                    "192.0.2.1:8080:9", "192.0.2.1:", "192.0.2.1..", "192.0.2.1:22.",
+                    "role 192.0.2.1..", "r:192.0.2.1", "192.0.2.1:8080.", "host 192.0.2.1:8080.",
+                    "2001:db8::1:", "0:1b:63:84:45:e6", "a:b:c:d:e:f", "aabb.ccdd.eeff",
+                    "0x0a.0.0.1", "0300.0250.0.1", "0192.0.2.1", "192.0.2.0001",
+                    "012.0.0.1", "192.000.002.001", "fe80::1%en0", "[::1]:22",
+                    "::ffff:c000:201", "AA:BB:CC:DD:EE:FF:22", "192.0.2.1.:22",
+                    "2001:db8::1.", "fe80::1:22", "v1.2.3.4",
+                    "[2001:db8::1%zone]:8080..", "[2001:db8::1]:8080.%zone",
+                    "label/[2001:db8::1]/label", "host [aabb.ccdd.eeff]:22.",
+                    "label 2001:db8::1%zone.:8080", "0xc0.0x00.0x02.0x01", "0300.0.02.01")
+PLAIN_METADATA = ("lane-2", "alpha", "v1.2:x", "release-1.2.3", "167772161", "10.1", "127.1",
+                  "0xc0a80001", "1.2.3", "toolu_01ABCdef", "mcp__srv__do_thing", "aabbccddeeff",
+                  "a" * 64)
 CASES = [
     ("PreToolUse", "tool.start", {"tool_name": "Read", "tool_use_id": "use-1"}),
     ("PostToolUse", "tool.end", {"tool_name": "Read", "tool_use_id": "use-1", "ok": True}),
@@ -221,6 +236,61 @@ class HookTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before)
         self.call(good)
         self.assertEqual(len(self.lines()), 2)
+
+    def test_dead_writer_tail_is_preserved_and_separated_in_one_capped_write(self):
+        clock = patch.object(self.hook.time, "time", return_value=1000)
+        clock.start()
+        self.addCleanup(clock.stop)
+        good = dict(hook_event_name="Stop", session_id="session-1")
+        self.call(good)
+        path = self.home / "inbox/claude-session-1.jsonl"
+        complete = path.read_bytes()
+        tail = b'{"v":1,"kind":'
+        path.write_bytes(complete + tail)
+        original = os.write
+        with patch.object(self.hook.os, "write", wraps=original) as write:
+            self.call(good)
+        self.assertEqual(write.call_count, 1)
+        appended = write.call_args[0][1]
+        self.assertTrue(appended.startswith(b"\n{"))
+        self.assertEqual(path.read_bytes(), complete + tail + appended)
+        self.assertEqual(json.loads(appended[1:])["kind"], "turn.stop")
+
+        # The separator consumes backlog capacity too; failed writes roll back
+        # only their own bytes, leaving the previous dead writer's tail intact.
+        for raises in (False, True):
+            path.write_bytes(complete + tail)
+            before = path.read_bytes()
+
+            def broken(descriptor, raw):
+                count = original(descriptor, raw[:2])
+                if raises:
+                    raise OSError("synthetic append failure")
+                return count
+
+            with patch.object(self.hook.os, "write", side_effect=broken):
+                self.call(good)
+            self.assertEqual(path.read_bytes(), before)
+        with patch.object(self.hook, "MAX_FILE_BYTES", len(before) + len(appended) - 1):
+            self.call(good)
+        self.assertEqual(path.read_bytes(), before)
+        with patch.object(self.hook, "MAX_FILE_BYTES", len(before) + len(appended)):
+            self.call(good)
+        self.assertEqual(path.read_bytes(), before + appended)
+
+    def test_plain_metadata_and_reference_forms_still_pass(self):
+        for value in PLAIN_METADATA:
+            with self.subTest(value=value):
+                self.assertTrue(self.hook._id(value))
+                self.assertTrue(self.hook._name(value))
+                event = self.hook._metadata(dict(hook_event_name="TaskCreated", session_id=value,
+                    agent_id=value, task_id=value, teammate_name=value),
+                    dict(LAB_AGENT_ID=value, LAB_ROLE=value, LAB_TASK_ID=value, LAB_PARENT_AGENT=value))
+                self.assertEqual(event["data"], dict(harness="claude", session_id=value, hook_pid=os.getppid(),
+                    agent_id=value, task_id=value, teammate_name=value,
+                    lab=dict(agent_id=value, role=value, task_id=value, parent=value)))
+        for value in ("worker [3fa9c1]", "worker [aabbccddeeff]", "worker [ABCD0123456789ef]"):
+            self.assertTrue(self.hook._recipient(value))
 
     def test_busy_sibling_lock_is_retried_instead_of_dropping_event(self):
         flock = self.hook.fcntl.flock

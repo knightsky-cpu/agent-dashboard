@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tests.test_lab_hook import CONTENT, HOSTILE_METADATA
+from tests.test_lab_hook import CONTENT, HOSTILE_METADATA, PLAIN_METADATA
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
@@ -30,6 +30,33 @@ class HubHooksTests(unittest.TestCase):
 
     def data(self, kind):
         return dict(harness="claude", session_id="session-1", hook_pid=101, **CASES[kind])
+
+    def test_address_rule_matches_all_layers_and_preserves_plain_metadata(self):
+        modules = [self.hub]
+        for name in ("lab_hook", "collector"):
+            spec = importlib.util.spec_from_file_location("synthetic_" + name, ROOT / "skill/scripts" / (name + ".py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            modules.append(module)
+        for module in modules:
+            with self.subTest(layer=module.__name__):
+                # The outer text patterns reject emails and URLs independently.
+                self.assertEqual([value for value in HOSTILE_METADATA
+                    if value not in ("user@example.invalid", "https://example.invalid")
+                    and module._address_free(value)], [])
+            for value in (*PLAIN_METADATA, "worker [3fa9c1]", "worker [aabbccddeeff]"):
+                with self.subTest(layer=module.__name__, accepted=value):
+                    self.assertTrue(module._address_free(value))
+        for value in PLAIN_METADATA:
+            data = dict(self.data("task.create"), session_id=value, agent_id=value,
+                        task_id=value, teammate_name=value,
+                        lab=dict(agent_id=value, role=value, task_id=value, parent=value))
+            self.assertEqual(self.hub._data("task.create", data), data)
+            self.assertEqual(modules[2]._hook_data("task.create", data), data)
+        for value in ("worker [3fa9c1]", "worker [aabbccddeeff]", "worker [ABCD0123456789ef]"):
+            data = dict(self.data("message.send"), recipient=value)
+            self.assertEqual(self.hub._data("message.send", data), data)
+            self.assertEqual(modules[2]._hook_data("message.send", data), data)
 
     def test_each_kind_has_required_typed_fields_and_drops_content(self):
         for kind in CASES:

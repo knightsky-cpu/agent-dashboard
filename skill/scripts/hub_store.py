@@ -111,18 +111,32 @@ def _check_data_keys(value):
 def _address_free(value):
     if not value.strip() or value != value.strip():
         return False
-    for part in value.split(" "):
-        # Check both forms: stripping a port from ::1 would hide the address.
-        for candidate in (part.removesuffix("."), re.sub(r":\d+$", "", part).removesuffix(".")):
-            if (re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", candidate)
-                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", candidate)
-                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", candidate)):
+    # Refuse four numeric parts anywhere, including hex and leading-zero forms.
+    # Bare integers and two/three-part numbers are valid task ids, intentionally.
+    number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
+    if re.search(number + r"(?:\." + number + r"){3}", value):
+        return False
+    for part in re.split(r"[\s\[\]/]+", value):
+        pending, checked = [part], set()
+        while pending:
+            candidate = pending.pop()
+            if not candidate or candidate in checked:
+                continue
+            checked.add(candidate)
+            if (re.fullmatch(r"(?:[0-9A-Fa-f]{1,2}:){5}[0-9A-Fa-f]{1,2}", candidate)
+                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", candidate)
+                    or re.fullmatch(r"[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}", candidate)):
                 return False
             try:
-                ipaddress.ip_address(candidate)
+                ipaddress.IPv6Address(candidate)
             except ValueError:
-                continue
-            return False
+                pass
+            else:
+                return False
+            # Check the original too: stripping a port from ::1 hides its address.
+            # Try each removal in any order, including a dangling port colon.
+            pending.extend((candidate.rstrip("."), candidate.split("%", 1)[0],
+                            re.sub(r":[0-9]*$", "", candidate)))
     return True
 
 

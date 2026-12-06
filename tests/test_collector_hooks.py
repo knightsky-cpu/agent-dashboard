@@ -350,6 +350,121 @@ class HooksTests(CollectorCase):
         self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "turn.stop"])
         self.assertEqual(list(self.inbox.glob(".draining-*")), [])
 
+    def test_final_unlink_lock_preserves_writer_paused_across_rename(self):
+        hook = self.hook_module()
+        self.path.write_bytes(self.line())
+        writer, adapter = self.spool(), self.adapter()
+        paused, release = threading.Event(), threading.Event()
+        write, rename = os.write, os.rename
+        results = []
+        payload = json.dumps(dict(hook_event_name="PreToolUse", session_id="session-1",
+                                  tool_name="Read", tool_use_id="use-2")).encode()
+
+        def run_hook():
+            results.append(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}))
+
+        thread = threading.Thread(target=run_hook)
+
+        def pause_before_write(descriptor, raw):
+            if threading.current_thread() is thread:
+                # The real hook has acquired LOCK_EX and checked the canonical
+                # inode, but has not changed its size. The post-rename drain
+                # therefore has nothing to read and cannot substitute its lock.
+                paused.set()
+                if not release.wait(5):
+                    raise RuntimeError("synthetic writer wait expired")
+            return write(descriptor, raw)
+
+        def start_writer_before_rename(source, target, **kwargs):
+            thread.start()
+            self.assertTrue(paused.wait(5))
+            return rename(source, target, **kwargs)
+
+        with patch.object(hook.os, "write", side_effect=pause_before_write):
+            with patch.object(self.collector.os, "rename", side_effect=start_writer_before_rename):
+                try:
+                    adapter.poll(writer, 1000)
+                    retained = list(self.inbox.glob(".draining-*"))
+                finally:
+                    release.set()
+                    if thread.ident is not None:
+                        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, [0])
+        self.assertEqual(len(retained), 1, "the locked retired inode must survive unlink")
+        adapter.poll(writer, 1001)
+        self.assertEqual([event["data"]["tool_use_id"] for event in self.events()], ["use-1", "use-2"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_canonical_checkpoint_is_removed_before_unlink_even_after_crash(self):
+        class Crash(BaseException):
+            pass
+
+        self.path.write_bytes(self.line())
+        writer, adapter = self.spool(), self.adapter()
+        unlink, save = os.unlink, writer.save_state
+        snapshots, crashed = [], []
+
+        def crash_after_unlink(name, **kwargs):
+            snapshots.append(json.loads((self.home / "state.json").read_text())["claude_hooks"])
+            unlink(name, **kwargs)
+            crashed.append(True)
+            raise Crash()
+
+        def save_before_crash_only():
+            if not crashed:
+                save()
+
+        with patch.object(self.collector.os, "unlink", side_effect=crash_after_unlink):
+            with patch.object(writer, "save_state", side_effect=save_before_crash_only):
+                with self.assertRaises(Crash):
+                    adapter.poll(writer, 1000)
+        self.assertEqual(len(snapshots), 1)
+        self.assertNotIn(self.path.name, snapshots[0])
+        self.assertEqual(len(snapshots[0]), 1)  # Only the private recovery entry remains.
+        writer.close()
+        self.path.write_bytes(self.line().replace(b"use-1", b"use-2"))
+        writer = self.spool()
+        self.adapter().poll(writer, 1001)
+        self.assertEqual([event["data"]["tool_use_id"] for event in self.events()], ["use-1", "use-2"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_dead_writer_tail_is_separated_from_next_hook_event(self):
+        hook = self.hook_module()
+        self.path.write_bytes(self.line() + b'{"v":1,"kind":')
+        writer, adapter = self.spool(), self.adapter()
+        adapter.poll(writer, 1000)
+        payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+        self.assertEqual(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}), 0)
+        adapter.poll(writer, 1001)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["tool.start", "adapter.unsupported", "turn.stop"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_short_positional_reads_accumulate_complete_and_oversized_lines(self):
+        raw = self.line()
+        self.path.write_bytes(raw + b"x" * 4200 + b"\n" + raw + raw[:-1])
+        pread = os.pread
+
+        def short_read(descriptor, count, offset):
+            return pread(descriptor, min(count, 7), offset)
+
+        writer, adapter = self.spool(), self.adapter()
+        with patch.object(self.collector.os, "pread", side_effect=short_read):
+            adapter.poll(writer, 1000)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["tool.start", "adapter.unsupported", "tool.start"])
+        self.assertEqual(self.events()[1]["data"]["reason"], "line too long")
+        self.assertEqual(writer.state["claude_hooks"][self.path.name]["offset"],
+                         len(raw) * 2 + 4201)
+        with self.path.open("ab") as stream:
+            stream.write(b"\n")
+        with patch.object(self.collector.os, "pread", side_effect=short_read):
+            adapter.poll(writer, 1001)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["tool.start", "adapter.unsupported", "tool.start", "tool.start"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
     def test_draining_emit_failure_restarts_at_the_last_committed_offset(self):
         self.path.write_bytes(self.line())
         writer, adapter = self.spool(), self.adapter()
