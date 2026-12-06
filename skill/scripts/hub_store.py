@@ -14,6 +14,7 @@ SAMPLE_KEYS = {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct",
 COLLECTOR_KINDS = {"collector.start", "heartbeat", "host.sample", "proc.start", "proc.exit",
                    "session.start", "session.update", "session.end", "turn.start", "turn.end",
                    "token.usage", "compaction", "adapter.unsupported"}
+_INTEGER_TOO_LONG = object()
 
 
 class BadHeader(ValueError):
@@ -56,12 +57,14 @@ def _reject_constant(value):
 
 def _parse_int(value):
     if len(value.lstrip("-")) > 20:
-        raise ValueError("JSON integer too long")
+        return _INTEGER_TOO_LONG
     return int(value)
 
 
 def _check_finite(value):
     # Check discarded fields too, without serializing the untrusted envelope.
+    if value is _INTEGER_TOO_LONG:
+        raise ValueError("JSON integer too long")
     if isinstance(value, dict):
         for item in value.values():
             _check_finite(item)
@@ -233,13 +236,14 @@ class Store:
         self._ensure_host(host_id, now)
         self.db.execute("UPDATE hosts SET last_error = ? WHERE host_id = ?", (kind, host_id))
 
-    def _insert(self, event, now):
+    def _insert(self, event, now, serialized=None):
         return self.db.execute("""
             INSERT OR IGNORE INTO events
                 (host_id, epoch, host_seq, kind, ts_host, ts_ingest, provenance, body)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """, (event["host_id"], event["epoch"], event["host_seq"], event["kind"],
-              event["ts"], now, event["provenance"], _json(event))).rowcount
+              event["ts"], now, event["provenance"],
+              _json(event) if serialized is None else serialized)).rowcount
 
     def _hub_event(self, host_id, header, kind, data, now):
         self._insert({"v": 1, "kind": kind, "host_id": host_id, "epoch": header["epoch"],
@@ -268,6 +272,31 @@ class Store:
                 self._error(host_id, "bad header", now if _number(now) else 0.0)
             raise
 
+        # Untrusted parsing and validation must not block readers or other hosts.
+        prepared, rejected, cursor, previous = [], 0, since, since
+        for line in raw_lines:
+            seq = None
+            try:
+                if len(line if isinstance(line, bytes) else line.encode("utf-8")) > 262144:
+                    raise ValueError("line too long")
+                event = json.loads(line, parse_constant=_reject_constant, parse_int=_parse_int)
+                if not isinstance(event, dict):
+                    raise ValueError("event must be an object")
+                seq = event.get("host_seq")
+                if _integer(seq) and since < seq <= header["last_seq"]:
+                    cursor = max(cursor, seq)
+                _check_finite(event)
+                body = _envelope(event, host_id, header, since, previous)
+                serialized = _json(body)
+                serialized.encode("utf-8")
+                sample = _json(body["data"]) if body["kind"] == "host.sample" else None
+                prepared.append((body, serialized, sample))
+            except Exception:
+                rejected += 1
+            finally:
+                if _integer(seq) and since < seq <= header["last_seq"]:
+                    previous = max(previous, seq)
+
         with self.lock, self.db:
             self._ensure_host(host_id, now)
             host = self.db.execute("SELECT * FROM hosts WHERE host_id = ?", (host_id,)).fetchone()
@@ -281,43 +310,23 @@ class Store:
                                 {"old_epoch": host["epoch"], "new_epoch": header["epoch"]}, now)
                 if since != 0:
                     return 0, 0, True
-            cursor = since
             if header["first_seq"] > since + 1:
                 self._hub_event(host_id, header, "gap",
                                 {"from_seq": since + 1, "to_seq": header["first_seq"] - 1}, now)
-                cursor = header["first_seq"] - 1
+                cursor = max(cursor, header["first_seq"] - 1)
 
-            inserted, rejected, previous = 0, 0, since
-            for line in raw_lines:
-                event = None
-                seq = None
-                try:
-                    if len(line if isinstance(line, bytes) else line.encode("utf-8")) > 262144:
-                        raise ValueError("line too long")
-                    event = json.loads(line, parse_constant=_reject_constant, parse_int=_parse_int)
-                    if not isinstance(event, dict):
-                        raise ValueError("event must be an object")
-                    seq = event.get("host_seq")
-                    if _integer(seq) and since < seq <= header["last_seq"]:
-                        cursor = max(cursor, seq)
-                    _check_finite(event)
-                    body = _envelope(event, host_id, header, since, previous)
-                    _json(body).encode("utf-8")
-                except Exception:
-                    rejected += 1
-                    continue
-                finally:
-                    if _integer(seq) and since < seq <= header["last_seq"]:
-                        previous = max(previous, seq)
-                count = self._insert(body, now)
+            inserted = 0
+            for body, serialized, sample in prepared:
+                seq = body["host_seq"]
+                count = self._insert(body, now, serialized)
                 inserted += count
                 if count and body["kind"] == "host.sample":
                     self.db.execute("""UPDATE hosts SET latest_sample = ?, latest_sample_seq = ?,
                         latest_sample_ts = ? WHERE host_id = ? AND
                         (latest_sample_seq IS NULL OR latest_sample_seq < ?)""",
-                        (_json(body["data"]), seq, body["ts"], host_id, seq))
+                        (sample, seq, body["ts"], host_id, seq))
             self.db.execute("UPDATE hosts SET last_seq = ? WHERE host_id = ?", (cursor, host_id))
-            return inserted, rejected, cursor < header["last_seq"]
+            return inserted, rejected, cursor < header["last_seq"] and cursor > since
 
     def record_error(self, host_id, kind, now):
         _validate_host_id(host_id)

@@ -141,10 +141,10 @@ class StoreTests(unittest.TestCase):
                                      self.header(last=2)), (1, 1, False))
         self.assertEqual(self.host(store)["last_seq"], 2)
 
-    def test_empty_reply_keeps_since_and_repulls_backlog(self):
+    def test_empty_reply_keeps_since_without_immediate_repull(self):
         store = self.open_store()
         self.assertEqual(self.ingest(store, [], self.header(first=1, last=10), since=4),
-                         (0, 0, True))
+                         (0, 0, False))
         self.assertEqual(self.host(store)["last_seq"], 4)
         self.assertEqual(self.ingest(store, [], self.header(first=5, last=4), since=4),
                          (0, 0, False))
@@ -165,6 +165,19 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.ingest(store, [self.event(), self.event(99)],
                                      self.header(last=3)), (1, 1, True))
         self.assertEqual(self.host(store)["last_seq"], 1)
+
+    def test_repull_requires_progress_but_a_gap_counts_as_progress(self):
+        store = self.open_store()
+        for lines in ([], [b"broken"], [json.dumps(self.event(3))]):
+            self.assertEqual(store.ingest("alpha", self.header(last=2), lines, 0, 100.0),
+                             (0, len(lines), False))
+            self.assertEqual(self.host(store)["last_seq"], 0)
+        self.assertEqual(store.ingest("alpha", self.header(first=2, last=3), [], 0, 100.0),
+                         (0, 0, True))
+        self.assertEqual(self.host(store)["last_seq"], 1)
+        self.assertEqual(store.ingest("alpha", self.header(first=2, last=3), [], 1, 100.0),
+                         (0, 0, False))
+        self.assertEqual([body["kind"] for body in self.bodies(store)], ["gap"])
 
     def test_epoch_reset_discards_reply_then_repull_records_exactly_one_reset(self):
         store = self.open_store()
@@ -264,11 +277,11 @@ class StoreTests(unittest.TestCase):
     def test_reject_sequence_at_or_below_since(self):
         store = self.open_store()
         self.assertEqual(self.ingest(store, [self.event()], self.header(last=2), since=1),
-                         (0, 1, True))
+                         (0, 1, False))
 
     def test_reject_sequence_above_header(self):
         store = self.open_store()
-        self.assertEqual(self.ingest(store, [self.event(2)]), (0, 1, True))
+        self.assertEqual(self.ingest(store, [self.event(2)]), (0, 1, False))
         self.assertEqual(self.host(store)["last_seq"], 0)
 
     def test_reject_nonincreasing_sequences(self):
@@ -277,16 +290,16 @@ class StoreTests(unittest.TestCase):
                          (1, 1, False))
 
     def test_reject_bool_where_number_is_required(self):
-        self.assert_rejected(host_seq=True, repull=True)
+        self.assert_rejected(host_seq=True)
 
     def test_reject_nan(self):
-        self.assert_rejected(ts=float("nan"), repull=True)
+        self.assert_rejected(ts=float("nan"))
 
     def test_reject_infinity_even_inside_sample(self):
-        self.assert_rejected(kind="host.sample", data={"sys": {"cpu_pct": float("inf")}}, repull=True)
+        self.assert_rejected(kind="host.sample", data={"sys": {"cpu_pct": float("inf")}})
 
     def test_reject_three_hundred_kib_line(self):
-        self.assert_rejected(data={"padding": "x" * (300 * 1024)}, repull=True)
+        self.assert_rejected(data={"padding": "x" * (300 * 1024)})
 
     def test_reject_sample_nested_seven_deep(self):
         data = {"sys": {"a": {"b": {"c": {"d": {"e": {"f": 1}}}}}}}
@@ -404,6 +417,55 @@ class StoreTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
         self.assertEqual(errors, [])
         self.assertEqual(len(self.bodies(store)), 1)
+
+    def test_readers_can_run_while_reply_lines_are_parsed_and_validated(self):
+        for stage in ("parse", "validate"):
+            with self.subTest(stage=stage):
+                store = self.open_store(self.temp / stage / "hub.sqlite")
+                entered, release, read_done = threading.Event(), threading.Event(), threading.Event()
+                errors, reads = [], []
+                original = getattr(self.module, "_envelope" if stage == "validate" else "_parse_int")
+
+                def slow(*args):
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("validation release timed out")
+                    return original(*args)
+
+                def ingest():
+                    try:
+                        self.ingest(store, [self.event()])
+                    except Exception as error:
+                        errors.append(error)
+
+                def read():
+                    try:
+                        reads.append(store.snapshot(100.0, 3))
+                    except Exception as error:
+                        errors.append(error)
+                    finally:
+                        read_done.set()
+
+                target = "_envelope" if stage == "validate" else "_parse_int"
+                with mock.patch.object(self.module, target, side_effect=slow):
+                    writer = threading.Thread(target=ingest)
+                    reader = threading.Thread(target=read)
+                    writer.start()
+                    try:
+                        self.assertTrue(entered.wait(5))
+                        reader.start()
+                        completed_before_release = read_done.wait(0.5)
+                    finally:
+                        release.set()
+                        writer.join(timeout=5)
+                        if reader.ident is not None:
+                            reader.join(timeout=5)
+                    self.assertFalse(writer.is_alive())
+                    self.assertFalse(reader.is_alive())
+                self.assertTrue(completed_before_release, "reply validation held the store lock")
+                self.assertEqual(errors, [])
+                self.assertEqual(reads, [{"last_id": 0, "hosts": {}}])
+                self.assertEqual(len(self.bodies(store)), 1)
 
     def test_record_error_stores_short_kind_without_marking_host_ok(self):
         store = self.open_store()
@@ -676,21 +738,36 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(hook("9" * 20), int("9" * 20))
         for literal in ("9" * 21, "9" * 10000, "-" + "9" * 21):
             with self.subTest(length=len(literal)):
-                with self.assertRaises(ValueError):
-                    hook(literal)
+                self.assertIs(hook(literal), self.module._INTEGER_TOO_LONG)
         self.assertTrue(serialize.call_args_list)
         for call in serialize.call_args_list:
             self.assertNotIn("extra", call.args[0])
         oversized = json.dumps(self.event(2, extra=0)).replace('"extra": 0', '"extra": ' + "9" * 10000)
         self.assertEqual(store.ingest("alpha", self.header(last=2), [oversized], 1, 100.0),
-                         (0, 1, True))
-        self.assertEqual(self.host(store)["last_seq"], 1)
+                         (0, 1, False))
+        self.assertEqual(self.host(store)["last_seq"], 2)
         for index, suffix in enumerate(('"extra": 1e999', '"extra": {"nested": [1e999]}')):
             with self.subTest(nonfinite=index):
                 line = json.dumps(self.event(2, extra=0)).replace('"extra": 0', suffix)
                 self.assertEqual(store.ingest("alpha", self.header(last=2), [line], 1, 100.0),
                                  (0, 1, False))
         self.assertEqual([body["host_seq"] for body in self.bodies(store)], [1])
+
+    def test_oversized_integer_rejection_preserves_valid_sequence_cursor(self):
+        store = self.open_store()
+        for seq, field in enumerate(("extra", "data", "host_seq"), 1):
+            event = self.event(seq)
+            event[field] = {"nested": [0]} if field == "data" else 0
+            line = json.dumps(event).replace('0', '9' * 10000, 1) if field == "host_seq" else None
+            if field != "host_seq":
+                line = json.dumps(event).replace(': 0', ': ' + '9' * 10000)
+                if field == "data":
+                    line = json.dumps(event).replace('[0]', '[' + '9' * 10000 + ']')
+            expected_cursor = seq if field != "host_seq" else seq - 1
+            self.assertEqual(store.ingest("alpha", self.header(last=seq), [line], seq - 1, 100.0),
+                             (0, 1, False))
+            self.assertEqual(self.host(store)["last_seq"], expected_cursor)
+        self.assertEqual(self.bodies(store), [])
 
     def test_large_finite_offsets_keep_a_finite_even_median(self):
         store = self.open_store()
