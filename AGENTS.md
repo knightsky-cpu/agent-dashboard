@@ -98,6 +98,7 @@ Next pass (proposal only): <...>
   - anything under `~/.claude`, `~/.codex`, `~/.gemini` or any antigravity log folder, shell history, or other dotfiles in the home folder;
   - the output of `env`, `printenv`, `set` or `git config --global --list`.
   Learn formats only from `skill/scripts` and your brief.
+- **One exception (owner, 2026-12-06):** you may read the skill files of your own installed Codex plugins, under `~/.codex/plugins/cache/**/skills/`, when your setup tells you to load them. Read nothing else under `~/.codex`: no sessions, auth, config or logs. Name any plugin skill you read in your report.
 - **Never run the real probe.** Do not call `probe.main()`, `processes()`, `metrics_*()` or `system_detail()` unpatched. Never execute `probe.py` or import it without the `__main__` guard. Never paste real probe output anywhere.
 - **Never start, stop or signal** the live dashboard server, `agent-dash`, the Claude, Codex or agy apps, or any process you did not start. Stop your own processes by exact pid only.
 - **Never SSH, never use the network**, and never add dependencies (no pip, npm or brew, and no downloads).
