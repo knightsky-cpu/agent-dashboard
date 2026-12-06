@@ -9,6 +9,7 @@ Read `AGENTS.md`, then `docs/p1-design.md` (v2). The design is the contract, and
 - `skill/scripts/probe.py`, in C2 only and only as stated there
 - `tests/test_probe_*.py`, `tests/test_snapshot.py` and `tests/test_live.py`, only for the 3.9 fix in C1 step 0
 - New: `tests/test_collector_*.py` (including `tests/test_collector_probe_pids.py` for C2) and `tests/fixtures/collector/**`
+- Lane A's own existing `tests/test_collector_*.py` may be changed when a later pass deliberately changes the behaviour they pin, and only those assertions. In C2 that means replacing the run-stub assertions in `DispatchTests` (`test_run_stub_and_unknown_dispatch_never_read`, `test_script_guard_exits_with_dispatch_result`) with tests of the real `run` dispatch, while keeping their other guarantees: `read` isolation, unknown commands refused, and `SSH_ORIGINAL_COMMAND` never changing what `run` does. Name every changed assertion in your report.
 - Read-only for you: `tests/fixtures/contract/read-v1.jsonl`, which the lead owns
 
 ## Ground rules
