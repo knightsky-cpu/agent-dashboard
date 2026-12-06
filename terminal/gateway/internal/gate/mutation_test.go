@@ -45,7 +45,7 @@ func TestChunkedBodyReadIsBounded(t *testing.T) {
 }
 
 func TestEveryStateChangingMethodRequiresExactOrigin(t *testing.T) {
-	for _, method := range []string{"POST", "DELETE", "PUT", "PATCH"} {
+	for _, method := range []string{"POST", "DELETE", "PUT", "PATCH", "OPTIONS", "PURGE"} {
 		for _, supplied := range []string{"", "https://beta.invalid:8843", "https://ALPHA.invalid:8843", origin} {
 			t.Run(method+"/"+supplied, func(t *testing.T) {
 				called := false
@@ -160,11 +160,13 @@ func TestSessionCookieMaxAgeIssueAndDelete(t *testing.T) {
 }
 
 func TestCookieWhitespaceIsASCIIOnly(t *testing.T) {
-	for _, cookie := range []string{"\u00a0__Host-terminal=minted", "__Host-terminal=minted\u00a0", "other=ok;\u00a0__Host-terminal=minted"} {
-		request := httptest.NewRequest("GET", origin+"/session", nil)
-		request.Header.Set("Cookie", cookie)
-		if _, err := SessionCookie(request); err == nil {
-			t.Errorf("accepted non-ASCII cookie whitespace: %q", cookie)
+	for _, space := range []string{"\u00a0", "\u3000", "\u2028", "\u0085"} {
+		for _, cookie := range []string{space + "__Host-terminal=minted", "__Host-terminal=minted" + space, "other=ok;" + space + "__Host-terminal=minted"} {
+			request := httptest.NewRequest("GET", origin+"/session", nil)
+			request.Header.Set("Cookie", cookie)
+			if _, err := SessionCookie(request); err == nil {
+				t.Errorf("accepted non-ASCII cookie whitespace: %q", cookie)
+			}
 		}
 	}
 	request := httptest.NewRequest("GET", origin+"/session", nil)
@@ -252,3 +254,51 @@ func TestGateConfigurationValidationBranches(t *testing.T) {
 }
 
 var _ io.ReadCloser = (*boundedBody)(nil)
+
+// A correct Origin must not mask a missing JSON-object body check on a method
+// other than POST. The valid case ensures the route actually allows the method.
+func TestEveryStateChangingMethodRequiresJSONObject(t *testing.T) {
+	for _, method := range []string{"POST", "DELETE", "PUT", "PATCH", "OPTIONS", "PURGE"} {
+		for _, body := range []struct {
+			name, data, mediaType string
+			status                int
+		}{
+			{"absent", "", "", 415},
+			{"empty_json", "", "application/json", 400},
+			{"wrong_media_type", "{}", "text/plain", 415},
+			{"array", "[]", "application/json", 400},
+			{"null", "null", "application/json", 400},
+			{"string", `"value"`, "application/json", 400},
+			{"object", "{}", "application/json", 204},
+		} {
+			t.Run(method+"/"+body.name, func(t *testing.T) {
+				called := false
+				handler, err := New(Config{Hosts: []string{"alpha.invalid:8843"}, Origin: origin, Routes: map[string][]string{"/session": {method}}, MaxBodyBytes: 32}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { called = true; w.WriteHeader(204) }))
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := httptest.NewRequest(method, origin+"/session", strings.NewReader(body.data))
+				request.Header.Set("Origin", origin)
+				if body.mediaType != "" {
+					request.Header.Set("Content-Type", body.mediaType)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				if response.Code != body.status || called != (body.status == 204) {
+					t.Fatalf("called=%v status=%d want=%d", called, response.Code, body.status)
+				}
+			})
+		}
+	}
+}
+
+func TestHostEntriesRejectWhitespace(t *testing.T) {
+	for _, whitespace := range []string{" ", "\t", "\r", "\n"} {
+		for _, host := range []string{whitespace + "beta.invalid:8843", "beta" + whitespace + ".invalid:8843", "beta.invalid:8843" + whitespace} {
+			_, err := New(Config{Hosts: []string{"alpha.invalid:8843", host}, Origin: origin, Routes: map[string][]string{"/session": {"GET"}}, MaxBodyBytes: 32}, http.NotFoundHandler())
+			if err == nil {
+				t.Errorf("accepted host entry %q", host)
+			}
+		}
+	}
+}
