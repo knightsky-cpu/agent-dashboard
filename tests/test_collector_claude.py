@@ -1,9 +1,11 @@
 """Claude register tests use invented files and never spawn system readers."""
 from contextlib import ExitStack, redirect_stderr
+import errno
 import io
 import json
 import os
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -125,6 +127,45 @@ class ClaudeRegisterTests(CollectorCase):
             self.poll(adapter, writer)
             self.assertEqual(save.call_count, 1)
 
+    def test_state_stores_exactly_the_capped_emitted_values(self):
+        self.register(sessionId="s" * 250, procStart="p" * 250, kind="k" * 250,
+                      entrypoint="e" * 250, version="v" * 250, name="n" * 250, status="t" * 250)
+        adapter, writer = self.adapter(), self.spool()
+        self.poll(adapter, writer)
+        emitted = self.events()[0]["data"]
+        self.assertEqual(writer.state["claude"], {"101:" + "s" * 200: emitted})
+        saved = json.loads((self.home / "state.json").read_text())["claude"]
+        self.assertEqual(saved, writer.state["claude"])
+        for value in saved.values():
+            for field in value.values():
+                if isinstance(field, str):
+                    self.assertLessEqual(len(field), 200)
+        self.assertEqual(self.events()[0]["source"]["version"], "v" * 200)
+        writer.close()
+        reopened = self.spool()
+        self.poll(self.adapter(), reopened)
+        self.assertEqual(len(self.events()), 1)
+
+    def test_changes_only_past_character_200_emit_nothing(self):
+        path = self.register(sessionId="s" * 200 + "a", name="n" * 200 + "a", status="t" * 200 + "a")
+        adapter, writer = self.adapter(), self.spool()
+        self.poll(adapter, writer)
+        before = self.events()
+        for field, value in (("sessionId", "s"), ("name", "n"), ("status", "t")):
+            with self.subTest(field=field):
+                data = dict(sessionId="s" * 200 + "a", name="n" * 200 + "a", status="t" * 200 + "a")
+                data[field] = value * 200 + "b"
+                self.register(**data)
+                self.poll(adapter, writer)
+                self.assertEqual(self.events(), before)
+        self.register(sessionId="s" * 200 + "b", name="m" * 200, status="t" * 200 + "b")
+        self.poll(adapter, writer)
+        self.assertEqual(self.events()[-1]["kind"], "session.update")
+        latest = self.events()[-1]["data"]
+        path.unlink()
+        self.poll(adapter, writer)
+        self.assertEqual(self.events()[-1]["data"], latest)
+
     def test_optional_fields_default_to_empty_and_version_is_source_version(self):
         path = self.register()
         adapter, writer = self.adapter(), self.spool()
@@ -160,6 +201,80 @@ class ClaudeRegisterTests(CollectorCase):
         self.poll(adapter, writer)
         self.assertEqual(self.events()[-1]["kind"], "session.start")
 
+    def test_bad_file_never_blocks_valid_file_lifecycle_in_same_poll(self):
+        writer = self.spool()
+        cases = [("empty", b""), ("torn", b'{"pid":'),
+                 ("utf8", b"\xff"), ("nested", b"[" * 2000 + b"]" * 2000),
+                 ("integer", b'{"pid":' + b"9" * 5000 + b"}"),
+                 ("permission", b"{}"), ("loop", b"{}"),
+                 ("stat", b"{}"), ("read", b"{}")]
+        for label, raw in cases:
+            with self.subTest(case=label):
+                bad = self.sessions / "001.json"
+                bad.write_bytes(raw)
+                good = self.register()
+                adapter = self.adapter()
+                before = len(self.events())
+                original_open = os.open
+                original_loads = json.loads
+                bad_inode = bad.stat().st_ino
+
+                def open_file(path, *args, **kwargs):
+                    if str(path) == str(bad) and label in ("permission", "loop"):
+                        code = errno.EACCES if label == "permission" else errno.ELOOP
+                        raise OSError(code, "private-error-sentinel")
+                    return original_open(path, *args, **kwargs)
+
+                def parse(data, *args, **kwargs):
+                    # Inject the recursion failure even on parsers with iterative decoding.
+                    if label == "nested" and data == raw:
+                        raise RecursionError("private-nesting-sentinel")
+                    # Python 3.9 has no integer digit limit; inject the newer parser's error.
+                    if label == "integer" and data == raw and not hasattr(sys, "get_int_max_str_digits"):
+                        raise ValueError("private-integer-sentinel")
+                    return original_loads(data, *args, **kwargs)
+
+                with ExitStack() as stack:
+                    err = stack.enter_context(redirect_stderr(io.StringIO()))
+                    stack.enter_context(patch.object(os, "open", side_effect=open_file))
+                    stack.enter_context(patch.object(json, "loads", side_effect=parse))
+                    if label == "stat":
+                        fstat = os.fstat
+
+                        def stat_file(descriptor):
+                            info = fstat(descriptor)
+                            if info.st_ino == bad_inode:
+                                raise OSError("private-stat-sentinel")
+                            return info
+
+                        stack.enter_context(patch.object(os, "fstat", side_effect=stat_file))
+                    if label == "read":
+                        fdopen = os.fdopen
+
+                        def read_file(descriptor, *args, **kwargs):
+                            stream = fdopen(descriptor, *args, **kwargs)
+                            def unreadable(*args):
+                                raise OSError("private-read-sentinel")
+                            if os.fstat(descriptor).st_ino == bad_inode:
+                                stream.read = unreadable
+                            return stream
+
+                        stack.enter_context(patch.object(os, "fdopen", side_effect=read_file))
+                    self.poll(adapter, writer)
+                    self.poll(adapter, writer)
+                    self.register(status="busy")
+                    self.poll(adapter, writer)
+                    good.unlink()
+                    self.poll(adapter, writer)
+                events = self.events()[before:]
+                self.assertEqual([event["kind"] for event in events],
+                                 ["adapter.unsupported", "session.start", "session.update", "session.end"])
+                self.assertEqual(events[0]["data"], {"adapter": "claude-register",
+                                 "reason": "missing or mistyped field"})
+                self.assertEqual(err.getvalue(), "")
+                self.assertNotIn("private-", json.dumps(events) + (self.home / "state.json").read_text())
+                bad.unlink()
+
     def test_only_matching_regular_files_up_to_64k_are_read(self):
         self.register()
         for filename in ("x.json", "12345678901.json", "-1.json", "1.json\n", "1.JSON"):
@@ -176,6 +291,31 @@ class ClaudeRegisterTests(CollectorCase):
         self.poll(adapter, writer)
         self.assertEqual([event["data"]["pid"] for event in self.events()], [101, 707])
         self.assertEqual(set(writer.state["claude"]), {"101:synthetic-a", "707:synthetic-a"})
+
+    def test_bad_valid_bad_reports_again_after_recovery(self):
+        path = self.register(status=None)
+        adapter, writer = self.adapter(), self.spool()
+        self.poll(adapter, writer)
+        self.poll(adapter, writer)
+        self.register()
+        self.poll(adapter, writer)
+        path.write_text("{}")
+        self.poll(adapter, writer)
+        self.poll(adapter, writer)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["adapter.unsupported", "session.start", "adapter.unsupported", "session.end"])
+
+    def test_unchanged_bad_file_reports_once_more_after_restart(self):
+        self.register(status=None)
+        writer, adapter = self.spool(), self.adapter()
+        self.poll(adapter, writer)
+        self.poll(adapter, writer)
+        writer.close()
+        reopened, adapter = self.spool(), self.adapter()
+        self.poll(adapter, reopened)
+        self.poll(adapter, reopened)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["adapter.unsupported", "adapter.unsupported"])
 
     def test_missing_directory_is_idle_without_creating_it(self):
         self.sessions.rmdir()
@@ -261,6 +401,20 @@ class ClaudeRegisterTests(CollectorCase):
         for function in (subprocess.run, subprocess.Popen):
             with self.assertRaisesRegex(AssertionError, "no subprocess"):
                 function(["never-executed"])
+
+    def test_c3b_file_recovery_under_subprocess_guards(self):
+        with ExitStack() as stack:
+            runners = [stack.enter_context(patch.object(subprocess, name,
+                       side_effect=AssertionError("no subprocess"))) for name in ("run", "Popen")]
+            self.register(status=None)
+            adapter, writer = self.adapter(), self.spool()
+            self.poll(adapter, writer)
+            self.register()
+            self.poll(adapter, writer)
+            self.assertEqual([event["kind"] for event in self.events()],
+                             ["adapter.unsupported", "session.start"])
+            for runner in runners:
+                runner.assert_not_called()
 
 
 if __name__ == "__main__":

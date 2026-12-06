@@ -151,6 +151,40 @@ class RunTests(CollectorCase):
         self.assertEqual(self.snapshot(), before)
         writer.emit("heartbeat", {}, 1, 2)
 
+    def test_invalid_adapter_intervals_raise_value_error(self):
+        invalid = (True, False, None, "2", [], {}, 0, -1, 0.5, 3600.1,
+                   float("inf"), float("-inf"), float("nan"), 10 ** 300)
+        for value in invalid:
+            with self.subTest(value=value):
+                self.config(adapter_interval=value)
+                with self.assertRaises(ValueError):
+                    self.spool().close()
+
+    def test_invalid_adapter_interval_stops_run_before_events_or_loop(self):
+        self.config(adapter_interval=True)
+        err = io.StringIO()
+        with ExitStack() as stack:
+            stack.enter_context(redirect_stderr(err))
+            sampler = stack.enter_context(patch.object(self.collector, "sample_once"))
+            adapter = stack.enter_context(patch.object(self.collector, "ClaudeRegister"))
+            self.assertEqual(self.run_loop(max_loops=1), 1)
+        sampler.assert_not_called()
+        adapter.assert_not_called()
+        self.assertEqual(self.events(), [])
+        self.assertEqual(self.clock.sleeps, [])
+        self.assertEqual(err.getvalue(), "collector ValueError\n")
+        self.assertFalse((self.home / "state.json").exists())
+        self.config(adapter_interval=2)
+        self.spool().close()
+
+    def test_valid_adapter_interval_boundaries_and_fractional_values(self):
+        for value in (1, 1.0, 1.5, 3600, 3600.0):
+            with self.subTest(value=value):
+                self.config(adapter_interval=value)
+                writer = self.spool()
+                self.assertEqual(writer.config["adapter_interval"], value)
+                writer.close()
+
     def test_main_wires_only_run_to_real_loop_with_all_system_readers_injected(self):
         loop = self.collector.run
         probe = fake_probe([{"tool": "agy", "label": "lane-1", "pids": [101]}])
@@ -164,7 +198,7 @@ class RunTests(CollectorCase):
             self.assertEqual(options["start_value"]("250"), 1002.5)
             self.assertEqual(options["claude_dir"], str(self.home / "claude"))
             self.assertEqual(options["codex_root"], str(self.home / "codex"))
-            options.update(max_loops=3, install_signals=False)
+            options.update(max_loops=17, install_signals=False)
             return loop(**options)
         def expand(path):
             return str(self.home / {"~/.claude/sessions": "claude", "~/.codex/sessions": "codex"}[path])
@@ -187,9 +221,9 @@ class RunTests(CollectorCase):
             code = self.collector.main(["x", "run"], {"LAB_COLLECTOR_HOME": str(self.home),
                                                      "SSH_ORIGINAL_COMMAND": "read 0"})
         self.assertEqual(code, 0)
-        self.assertEqual(seen, [101, 101])
+        self.assertEqual(seen, [101, 101, 101, 101])
         self.assertEqual([event["kind"] for event in self.events()],
-                         ["collector.start", "host.sample", "proc.start"])
+                         ["collector.start", "host.sample", "proc.start", "host.sample", "host.sample", "heartbeat"])
 
     def test_subprocess_guard_is_active(self):
         for function in (subprocess.run, subprocess.Popen):

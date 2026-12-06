@@ -183,6 +183,10 @@ class Spool:
             for key in ("max_segments", "max_segment_bytes"):
                 if type(self.config[key]) is not int or self.config[key] < 1:
                     raise ValueError("invalid config limit")
+            interval = self.config["adapter_interval"]
+            if (type(interval) not in (int, float) or not 1 <= interval <= 3600
+                    or not math.isfinite(interval)):
+                raise ValueError("invalid adapter_interval")
             state_path = self.home / "state.json"
             try:
                 self.state = _validate_state(_load_json(state_path))
@@ -489,24 +493,25 @@ class ClaudeRegister:
         try:
             with os.scandir(self.sessions_dir) as entries:
                 files = sorted((entry for entry in entries
-                                if re.fullmatch(r"[0-9]{1,10}\.json", entry.name)
-                                and entry.is_file(follow_symlinks=False)), key=lambda entry: entry.name)
+                                if re.fullmatch(r"[0-9]{1,10}\.json", entry.name)), key=lambda entry: entry.name)
         except FileNotFoundError:
             files = []
         current = {}
         for entry in files:
             try:
-                descriptor = os.open(entry.path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-            except FileNotFoundError:
-                continue
-            with os.fdopen(descriptor, "rb") as stream:
-                info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                if not entry.is_file(follow_symlinks=False):
                     continue
-                raw = stream.read(65537)
-            if len(raw) > 65536:
-                continue
-            register = json.loads(raw, parse_constant=_reject_constant)
+                descriptor = os.open(entry.path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                with os.fdopen(descriptor, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                        continue
+                    raw = stream.read(65537)
+                if len(raw) > 65536:
+                    continue
+                register = json.loads(raw, parse_constant=_reject_constant)
+            except (OSError, ValueError, UnicodeError, RecursionError):
+                register = None
             if (not isinstance(register, dict)
                     or type(register.get("pid")) is not int
                     or not isinstance(register.get("sessionId"), str)
@@ -517,12 +522,14 @@ class ClaudeRegister:
                                "reason": "missing or mistyped field"}, now, self.mono(),
                                adapter="claude-register", version="")
                 continue
+            self.unsupported.discard(entry.name)
             data = {"harness": "claude", "pid": register["pid"],
                     "session_id": register["sessionId"], "status": register["status"]}
             for source, target in (("procStart", "proc_start"), ("kind", "kind"),
                                    ("entrypoint", "entrypoint"), ("version", "version"), ("name", "name")):
                 value = register.get(source)
                 data[target] = value if isinstance(value, str) else ""
+            data = _cap_strings(data)
             current["%s:%s" % (data["pid"], data["session_id"])] = data
         previous = spool.state["claude"]
         for key in list(previous):
