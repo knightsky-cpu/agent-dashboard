@@ -130,3 +130,9 @@ html[data-tier="wall"] .side .lr.brk .dd{color:var(--review,#ffd21f)}
 html .side.compact{display:flex}
 
 @media (prefers-reduced-motion:reduce){.side .lr.nw{animation:none}}
+
+/* LP6: a collapsed log is its header only, even beside taller panels. */
+.side .pn-log.is-collapsed{align-self:start;flex:none}
+.side .pn-log.is-collapsed .ph{margin-bottom:0}
+.side .pn-log .ph{flex-wrap:wrap;align-items:center}
+.side [data-log-toggle]{min-width:44px;min-height:44px;border:1px solid var(--edge);border-radius:4px;padding:.35rem .5rem;background:var(--panel);color:var(--ink);font:inherit;cursor:pointer}

@@ -193,7 +193,7 @@ test('shell: all panels plus an empty #acctSlot; compact pipeline view keeps onl
 
 const fakeEl = () => {
   const parts = {}, handlers = {};
-  const part = sel => (parts[sel] = parts[sel] || { innerHTML: '', textContent: '', set: 0 });
+  const part = sel => (parts[sel] = parts[sel] || { innerHTML: '', textContent: '', set: 0, setAttribute() {} });
   return {
     parts, handlers, _html: '', writes: 0,
     get innerHTML() { return this._html; },

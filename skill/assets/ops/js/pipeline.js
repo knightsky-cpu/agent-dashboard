@@ -9,6 +9,8 @@ import { ROLES, viewLayout, widthTier } from './tiers.js';
 import { rate as rateOf, emptyText } from './derive.js';
 import { INFERRED } from './provenance.js';
 import { machineOf, hostOf } from './views.js';
+import { inspectorHTML } from './inspector.js';
+import { keyAction } from './ui-state.js';
 
 export const TITLE = 'Agent Activity';
 export const CAPTION = 'by role, not live stage';
@@ -236,30 +238,38 @@ export function mount(el, ctx) {
   const root = doc.createElement('div');
   root.className = 'pl';
   root.innerHTML = '<section class="pl-bus" aria-label="' + TITLE + ': one numbered port per agent">'
-    + '<div class="pl-bh"><b>' + TITLE + '</b><span class="pl-rate"></span></div>'
+    + '<div class="pl-bh"><b>' + TITLE + '</b><span class="pl-rate"></span><div class="pl-ml"></div>'
+    + '<button type="button" data-activity-toggle aria-expanded="true" aria-controls="activity-content">Hide</button></div>'
+    + '<div id="activity-content" class="pl-activity">'
     + '<p class="pl-note" hidden></p>'
     + '<div class="pl-rail"><canvas aria-hidden="true"></canvas><div class="pl-fx" aria-hidden="true"></div></div>'
-    + '<div class="pl-key buskey" role="note" aria-label="' + TITLE + ' key">' + KEY_HTML + '<div class="pl-ml"></div></div>'
+    + '<div class="pl-ports" aria-label="Agent ports"></div>'
+    + '<div class="pl-key buskey" role="note" aria-label="' + TITLE + ' key">' + KEY_HTML + '</div>'
     + '<button type="button" class="lgb pl-lgc" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend</span></button>'
-    + '</section>'
-    + '<div class="pl-roles"><div class="pl-rh"><span class="ttl">Roles</span><span class="pl-cap">' + CAPTION + '</span></div><div class="pl-cols">'
+    + '</div></section>'
+    + '<div class="pl-roles"><div class="pl-rh"><span class="ttl" data-role-title>Roles</span><span class="pl-cap">' + CAPTION + '</span>'
+    + '<button type="button" data-all-roles hidden>All roles</button></div><div class="pl-cols">'
     + ROLES.map((r, i) => '<section class="sg" data-role="' + r.id + '" aria-label="Role ' + (i + 1) + ', ' + r.label + '">'
-      + '<div class="sgh"><span class="sn">' + (i + 1) + '</span><h3>' + r.label + '</h3><span class="sc"><span data-cnt></span><span class="strip" data-strip></span></span></div>'
-      + '<div class="cards" data-cards></div>'
+      + '<button type="button" class="sgh" data-role-focus="' + r.id + '" aria-pressed="false" aria-expanded="true" aria-controls="role-' + r.id + '"><span class="sn">' + (i + 1) + '</span><span class="role-label" role="heading" aria-level="3">' + r.label + '</span><span class="sc"><span data-cnt></span><span class="strip" data-strip></span></span></button>'
+      + '<div class="cards" id="role-' + r.id + '" data-cards></div>'
       + '<div class="trace" aria-label="Recent events for this role"><ol data-trace></ol></div></section>').join('')
-    + '</div></div>';
+    + '</div></div><div class="pl-popover" hidden><section class="insp pl-pop-card" role="dialog" aria-modal="true" tabindex="-1"></section></div>';
   el.append(root);
   const q = s => root.querySelector(s);
   const R = { rate: q('.pl-rate'), note: q('.pl-note'), rail: q('.pl-rail'), cv: q('.pl-rail canvas'), fx: q('.pl-fx'),
-    ml: q('.pl-ml'), chip: q('.pl-lgc'), roles: {} };
+    ml: q('.pl-ml'), chip: q('.pl-lgc'), roles: {}, activity: q('.pl-activity'), toggle: q('[data-activity-toggle]'),
+    ports: q('.pl-ports'), title: q('[data-role-title]'), all: q('[data-all-roles]'), popover: q('.pl-popover'), dialog: q('.pl-pop-card') };
   for (const r of ROLES) {
     const s = q('.sg[data-role="' + r.id + '"]');
     R.roles[r.id] = { el: s, cnt: s.querySelector('[data-cnt]'), strip: s.querySelector('[data-strip]'), cards: s.querySelector('[data-cards]'),
-      trace: s.querySelector('[data-trace]'), html: null, tHtml: null };
+      trace: s.querySelector('[data-trace]'), button: s.querySelector('[data-role-focus]'), html: null, tHtml: null };
   }
 
   let model = buildModel({}), last = null, seen = 0, size = { w: 0, h: 0 }, A = null, G = null, drawSig = '', mlHtml = '';
   const joins = new Map(), timers = new Set(), pulsedAt = new Map();
+  let popId = null, returnPort = null, portsHTML = '';
+  const ui = () => (typeof ctx.ui === 'function' ? ctx.ui() : ctx.ui) || {};
+  const setUi = patch => { if (ctx.setUi) ctx.setUi(patch); };
   const later = (fn, ms) => { const t = win.setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); };
 
   // Opens (or, for the open card, closes) the inspector. A card pulsed in the last few seconds carries its source event id.
@@ -272,7 +282,60 @@ export function mount(el, ctx) {
     if (ctx.openInspector) ctx.openInspector(ref);
     else if (ctx.select) ctx.select(ref);
   }
+
+  function closePopover() {
+    if (!popId) return;
+    const id = popId;
+    popId = null;
+    R.popover.hidden = true;
+    R.dialog.innerHTML = '';
+    const port = [...R.ports.querySelectorAll('[data-port]')].find(p => p.dataset.port === id);
+    const target = port || returnPort;
+    if (target && root.contains(target) && !ui().activityCollapsed) target.focus({ preventScroll: true });
+    else R.toggle.focus({ preventScroll: true });
+    returnPort = null;
+  }
+
+  function renderPopover(state) {
+    if (!popId) return;
+    const c = model.ports.find(x => x.id === popId);
+    const detail = c && inspectorHTML(state, inspectRef(c), { esc, hex });
+    if (!detail) { closePopover(); return; }
+    const html = detail + '<p class="pl-port-details">' + esc(ROLES.find(r => r.id === c.role).label + ' · Port ' + c.pn + ' · ' + c.procText
+      + (c.stale ? ' · ' + c.staleText : '')) + '</p>';
+    if (R.dialog.innerHTML !== html) {
+      const focused = R.dialog.contains(doc.activeElement);
+      R.dialog.innerHTML = html;
+      if (focused) R.dialog.querySelector('[data-close]').focus({ preventScroll: true });
+    }
+    R.dialog.setAttribute('aria-label', 'Agent card: ' + (c.inferred ? '≈ ' : '') + c.name);
+    R.dialog.style.setProperty('--c', hex(c.color));
+  }
+
+  function openPort(port) {
+    popId = port.dataset.port;
+    returnPort = port;
+    renderPopover(last);
+    if (!popId) return;
+    R.popover.hidden = false;
+    R.dialog.querySelector('[data-close]').focus({ preventScroll: true });
+  }
+
+  function clearRole() {
+    const role = ui().role;
+    setUi({ role: null });
+    if (R.roles[role]) R.roles[role].button.focus({ preventScroll: true });
+  }
+
   const onClick = e => {
+    if (e.target === R.popover || (R.dialog.contains(e.target) && e.target.closest('[data-close]'))) { closePopover(); return; }
+    if (R.dialog.contains(e.target)) return;
+    const port = e.target.closest('[data-port]');
+    if (port && root.contains(port)) { openPort(port); return; }
+    const role = e.target.closest('[data-role-focus]');
+    if (role) { setUi({ role: role.dataset.roleFocus }); return; }
+    if (e.target.closest('[data-all-roles]')) { clearRole(); return; }
+    if (e.target.closest('[data-activity-toggle]')) { setUi({ activityCollapsed: !ui().activityCollapsed }); return; }
     if (e.target.closest('.pl-lgc')) { if (ctx.setUi) ctx.setUi({ legend: true }); return; }
     const a = e.target.closest('.ag');
     if (a && root.contains(a)) pick(a.dataset.id, false);
@@ -280,8 +343,23 @@ export function mount(el, ctx) {
   const onKey = e => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('ag')) { e.preventDefault(); pick(e.target.dataset.id, true); }
   };
+  // Capture Escape before the page's dock/inspector handler. A popover consumes only its own keys.
+  const onDocKey = e => {
+    const escape = keyAction({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, repeat: e.repeat,
+      targetTag: e.target && e.target.tagName, editable: !!(e.target && e.target.isContentEditable) }) === 'escape';
+    if (escape && popId) { e.preventDefault(); e.stopPropagation(); closePopover(); }
+    else if (escape && ui().role && !(ctx.selected && ctx.selected())) { e.preventDefault(); e.stopPropagation(); clearRole(); }
+    else if (e.key === 'Tab' && popId) {
+      const buttons = [...R.dialog.querySelectorAll('button')];
+      const first = buttons[0], end = buttons[buttons.length - 1];
+      if (e.shiftKey ? doc.activeElement === first || !R.dialog.contains(doc.activeElement) : doc.activeElement === end || !R.dialog.contains(doc.activeElement)) {
+        e.preventDefault(); (e.shiftKey ? end : first).focus({ preventScroll: true });
+      }
+    }
+  };
   root.addEventListener('click', onClick);
   root.addEventListener('keydown', onKey);
+  doc.addEventListener('keydown', onDocKey, true);
   // The rail's size can change without a resize() call (stylesheet arriving, the dock or a sibling growing): redraw then.
   let railSize = '';
   const ro = win.ResizeObserver ? new win.ResizeObserver(() => {
@@ -381,7 +459,7 @@ export function mount(el, ctx) {
         });
       }
     }
-    // port chips with their numbers; inferred dashed orange
+    // Port junctions on the rail; the numbered boxes are real buttons in the wrapping port list.
     c.font = '500 ' + fs + 'px ' + mono; c.textAlign = 'center'; c.textBaseline = 'middle';
     const chips = {};
     P.forEach((card, i) => {
@@ -392,11 +470,6 @@ export function mount(el, ctx) {
       c.strokeStyle = TRUNK; c.globalAlpha = 0.5; c.lineWidth = 1;
       if (vert) line(a, x + w, a, trunk); else line(a, y + h, a, trunk);
       c.globalAlpha = 1; c.fillStyle = TRUNK; { const p = pt(a, trunk); c.beginPath(); c.arc(p[0], p[1], 1.8 * u, 0, Math.PI * 2); c.fill(); }
-      c.fillStyle = '#0a0d1c'; c.strokeStyle = card.inferred ? INFERRED : card.color; c.setLineDash(card.inferred ? [2.5 * u, 2 * u] : []);
-      c.beginPath(); if (c.roundRect) c.roundRect(x, y, w, h, 2.5 * u); else c.rect(x, y, w, h);
-      c.fill(); c.globalAlpha = card.stale ? 0.35 : 0.8; c.stroke(); c.globalAlpha = 1; c.setLineDash([]);
-      c.fillStyle = card.inferred ? '#ff9a5c' : card.stale ? '#6f78a3' : '#c9d0f0';
-      if (w >= fs * 1.2) c.fillText(card.pn, x + w / 2, y + h / 2 + 0.5);
     });
     G = { vert, u, lanes, chips, trunk };
   }
@@ -422,6 +495,11 @@ export function mount(el, ctx) {
     if (!card) return false;
     const ch = G && G.chips[id];
     if (ch) flash({ x: ch.x - 2, y: ch.y - 2, w: ch.w + 4, h: ch.h + 4 }, card.color, 'chip');
+    const port = [...R.ports.querySelectorAll('[data-port]')].find(p => p.dataset.port === id);
+    if (port && !card.stale) {
+      port.classList.add('pulse');
+      later(() => port.classList.remove('pulse'), 650);
+    }
     const elc = R.roles[card.role].cards.querySelector('.ag[data-id="' + cssEsc(id) + '"]');
     if (elc) {
       elc.classList.add('pulse');
@@ -454,6 +532,34 @@ export function mount(el, ctx) {
     if (!A) layout();
     if (has('machines') || has('agents') || has('hosts') || has('log') || has('ui')) model = buildModel(state);
     if (has('machines') || has('agents') || has('hosts') || has('ui')) renderRoles(state);
+    const focus = model.roles.find(r => r.id === ui().role);
+    root.classList.toggle('role-focused', !!focus);
+    R.title.textContent = focus ? 'Roles · ' + focus.label : 'Roles';
+    R.all.hidden = !focus;
+    for (const r of model.roles) {
+      const ref = R.roles[r.id], shown = !focus || r.id === focus.id;
+      ref.el.hidden = !shown;
+      ref.button.setAttribute('aria-expanded', String(shown));
+      ref.button.setAttribute('aria-pressed', String(!!focus && shown));
+    }
+    const collapsed = ui().activityCollapsed === true;
+    root.classList.toggle('activity-collapsed', collapsed);
+    R.activity.hidden = collapsed;
+    R.rail.hidden = collapsed;
+    R.toggle.setAttribute('aria-expanded', String(!collapsed));
+    R.toggle.setAttribute('aria-label', (collapsed ? 'Show' : 'Hide') + ' Agent Activity');
+    R.toggle.textContent = collapsed ? 'Show' : 'Hide';
+    if (collapsed && popId) closePopover();
+    const ph = model.ports.map(c => '<button type="button" class="pl-port' + (c.inferred ? ' prov-inferred' : '') + (c.stale ? ' stale' : '')
+      + '" data-c="' + hex(c.color) + '" data-port="' + esc(c.id) + '" aria-haspopup="dialog" aria-label="'
+      + esc('Port ' + c.pn + ': ' + c.name + ' on ' + c.machineName + (c.inferred ? ', ≈ inferred, not in records' : '') + (c.stale ? ', ' + c.staleText : ''))
+      + '">' + esc((c.inferred ? '≈ ' : '') + c.pn) + '</button>').join('');
+    if (ph !== portsHTML) {
+      const active = doc.activeElement, id = active && active.dataset && active.dataset.port;
+      R.ports.innerHTML = ph; portsHTML = ph;
+      if (id) { const p = [...R.ports.querySelectorAll('[data-port]')].find(p => p.dataset.port === id); if (p) p.focus({ preventScroll: true }); }
+    }
+    renderPopover(state);
     const b = busInfo(state, ctx.now ? ctx.now() : Date.now(), model.ports.length);
     R.rate.textContent = b.ports + ' · ' + b.rate;
     R.rate.title = R.rate.textContent;
@@ -463,6 +569,7 @@ export function mount(el, ctx) {
       + (m.stale ? ' <em>' + esc(m.staleText) + '</em>' : '') + (m.breaks ? ' <em>break</em>' : '') + '</span>').join('');
     if (ml !== mlHtml) { R.ml.innerHTML = ml; mlHtml = ml; }
     const legend = legendShown(ctx.ui);
+    R.ml.hidden = !collapsed && !legend;
     root.classList.toggle('lg-off', !legend);
     R.chip.setAttribute('aria-expanded', String(legend));
     const sig = [A && A.mode, model.ports.map(c => c.id + c.color + c.stale + c.inferred).join(','),
@@ -503,6 +610,7 @@ export function mount(el, ctx) {
       if (ro) ro.disconnect();
       root.removeEventListener('click', onClick);
       root.removeEventListener('keydown', onKey);
+      doc.removeEventListener('keydown', onDocKey, true);
       root.remove();
     },
   };

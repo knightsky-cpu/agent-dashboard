@@ -1,5 +1,5 @@
 // Dock and legend UI state: URL hash, localStorage, keyboard (contract §4). Pure: storage is injected.
-import { MODES, autoMode } from './tiers.js';
+import { MODES, ROLES, autoMode } from './tiers.js';
 
 export const KEY = 'lab-ops-ui';
 export const STATES = ['collapsed', 'expanded', 'max'];
@@ -16,8 +16,11 @@ export function parseHash(hash) {
 }
 
 export function defaults() {
-  return { mode: 'tree', chosen: false, state: 'expanded', prev: 'expanded', h: { tree: 0, ring: 0 }, legend: true };
+  return { mode: 'tree', chosen: false, state: 'expanded', prev: 'expanded', h: { tree: 0, ring: 0 }, legend: true,
+    role: null, logCollapsed: false, activityCollapsed: false };
 }
+
+const role = v => ROLES.some(r => r.id === v) ? v : null;
 
 const height = (v) => (Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
@@ -45,6 +48,9 @@ export function load(storage, opts) {
   const hh = raw.h && typeof raw.h === 'object' ? raw.h : {};
   s.h = { tree: height(hh.tree), ring: height(hh.ring) };
   if (typeof raw.legend === 'boolean') s.legend = raw.legend;
+  s.role = role(raw.role);
+  s.logCollapsed = raw.logCollapsed === true;
+  s.activityCollapsed = raw.activityCollapsed === true;
   const hs = parseHash(o.hash);
   if (hs.mode) { s.mode = hs.mode; s.chosen = true; }
   if (hs.state === 'max' && s.state !== 'max') s.prev = s.state;
@@ -58,7 +64,8 @@ export function save(storage, s) {
   const h = s.h || {};
   try {
     storage.setItem(KEY, JSON.stringify({ mode: s.mode, chosen: !!s.chosen, state, prev: s.prev,
-      h: { tree: height(h.tree), ring: height(h.ring) }, legend: s.legend !== false }));
+      h: { tree: height(h.tree), ring: height(h.ring) }, legend: s.legend !== false,
+      role: role(s.role), logCollapsed: s.logCollapsed === true, activityCollapsed: s.activityCollapsed === true }));
     return true;
   } catch (e) {
     return false;

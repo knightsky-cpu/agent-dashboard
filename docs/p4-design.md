@@ -159,6 +159,34 @@ account approval was granted before LP4.
 
 **LP5 visual verification (lead-owned exception):** 382×562 and 562×382 folded; 669×786, 786×669 and 951×669 unfolded; 1440×900 desktop. Check page scrolling, natural-height regions, wrapped columns, no horizontal scrolling, and both Tree and Ring. Builders run source regressions in `ops-responsive.test.mjs` and the full required suites, without starting a browser or server.
 
+**LP6 pipeline readability and interaction:** applies to both `/view/pipeline` and `/ops`.
+Agent cards grow with their content and wrap every field, including long names, tasks, status and stale labels.
+Text uses a fixed AA-contrast card palette rather than the machine accent; idle, off and stale cards retain
+full text opacity with muted borders and accents. Every card body field is at least 13 px through 900 px.
+Machine colours remain on glyphs, borders and ports; inferred entries retain dashed orange styling and `≈`.
+
+Each role header is a native button with pressed/expanded states. Selecting it shows only that role as one
+full-width list; the Roles header names it. All roles or Escape returns to all five roles and focuses the
+role's header. Run log and Agent Activity have native show/hide buttons. The collapsed log retains its
+event count, including zero or feed-off counts; expanding restores the existing bounded log scroller.
+Collapsed Activity retains the port count, events/minute (or No recent events), and machine colour key in
+its header summary. L hides the expanded legends; the collapsed summary always retains its machine key.
+Only `role` (a known role id or null), `logCollapsed` and `activityCollapsed` (booleans) are added to the
+existing `lab-ops-ui` localStorage record. They default to all roles and both panels expanded. No agent
+data, selection or popover details are persisted.
+
+The bus's numbered ports are native buttons in a wrapping list with 44 px minimum targets, replacing
+the canvas-only boxes. The canvas retains machine membership lanes and junctions. A port opens one
+larger dialog over the page using the existing inspector's full details plus role, port, process summary
+and stale label. Inferred ports open their inferred process details. The close button, backdrop tap or
+Escape dismisses it and returns focus to the port, including after a port-list rerender; if the agent
+disappears, it closes and focuses the Activity toggle. Tab stays within the dialog. Escape closes the
+popover before role focus and leaves an existing inspector's dismissal to its own handler; modifier,
+repeat and editable shortcut exclusions remain. Render updates refresh the open details. No feed,
+network, CSP, route or event-attribution change is involved. Contrast arithmetic, source layout guards,
+state persistence and synthetic DOM interactions are automated evidence; rendered phone layout remains
+the lead's visual check under the LP6 brief.
+
 ## 8. Provenance rules on screen (investigation §7.3)
 
 Observed: solid. Reported (and declared): outlined. Inferred: dashed, orange, with "≈". Only observed events animate. Clicking a pulsed element opens the inspector with its source event id.

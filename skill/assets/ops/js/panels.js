@@ -56,9 +56,9 @@ export function logItems(state) {
 }
 
 export function logCount(state) {
-  if (state && state.collector === false) return 'feed off';
   const n = logItems(state).length;
-  if (!n) return 'newest first';
+  if (state && state.collector === false) return n + ' events · feed off';
+  if (!n) return '0 events · newest first';
   return (n > LOG_ROWS ? LOG_ROWS + ' of ' + n : n + (n === 1 ? ' event' : ' events')) + ' · newest first';
 }
 
@@ -182,7 +182,7 @@ export function shellHTML(opts = {}) {
   const only = new Set(Array.isArray(opts.only) && opts.only.length ? opts.only : ALL);
   const parts = [];
   if (only.has('log')) parts.push('<section class="pn pn-log" aria-label="Run log"><div class="ph"><span class="ttl">Run log</span>'
-    + '<span data-part="logn">newest first</span></div><div class="log" data-part="log" role="log" aria-live="off"></div></section>');
+    + '<span data-part="logn">0 events · newest first</span><button type="button" data-part="log-toggle" data-log-toggle aria-expanded="true" aria-controls="run-log">Hide</button></div><div id="run-log" class="log" data-part="log" role="log" aria-live="off"></div></section>');
   if (only.has('dispatch')) parts.push('<section class="pn pn-disp" aria-label="Dispatch"><div class="ph"><span class="ttl">Dispatch</span>'
     + '<span>busy agents per machine</span></div><div data-part="disp"></div></section>');
   if (only.has('tokens')) parts.push('<section class="pn pn-tok" aria-label="Tokens and context"><div class="ph"><span class="ttl">Tokens &amp; context</span>'
@@ -200,10 +200,15 @@ export function mount(el, ctx = {}) {
   const opts = (isObj(ctx.opts) && ctx.opts) || (isObj(ctx.region) && isObj(ctx.region.opts) && ctx.region.opts) || {};
   el.innerHTML = shellHTML(opts);
   const part = n => el.querySelector('[data-part="' + n + '"]');
-  const P = { log: part('log'), logn: part('logn'), disp: part('disp'), tok: part('tok'), ctx: part('ctx') };
+  const P = { log: part('log'), logn: part('logn'), toggle: part('log-toggle'), disp: part('disp'), tok: part('tok'), ctx: part('ctx') };
   let flashAfter = null;
 
   const onClick = e => {
+    if (e.target.closest('[data-log-toggle]')) {
+      const ui = typeof ctx.ui === 'function' ? ctx.ui() : ctx.ui;
+      if (ctx.setUi) ctx.setUi({ logCollapsed: !(ui && ui.logCollapsed === true) });
+      return;
+    }
     const row = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-ev]') : null;
     if (!row || !row.dataset) return;
     const id = Number(row.dataset.ev);
@@ -223,6 +228,16 @@ export function mount(el, ctx = {}) {
     slot,
     render(state, dirty) {
       if (!state) return;
+      const ui = typeof ctx.ui === 'function' ? ctx.ui() : ctx.ui;
+      const collapsed = !!(ui && ui.logCollapsed === true);
+      if (P.log) P.log.hidden = collapsed;
+      if (P.toggle) {
+        P.toggle.setAttribute('aria-expanded', String(!collapsed));
+        P.toggle.setAttribute('aria-label', (collapsed ? 'Show' : 'Hide') + ' Run log');
+        P.toggle.textContent = collapsed ? 'Show' : 'Hide';
+      }
+      const logPanel = el.querySelector('.pn-log');
+      if (logPanel) logPanel.classList.toggle('is-collapsed', collapsed);
       const all = !(dirty instanceof Set);
       const hit = keys => all || keys.some(k => dirty.has(k));
       if (P.log && hit(LOG_KEYS)) {

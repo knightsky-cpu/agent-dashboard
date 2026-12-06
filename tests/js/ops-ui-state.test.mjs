@@ -22,7 +22,7 @@ const DESK = { w: 1440, h: 900 };
 
 test('load: storage key and defaults', () => {
   assert.equal(KEY, 'lab-ops-ui');
-  assert.deepEqual(defaults(), { mode: 'tree', chosen: false, state: 'expanded', prev: 'expanded', h: { tree: 0, ring: 0 }, legend: true });
+  assert.deepEqual(defaults(), { mode: 'tree', chosen: false, state: 'expanded', prev: 'expanded', h: { tree: 0, ring: 0 }, legend: true, role: null, logCollapsed: false, activityCollapsed: false });
   assert.deepEqual(load(mem(), DESK), defaults());
   assert.deepEqual(load(null, DESK), defaults());
 });
@@ -55,7 +55,7 @@ test('regression: an automatic mode saved on a narrow screen does not become the
 });
 
 test('load: restores saved values, never max', () => {
-  const saved = { mode: 'ring', chosen: true, state: 'collapsed', prev: 'collapsed', h: { tree: 300, ring: 500 }, legend: false };
+  const saved = { mode: 'ring', chosen: true, state: 'collapsed', prev: 'collapsed', h: { tree: 300, ring: 500 }, legend: false, role: null, logCollapsed: false, activityCollapsed: false };
   assert.deepEqual(load(mem(JSON.stringify(saved)), DESK), saved);
   const mx = load(mem(JSON.stringify({ ...saved, state: 'max', prev: 'expanded' })), DESK);
   assert.equal(mx.state, 'expanded');
@@ -85,7 +85,7 @@ test('save: writes the key, stores max as the state behind it, round-trips', () 
   const s = { ...defaults(), mode: 'ring', chosen: true, state: 'max', prev: 'collapsed', h: { tree: 280, ring: 0 }, legend: false, extra: 1 };
   assert.equal(save(st, s), true);
   const raw = JSON.parse(st.m.get(KEY));
-  assert.deepEqual(raw, { mode: 'ring', chosen: true, state: 'collapsed', prev: 'collapsed', h: { tree: 280, ring: 0 }, legend: false });
+  assert.deepEqual(raw, { mode: 'ring', chosen: true, state: 'collapsed', prev: 'collapsed', h: { tree: 280, ring: 0 }, legend: false, role: null, logCollapsed: false, activityCollapsed: false });
   assert.deepEqual(load(st, DESK), raw);
 });
 
@@ -173,5 +173,34 @@ test('regression: prototype key names are not actions', () => {
   for (const k of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
     assert.equal(keyAction(ev(k)), null, k);
     assert.equal(gripKey({ key: k }, 400, 900, 180, 804), null, k);
+  }
+});
+
+test('LP6: role focus and log/activity collapse round-trip in the existing UI key only', () => {
+  const st = mem();
+  const s = { ...defaults(), role: 'review', logCollapsed: true, activityCollapsed: true, secret: 'discard' };
+  save(st, s);
+  const restored = load(st, DESK);
+  assert.equal(restored.role, 'review');
+  assert.equal(restored.logCollapsed, true);
+  assert.equal(restored.activityCollapsed, true);
+  assert.deepEqual([...st.m.keys()], [KEY]);
+  assert.equal(JSON.parse(st.m.get(KEY)).secret, undefined);
+  for (const role of ['plan', 'build', 'review', 'merge', 'approval']) {
+    save(st, { ...s, role });
+    assert.equal(load(st, DESK).role, role);
+  }
+  assert.equal(defaults().role, null);
+  assert.equal(defaults().logCollapsed, false);
+  assert.equal(defaults().activityCollapsed, false);
+});
+
+test('LP6: malformed role/collapse values default safely without resetting existing choices', () => {
+  for (const role of ['__proto__', 'bogus', {}, true]) {
+    const s = load(mem(JSON.stringify({ role, logCollapsed: 'yes', activityCollapsed: 1, legend: false })), DESK);
+    assert.equal(s.role, null);
+    assert.equal(s.logCollapsed, false);
+    assert.equal(s.activityCollapsed, false);
+    assert.equal(s.legend, false);
   }
 });

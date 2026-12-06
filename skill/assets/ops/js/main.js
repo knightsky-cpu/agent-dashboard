@@ -201,6 +201,7 @@ addEventListener('resize', () => {
 
 // ---------- keys, hash, visibility, clock ----------
 doc.addEventListener('keydown', e => {
+  if (e.defaultPrevented) return;
   const t = e.target || {};
   const a = keyAction({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, repeat: e.repeat,
     targetTag: t.tagName, editable: !!t.isContentEditable });
