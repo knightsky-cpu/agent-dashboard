@@ -269,7 +269,8 @@ class EmitTests(CollectorCase):
         before = self.snapshot()
         for kind, data, now, mono, version in (
             ("gap", {}, 1, 2, "1"), ("collector.reset", {}, 1, 2, "1"),
-            ("unknown", {}, 1, 2, "1"), ("heartbeat", {}, 1, 2, "v" * 262144),
+            ("unknown", {}, 1, 2, "1"),
+            ("session.start", {"harness": "codex", "version": ["v" * 200] * 1400}, 1, 2, "1"),
             ("heartbeat", {}, float("nan"), 2, "1"),
             ("heartbeat", {}, 1, float("inf"), "1"),
         ):

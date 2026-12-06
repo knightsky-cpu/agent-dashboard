@@ -1,5 +1,6 @@
 """Invented Codex rollouts; no real harness files or subprocess readers."""
 from contextlib import ExitStack, redirect_stderr
+import errno
 import io
 import json
 import os
@@ -73,6 +74,184 @@ class CodexRolloutTests(CollectorCase):
     def append(self, path, *values):
         with open(path, "ab") as stream:
             stream.write(b"".join(line(value) for value in values))
+
+    def test_bad_file_errors_preserve_checkpoints_and_other_file_lifecycle(self):
+        cases = ("permission", "symlink", "fstat", "read", "value", "unicode", "recursion")
+        parent = self.home
+        for label in cases:
+            with self.subTest(case=label):
+                self.home = parent / label
+                self.config()
+                self.root = self.home / "rollouts"
+                bad = self.rollout([meta(id="synthetic-b")], "2026/01/01/rollout-%s-z.jsonl" % label)
+                good = self.rollout([meta()], "2026/01/01/rollout-%s-a.jsonl" % label)
+                writer, adapter = self.spool(), self.adapter()
+                self.poll(adapter, writer)
+                bad_name = bad.relative_to(self.root).as_posix()
+                good_name = good.relative_to(self.root).as_posix()
+                saved = dict(writer.state["codex"][bad_name])
+                writer.state["codex"]["gone"] = dict(saved)
+                before = len(self.events())
+                # Make the failing candidate run before the valid candidate.
+                os.utime(bad, (1001, 1001))
+                started = dict(type="event_msg", payload=dict(type="task_started", turn_id="turn-a"))
+                self.append(good, started)
+                self.append(bad, dict(type="response_item", payload={}), started)
+                checkpoint = saved["offset"] + len(line(dict(type="response_item", payload={})))
+                inode = bad.stat().st_ino
+                original_open, fstat, fdopen, mapping = os.open, os.fstat, os.fdopen, adapter._map
+
+                def open_file(path, *args, **kwargs):
+                    if path == bad:
+                        if label == "permission":
+                            raise PermissionError(errno.EACCES, "private-error-sentinel")
+                        if label == "symlink" and not bad.is_symlink():
+                            bad.unlink()
+                            bad.symlink_to(good)
+                    return original_open(path, *args, **kwargs)
+
+                def stat_file(descriptor):
+                    info = fstat(descriptor)
+                    if info.st_ino == inode and label == "fstat":
+                        raise OSError("private-stat-sentinel")
+                    return info
+
+                def read_file(descriptor, *args, **kwargs):
+                    stream = fdopen(descriptor, *args, **kwargs)
+                    if fstat(descriptor).st_ino == inode and label == "read":
+                        read = stream.readline
+
+                        def unreadable(size):
+                            if stream.tell() >= checkpoint:
+                                raise OSError("private-read-sentinel")
+                            return read(size)
+
+                        stream.readline = unreadable
+                    return stream
+
+                def map_line(value, state):
+                    if state["session_id"] == "synthetic-b" and value.get("type") == "event_msg":
+                        errors = dict(value=ValueError, unicode=UnicodeError, recursion=RecursionError)
+                        if label in errors:
+                            raise errors[label]("private-map-sentinel")
+                    return mapping(value, state)
+
+                if label == "permission":
+                    bad.chmod(0o000)
+                with ExitStack() as stack:
+                    err = stack.enter_context(redirect_stderr(io.StringIO()))
+                    stack.enter_context(patch.object(os, "open", side_effect=open_file))
+                    stack.enter_context(patch.object(os, "fstat", side_effect=stat_file))
+                    stack.enter_context(patch.object(os, "fdopen", side_effect=read_file))
+                    stack.enter_context(patch.object(adapter, "_map", side_effect=map_line))
+                    self.poll(adapter, writer)
+                expected = dict(saved)
+                if label in ("read", "value", "unicode", "recursion"):
+                    expected["offset"] = checkpoint
+                self.assertEqual(writer.state["codex"][bad_name], expected)
+                self.assertNotIn("gone", writer.state["codex"])
+                self.assertEqual(writer.state["codex"][good_name]["offset"], good.stat().st_size)
+                self.assertEqual([event["kind"] for event in self.events()[before:]], ["turn.start"])
+                error_type = dict(permission="PermissionError", symlink="OSError", fstat="OSError",
+                                  read="OSError", value="ValueError", unicode="UnicodeError",
+                                  recursion="RecursionError")[label]
+                self.assertEqual(err.getvalue(), "codex-rollout %s\n" % error_type)
+                self.assertEqual(json.loads((self.home / "state.json").read_text())["codex"],
+                                 writer.state["codex"])
+                self.assertNotIn("private-", json.dumps(self.events()) + err.getvalue()
+                                 + (self.home / "state.json").read_text())
+                bad.chmod(0o600)
+                bad.unlink()
+                good.unlink()
+                writer.close()
+
+    def test_unreadable_and_swapped_first_seen_files_do_not_prevent_valid_session_start(self):
+        bad = self.rollout([meta(id="synthetic-b")], "2026/01/01/rollout-z.jsonl")
+        swapped = self.rollout([meta(id="synthetic-c")], "2026/01/01/rollout-y.jsonl")
+        good = self.rollout([meta()])
+        bad.chmod(0o000)
+        writer, adapter, original = self.spool(), self.adapter(), os.open
+
+        def open_file(path, *args, **kwargs):
+            if path == bad:
+                raise PermissionError("private-open-sentinel")
+            if path == swapped:
+                swapped.unlink()
+                swapped.symlink_to(good)
+            return original(path, *args, **kwargs)
+
+        with ExitStack() as stack:
+            err = stack.enter_context(redirect_stderr(io.StringIO()))
+            stack.enter_context(patch.object(os, "open", side_effect=open_file))
+            self.poll(adapter, writer)
+        self.assertEqual([event["kind"] for event in self.events()], ["session.start"])
+        self.assertEqual(sorted(err.getvalue().splitlines()),
+                         ["codex-rollout OSError", "codex-rollout PermissionError"])
+        self.assertEqual(json.loads((self.home / "state.json").read_text()), writer.state)
+        self.append(good, dict(type="event_msg", payload=dict(type="task_started", turn_id="turn-a")))
+        # Remove the synthetic bad candidates before checking the valid tail.
+        bad.chmod(0o600)
+        bad.unlink()
+        swapped.unlink()
+        self.poll(adapter, writer)
+        self.assertEqual([event["kind"] for event in self.events()], ["session.start", "turn.start"])
+
+    def test_c4b_poll_never_spawns_subprocesses(self):
+        with ExitStack() as stack:
+            runners = [stack.enter_context(patch.object(subprocess, name,
+                       side_effect=AssertionError("no subprocess"))) for name in ("run", "Popen")]
+            self.rollout([meta()])
+            self.poll(self.adapter(), self.spool())
+            for runner in runners:
+                runner.assert_not_called()
+
+    def test_long_cli_versions_use_bounded_source_and_normal_session_start(self):
+        writer, adapter = self.spool(), self.adapter()
+        for size in (1000, 300000):
+            with self.subTest(size=size):
+                version = "v" * size
+                path = self.rollout([meta(cli_version=version)],
+                                    "2026/01/01/rollout-%s.jsonl" % size)
+                before = len(self.events())
+                self.poll(adapter, writer)
+                self.assertEqual(len(self.events()), before + 1)
+                event = self.events()[-1]
+                self.assertEqual(event["kind"], "session.start")
+                self.assertEqual(event["source"], dict(adapter="codex-rollout", version=version[:64]))
+                self.assertEqual(event["data"]["version"], version[:200])
+                self.assertLess(len(line(event)), 262144)
+                self.append(path, dict(type="event_msg", payload=dict(type="task_started", turn_id="turn-a")))
+                self.poll(adapter, writer)
+                self.assertEqual(self.events()[-1]["kind"], "turn.start")
+                self.assertEqual(self.events()[-1]["source"]["version"], version[:64])
+
+    def test_shorter_rewritten_rollout_is_first_seen_again(self):
+        writer, adapter = self.spool(), self.adapter()
+        for unsupported in (False, True):
+            with self.subTest(unsupported=unsupported):
+                ignored = dict(type="response_item", payload=dict(padding="x" * 2000))
+                path = self.rollout([ignored] if unsupported else [meta(), ignored, usage(10)],
+                                    "2026/01/01/rollout-%s.jsonl" % unsupported)
+                self.poll(adapter, writer)
+                name = path.relative_to(self.root).as_posix()
+                offset = writer.state["codex"][name]["offset"]
+                started = dict(type="event_msg", payload=dict(type="task_started", turn_id="turn-new"))
+                path.write_bytes(line(meta(id="synthetic-new", cli_version="new-version")) + line(started))
+                self.assertLess(path.stat().st_size, offset)
+                before = len(self.events())
+                self.poll(adapter, writer)
+                self.assertEqual([event["kind"] for event in self.events()[before:]], ["session.start"])
+                self.assertEqual(self.events()[-1]["data"],
+                                 dict(harness="codex", session_id="synthetic-new", version="new-version"))
+                state = writer.state["codex"][name]
+                self.assertEqual(state, dict(offset=path.stat().st_size, session_id="synthetic-new",
+                                 version="new-version", unsupported=False, last_usage_ts=None, pending_usage=None))
+                self.append(path, started)
+                self.poll(adapter, writer)
+                self.assertEqual(self.events()[-1]["kind"], "turn.start")
+                self.assertEqual(self.events()[-1]["data"]["session_id"], "synthetic-new")
+                self.assertEqual(json.loads((self.home / "state.json").read_text())["codex"],
+                                 writer.state["codex"])
 
     def test_empty_partial_then_complete_metadata_emits_exactly_one_start(self):
         path = self.rollout()

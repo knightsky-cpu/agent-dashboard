@@ -106,7 +106,20 @@ def _validate_state(state):
             or type(state.get("host_seq")) is not int or state["host_seq"] < 0
             or any(not isinstance(state.get(key), dict) for key in ("claude", "codex", "procs"))):
         raise ValueError("invalid state")
+    state["codex"] = {name: entry for name, entry in state["codex"].items()
+                      if _valid_codex_state(entry)}
     return state
+
+
+def _valid_codex_state(entry):
+    keys = {"offset", "session_id", "version", "unsupported", "last_usage_ts", "pending_usage"}
+    return (isinstance(entry, dict) and set(entry) == keys
+            and type(entry["offset"]) is int and entry["offset"] >= 0
+            and (entry["session_id"] is None or isinstance(entry["session_id"], str))
+            and isinstance(entry["version"], str)
+            and (entry["unsupported"] is False or isinstance(entry["unsupported"], str))
+            and (entry["last_usage_ts"] is None or type(entry["last_usage_ts"]) in (int, float))
+            and (entry["pending_usage"] is None or isinstance(entry["pending_usage"], dict)))
 
 
 def _load_json(path):
@@ -234,7 +247,7 @@ class Spool:
         event = {"v": 1, "kind": kind, "host_id": self.config["host_id"],
                  "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],
                  "host_seq": sequence, "ts": float(round(now, 3)), "mono": float(round(mono, 3)),
-                 "provenance": provenance, "source": {"adapter": adapter, "version": version},
+                 "provenance": provenance, "source": {"adapter": adapter, "version": version[:64]},
                  "data": _clean_data(kind, data)}
         line = _json_line(event).encode("utf-8")
         if len(line) > 262144:
@@ -563,75 +576,94 @@ class CodexRollouts:
     def poll(self, spool, now):
         tracked = spool.state["codex"]
         candidates = []
+        seen = set()
         for path in self.sessions_root.glob("[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/rollout-*.jsonl"):
             try:
                 info = os.stat(path, follow_symlinks=False)
             except FileNotFoundError:
                 continue
+            except (OSError, ValueError, UnicodeError, RecursionError) as exc:
+                seen.add(path.relative_to(self.sessions_root).as_posix())
+                _report_error("codex-rollout", exc)
+                continue
             if stat.S_ISREG(info.st_mode) and info.st_mtime >= now - 86400:
                 candidates.append((info.st_mtime, path))
-        seen = set()
         for _, path in sorted(candidates, reverse=True)[:50]:
             name = path.relative_to(self.sessions_root).as_posix()
-            with ExitStack() as stack:
-                try:
-                    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-                except FileNotFoundError:
-                    continue
-                stack.callback(os.close, descriptor)
-                info = os.fstat(descriptor)
-                if not stat.S_ISREG(info.st_mode) or info.st_mtime < now - 86400:
-                    continue
-                seen.add(name)
-                stream = stack.enter_context(os.fdopen(descriptor, "rb", closefd=False))
-                state = tracked.setdefault(name, {"offset": 0, "session_id": None, "version": "",
-                                           "unsupported": False, "last_usage_ts": None, "pending_usage": None})
-                if state["unsupported"] and state["session_id"] is None:
-                    continue
-                first_sight = state["session_id"] is None
-                stream.seek(state["offset"])
-                while True:
-                    raw = stream.readline(1048577)
-                    if len(raw) > 1048576:
-                        # Discard the rest without joining chunks or parsing content.
-                        while raw and not raw.endswith(b"\n"):
-                            raw = stream.readline(1048577)
-                        complete = raw.endswith(b"\n")
-                        if complete:
-                            state["offset"] = stream.tell()
-                        if complete or state["session_id"] is not None:
-                            self._unsupported(spool, state, "line too long", now)
-                        if not complete or state["session_id"] is None:
-                            break
+            seen.add(name)
+            state = checkpoint = None
+            try:
+                with ExitStack() as stack:
+                    try:
+                        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                    except FileNotFoundError:
+                        seen.discard(name)
                         continue
-                    if not raw.endswith(b"\n"):
-                        break
-                    state["offset"] = stream.tell()
-                    value = self._parse(raw)
-                    if state["session_id"] is None:
-                        payload = value.get("payload")
-                        if (value.get("type") != "session_meta" or not isinstance(payload, dict)
-                                or not isinstance(payload.get("id"), str)
-                                or not isinstance(payload.get("cli_version"), str)):
-                            self._unsupported(spool, state, "first line not session_meta", now)
-                            break
-                        state["session_id"] = payload["id"]
-                        state["version"] = payload["cli_version"]
-                        self._emit(spool, state, "session.start",
-                                   {"harness": "codex", "session_id": state["session_id"],
-                                    "version": state["version"]}, now)
+                    stack.callback(os.close, descriptor)
+                    info = os.fstat(descriptor)
+                    if not stat.S_ISREG(info.st_mode) or info.st_mtime < now - 86400:
+                        seen.discard(name)
                         continue
-                    kind, data = self._map(value, state)
-                    if kind == "token.usage":
-                        state["pending_usage"] = _cap_strings(data)
-                    elif kind is not None and not first_sight:
-                        self._emit(spool, state, kind, data, now)
-                if (state["pending_usage"] is not None
-                        and (state["last_usage_ts"] is None or now - state["last_usage_ts"] >= 10)):
-                    data = state["pending_usage"]
-                    state["pending_usage"] = None
-                    state["last_usage_ts"] = now
-                    self._emit(spool, state, "token.usage", data, now)
+                    stream = stack.enter_context(os.fdopen(descriptor, "rb", closefd=False))
+                    if name in tracked and info.st_size < tracked[name]["offset"]:
+                        del tracked[name]
+                    state = tracked.setdefault(name, {"offset": 0, "session_id": None, "version": "",
+                                               "unsupported": False, "last_usage_ts": None, "pending_usage": None})
+                    if state["unsupported"] and state["session_id"] is None:
+                        continue
+                    first_sight = state["session_id"] is None
+                    checkpoint = dict(state)
+                    stream.seek(state["offset"])
+                    while True:
+                        checkpoint = dict(state)
+                        raw = stream.readline(1048577)
+                        if len(raw) > 1048576:
+                            # Discard the rest without joining chunks or parsing content.
+                            while raw and not raw.endswith(b"\n"):
+                                raw = stream.readline(1048577)
+                            complete = raw.endswith(b"\n")
+                            if complete:
+                                state["offset"] = stream.tell()
+                            if complete or state["session_id"] is not None:
+                                self._unsupported(spool, state, "line too long", now)
+                            if not complete or state["session_id"] is None:
+                                break
+                            continue
+                        if not raw.endswith(b"\n"):
+                            break
+                        state["offset"] = stream.tell()
+                        value = self._parse(raw)
+                        if state["session_id"] is None:
+                            payload = value.get("payload")
+                            if (value.get("type") != "session_meta" or not isinstance(payload, dict)
+                                    or not isinstance(payload.get("id"), str)
+                                    or not isinstance(payload.get("cli_version"), str)):
+                                self._unsupported(spool, state, "first line not session_meta", now)
+                                break
+                            state["session_id"] = payload["id"]
+                            state["version"] = payload["cli_version"]
+                            self._emit(spool, state, "session.start",
+                                       {"harness": "codex", "session_id": state["session_id"],
+                                        "version": state["version"]}, now)
+                            continue
+                        kind, data = self._map(value, state)
+                        if kind == "token.usage":
+                            state["pending_usage"] = _cap_strings(data)
+                        elif kind is not None and not first_sight:
+                            self._emit(spool, state, kind, data, now)
+                    checkpoint = dict(state)
+                    if (state["pending_usage"] is not None
+                            and (state["last_usage_ts"] is None or now - state["last_usage_ts"] >= 10)):
+                        data = state["pending_usage"]
+                        state["pending_usage"] = None
+                        state["last_usage_ts"] = now
+                        self._emit(spool, state, "token.usage", data, now)
+            except (OSError, ValueError, UnicodeError, RecursionError) as exc:
+                if checkpoint is not None:
+                    # Retry the failing line; keep earlier fully handled lines.
+                    state.clear()
+                    state.update(checkpoint)
+                _report_error("codex-rollout", exc)
         for name in list(tracked):
             if name not in seen:
                 del tracked[name]

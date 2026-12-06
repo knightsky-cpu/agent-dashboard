@@ -78,6 +78,21 @@ class ClaudeRegisterTests(CollectorCase):
                          {"adapter": "claude-register", "version": "1.synthetic"})
         self.assertEqual(writer.state["claude"], {})
 
+    def test_long_source_version_is_capped_for_every_lifecycle_event(self):
+        version = "v" * 1000
+        path = self.register(version=version)
+        writer, adapter = self.spool(), self.adapter()
+        self.poll(adapter, writer)
+        self.register(version=version, status="busy")
+        self.poll(adapter, writer)
+        path.unlink()
+        self.poll(adapter, writer)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["session.start", "session.update", "session.end"])
+        for event in self.events():
+            self.assertEqual(event["source"]["version"], version[:64])
+            self.assertEqual(event["data"]["version"], version[:200])
+
     def test_changed_session_id_ends_old_before_starting_new_and_pids_are_distinct(self):
         self.register()
         self.register("202.json", pid=202)
@@ -140,7 +155,7 @@ class ClaudeRegisterTests(CollectorCase):
             for field in value.values():
                 if isinstance(field, str):
                     self.assertLessEqual(len(field), 200)
-        self.assertEqual(self.events()[0]["source"]["version"], "v" * 200)
+        self.assertEqual(self.events()[0]["source"]["version"], "v" * 64)
         writer.close()
         reopened = self.spool()
         self.poll(self.adapter(), reopened)
