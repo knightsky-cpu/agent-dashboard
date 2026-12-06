@@ -1,0 +1,594 @@
+<meta charset="utf-8">
+<title>__TITLE__</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work, a night-shift operations console for the person's own machines
+   IDEA a network operations wallboard: switch, three host hubs, agents patched in as nodes on circuit traces
+   PICTURE the topology itself: backbone from the switch to each machine, a trace bus down each machine, every agent a node on a branch
+   COLOUR matte black ground (#0b0b0b, faint grid, no glow), one neon per machine in order (cyan, magenta, lime, violet, coral, mint); amber for review, orange for waiting
+   TYPE Chakra Petch for names and figures + IBM Plex Sans for text
+   LAYOUT laptop: title strip with totals, switch centred, three machine columns side by side; phone: one machine after another, agents in one column */
+:root{color-scheme:dark;--bg:#0b0b0b;--panel:#0a0d1c;--edge:#1c2340;--ink:#e8ecff;--dim:#8d96bf;--faint:#3a4268;--n1:#00e5ff;--review:#ffd21f;--wait:#ff7a2f;--idle:#5d678f;--maxw:1520px}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{margin:0}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip;background-image:linear-gradient(#ffffff05 1px,transparent 1px),linear-gradient(90deg,#ffffff05 1px,transparent 1px);background-size:32px 32px,32px 32px}
+.wrap{max-width:var(--maxw);margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+header{padding-block:28px 8px}
+.top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:20px 32px;align-items:flex-end}
+.top>:first-child{flex:1 1 22em}
+.top>.tot{flex:0 1 auto}
+h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing:-.02em;margin:0;text-shadow:0 0 18px #00e5ff55}
+.stamp{color:var(--dim);margin:8px 0 0;font-size:14px}
+.stamp b{color:var(--ink);font-weight:500}
+.tot{display:flex;flex-wrap:wrap;gap:10px}
+.tot div{border:1px solid var(--edge);background:#0a0d1ccc;padding:8px 14px;border-radius:6px;min-width:6.2em}
+.tot b{display:block;font:700 28px/1.1 "Chakra Petch",sans-serif;white-space:nowrap}
+.tot span{color:var(--dim);font-size:13px}
+.net{position:relative;padding-block:18px 36px}
+.net>svg.bb{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.sw{position:relative;z-index:1;margin:0 auto 46px;width:max-content;max-width:100%;border:1px solid #6d7bd0;background:#0b0f26;border-radius:8px;padding:8px 18px;text-align:center;box-shadow:0 0 22px #6d7bd044}
+.sw b{font:600 16px "Chakra Petch",sans-serif;letter-spacing:.02em}
+.sw span{display:block;color:var(--dim);font-size:13px}
+.cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;align-items:start}
+.cl{position:relative;--c:var(--n1)}
+.cl>svg.tr{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.hub{position:relative;z-index:1;border:1px solid var(--c);background:linear-gradient(180deg,color-mix(in srgb,var(--c) 14%,var(--panel)),var(--panel));border-radius:10px;padding:14px 16px 12px;box-shadow:0 0 0 1px #0008 inset,0 0 26px color-mix(in srgb,var(--c) 30%,transparent)}
+.hub h2{margin:0;font:700 30px/1.05 "Chakra Petch",sans-serif;letter-spacing:-.01em;color:var(--c);text-shadow:0 0 14px color-mix(in srgb,var(--c) 60%,transparent)}
+.hub .role{margin:2px 0 10px;color:var(--dim);font-size:14px}
+.g{display:grid;grid-template-columns:4.2em minmax(0,1fr) auto;gap:4px 10px;align-items:center;font-size:13px}
+.g .lb{color:var(--dim)}
+.bar{height:8px;border-radius:4px;background:#ffffff10;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:4px;background:var(--c);box-shadow:0 0 10px var(--c)}
+.bar i.hot{background:var(--wait);box-shadow:0 0 10px var(--wait)}
+.g .v{font:600 14px "Chakra Petch",sans-serif;white-space:nowrap;text-align:right}
+.g .sub{grid-column:2/4;color:var(--dim);margin-top:-2px}
+.cnt{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:10px;font-size:13px;color:var(--dim)}
+.cnt b{color:var(--ink);font-weight:600}
+.down{color:var(--wait);font-size:13px;margin-top:6px}
+.dt{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:13px;color:var(--c)}
+.dt::before{content:"\25BE";display:inline-block;transition:transform .15s;transform:rotate(-90deg)}
+.dt[aria-expanded="true"]::before{transform:none}
+.dt:focus-visible{outline:2px solid var(--c);outline-offset:3px;border-radius:3px}
+.hd{margin-top:8px;border-top:1px dashed var(--edge);padding-top:8px;cursor:default}
+.hd h4{margin:0 0 4px;font:600 12px "Chakra Petch",sans-serif;color:var(--dim)}
+.cores{display:flex;gap:2px;height:30px;margin-bottom:8px}
+.cores span{flex:1;height:100%;background:#ffffff10;border-radius:2px;display:flex;align-items:flex-end;overflow:hidden}
+.cores i{display:block;width:100%;background:var(--c);box-shadow:0 0 6px var(--c)}
+.cores i.hot{background:var(--wait);box-shadow:0 0 6px var(--wait)}
+.hd .row{display:grid;grid-template-columns:5.4em minmax(0,1fr);gap:1px 10px;font-size:12.5px;line-height:1.45;padding:4px 0;border-bottom:1px solid #ffffff0d}
+.hd .row:last-child{border-bottom:0}
+.hd .row span{color:var(--dim)}
+.hd .row b{font-weight:500;color:#dfe4ff;overflow-wrap:anywhere}
+.ags{position:relative;z-index:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:40px;row-gap:14px;margin-top:40px}
+.ag{position:relative;border:1px solid var(--edge);background:#090c1bee;border-radius:8px;padding:9px 11px 10px;cursor:pointer;outline:none;transition:border-color .15s}
+.ag:hover,.ag:focus-visible{border-color:var(--c)}
+.ag{transition:transform .18s ease,box-shadow .18s ease}
+.cl:has(.ag.sel){z-index:30}
+.cl:has(.ag.sel) .ags{z-index:30}
+.ag.sel{border-color:var(--c);transform:scale(1.25);z-index:20;background:#0b0f22;box-shadow:0 22px 60px #000d,0 0 26px color-mix(in srgb,var(--c) 40%,transparent)}
+.ah{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.nm{font:600 15px/1.2 "Chakra Petch",sans-serif;color:var(--ink)}
+.st{font-size:12px;white-space:nowrap;padding:1px 7px;border-radius:9px;border:1px solid currentColor}
+.s-busy .st{color:var(--c)}
+.s-review .st{color:var(--review)}
+.s-wait .st{color:var(--wait)}
+.s-idle .st{color:var(--idle)}
+.s-idle{opacity:.72}
+.s-off .st{color:var(--idle)}
+.s-off{opacity:.5}
+.kd{color:var(--dim);font-size:12px;margin-top:1px}
+.tt{font-weight:600;font-size:14px;line-height:1.3;margin-top:5px;color:color-mix(in srgb,var(--c) 45%,var(--ink))}
+.ds{margin:4px 0 0;color:#b6bddc;font-size:13px;line-height:1.42;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ag.sel .ds{-webkit-line-clamp:unset;display:block}
+.more{display:flex;justify-content:flex-end;margin-top:6px;font-size:12px;color:var(--dim)}
+.more::after{content:"More \25BE"}
+.ag.sel .more::after{content:"Less \25B4"}
+.pd{display:none;margin-top:8px;border-top:1px dashed var(--edge);padding-top:7px}
+.ag.sel .pd{display:block}
+.ag.sel .pr{display:none}
+.pd h4{margin:0 0 4px;font:600 12px "Chakra Petch",sans-serif;color:var(--dim)}
+.pd .row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1px 10px;font-size:12px;line-height:1.45;padding:5px 0;border-bottom:1px solid #ffffff0d}
+.pd .row:last-child{border-bottom:0}
+.pd .row span{color:var(--dim)}
+.pd .row b{font-weight:500;color:#dfe4ff;overflow-wrap:anywhere}
+.pd .none{color:var(--idle);font-size:12px}
+.hub{cursor:pointer}
+.hub:focus-visible{outline:2px solid var(--c);outline-offset:3px}
+.fold{margin-top:10px;font-size:13px;color:var(--c);display:flex;align-items:center;gap:6px}
+.fold::before{content:"\25BE";display:inline-block;transition:transform .15s}
+.cl.folded .fold::before{transform:rotate(-90deg)}
+.cl.folded .ags{display:none}
+.pr{margin-top:7px;padding-top:6px;border-top:1px dashed var(--edge);font-size:12px;color:#c9d0f0;display:flex;gap:6px;align-items:center}
+.pr i{width:7px;height:7px;border-radius:50%;background:var(--c);box-shadow:0 0 8px var(--c);flex:none}
+.pr.none{color:var(--idle)}
+.ag.unrec{border-style:dashed;border-color:color-mix(in srgb,var(--wait) 60%,var(--edge))}
+.s-check .st{color:var(--wait)}
+.ul{margin:6px 0 0;padding-left:16px;font-size:12px;color:#c9d0f0;line-height:1.45}
+.ag.unrec:not(.sel) .ul li:nth-child(n+4){display:none}
+.live{color:#0b0f26;background:var(--n1);font-weight:700;padding:1px 8px;border-radius:9px;margin-right:4px;box-shadow:0 0 12px var(--n1)}
+.phone{margin-top:12px;font:600 14px "Chakra Petch",sans-serif;color:var(--n1);background:transparent;border:1px solid var(--n1);border-radius:6px;padding:8px 14px;min-height:40px;cursor:pointer}
+.phone:hover,.phone:focus-visible{background:color-mix(in srgb,var(--n1) 14%,transparent);outline:none}
+.qr{margin-top:12px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;max-width:560px}
+.qr #qrImg{background:#fff;padding:10px;border-radius:8px;line-height:0}
+.qr #qrImg img,.qr #qrImg svg{width:180px;height:180px}
+.qr p{margin:0;color:var(--dim);font-size:13px;flex:1 1 200px}
+.chat{border-top:1px solid var(--edge);padding-block:22px 34px}
+.chat h2{margin:0 0 4px;font:700 26px/1.1 "Chakra Petch",sans-serif;color:var(--ink)}
+.chat .sub{color:var(--dim);font-size:13px;margin:0 0 14px}
+.feed{display:grid;gap:10px;max-width:980px}
+.msg{border:1px solid var(--edge);border-left:3px solid var(--idle);background:#090c1bee;border-radius:8px;padding:9px 12px;cursor:pointer}
+.msg.owner{border-left-color:var(--n1)}
+.msg.claude{border-left-color:#9d7bff}
+.msg.question{border-left-color:var(--review)}
+.msg.answer{border-left-color:var(--wait)}
+.msg .mh{display:flex;justify-content:space-between;gap:10px;font:600 13px "Chakra Petch",sans-serif;color:var(--dim)}
+.msg .who{color:var(--ink)}
+.msg .mb{margin:5px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5;color:#d4daf5;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
+.msg{transition:transform .18s ease,box-shadow .18s ease;transform-origin:top center;position:relative}
+.msg.sel{transform:scale(1.03);z-index:20;background:#0b0f22;box-shadow:0 22px 60px #000d,0 0 22px #9d7bff44}
+.msg.sel .mb{display:block}
+.chat .ct{all:unset;cursor:pointer;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.chat .ct:focus-visible{outline:2px solid var(--n1);outline-offset:4px}
+.chat .ct .fold2{font-size:13px;color:var(--n1)}
+.chat .ct .fold2::before{content:"\25BE";display:inline-block;margin-right:6px;transition:transform .15s}
+.chat.folded .ct .fold2::before{transform:rotate(-90deg)}
+.chat.folded .feed,.chat.folded .sub{display:none}
+@media (max-width:560px){.msg.sel{transform:none}}
+.trk{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.glow{stroke-width:6;opacity:.16}
+.line{stroke-width:1.6;opacity:.85}
+.pk{stroke-width:2.2;stroke-dasharray:3 23;animation:flow 2.6s linear infinite}
+.paused .pk{animation-play-state:paused}
+.pk.slow{animation:none;opacity:0}
+@keyframes flow{to{stroke-dashoffset:-26}}
+.legend{display:flex;flex-wrap:wrap;gap:8px 22px;color:var(--dim);font-size:13px;border-top:1px solid var(--edge);padding-block:16px 30px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.legend .k{font-family:"Chakra Petch",sans-serif;color:var(--ink)}
+@media (prefers-reduced-motion:reduce){.pk{animation:none;opacity:0}.ag,.msg{transition:none}}
+@media (max-width:1180px){.cols{grid-template-columns:minmax(0,1fr);gap:48px}.net{padding-left:16px}.ags{grid-template-columns:repeat(3,minmax(0,1fr));column-gap:22px}}
+@media (max-width:900px){.ags{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:40px}}
+@media (max-width:560px){.ag.sel{transform:none}.ags{grid-template-columns:minmax(0,1fr);padding-left:26px}.tot div{min-width:5.2em;padding:6px 10px}.tot b{font-size:22px}}
+/* Four machines on a laptop: two by two, three agent cards to a row, so cards stay about the size of the three-column layout. */
+@media (min-width:1181px){.cols[data-n="4"]{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:40px;row-gap:56px}.cols[data-n="4"] .ags{grid-template-columns:repeat(3,minmax(0,1fr));column-gap:22px}}
+</style>
+
+<header class="wrap">
+  <div class="top">
+    <div>
+      <h1 id="h1">__TITLE__</h1>
+      <p class="stamp" id="stamp">Loading snapshot</p>
+      <button type="button" class="phone" id="phoneBtn" hidden>Open on phone</button>
+      <div class="qr" id="qr" hidden><div id="qrImg"></div><p>Scan with the iPhone camera on the same Wi-Fi. The link carries this dashboard's private key, so share it with no one else.</p></div>
+    </div>
+    <div class="tot" id="tot"></div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="net" id="net">
+    <svg class="bb" id="bb" aria-hidden="true"></svg>
+    <div class="sw" id="sw"><b id="swn">Network switch</b><span id="sws"></span></div>
+    <div class="cols" id="cols"></div>
+  </div>
+  <div class="legend" id="legend">
+    <span><i style="background:var(--n1);box-shadow:0 0 8px var(--n1)"></i>busy, colour of its machine</span>
+    <span><i style="background:var(--review)"></i>in review</span>
+    <span><i style="background:var(--wait)"></i>waiting</span>
+    <span><i style="background:var(--idle)"></i>idle</span>
+    <span><i style="background:transparent;border:1px solid var(--idle)"></i>not running</span>
+    <span><span class="k">&#9679;</span> Claude &nbsp;<span class="k">&#11042;</span> Codex &nbsp;<span class="k">&#9670;</span> agy</span>
+    <span id="src"></span>
+  </div>
+  <section class="chat" id="chat" hidden>
+    <button type="button" class="ct" id="chatToggle" aria-expanded="true"><h2 id="chatTitle">Conversation</h2><span class="fold2" id="chatFold">Hide conversation</span></button>
+    <p class="sub">Read-only, newest at the top, oldest at the bottom. Reply in the Claude app. Click a message to open all of it; click again or press Escape to close.</p>
+    <div class="feed" id="feed"></div>
+  </section>
+</main>
+
+<script id="lab-data" type="application/json">__LAB_DATA__</script>
+<script>
+{
+const D = JSON.parse(document.getElementById('lab-data').textContent);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const KIND = {coord:'Claude coordinator', merge:'Claude merger', plan:'Claude planning', build:'Claude builder', codex:'Codex lane', agy:'agy first pass', verify:'Claude review', agent:'Agent', subagent:'Claude subagent', human:'Person'};
+const SHAPE = {codex:'hex', agy:'dia'};
+const PAL = ['#00e5ff','#ff2bd6','#a6ff00','#9d7bff','#ff5a6e','#00ffa3'];
+const STATUS = {busy:'busy', review:'in review', wait:'waiting', idle:'idle', check:'check', off:'not running'};
+const STC = {review:'var(--review)', wait:'var(--wait)', idle:'var(--idle)', check:'var(--wait)', off:'var(--idle)'};
+const ACT = {busy:'working now', wait:'waiting for an answer', idle:'idle'};
+const GB = b => (b / 2 ** 30).toFixed(1);
+const MB = b => b >= 2 ** 30 ? GB(b) + ' GB' : Math.round(b / 2 ** 20) + ' MB';
+const fmtT = (iso, sec) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString([], sec ? {hour:'2-digit', minute:'2-digit', second:'2-digit'} : {hour:'2-digit', minute:'2-digit'}); };
+const fmtD = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString([], {weekday:'short', day:'numeric', month:'short'}); };
+const dur = s => s >= 86400 ? Math.floor(s / 86400) + ' d ' + Math.floor(s % 86400 / 3600) + ' h' : s >= 3600 ? Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' m' : Math.max(1, Math.floor(s / 60)) + ' m';
+const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const LIVE = !!D.live && location.protocol.startsWith('http');
+let MC = {};
+const colOf = id => MC[id] || '#00e5ff';
+const open = new Set();
+const folded = new Set();
+const det = new Set();
+try { JSON.parse(localStorage.getItem('agent-dash-open') || '[]').forEach(k => open.add(k)); JSON.parse(localStorage.getItem('agent-dash-folded') || '[]').forEach(k => folded.add(k)); JSON.parse(localStorage.getItem('agent-dash-details') || '[]').forEach(k => det.add(k)); } catch (e) {}
+const saveUi = () => { try { localStorage.setItem('agent-dash-open', JSON.stringify([...open])); localStorage.setItem('agent-dash-folded', JSON.stringify([...folded])); localStorage.setItem('agent-dash-details', JSON.stringify([...det])); } catch (e) {} };
+
+const cols = document.getElementById('cols');
+const net = document.getElementById('net'), bb = document.getElementById('bb'), sw = document.getElementById('sw');
+
+const gauge = (lb, pct, val, sub) => {
+  const w = Math.max(0, Math.min(100, pct));
+  return '<span class="lb">' + lb + '</span><span class="bar"><i class="' + (pct >= 90 ? 'hot' : '') + '" style="width:' + w + '%"></i></span><span class="v">' + esc(val) + '</span><span class="sub">' + esc(sub) + '</span>';
+};
+
+// Detailed machine readings (probe "sys"): the GPU bar and the Details panel.
+const RATE = b => b >= 2 ** 20 ? (b / 2 ** 20).toFixed(1) + ' MB/s' : b >= 1024 ? Math.round(b / 1024) + ' KB/s' : Math.round(b) + ' B/s';
+const GHZ = m => (m / 1000).toFixed(1);
+const mainGpu = S => { const gs = S.gpus || []; return gs.find(g => g.pct != null) || gs.find(g => g.mhz != null && g.max_mhz); };
+const gpuGauge = S => {
+  const g = mainGpu(S);
+  if (!g) return '';
+  if (g.pct != null) return gauge('GPU', g.pct, Math.round(g.pct) + '%', g.name + (g.mem != null ? ' · ' + MB(g.mem) + ' in use' : ''));
+  return gauge('GPU', g.mhz * 100 / g.max_mhz, Math.round(g.mhz) + ' MHz', g.name + ' clock, of ' + Math.round(g.max_mhz) + ' MHz');
+};
+const drow = (k, v) => v ? '<div class="row"><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>' : '';
+const details = (m, x) => {
+  const S = x.sys || {}, c = S.cpu || {}, M = S.mem || {};
+  let h = '';
+  if (Array.isArray(S.cores) && S.cores.length) {
+    h += '<h4>' + S.cores.length + ' cores now</h4><div class="cores" title="Use of each core over the last reading">'
+      + S.cores.map(p => '<span><i class="' + (p >= 90 ? 'hot' : '') + '" style="height:' + Math.max(2, Math.min(100, p)) + '%"></i></span>').join('') + '</div>';
+  }
+  h += drow('CPU', [c.model, c.p ? c.p + ' performance + ' + c.e + ' efficiency cores' : x.cores + ' threads',
+    c.mhz ? GHZ(c.mhz) + (c.max_mhz ? ' of ' + GHZ(c.max_mhz) : '') + ' GHz' : '', c.temp != null ? Math.round(c.temp) + ' °C' : ''].filter(Boolean).join(' · '));
+  (S.gpus || []).forEach(g => {
+    h += drow('GPU', [g.name, g.pct != null ? Math.round(g.pct) + '% busy' : g.mhz != null ? Math.round(g.mhz) + ' of ' + Math.round(g.max_mhz || 0) + ' MHz' : '',
+      g.mem != null ? MB(g.mem) + (g.mem_total ? ' of ' + MB(g.mem_total) : '') + ' memory' : '', g.gtt ? MB(g.gtt) + ' shared' : '',
+      g.temp != null ? Math.round(g.temp) + ' °C' : '', g.watts != null ? g.watts.toFixed(1) + ' W' : ''].filter(Boolean).join(' · '));
+  });
+  h += drow('Memory', [x.mem_used ? GB(x.mem_used) + ' GB used' : '', M.wired ? GB(M.wired) + ' GB wired' : '', M.compressed ? GB(M.compressed) + ' GB compressed' : '',
+    M.cached ? GB(M.cached) + ' GB cached' : '', M.avail ? GB(M.avail) + ' GB available' : ''].filter(Boolean).join(' · '));
+  if (S.swap && S.swap[1]) h += drow('Swap', GB(S.swap[0]) + ' of ' + GB(S.swap[1]) + ' GB');
+  if (S.disk && S.disk[1]) h += drow('Disk', Math.round(S.disk[0] / 2 ** 30) + ' of ' + Math.round(S.disk[1] / 2 ** 30) + ' GB (' + Math.round(S.disk[0] * 100 / S.disk[1]) + '%)');
+  if (S.net) h += drow('Network', 'in ' + RATE(S.net[0]) + ' · out ' + RATE(S.net[1]));
+  if (S.uptime) h += drow('Up', dur(S.uptime));
+  return h;
+};
+
+const matchProcs = (m, procs) => {
+  const left = procs.map(p => ({p, k: norm(p.label)}));
+  const byAgent = new Map();
+  m.agents.forEach(a => {
+    if (a.match === false) { byAgent.set(a, null); return; }
+    const keys = [].concat(a.match || a.name).map(norm).filter(k => k.length >= 3);
+    const mine = left.filter(o => !o.used && keys.some(k => o.k === k || o.k.startsWith(k)));
+    mine.forEach(o => { o.used = true; });
+    byAgent.set(a, mine.map(o => o.p));
+  });
+  return {byAgent, rest: left.filter(o => !o.used).map(o => o.p)};
+};
+
+// The badge on the live page comes from the machine, not the records: working now, idle, waiting
+// for an answer, or not running. The records' status stays only where nothing can be measured
+// (snapshots, cards with match:false, or a running process that reports no activity).
+const liveStatus = (a, ps, hasProcs) => {
+  if (!LIVE || !hasProcs || ps === null) return a.status;
+  if (!ps.length) return a.kind === 'codex' ? 'idle' : 'off';
+  const acts = ps.map(p => p.act).filter(Boolean);
+  if (!acts.length) return a.kind === 'codex' ? (a.status === 'review' ? 'review' : 'busy') : a.status;
+  if (acts.includes('busy')) return a.status === 'review' ? 'review' : 'busy';
+  if (acts.includes('wait')) return 'wait';
+  return a.status === 'wait' ? 'wait' : 'idle';
+};
+
+const ago = s => s < 60 ? s + ' s ago' : dur(s) + ' ago';
+
+const procLine = (ps, hasProcs) => {
+  if (!hasProcs) return '';
+  if (!ps.length) return '<div class="pr none">' + (LIVE ? 'no process now' : 'no process at snapshot') + '</div>';
+  const n = ps.reduce((s, p) => s + (p.n || 1), 0), up = Math.max(...ps.map(p => p.up || 0));
+  const cpu = ps.reduce((s, p) => s + (p.cpu || 0), 0), rss = ps.reduce((s, p) => s + (p.rss || 0), 0);
+  const st = ps.map(p => p.state).filter(Boolean)[0];
+  const tool = [...new Set(ps.map(p => p.tool))].join(', ');
+  return '<div class="pr"><i></i>' + esc(tool + (n > 1 ? ' x' + n : '') + (st ? ' · ' + st : '') + ' · up ' + dur(up) + ' · ' + cpu.toFixed(1) + '% CPU · ' + MB(rss)) + '</div>';
+};
+
+const procDetail = (ps, hasProcs) => {
+  if (!hasProcs) return '';
+  const head = '<h4>' + (LIVE ? 'Processes now' : 'Processes at snapshot') + '</h4>';
+  if (!ps.length) return '<div class="pd">' + head + '<div class="none">No matching agent process is running on this machine.</div></div>';
+  return '<div class="pd">' + head + ps.map(p =>
+    '<div class="row"><span>Tool</span><b>' + esc(p.tool) + (p.n > 1 ? ' (' + p.n + ' processes)' : '') + '</b>'
+    + '<span>Session</span><b>' + esc(p.label) + '</b>'
+    + (p.state ? '<span>State</span><b>' + esc(p.state) + '</b>' : '')
+    + (p.act ? '<span>Activity</span><b>' + esc(ACT[p.act] || p.act) + (p.quiet != null ? ', last active ' + esc(ago(p.quiet)) : '') + '</b>' : '')
+    + '<span>Running</span><b>' + esc(dur(p.up || 0)) + '</b>'
+    + '<span>CPU now</span><b>' + esc((p.cpu || 0).toFixed(1)) + '%</b>'
+    + '<span>Memory</span><b>' + esc(MB(p.rss || 0)) + '</b>'
+    + (p.procs > (p.n || 1) ? '<span>Counts</span><b>' + esc(p.procs + ' processes, with what it started') + '</b>' : '') + '</div>').join('') + '</div>';
+};
+
+const card = (m, a, ps, hasProcs) => {
+  const key = m.id + '|' + a.name;
+  const s = a._s || a.status;
+  return '<div class="ag s-' + esc(s) + (open.has(key) ? ' sel' : '') + '" tabindex="0" role="button" aria-expanded="' + open.has(key) + '" data-key="' + esc(key) + '" data-k="' + esc(a.kind) + '" data-s="' + esc(s) + '">'
+    + '<div class="ah"><span class="nm">' + esc(a.name) + '</span><span class="st">' + esc(STATUS[s] || s) + '</span></div>'
+    + '<div class="kd">' + esc(a.kindLabel || KIND[a.kind] || a.kind) + '</div>'
+    + '<div class="tt">' + esc(a.title) + '</div>'
+    + '<p class="ds">' + esc(a.desc) + '</p>' + (ps === null ? '' : procLine(ps, hasProcs) + procDetail(ps, hasProcs)) + '<div class="more" aria-hidden="true"></div></div>';
+};
+
+const unrecCard = (m, rest) => {
+  const key = m.id + '|unrecorded';
+  const rows = rest.map(p => '<li>' + esc(p.tool + ' · ' + p.label + (p.state ? ' · ' + p.state : '') + ' · up ' + dur(p.up || 0) + ' · ' + MB(p.rss || 0)) + '</li>').join('');
+  return '<div class="ag unrec s-check' + (open.has(key) ? ' sel' : '') + '" tabindex="0" role="button" aria-expanded="' + open.has(key) + '" data-key="' + esc(key) + '" data-k="agent" data-s="check">'
+    + '<div class="ah"><span class="nm">Not in records</span><span class="st">' + rest.length + '</span></div>'
+    + '<div class="kd">Running processes no record names</div>'
+    + '<ul class="ul">' + rows + '</ul>' + procDetail(rest, true) + '<div class="more" aria-hidden="true"></div></div>';
+};
+
+const render = () => { try { renderAll(); } catch (e) { if (window.console) console.error('dashboard render failed', e); } };
+const renderAll = () => {
+  D.machines.forEach((m, i) => { if (!/^#[0-9a-fA-F]{3,8}$/.test(m.color || '')) m.color = PAL[i % PAL.length]; });
+  MC = Object.fromEntries(D.machines.map(m => [m.id, m.color]));
+  const NET = D.network || {};
+  document.getElementById('swn').textContent = NET.name || 'Network switch';
+  document.getElementById('sws').textContent = NET.sub || '';
+  document.getElementById('src').textContent = LIVE
+    ? 'Badges, metrics and processes are live from each machine; titles and descriptions come from the records.'
+    : (D.source || "Agents from the conversation's records, not a live read.") + ' Metrics and processes are one snapshot.';
+  const MATCH = {};
+  D.machines.forEach(m => {
+    const x = (D.metrics || {})[m.id] || {};
+    const hasProcs = Array.isArray(x.procs);
+    const r = matchProcs(m, hasProcs ? x.procs : []);
+    MATCH[m.id] = {byAgent: r.byAgent, rest: r.rest, hasProcs};
+    m.agents.forEach(a => { a._s = liveStatus(a, r.byAgent.has(a) ? r.byAgent.get(a) : [], hasProcs); });
+  });
+  const all = D.machines.flatMap(m => m.agents);
+  const count = s => all.filter(a => a._s === s).length;
+  document.getElementById('h1').textContent = all.length + ' agents on ' + (NET.phrase || 'the network');
+  const upd = D.updated, nx = D.next;
+  let stamp;
+  if (LIVE) stamp = '<span class="live">Live</span> updated <b>' + esc(fmtT(upd, true)) + '</b> &middot; every few seconds from each machine';
+  else {
+    let ago = '';
+    try { const h = (Date.now() - new Date(upd)) / 36e5; if (h >= 1.5) ago = ' (' + Math.floor(h) + ' h ago)'; } catch (e) {}
+    const nextTxt = nx ? (new Date(nx).getDate() !== new Date(upd).getDate() ? 'static overnight, next refresh ' + fmtD(nx) + ' ' + fmtT(nx) : 'next refresh ' + fmtT(nx)) : '';
+    stamp = 'Snapshot <b>' + esc(fmtD(upd) + ' ' + fmtT(upd)) + '</b>' + esc(ago) + (nextTxt ? ' &middot; ' + esc(nextTxt) : '');
+  }
+  document.getElementById('stamp').innerHTML = stamp;
+  document.getElementById('tot').innerHTML = [[all.length,'agents'],[count('busy'),'busy'],[count('review'),'in review'],[count('wait') + count('idle'),'waiting or idle']]
+    .concat(count('off') ? [[count('off'), 'not running']] : [])
+    .map(([n, l]) => '<div><b>' + n + '</b><span>' + l + '</span></div>').join('');
+
+  cols.dataset.n = D.machines.length;
+  cols.innerHTML = D.machines.map(m => {
+    const x = (D.metrics || {})[m.id] || {};
+    let g = '<div class="down">No metrics ' + (LIVE ? 'right now' : 'in this snapshot') + ' (machine did not answer)</div>';
+    if (x.ok) {
+      // The CPU bar is live use over the probe's sample window; the load average is the line under it.
+      // Older probes without "sys" fall back to load divided by cores.
+      const S = x.sys || {};
+      const cpu = Math.round(S.cpu_pct != null ? S.cpu_pct : x.load[0] * 100 / x.cores);
+      g = '<div class="g">' + gauge('CPU', cpu, cpu + '%', 'load ' + x.load[0].toFixed(1) + ' / ' + x.load[1].toFixed(1) + ' / ' + x.load[2].toFixed(1) + ' on ' + x.cores + ' cores')
+        + gpuGauge(S)
+        + gauge('Memory', x.mem_used_pct ?? 0, (x.mem_used_pct ?? '?') + '%', (x.mem_used ? GB(x.mem_used) + ' of ' : '') + GB(x.mem_total) + ' GB in use') + '</div>';
+      if (x.sys) {
+        const on = det.has(m.id);
+        g += '<button type="button" class="dt" aria-expanded="' + on + '" data-d="' + esc(m.id) + '">' + (on ? 'Hide details' : 'Details') + '</button>'
+          + '<div class="hd"' + (on ? '' : ' hidden') + '>' + details(m, x) + '</div>';
+      }
+    }
+    const {byAgent, rest, hasProcs} = MATCH[m.id];
+    const by = s => m.agents.filter(a => a._s === s).length;
+    const running = hasProcs ? x.procs.reduce((s, p) => s + (p.n || 1), 0) : null;
+    const cnt = '<div class="cnt"><span><b>' + m.agents.length + '</b> agents</span><span><b>' + by('busy') + '</b> busy</span><span><b>' + by('review') + '</b> in review</span><span><b>' + (by('wait') + by('idle')) + '</b> waiting or idle</span>'
+      + (by('off') ? '<span><b>' + by('off') + '</b> not running</span>' : '')
+      + (running === null ? '' : '<span><b>' + running + '</b> agent processes</span>') + '</div>';
+    const ags = m.agents.map(a => card(m, a, byAgent.has(a) ? byAgent.get(a) : [], hasProcs)).join('') + (rest.length ? unrecCard(m, rest) : '');
+    const isF = folded.has(m.id), nAg = m.agents.length + (rest.length ? 1 : 0);
+    return '<section class="cl' + (isF ? ' folded' : '') + '" style="--c:' + m.color + '" data-c="' + esc(m.id) + '"><svg class="tr" aria-hidden="true"></svg>'
+      + '<div class="hub" tabindex="0" role="button" aria-expanded="' + !isF + '" data-m="' + esc(m.id) + '"><h2>' + esc(m.name) + '</h2><p class="role">' + esc([m.os, m.role].filter(Boolean).join(' · ')) + '</p>' + g + cnt
+      + '<div class="fold">' + (isF ? 'Show ' : 'Hide ') + nAg + ' agent cards</div></div>'
+      + '<div class="ags">' + ags + '</div></section>';
+  }).join('');
+  cols.querySelectorAll('.cl').forEach(cl => roNet.observe(cl));
+  drawAll();
+};
+
+const closeAll = except => { cols.querySelectorAll('.ag.sel').forEach(o => { if (o !== except) { o.classList.remove('sel'); o.setAttribute('aria-expanded', false); } }); open.clear(); };
+const toggle = c => { const on = !c.classList.contains('sel'); closeAll(c); c.classList.toggle('sel', on); c.setAttribute('aria-expanded', on); if (on) open.add(c.dataset.key); saveUi(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && cols.querySelector('.ag.sel')) { closeAll(null); saveUi(); } });
+const fold = h => {
+  const cl = h.closest('.cl'), id = h.dataset.m; cl.classList.toggle('folded'); const f = cl.classList.contains('folded');
+  h.setAttribute('aria-expanded', !f); if (f) folded.add(id); else folded.delete(id);
+  const n = cl.querySelectorAll('.ags .ag').length; h.querySelector('.fold').textContent = (f ? 'Show ' : 'Hide ') + n + ' agent cards';
+  saveUi(); drawAll();
+};
+const toggleDet = b => {
+  const id = b.dataset.d, on = !det.has(id), panel = b.nextElementSibling;
+  if (on) det.add(id); else det.delete(id);
+  b.setAttribute('aria-expanded', on); b.textContent = on ? 'Hide details' : 'Details';
+  if (panel) panel.hidden = !on;
+  saveUi(); drawAll();
+};
+cols.addEventListener('click', e => {
+  const b = e.target.closest('.dt'); if (b) { toggleDet(b); return; }
+  if (e.target.closest('.hd')) return;  // reading the details never folds the machine
+  const h = e.target.closest('.hub'); if (h) { fold(h); return; } const c = e.target.closest('.ag'); if (c) toggle(c);
+});
+cols.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  if (e.target.classList.contains('ag')) { e.preventDefault(); toggle(e.target); }
+  else if (e.target.classList.contains('hub')) { e.preventDefault(); fold(e.target); }
+});
+
+const port = (x, y, kind, fill) => {
+  const sh = SHAPE[kind];
+  if (sh === 'hex') { const r = 6; const p = [0,1,2,3,4,5].map(k => (x + r * Math.cos(Math.PI / 3 * k + Math.PI / 6)).toFixed(1) + ',' + (y + r * Math.sin(Math.PI / 3 * k + Math.PI / 6)).toFixed(1)).join(' '); return '<polygon points="' + p + '" fill="' + fill + '" stroke="#0b0b0b" stroke-width="1.5"/>'; }
+  if (sh === 'dia') return '<rect x="' + (x - 4.6) + '" y="' + (y - 4.6) + '" width="9.2" height="9.2" transform="rotate(45 ' + x + ' ' + y + ')" fill="' + fill + '" stroke="#0b0b0b" stroke-width="1.5"/>';
+  return '<circle cx="' + x + '" cy="' + y + '" r="5.4" fill="' + fill + '" stroke="#0b0b0b" stroke-width="1.5"/>';
+};
+const path = (d, c, anim) => '<path class="trk glow" d="' + d + '" stroke="' + c + '"/><path class="trk line" d="' + d + '" stroke="' + c + '"/>' + (anim ? '<path class="trk pk" d="' + d + '" stroke="#fff"/>' : '');
+
+const drawCluster = cl => {
+  const svg = cl.querySelector('svg.tr'), hub = cl.querySelector('.hub'), grid = cl.querySelector('.ags');
+  const R = cl.getBoundingClientRect(), H = hub.getBoundingClientRect(), G = grid.getBoundingClientRect();
+  const c = colOf(cl.dataset.c);
+  if (cl.classList.contains('folded')) { svg.innerHTML = ''; return; }
+  const gx = G.left, gy0 = G.top;
+  const cards = [...grid.children].map(el => { const left = gx + el.offsetLeft, top = gy0 + el.offsetTop; return {el, r: {left, top, right: left + el.offsetWidth, bottom: top + el.offsetHeight}}; });
+  if (!cards.length) { svg.innerHTML = ''; return; }
+  const gw = G.width;
+  cards.forEach(o => { const mid = (o.r.left + o.r.right) / 2 - gx; o.el.style.transformOrigin = mid < gw * 0.4 ? 'top left' : mid > gw * 0.6 ? 'top right' : 'top center'; });
+  const xs = [...new Set(cards.map(o => Math.round(o.r.left - R.left)))].sort((a, b) => a - b);
+  let out = '';
+  const hy = H.bottom - R.top, gy = G.top - R.top;
+  if (xs.length === 1) {
+    const bx = xs[0] - 14;
+    const last = Math.max(...cards.map(o => o.r.top - R.top + 22));
+    out += path('M' + (H.left - R.left + 24) + ' ' + hy + ' V' + (gy - 14) + ' H' + bx + ' V' + last, c, true);
+    cards.forEach(o => { const y = o.r.top - R.top + 22; const s = o.el.dataset.s; out += path('M' + bx + ' ' + y + ' H' + (o.r.left - R.left), STC[s] || c, false) + port(o.r.left - R.left, y, o.el.dataset.k, STC[s] || c); });
+  } else {
+    const rails = [];
+    for (let i = 0; i < xs.length - 1; i++) {
+      const lr = cards.filter(o => Math.round(o.r.left - R.left) === xs[i])[0].r;
+      rails.push(((lr.right - R.left) + xs[i + 1]) / 2);
+    }
+    const hx = H.left - R.left + H.width / 2;
+    const trunkY = gy - 18;
+    out += path('M' + hx + ' ' + hy + ' V' + trunkY, c, true);
+    out += path('M' + Math.min(...rails) + ' ' + trunkY + ' H' + Math.max(...rails), c, true);
+    rails.forEach((bx, i) => {
+      const mine = cards.filter(o => { const x = Math.round(o.r.left - R.left); return x === xs[i] || x === xs[i + 1]; });
+      const last = Math.max(...mine.map(o => o.r.top - R.top + 22));
+      out += path('M' + bx + ' ' + trunkY + ' V' + last, c, true);
+    });
+    cards.forEach(o => {
+      const x = Math.round(o.r.left - R.left), i = xs.indexOf(x), y = o.r.top - R.top + 22;
+      const left = i < rails.length ? rails[i] : null, right = i > 0 ? rails[i - 1] : null;
+      const s = o.el.dataset.s, col = STC[s] || c;
+      let bx, ex;
+      if (right !== null && (left === null || i % 2 === 1)) { bx = right; ex = o.r.left - R.left; }
+      else { bx = left; ex = o.r.right - R.left; }
+      out += path('M' + bx + ' ' + y + ' H' + ex, col, false) + port(ex, y, o.el.dataset.k, col);
+    });
+  }
+  svg.innerHTML = out;
+};
+
+const drawBackbone = () => {
+  const N = net.getBoundingClientRect(), S = sw.getBoundingClientRect();
+  const hubs = [...cols.querySelectorAll('.hub')].map(h => ({r: h.getBoundingClientRect(), cl: h.parentElement.getBoundingClientRect(), c: colOf(h.parentElement.dataset.c)}));
+  const sx = S.left - N.left + S.width / 2, sy = S.bottom - N.top;
+  // Group the machine columns into rows (side by side on a laptop; two by two for four machines).
+  const rows = [];
+  hubs.forEach(h => { const row = rows.find(r => Math.abs(r[0].r.top - h.r.top) < 4); if (row) row.push(h); else rows.push([h]); });
+  let out = '';
+  if (rows.length && rows[0].length > 1) {
+    const ry = sy + (rows[0][0].r.top - N.top - sy) / 2;
+    // Later rows: the trunk runs down the gap between the first two columns, then across above the row.
+    const gx = (rows[0][0].cl.right + rows[0][1].cl.left) / 2 - N.left;
+    rows.forEach((row, i) => {
+      const above = i ? (Math.max(...rows[i - 1].map(h => h.cl.bottom)) + row[0].cl.top) / 2 - N.top : null;
+      row.forEach(h => {
+        const x = h.r.left - N.left + h.r.width / 2;
+        out += path('M' + sx + ' ' + sy + ' V' + ry + (i ? ' H' + gx + ' V' + above : '') + ' H' + x + ' V' + (h.r.top - N.top), h.c, true);
+      });
+    });
+  } else {
+    const rx = 4;
+    hubs.forEach(h => { const y = h.r.top - N.top + 26; out += path('M' + (S.left - N.left) + ' ' + (S.top - N.top + S.height / 2) + ' H' + rx + ' V' + y + ' H' + (h.r.left - N.left), h.c, true); });
+  }
+  out += port(sx, sy, 'hub', '#6d7bd0');
+  bb.innerHTML = out;
+};
+const drawAll = () => { cols.querySelectorAll('.cl').forEach(drawCluster); drawBackbone(); };
+const roNet = new ResizeObserver(() => drawAll());
+roNet.observe(net);
+
+render();
+document.addEventListener('visibilitychange', () => document.body.classList.toggle('paused', document.hidden));
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(drawAll);
+
+if (LIVE && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) {
+  const btn = document.getElementById('phoneBtn'), box = document.getElementById('qr');
+  fetch('phone.json' + location.search, {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(j => {
+    if (!j || !j.url) return;
+    btn.hidden = false;
+    btn.addEventListener('click', () => {
+      if (!box.hidden) { box.hidden = true; return; }
+      const draw = () => { try { const q = qrcode(0, 'M'); q.addData(j.url); q.make(); document.getElementById('qrImg').innerHTML = q.createSvgTag({cellSize: 4, margin: 2}); box.hidden = false; } catch (e) {} };
+      if (window.qrcode) draw();
+      else { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js'; s.integrity = 'sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1'; s.crossOrigin = 'anonymous'; s.referrerPolicy = 'no-referrer'; s.onload = draw; document.head.appendChild(s); }
+    });
+    // agent-dash --up opens the page with #phone: show the QR code straight away.
+    if (location.hash === '#phone') btn.click();
+  }).catch(() => {});
+}
+if (LIVE && D.chat) {
+  const chatBox = document.getElementById('chat'), feed = document.getElementById('feed');
+  const WHO = {owner: 'You', claude: 'Planning', question: 'Question for you', answer: 'Your answer'};
+  const openMsg = new Set();
+  document.getElementById('chatTitle').textContent = D.chat.title || 'Conversation';
+  chatBox.hidden = false;
+  const tgl = document.getElementById('chatToggle'), fold2 = document.getElementById('chatFold');
+  const setFold = f => { chatBox.classList.toggle('folded', f); tgl.setAttribute('aria-expanded', !f); fold2.textContent = f ? 'Show conversation' : 'Hide conversation'; try { localStorage.setItem('agent-dash-chat-folded', f ? '1' : ''); } catch (e) {} };
+  let startFolded = false; try { startFolded = localStorage.getItem('agent-dash-chat-folded') === '1'; } catch (e) {}
+  setFold(startFolded);
+  tgl.addEventListener('click', () => setFold(!chatBox.classList.contains('folded')));
+  feed.addEventListener('click', e => {
+    const m = e.target.closest('.msg'); if (!m) return;
+    const on = !m.classList.contains('sel');
+    feed.querySelectorAll('.msg.sel').forEach(o => o.classList.remove('sel')); openMsg.clear();
+    if (on) { m.classList.add('sel'); openMsg.add(m.dataset.k); }
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { feed.querySelectorAll('.msg.sel').forEach(o => o.classList.remove('sel')); openMsg.clear(); } });
+  let lastChat = null;
+  const loadChat = async () => {
+    try {
+      const r = await fetch('chat.json' + location.search, {cache: 'no-store'});
+      if (!r.ok) return;
+      const j = await r.json();
+      const items = Array.isArray(j.items) ? j.items.slice().reverse() : [];
+      // Rebuild only when the feed changed, so an open card is never replaced under the pointer.
+      const sig = JSON.stringify(items);
+      if (sig === lastChat) return;
+      lastChat = sig;
+      const seen = new Map();
+      feed.innerHTML = items.map(it => {
+        const base = String(it.ts || '') + '|' + String(it.role || ''), n = (seen.get(base) || 0) + 1;
+        seen.set(base, n);
+        const k = base + '|' + n;
+        return '<div class="msg ' + esc(it.role) + (openMsg.has(k) ? ' sel' : '') + '" tabindex="0" role="button" data-k="' + esc(k) + '"><div class="mh"><span class="who">' + esc(WHO[it.role] || it.role) + '</span><span>' + esc(fmtT(it.ts, false)) + '</span></div><p class="mb">' + esc(it.text) + '</p></div>';
+      }).join('') || '<p class="sub">No messages yet.</p>';
+    } catch (e) {}
+  };
+  loadChat();
+  setInterval(loadChat, Math.max(5, D.every || 15) * 1000);
+}
+if (LIVE) {
+  const poll = async () => {
+    try {
+      const r = await fetch('live.json' + location.search, {cache: 'no-store'});
+      if (r.ok) {
+        const j = await r.json();
+        if (j && Array.isArray(j.machines)) {
+          const keep = {machines: D.machines, metrics: D.metrics, updated: D.updated, network: D.network, source: D.source};
+          D.machines = j.machines; D.metrics = j.metrics || {}; D.updated = j.updated;
+          if (j.network) D.network = j.network;
+          if (j.source) D.source = j.source;
+          try { renderAll(); } catch (e) { Object.assign(D, keep); render(); }
+        }
+      }
+    } catch (e) {}
+  };
+  setInterval(poll, Math.max(5, D.every || 15) * 1000);
+}
+}
+</script>

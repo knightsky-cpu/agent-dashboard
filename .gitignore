@@ -4,6 +4,10 @@
 /*
 !/.gitignore
 !/README.md
+!/AGENTS.md
+!/skill/
+!/tests/
+!/docs/
 !/proposal-2026-12-06/
 .DS_Store
 *.bak*
@@ -14,3 +18,6 @@ metrics.json
 
 # Part 2 is a security review of a private repository: keep it local.
 /proposal-2026-12-06/arcane-shell-integration.md
+__pycache__/
+.worktrees/
+.tmp/
