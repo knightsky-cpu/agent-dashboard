@@ -1,0 +1,78 @@
+"""Independent hub validation of synthetic hook envelopes."""
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from tests.test_lab_hook import CONTENT
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = {
+    "tool.start": {"tool_name": "Read", "tool_use_id": "use-1"},
+    "tool.end": {"tool_name": "Read", "tool_use_id": "use-1", "ok": True},
+    "subagent.start": {"agent_id": "agent-1", "agent_type": "builder"},
+    "subagent.stop": {"agent_id": "agent-1", "agent_type": "builder"},
+    "message.send": {"tool_use_id": "use-1", "recipient": "lane-2"},
+    "approval.wait": {},
+    "task.create": {"task_id": "task-1"},
+    "task.done": {"task_id": "task-1"},
+    "turn.stop": {"ok": False},
+    "compaction": {"trigger": "auto"},
+}
+
+
+class HubHooksTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("synthetic_hub", ROOT / "skill/scripts/hub_store.py")
+        self.hub = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.hub)
+
+    def data(self, kind):
+        return dict(harness="claude", session_id="session-1", hook_pid=101, **CASES[kind])
+
+    def test_each_kind_has_required_typed_fields_and_drops_content(self):
+        for kind in CASES:
+            with self.subTest(kind=kind):
+                data = self.data(kind)
+                contaminated = dict(data, **CONTENT)
+                contaminated["lab"] = dict(agent_id="lane-1", role="builder", task_id="task-1", parent="lead", **CONTENT)
+                clean = self.hub._data(kind, contaminated)
+                self.assertEqual(clean, dict(data, lab=dict(agent_id="lane-1", role="builder", task_id="task-1", parent="lead")))
+                for key in data:
+                    missing = dict(data)
+                    missing.pop(key)
+                    with self.assertRaises(ValueError, msg=(kind, key)):
+                        self.hub._data(kind, missing)
+                    for bad in (None, [], True if key != "ok" else 1, "../bad", "x\ny", "x" * 201):
+                        with self.assertRaises(ValueError, msg=(kind, key, bad)):
+                            self.hub._data(kind, dict(data, **{key: bad}))
+
+    def test_optional_fields_are_validated_without_leaking(self):
+        data = dict(self.data("tool.end"), duration_ms=25.5, agent_id="agent-1")
+        self.assertEqual(self.hub._data("tool.end", data), data)
+        for bad in (True, -1, float("inf"), 86400001, "1"):
+            clean = self.hub._data("tool.end", dict(data, duration_ms=bad, agent_id="../bad", lab={"parent": "../bad"}))
+            self.assertNotIn("duration_ms", clean)
+            self.assertNotIn("agent_id", clean)
+            self.assertNotIn("lab", clean)
+        self.assertEqual(self.hub._data("compaction", dict(harness="codex", session_id="synthetic", window_number=2)),
+                         dict(harness="codex", session_id="synthetic", window_number=2))
+
+    def test_ingest_accepts_all_hook_kinds_and_adapter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = self.hub.Store(Path(directory) / "hub.sqlite")
+            self.addCleanup(store.db.close)
+            header = dict(v=1, host_id="alpha", epoch="a" * 32, boot_id="boot-1", first_seq=1,
+                          last_seq=len(CASES) + 1, now=1000.0)
+            events = []
+            cases = dict(CASES, **{"adapter.unsupported": {"adapter": "claude-hook", "reason": "line too long"}})
+            for seq, kind in enumerate(cases, 1):
+                data = cases[kind] if kind == "adapter.unsupported" else self.data(kind)
+                events.append(json.dumps(dict(v=1, kind=kind, host_id="alpha", epoch="a" * 32,
+                    boot_id="boot-1", host_seq=seq, ts=999.0, mono=50.0, provenance="observed",
+                    source=dict(adapter="claude-hook", version="1"), data=dict(data, **CONTENT))))
+            self.assertEqual(store.ingest("alpha", header, events, 0, 1000.0), (11, 0, False))
+            bodies = [json.loads(row[0]) for row in store.db.execute("SELECT body FROM events ORDER BY id")]
+            self.assertEqual([body["kind"] for body in bodies], list(cases))
+            self.assertNotIn("private-", json.dumps(bodies))

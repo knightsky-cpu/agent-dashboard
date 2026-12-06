@@ -14,7 +14,9 @@ SAMPLE_KEYS = {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct",
                "mem_note", "procs", "sys"}
 COLLECTOR_KINDS = {"collector.start", "heartbeat", "host.sample", "proc.start", "proc.exit",
                    "session.start", "session.update", "session.end", "turn.start", "turn.end",
-                   "token.usage", "compaction", "adapter.unsupported"}
+                   "token.usage", "compaction", "adapter.unsupported", "tool.start", "tool.end",
+                   "subagent.start", "subagent.stop", "message.send", "approval.wait",
+                   "task.create", "task.done", "turn.stop"}
 _INTEGER_TOO_LONG = object()
 
 
@@ -105,6 +107,44 @@ def _check_data_keys(value):
             _check_data_keys(item)
 
 
+def _hook_check(value, form):
+    patterns = {"id": r"[A-Za-z0-9._:@-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
+                "error": r"[A-Za-z0-9_-]{1,64}"}
+    if form in patterns:
+        return isinstance(value, str) and re.fullmatch(patterns[form], value) is not None
+    if form == "bool":
+        return type(value) is bool
+    if form == "pid":
+        return type(value) is int and 1 <= value <= 2147483647
+    if form == "duration":
+        return _number(value) and 0 <= value <= 86400000
+    return value in ("manual", "auto")
+
+
+def _hook_metadata(data, fields, optional=None, agent=True):
+    if data.get("harness") != "claude":
+        raise ValueError("invalid hook harness")
+    required = dict(fields, session_id="id", hook_pid="pid")
+    result = {"harness": "claude"}
+    for key, form in required.items():
+        if not _hook_check(data.get(key), form):
+            raise ValueError("invalid hook metadata")
+        result[key] = data[key]
+    optional = dict(optional or {})
+    if agent:
+        optional["agent_id"] = "id"
+    for key, form in optional.items():
+        if key in data and _hook_check(data[key], form):
+            result[key] = data[key]
+    lab = data.get("lab")
+    if isinstance(lab, dict):
+        clean = {key: lab[key] for key in ("agent_id", "role", "task_id", "parent")
+                 if key in lab and _hook_check(lab[key], "name" if key == "role" else "id")}
+        if clean:
+            result["lab"] = clean
+    return result
+
+
 def _data(kind, data):
     if not isinstance(data, dict):
         raise ValueError("data must be an object")
@@ -147,11 +187,33 @@ def _data(kind, data):
         if kind == "turn.end":
             fields["duration_ms"] = _integer
         result = required(fields)
+    elif kind == "tool.start":
+        result = _hook_metadata(data, {"tool_name": "name", "tool_use_id": "id"})
+    elif kind == "tool.end":
+        result = _hook_metadata(data, {"tool_name": "name", "tool_use_id": "id", "ok": "bool"},
+                                {"duration_ms": "duration"})
+    elif kind == "subagent.start":
+        result = _hook_metadata(data, {"agent_id": "id", "agent_type": "name"})
+    elif kind == "subagent.stop":
+        result = _hook_metadata(data, {"agent_id": "id", "agent_type": "name"})
+    elif kind == "message.send":
+        result = _hook_metadata(data, {"tool_use_id": "id", "recipient": "id"})
+    elif kind == "approval.wait":
+        result = _hook_metadata(data, {}, {"tool_name": "name"})
+    elif kind == "task.create":
+        result = _hook_metadata(data, {"task_id": "id"}, {"teammate_name": "name"})
+    elif kind == "task.done":
+        result = _hook_metadata(data, {"task_id": "id"}, {"teammate_name": "name"})
+    elif kind == "turn.stop":
+        result = _hook_metadata(data, {"ok": "bool"}, {"error_type": "error"})
     elif kind == "compaction":
-        result = required({"harness": codex, "session_id": string, "window_number": _integer})
+        if data.get("harness") == "claude":
+            result = _hook_metadata(data, {"trigger": "trigger"}, agent=False)
+        else:
+            result = required({"harness": codex, "session_id": string, "window_number": _integer})
     elif kind == "adapter.unsupported":
         result = required({"adapter": lambda value: value in
-                           ("collector", "sampler", "claude-register", "codex-rollout"),
+                           ("collector", "sampler", "claude-register", "codex-rollout", "claude-hook"),
                            "reason": lambda value: value in ("missing or mistyped field",
                            "first line not session_meta", "line too long")})
     else:  # token.usage: optional fields survive only with their documented types.

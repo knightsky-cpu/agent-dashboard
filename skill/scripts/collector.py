@@ -35,6 +35,63 @@ DATA_KEYS = {
     "compaction": {"harness", "session_id", "window_number"},
     "adapter.unsupported": {"adapter", "reason"},
 }
+HOOK_FIELDS = {
+    "tool.start": {"tool_name": "name", "tool_use_id": "id"},
+    "tool.end": {"tool_name": "name", "tool_use_id": "id", "ok": "bool"},
+    "subagent.start": {"agent_id": "id", "agent_type": "name"},
+    "subagent.stop": {"agent_id": "id", "agent_type": "name"},
+    "message.send": {"tool_use_id": "id", "recipient": "id"},
+    "approval.wait": {}, "task.create": {"task_id": "id"}, "task.done": {"task_id": "id"},
+    "turn.stop": {"ok": "bool"}, "compaction": {"trigger": "trigger"},
+}
+for _kind, _fields in HOOK_FIELDS.items():
+    DATA_KEYS.setdefault(_kind, set()).update(
+        {"harness", "session_id", "hook_pid", "lab"} | set(_fields))
+    if _kind != "compaction":
+        DATA_KEYS[_kind].add("agent_id")
+for _kind, _key in (("tool.end", "duration_ms"), ("approval.wait", "tool_name"),
+                    ("task.create", "teammate_name"), ("task.done", "teammate_name"),
+                    ("turn.stop", "error_type")):
+    DATA_KEYS[_kind].add(_key)
+
+
+def _hook_check(value, form):
+    patterns = {"id": r"[A-Za-z0-9._:@-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
+                "error": r"[A-Za-z0-9_-]{1,64}"}
+    if form in patterns:
+        return isinstance(value, str) and re.fullmatch(patterns[form], value) is not None
+    if form == "bool":
+        return type(value) is bool
+    if form == "pid":
+        return type(value) is int and 1 <= value <= 2147483647
+    if form == "duration":
+        return type(value) in (int, float) and 0 <= value <= 86400000 and math.isfinite(value)
+    return value in ("manual", "auto")
+
+
+def _hook_data(kind, data):
+    if not isinstance(data, dict) or data.get("harness") != "claude":
+        raise ValueError("invalid hook data")
+    fields = dict(HOOK_FIELDS[kind], session_id="id", hook_pid="pid")
+    result = {"harness": "claude"}
+    for key, form in fields.items():
+        if not _hook_check(data.get(key), form):
+            raise ValueError("invalid hook metadata")
+        result[key] = data[key]
+    optional = {} if kind == "compaction" else {"agent_id": "id"}
+    optional.update({"tool.end": {"duration_ms": "duration"}, "approval.wait": {"tool_name": "name"},
+                     "task.create": {"teammate_name": "name"}, "task.done": {"teammate_name": "name"},
+                     "turn.stop": {"error_type": "error"}}.get(kind, {}))
+    for key, form in optional.items():
+        if key in data and _hook_check(data[key], form):
+            result[key] = data[key]
+    lab = data.get("lab")
+    if isinstance(lab, dict):
+        cleaned = {key: lab[key] for key in ("agent_id", "role", "task_id", "parent")
+                   if key in lab and _hook_check(lab[key], "name" if key == "role" else "id")}
+        if cleaned:
+            result["lab"] = cleaned
+    return result
 
 
 def _cap_strings(value):
@@ -56,10 +113,14 @@ def _depth(value):
 
 
 def _clean_data(kind, data):
+    if kind in HOOK_FIELDS and (kind != "compaction" or data.get("harness") == "claude"):
+        return _hook_data(kind, data)
     if kind == "adapter.unsupported" and data.get("reason") not in (
             "missing or mistyped field", "first line not session_meta", "line too long"):
         raise ValueError("invalid unsupported reason")
     keys = DATA_KEYS[kind]
+    if kind == "compaction":
+        keys = {"harness", "session_id", "window_number"}
     if kind.startswith("session.") and data.get("harness") == "codex":
         keys = {"harness", "session_id", "version"}
     cleaned = {key: value for key, value in data.items() if key in keys}
@@ -108,7 +169,22 @@ def _validate_state(state):
         raise ValueError("invalid state")
     state["codex"] = {name: entry for name, entry in state["codex"].items()
                       if _valid_codex_state(entry)}
+    if "claude_hooks" in state:
+        if not isinstance(state["claude_hooks"], dict):
+            raise ValueError("invalid hook state")
+        state["claude_hooks"] = {name: entry for name, entry in state["claude_hooks"].items()
+                                 if _valid_hook_state(name, entry)}
     return state
+
+
+def _valid_hook_state(name, entry):
+    return (isinstance(name, str) and re.fullmatch(r"claude-[A-Za-z0-9._:@-]{1,128}\.jsonl", name) is not None
+            and isinstance(entry, dict) and set(entry) == {"offset", "dev", "ino", "size", "mtime_ns", "quiet_since"}
+            and all(type(entry[key]) is int and entry[key] >= 0
+                    for key in ("offset", "dev", "ino", "size", "mtime_ns"))
+            and type(entry["quiet_since"]) in (int, float)
+            and 0 <= entry["quiet_since"] <= 10 ** 12
+            and math.isfinite(entry["quiet_since"]))
 
 
 def _valid_codex_state(entry):
@@ -670,6 +746,96 @@ class CodexRollouts:
         spool.save_state()
 
 
+class ClaudeHooks:
+    """Tail observer inboxes; the spool remains the only event writer."""
+    def __init__(self, inbox, mono=time.monotonic):
+        self.inbox = Path(inbox)
+        self.mono = mono
+
+    def poll(self, spool, now):
+        tracked = spool.state.setdefault("claude_hooks", {})
+        try:
+            directory = os.open(self.inbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            spool.save_state()
+            return
+        try:
+            seen = set()
+            for name in sorted(os.listdir(directory)):
+                if re.fullmatch(r"claude-[A-Za-z0-9._:@-]{1,128}\.jsonl", name) is None:
+                    continue
+                seen.add(name)
+                try:
+                    with ExitStack() as stack:
+                        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                        stack.callback(os.close, descriptor)
+                        info = os.fstat(descriptor)
+                        if not stat.S_ISREG(info.st_mode):
+                            seen.discard(name)
+                            continue
+                        state = tracked.get(name)
+                        if (state is None or (state["dev"], state["ino"]) != (info.st_dev, info.st_ino)
+                                or info.st_size < state["offset"]):
+                            state = {"offset": 0, "dev": info.st_dev, "ino": info.st_ino,
+                                     "size": info.st_size, "mtime_ns": info.st_mtime_ns, "quiet_since": now}
+                            tracked[name] = state
+                        elif (info.st_size, info.st_mtime_ns) != (state["size"], state["mtime_ns"]):
+                            state.update(size=info.st_size, mtime_ns=info.st_mtime_ns, quiet_since=now)
+                        stream = stack.enter_context(os.fdopen(descriptor, "rb", closefd=False))
+                        stream.seek(state["offset"])
+                        while stream.tell() < info.st_size:
+                            before = state["offset"]
+                            raw = stream.readline(4097)
+                            oversized = len(raw) > 4096
+                            if oversized:
+                                while raw and not raw.endswith(b"\n"):
+                                    raw = stream.readline(4097)
+                            if not raw.endswith(b"\n"):
+                                break
+                            kind, data, timestamp = "adapter.unsupported", None, now
+                            reason = "line too long" if oversized else "missing or mistyped field"
+                            if not oversized:
+                                try:
+                                    value = json.loads(raw, parse_constant=_reject_constant)
+                                    if (not isinstance(value, dict) or type(value.get("v")) is not int
+                                            or value["v"] != 1 or value.get("kind") not in HOOK_FIELDS
+                                            or type(value.get("ts")) not in (int, float)
+                                            or not 0 <= value["ts"] <= 10 ** 12
+                                            or not math.isfinite(value["ts"])):
+                                        raise ValueError("invalid hook line")
+                                    data = _hook_data(value["kind"], value.get("data"))
+                                    if name != "claude-%s.jsonl" % data["session_id"]:
+                                        raise ValueError("invalid hook session")
+                                    kind, timestamp = value["kind"], value["ts"]
+                                except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+                                    data = None
+                            if data is None:
+                                data = {"adapter": "claude-hook", "reason": reason}
+                            state["offset"] = stream.tell()
+                            try:
+                                spool.emit(kind, data, timestamp, self.mono(), adapter="claude-hook")
+                            except Exception:
+                                state["offset"] = before
+                                raise
+                        latest = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                        if (state["offset"] == info.st_size and now - state["quiet_since"] >= 60
+                                and (latest.st_dev, latest.st_ino, latest.st_size, latest.st_mtime_ns) ==
+                                (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)):
+                            os.unlink(name, dir_fd=directory)
+                            seen.discard(name)
+                except FileNotFoundError:
+                    seen.discard(name)
+                except (OSError, ValueError, UnicodeError, RecursionError):
+                    # Paths and exception text must never become events or logs.
+                    continue
+            for name in list(tracked):
+                if name not in seen:
+                    del tracked[name]
+        finally:
+            os.close(directory)
+            spool.save_state()
+
+
 class ClaudeRegister:
     def __init__(self, sessions_dir, mono=time.monotonic):
         self.sessions_dir = Path(sessions_dir)
@@ -764,6 +930,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
             _report_error("collector", exc)
         claude = ClaudeRegister(claude_dir, mono=mono)
         codex = CodexRollouts(codex_root, mono=mono)
+        hooks = ClaudeHooks(Path(home) / "inbox", mono=mono)
         next_sample = mono()
         next_adapter = next_sample
         next_heartbeat = next_sample + 30
@@ -777,7 +944,8 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                     _report_error("sampler", exc)
                 next_sample = mono() + spool.config["sample_interval"]
             if mono() >= next_adapter:
-                for adapter, name in ((claude, "claude-register"), (codex, "codex-rollout")):
+                for adapter, name in ((claude, "claude-register"), (codex, "codex-rollout"),
+                                      (hooks, "claude-hook")):
                     try:
                         adapter.poll(spool, clock())
                     except Exception as exc:
