@@ -263,7 +263,9 @@ func TestEveryStateChangingMethodRequiresJSONObject(t *testing.T) {
 			name, data, mediaType string
 			status                int
 		}{
-			{"absent", "", "", 415},
+			{"absent_reader", "", "", 415},
+			{"absent_no_body", "", "", 415},
+			{"absent_nil", "", "", 415},
 			{"empty_json", "", "application/json", 400},
 			{"wrong_media_type", "{}", "text/plain", 415},
 			{"array", "[]", "application/json", 400},
@@ -278,6 +280,13 @@ func TestEveryStateChangingMethodRequiresJSONObject(t *testing.T) {
 					t.Fatal(err)
 				}
 				request := httptest.NewRequest(method, origin+"/session", strings.NewReader(body.data))
+				// A real bodyless server request uses NoBody; an empty reader
+				// alone also exercises the separate body-present branch.
+				if body.name == "absent_no_body" {
+					request = httptest.NewRequest(method, origin+"/session", http.NoBody)
+				} else if body.name == "absent_nil" {
+					request.Body = nil
+				}
 				request.Header.Set("Origin", origin)
 				if body.mediaType != "" {
 					request.Header.Set("Content-Type", body.mediaType)

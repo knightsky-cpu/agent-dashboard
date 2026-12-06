@@ -6,9 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"strings"
 	"sync"
@@ -658,81 +655,6 @@ func TestBootstrapWrongLengthsAndAttemptLockout(t *testing.T) {
 	}
 }
 
-// Outcome tests cannot distinguish == from a constant-time comparison. This
-// security invariant checks the actual comparison expression in UseBootstrap;
-// the mutation check replaces it with string equality and must fail this test.
-func TestBootstrapComparisonUsesConstantTimeDigests(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "session.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subtleImport := false
-	for _, spec := range file.Imports {
-		if spec.Path.Value == `"crypto/subtle"` && spec.Name == nil {
-			subtleImport = true
-		}
-	}
-	if !subtleImport {
-		t.Fatal("bootstrap comparison must use crypto/subtle")
-	}
-	hashedInput, comparedDigests := false, false
-	for _, declaration := range file.Decls {
-		function, ok := declaration.(*ast.FuncDecl)
-		if !ok || function.Name.Name != "UseBootstrap" {
-			continue
-		}
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			assignment, ok := node.(*ast.AssignStmt)
-			if !ok || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
-				return true
-			}
-			name, ok := assignment.Lhs[0].(*ast.Ident)
-			if !ok {
-				return true
-			}
-			if name.Name == "digest" {
-				call, ok := assignment.Rhs[0].(*ast.CallExpr)
-				if ok && len(call.Args) == 1 && isIdent(call.Fun, "codeDigest") && isIdent(call.Args[0], "value") {
-					hashedInput = true
-				}
-			}
-			if name.Name != "matches" {
-				return true
-			}
-			comparison, ok := assignment.Rhs[0].(*ast.BinaryExpr)
-			if !ok || comparison.Op != token.EQL {
-				return true
-			}
-			one, ok := comparison.Y.(*ast.BasicLit)
-			if !ok || one.Kind != token.INT || one.Value != "1" {
-				return true
-			}
-			call, ok := comparison.X.(*ast.CallExpr)
-			if !ok || len(call.Args) != 2 {
-				return true
-			}
-			selector, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !isIdent(selector.X, "subtle") || selector.Sel.Name != "ConstantTimeCompare" || !isIdent(call.Args[1], "digest") {
-				return true
-			}
-			slice, ok := call.Args[0].(*ast.SliceExpr)
-			if !ok || slice.Low != nil || slice.High != nil || slice.Max != nil {
-				return true
-			}
-			expected, ok := slice.X.(*ast.SelectorExpr)
-			comparedDigests = ok && isIdent(expected.X, "code") && expected.Sel.Name == "digest"
-			return true
-		})
-	}
-	if !hashedInput || !comparedDigests {
-		t.Fatal("UseBootstrap must compare the stored digest and hashed input with subtle.ConstantTimeCompare")
-	}
-}
-
-func isIdent(expression ast.Expr, name string) bool {
-	identifier, ok := expression.(*ast.Ident)
-	return ok && identifier.Name == name
-}
 func wrongName(value string) string {
 	if len(value) == 0 {
 		return "empty"

@@ -2,9 +2,6 @@ package session
 
 import (
 	"bytes"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"testing"
 	"time"
 )
@@ -203,69 +200,6 @@ func TestReadOnlyChecksDoNotCopyCallbacks(t *testing.T) {
 	})
 	if allocations != 0 {
 		t.Fatalf("read-only check allocated callback copy: %g allocations", allocations)
-	}
-}
-
-// Timing measurements cannot prove a constant-time comparison. This structural
-// rule permits input only as codeDigest(value), and permits the resulting digest
-// only at its declaration and as the argument to subtle.ConstantTimeCompare.
-// Any alias, call, switch or binary expression using either input is rejected.
-func TestBootstrapHasNoInputComparisonBeforeConstantTime(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "session.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "UseBootstrap" {
-			continue
-		}
-		found = true
-		allowed := make(map[*ast.Ident]bool)
-		hashes, comparisons := 0, 0
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if assignment, ok := n.(*ast.AssignStmt); ok && assignment.Tok == token.DEFINE && len(assignment.Lhs) == 1 && len(assignment.Rhs) == 1 {
-				call, ok := assignment.Rhs[0].(*ast.CallExpr)
-				if ok && isIdent(assignment.Lhs[0], "digest") && isIdent(call.Fun, "codeDigest") && len(call.Args) == 1 && isIdent(call.Args[0], "value") {
-					allowed[assignment.Lhs[0].(*ast.Ident)] = true
-					allowed[call.Args[0].(*ast.Ident)] = true
-					hashes++
-				}
-			}
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if ok && isIdent(sel.X, "subtle") && sel.Sel.Name == "ConstantTimeCompare" && len(call.Args) == 2 && isIdent(call.Args[1], "digest") {
-				allowed[call.Args[1].(*ast.Ident)] = true
-				comparisons++
-			}
-			return true
-		})
-		if hashes != 1 || comparisons != 1 {
-			t.Fatalf("hashes=%d constant-time comparisons=%d", hashes, comparisons)
-		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			// Selector field names (code.digest) are not the input variable.
-			if sel, ok := n.(*ast.SelectorExpr); ok {
-				ast.Inspect(sel.X, func(child ast.Node) bool {
-					if id, ok := child.(*ast.Ident); ok && (id.Name == "value" || id.Name == "digest") && !allowed[id] {
-						t.Error("input used outside hash or constant-time comparison")
-					}
-					return true
-				})
-				return false
-			}
-			if id, ok := n.(*ast.Ident); ok && (id.Name == "value" || id.Name == "digest") && !allowed[id] {
-				t.Error("input used outside hash or constant-time comparison")
-			}
-			return true
-		})
-	}
-	if !found {
-		t.Fatal("UseBootstrap not found")
 	}
 }
 

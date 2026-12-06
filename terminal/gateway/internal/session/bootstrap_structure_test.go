@@ -1,0 +1,220 @@
+package session
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// Timing tests cannot prove constant-time comparison. Pin the small trusted
+// hashing helper and imports, then follow local AST objects rather than names.
+// A new helper shape needs deliberate review; local renames, var declarations,
+// swapping symmetric compare arguments and moving files do not weaken the rule.
+func TestBootstrapHasNoInputComparisonBeforeConstantTime(t *testing.T) {
+	paths, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var use, hash *ast.FuncDecl
+	var useFile, hashFile *ast.File
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			switch fn.Name.Name {
+			case "UseBootstrap":
+				use, useFile = fn, file
+			case "codeDigest":
+				hash, hashFile = fn, file
+			}
+		}
+	}
+	if use == nil || hash == nil || hash.Recv != nil {
+		t.Fatal("bootstrap methods or package hashing function missing")
+	}
+	pinImport(t, useFile, "subtle", "crypto/subtle")
+	pinImport(t, hashFile, "sha256", "crypto/sha256")
+	// Ident.Obj points at a local declaration when a package name is shadowed.
+	// Include the signature and nested closures, not just the outer block.
+	for _, fn := range []*ast.FuncDecl{use, hash} {
+		ast.Inspect(fn, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if ok && (id.Name == "codeDigest" || id.Name == "sha256" || id.Name == "subtle") && id.Obj != nil && id.Obj.Decl != hash {
+				t.Errorf("shadowed trusted name %s", id.Name)
+			}
+			return true
+		})
+	}
+	hashInput := soleParameter(t, hash)
+	if len(hash.Body.List) != 2 {
+		t.Fatal("codeDigest must only hash and return")
+	}
+	sum, rhs := declaredValue(t, hash.Body.List[0])
+	call, ok := rhs.(*ast.CallExpr)
+	if !ok || !packageCall(call, "sha256", "Sum256", 1) {
+		t.Fatal("codeDigest must use crypto/sha256.Sum256")
+	}
+	conversion, ok := call.Args[0].(*ast.CallExpr)
+	if !ok || len(conversion.Args) != 1 || !sameObject(conversion.Args[0], hashInput) {
+		t.Fatal("hash must read its signature input")
+	}
+	sliceType, ok := conversion.Fun.(*ast.ArrayType)
+	if !ok || sliceType.Len != nil || !named(sliceType.Elt, "byte") {
+		t.Fatal("hash input must be []byte(input)")
+	}
+	ret, ok := hash.Body.List[1].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 || !wholeSliceOf(ret.Results[0], sum) {
+		t.Fatal("hash must return its complete digest")
+	}
+
+	input := soleParameter(t, use)
+	allowed := make(map[*ast.Ident]bool)
+	digests := make(map[*ast.Object]bool)
+	hashes, comparisons := 0, 0
+	// Recognise a hash result's declaration without fixing its local name.
+	ast.Inspect(use.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !named(call.Fun, "codeDigest") || len(call.Args) != 1 || !sameObject(call.Args[0], input) {
+			return true
+		}
+		id := call.Args[0].(*ast.Ident)
+		allowed[id] = true
+		hashes++
+		return true
+	})
+	for _, stmt := range use.Body.List {
+		var lhs *ast.Ident
+		var rhs ast.Expr
+		switch s := stmt.(type) {
+		case *ast.AssignStmt:
+			if s.Tok == token.DEFINE && len(s.Lhs) == 1 && len(s.Rhs) == 1 {
+				lhs, _ = s.Lhs[0].(*ast.Ident)
+				rhs = s.Rhs[0]
+			}
+		case *ast.DeclStmt:
+			if d, ok := s.Decl.(*ast.GenDecl); ok && d.Tok == token.VAR && len(d.Specs) == 1 {
+				v := d.Specs[0].(*ast.ValueSpec)
+				if len(v.Names) == 1 && len(v.Values) == 1 {
+					lhs, rhs = v.Names[0], v.Values[0]
+				}
+			}
+		}
+		call, ok := rhs.(*ast.CallExpr)
+		if lhs != nil && ok && named(call.Fun, "codeDigest") && len(call.Args) == 1 && sameObject(call.Args[0], input) {
+			digests[lhs.Obj] = true
+			allowed[lhs] = true
+		}
+	}
+	ast.Inspect(use.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !packageCall(call, "subtle", "ConstantTimeCompare", 2) {
+			return true
+		}
+		// The other operand must be the stored bootstrap digest, not an
+		// arbitrary same-length value. Accept either symmetric argument order.
+		for i, arg := range call.Args {
+			supplied := false
+			if id, ok := arg.(*ast.Ident); ok && digests[id.Obj] {
+				allowed[id] = true
+				supplied = true
+			}
+			if c, ok := arg.(*ast.CallExpr); ok && named(c.Fun, "codeDigest") && len(c.Args) == 1 && sameObject(c.Args[0], input) {
+				supplied = true
+			}
+			if supplied && storedBootstrapDigest(call.Args[1-i], use) {
+				comparisons++
+			}
+		}
+		return true
+	})
+	if hashes != 1 || comparisons != 1 {
+		t.Fatalf("hashes=%d constant-time comparisons=%d", hashes, comparisons)
+	}
+	ast.Inspect(use.Body, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if ok && (id.Obj == input.Obj || digests[id.Obj]) && !allowed[id] {
+			t.Error("input used outside hashing or constant-time comparison")
+		}
+		return true
+	})
+}
+
+func named(expr ast.Expr, name string) bool {
+	id, ok := expr.(*ast.Ident)
+	return ok && id.Name == name
+}
+func sameObject(expr ast.Expr, want *ast.Ident) bool {
+	id, ok := expr.(*ast.Ident)
+	return ok && want.Obj != nil && id.Obj == want.Obj
+}
+func wholeSliceOf(expr ast.Expr, want *ast.Ident) bool {
+	s, ok := expr.(*ast.SliceExpr)
+	return ok && s.Low == nil && s.High == nil && s.Max == nil && sameObject(s.X, want)
+}
+func packageCall(call *ast.CallExpr, pkg, method string, args int) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && named(sel.X, pkg) && sel.Sel.Name == method && len(call.Args) == args
+}
+func pinImport(t *testing.T, file *ast.File, name, path string) {
+	t.Helper()
+	for _, spec := range file.Imports {
+		p, err := strconv.Unquote(spec.Path.Value)
+		if err == nil && p == path && (spec.Name == nil || spec.Name.Name == name) {
+			return
+		}
+	}
+	t.Fatalf("%s must import %s", name, path)
+}
+func soleParameter(t *testing.T, fn *ast.FuncDecl) *ast.Ident {
+	t.Helper()
+	if len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) != 1 {
+		t.Fatal("expected a single bootstrap input")
+	}
+	return fn.Type.Params.List[0].Names[0]
+}
+func declaredValue(t *testing.T, stmt ast.Stmt) (*ast.Ident, ast.Expr) {
+	t.Helper()
+	if s, ok := stmt.(*ast.AssignStmt); ok && s.Tok == token.DEFINE && len(s.Lhs) == 1 && len(s.Rhs) == 1 {
+		if id, ok := s.Lhs[0].(*ast.Ident); ok {
+			return id, s.Rhs[0]
+		}
+	}
+	t.Fatal("expected a hash declaration")
+	return nil, nil
+}
+func storedBootstrapDigest(expr ast.Expr, use *ast.FuncDecl) bool {
+	slice, ok := expr.(*ast.SliceExpr)
+	if !ok || slice.Low != nil || slice.High != nil || slice.Max != nil {
+		return false
+	}
+	field, ok := slice.X.(*ast.SelectorExpr)
+	if !ok || field.Sel.Name != "digest" {
+		return false
+	}
+	local, ok := field.X.(*ast.Ident)
+	if !ok || local.Obj == nil {
+		return false
+	}
+	assignment, ok := local.Obj.Decl.(*ast.AssignStmt)
+	if !ok || len(assignment.Rhs) != 1 {
+		return false
+	}
+	stored, ok := assignment.Rhs[0].(*ast.SelectorExpr)
+	if !ok || stored.Sel.Name != "bootstrap" || use.Recv == nil {
+		return false
+	}
+	return sameObject(stored.X, use.Recv.List[0].Names[0])
+}
