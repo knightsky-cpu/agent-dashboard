@@ -178,6 +178,7 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN, unless i
   - `"token_count"` → `token.usage`, from these fields:
     - `payload.info.total_token_usage.{total_tokens, input_tokens, output_tokens}`;
     - `payload.info.model_context_window` → `context_window`;
+    - `payload.info.last_token_usage.input_tokens` → `last_input_tokens`;
     - `payload.rate_limits.{primary, secondary}.{used_percent, window_minutes, resets_at}`.
 
     Throttle it: at most one per file every 10 s, keeping the newest in `pending_usage`, which is flushed on a later poll.

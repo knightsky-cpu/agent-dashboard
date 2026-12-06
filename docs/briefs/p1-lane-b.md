@@ -119,6 +119,7 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN.
    - **In `main()`:** call it before `refresh()`, inside `try/except Exception`, logging only the exception type. Keep the result, or `None`, in `STATE["hub"]`.
    - **Test:** when `Store()` raises inside `start_hub`, `main`'s wrapper leaves `STATE["hub"] = None`. Test the wrapper function, not `main()`.
    - **Tests:** call `start_hub` on a temporary folder with a fake runner that raises if used, and a fake thread factory. Never call `main()`.
+1b. **Store additions (in `hub_store.py`):** a `meta` table holding `store_id` (16 random hex characters, created once with the database); `snapshot()` returns it; the `token.usage` allow-list gains `last_input_tokens` (int); the SSE reset rule adds `since > max_id`, and the reset frame carries `data: {"store_id": ...}`. Each with its own RED test.
 2. **Routes, after the unchanged Host and key checks:** `/events`, `/history` and `/snapshot`, per design §7. `/snapshot` adds `machine_id` per host from the selected machines (the store's `snapshot()` stays as in H1; the route merges it in).
    - **No hub:** with no hub, all three return 404.
    - **Bad values:** a non-integer `since`, `limit` or `Last-Event-ID` returns 400.
@@ -157,7 +158,7 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN.
      - a malformed sample that passes the envelope (`ok: true` without `cores`): `sane` turns it to `ok: false`, and the page shape holds;
      - the old path with no hub (coverage).
      - In every test, patch `snapshot.probe` to return a sentinel.
-3. **The `/live.json` payload shape is unchanged.**
+3. **The `/live.json` payload shape is unchanged.** The served machines never include a machine's `collector` block; test it with a machine that has one.
 
 ## Verification for every pass
 
