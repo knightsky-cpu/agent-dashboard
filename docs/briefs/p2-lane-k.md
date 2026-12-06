@@ -33,3 +33,14 @@ For: the Codex builder of lane K. Branch `p2/hooks`, worktree `.worktrees/lane-k
 No installation, no change to any `~/.claude` file, no running hook, no deploy. The lead shows the owner the exact install later (P2c).
 
 Report to `.tmp/lane-k/report-k1.md` with the AGENTS.md §6 template, repeated as your final message.
+
+
+## Pass K1b · fixes from the K1 review (lead, 2026-12-06)
+Branch `p2/hooks`, base K1 as committed (the lead names the hash). Same files as K1. Every item is a fix with the six questions and a regression test that fails on K1.
+1. **Read the real SendMessage field (blocking; cross-check, verified against Claude Code's tool schema).** Claude Code's `SendMessage` input has `to`, `message`, `summary` and `notify_when_idle` (no `recipient`); `to` can be a plain name (`lane-2`) or a name with a reference (`worker [3fa9c1]`). Take the recipient only from `to`, accept exactly those two shapes (name `[A-Za-z0-9._:-]{1,64}`, optional ` [<4-16 hex>]`), never read `message` or `summary`. If `to` is missing or invalid, still emit `tool.start` without a recipient instead of dropping the whole event.
+2. **A short write never corrupts the next event (blocking).** Check the byte count `os.write` returns; on a short or failed write, `ftruncate` the file back to its size before the write. Test with a forced short write (patched `os.write` or `RLIMIT_FSIZE` in a subprocess).
+3. **No event lost when a consumed file is removed (blocking).** Replace check-then-unlink: when the adapter has fully read a file, rename it to a private name the hook never opens (for example `.draining-<name>`), drain any bytes that landed before the rename, then delete it. A hook firing at that moment creates a fresh file. Test the race with an injected write between the last read and the removal.
+4. **The size cap limits the backlog, not the file's lifetime (blocking).** With item 3, fully consumed files are renamed away promptly instead of after 60 s of quiet, so a busy session never hits the cap while the collector keeps up; the hook's cap then only bounds an unread backlog. Test 7000 hook calls with regular polls: every event arrives.
+5. **The hook never changes an inbox the owner set up (minor; agy M1).** Create `inbox/` 0700 only when missing; if it exists with other permissions or is not owned by the user, do not chmod it: drop the event.
+6. **Tighter patterns (minor; agy M2).** No `@` in any identifier or name pattern, and reject values shaped like an IPv4 address. Test email-, IP- and URL-shaped values in every field.
+7. **Tests (agy B1, B2).** Measure the hook's own time in-process (call `main()` with patched stdin) with a bound that holds on `/usr/bin/python3` 3.9, and keep a separate generous subprocess smoke check; add tests that fail without the three behaviours the review found untested (collector.py around the offset checkpoint and the deletion check, lab_hook.py's inbox creation and size cap).

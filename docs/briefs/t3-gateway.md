@@ -37,6 +37,14 @@ Branch `t3/t2b-gate`, worktree `.worktrees/lane-g`, base `main` at the commit th
 
 **Next pass for lane G (proposal only, not started):** T2d, WebAuthn (passkey) verification with the strict rules from E25, pairing codes that die with their issuer (rule 2), the revocation view and device keys (D59). It needs its own brief.
 
+### Pass T2b-b · fixes from the T2b review (lead, 2026-12-06)
+Branch `t3/t2b-gate`, base T2b as committed (the lead names the hash). Same files as T2b. Every item is a fix with the six questions and a regression test that fails on T2b.
+1. **The header tests must be able to fail (blocking; agy F1, cross-check).** The tests meant to prove a handler cannot drop the security headers read the recorder's live header map, which the gate's deferred rewrite repairs after the response was sent. Assert on what was actually written (`ResponseRecorder.Result().Header` captured at `WriteHeader`, or a writer that snapshots headers at the first write), and prove each test fails when the protection is removed.
+2. **Output never keeps a session alive (minor; agy F3, cross-check SEC-2).** `Allowed(id)` must not refresh the idle timer. Add `Touch(id string) bool` that refreshes the idle deadline and reports whether the session is still allowed; the gateway will call it only on client input. Keep `Allowed` and `OnEnd` as the seam's read-only check. Document that lane W's bridge will call `Touch` on client input frames in the wiring pass (do not edit lane W).
+3. **Outstanding tickets per session are capped (minor; agy F4).** A small fixed cap (for example 4) on unconsumed tickets per session; minting past it fails closed (or retires the oldest; choose and document); unused tickets are removed when they expire (prove the map shrinks).
+4. **Untested guards get tests that fail without them (agy F2, cross-check):** the constant-time compare of the bootstrap code (a test that would fail if it were replaced by `==`, for example by asserting the code path uses `subtle.ConstantTimeCompare` through a seam, or by a dedicated helper with its own test), `cookie.Valid()` rejection of invalid bytes, rejection of an empty cookie part, and the ticket TTL cleanup.
+Note for the wiring pass (not this pass): the gate replaces any page CSP with `frame-ancestors 'none'` only; the terminal page will need its full policy merged or added (cross-check SEC-1).
+
 ## Lane W · pass T2c: PTY, terminal process and WebSocket
 
 Branch `t3/t2c-pty`, worktree `.worktrees/lane-w`, base `main` at the commit the lead names. Files (new only): `terminal/gateway/internal/pty/…` (with `pty_linux.go` and `pty_darwin.go`), `terminal/gateway/internal/term/…`, `terminal/gateway/internal/wsterm/…` and their `_test.go` files.
