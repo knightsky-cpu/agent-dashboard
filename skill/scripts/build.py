@@ -44,6 +44,8 @@ def main():
     metrics_file = folder / "metrics.json"
     data["metrics"] = json.loads(metrics_file.read_text()) if metrics_file.exists() else {}
     data.pop("chat", None)  # the conversation feed is live-only; its file path never goes in a published page
+    for machine in data["machines"]:
+        machine.pop("collector", None)  # collector SSH aliases never go in a published page
     first, last = data.get("window") or [7, 21]
     now = datetime.now().astimezone()
     data["updated"] = now.isoformat(timespec="minutes")

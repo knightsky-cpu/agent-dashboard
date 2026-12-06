@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import stat
 import subprocess
 import sys
@@ -121,15 +122,21 @@ def refresh(folder):
     if hub is not None:
         store, puller = hub
         def hub_snapshot():
-            return ({machine["host_id"] for machine in puller.machines},
-                    store.snapshot(time.time(), puller.interval))
+            import sqlite3
+
+            try:
+                return ({machine["id"]: machine["host_id"] for machine in puller.machines},
+                        store.snapshot(time.time(), puller.interval))
+            except (sqlite3.Error, OSError) as exc:
+                print(type(exc).__name__, flush=True)
+                return {}, {"hosts": {}}
     data, metrics = collect(folder, hub=hub_snapshot)
     machines = [{key: value for key, value in machine.items() if key != "collector"}
                 for machine in data["machines"]]
     payload = json.dumps({"updated": metrics["taken"], "metrics": metrics, "machines": machines,
                           "network": data.get("network"), "source": data.get("source")},
                          ensure_ascii=False).encode()
-    page_data = dict(data, metrics=metrics, live=True, every=EVERY[0],
+    page_data = dict(data, machines=machines, metrics=metrics, live=True, every=EVERY[0],
                      updated=datetime.now().astimezone().isoformat(timespec="seconds"))
     chat = data.get("chat") if isinstance(data.get("chat"), dict) else None
     page_data["chat"] = {"title": chat.get("title", "Conversation")} if chat else None
@@ -303,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(frame)
                 self.wfile.flush()
             sse_stream(store, since, write, lambda: False, time.sleep)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, socket.timeout):
             pass
         finally:
             with SSE_LOCK:
@@ -316,7 +323,7 @@ class Handler(BaseHTTPRequestHandler):
 class QuietServer(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
-        if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError)):
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError, socket.timeout)):
             return
         print(f"request failed: {type(exc).__name__}", flush=True)
 

@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import threading
@@ -384,6 +385,33 @@ class HubRouteTests(unittest.TestCase):
         self.assertIn(b"id: 1\nevent: heartbeat\n", writer.frames[1])
         self.assertEqual(writer.flushes, 1)
         self.assertEqual(live.SSE_CLIENTS, 0)
+
+    def test_events_socket_write_timeout_is_quiet_and_releases_slot(self):
+        self.hub()
+        for method in ("write", "flush"):
+            with self.subTest(method=method):
+                writer = mock.Mock()
+                getattr(writer, method).side_effect = socket.timeout("invented timeout")
+                with mock.patch("builtins.print") as output:
+                    handler = self.handler("/events", writer=writer)
+                    handler.do_GET()
+                self.assert_status(handler, 200)
+                output.assert_not_called()
+                self.assertEqual(live.SSE_CLIENTS, 0)
+                with mock.patch.object(live, "sse_stream", return_value=None):
+                    recovered = self.handler("/events")
+                    recovered.do_GET()
+                self.assert_status(recovered, 200)
+                self.assertEqual(live.SSE_CLIENTS, 0)
+
+    def test_quiet_server_suppresses_socket_timeout(self):
+        server = live.QuietServer.__new__(live.QuietServer)
+        with mock.patch("builtins.print") as output:
+            try:
+                raise socket.timeout("invented timeout")
+            except socket.timeout:
+                server.handle_error(None, ("alpha", 0))
+        output.assert_not_called()
 
 
 if __name__ == "__main__":

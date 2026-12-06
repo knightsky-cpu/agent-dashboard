@@ -69,14 +69,14 @@ def collect(folder, hub=None):
     folder = Path(folder).resolve()
     data = json.loads((folder / "dashboard.json").read_text())
     machines = data["machines"]
-    selected, store_snapshot = hub() if hub is not None else (set(), {"hosts": {}})
+    selected, store_snapshot = hub() if hub is not None else ({}, {"hosts": {}})
 
     def reading(machine):
         collector = machine.get("collector")
-        if isinstance(collector, dict) and collector.get("enabled") is True:
+        if hub is not None and isinstance(collector, dict) and collector.get("enabled") is True:
             host_id = collector.get("host_id", machine["id"])
-            host = store_snapshot["hosts"].get(host_id)
-            if (host_id in selected and host is not None and not host["stale"]
+            host = store_snapshot["hosts"].get(host_id) if isinstance(host_id, str) else None
+            if (host is not None and selected.get(machine["id"]) == host_id and not host["stale"]
                     and host["sample_fresh"] and host["latest_sample"] is not None):
                 return sane(copy.deepcopy(host["latest_sample"]))
         return probe(machine.get("host", "local"), folder)
