@@ -85,8 +85,8 @@ const UNKNOWN_MACHINE = 'unknown machine';
  * THE adapter for the store's Codex data. Every read of Codex sessions goes through here.
  * Shape (docs/p4-design.md §6): state.sessions = {"<host_id>|<session_id>": {hostId, host, machine?, harness,
  *   sessionId, usage: <P1 token.usage data>, usageTs: envelope ts, epoch s}}. Only harness "codex" with a
- *   usage object is read. The label is the machine id the store mapped from /snapshot machine_id
- *   (session.machine if present, else session.host); an unmapped host (host null) is "unknown machine".
+ *   usage object is read. Look up the mapped machine id (session.machine, else session.host)
+ *   in state.machines for its display name, falling back to that id; unmapped hosts are "unknown machine".
  *   Never the raw host_id and never a hostname. Context uses usage.last_input_tokens (the newest turn),
  *   never the cumulative input_tokens. Anything odd is skipped; never throws.
  * Returns every session record, newest first, normalised:
@@ -100,7 +100,9 @@ function codexSessions(state) {
     const s = sessions[key];
     if (!isObj(s) || s.harness !== 'codex' || !isObj(s.usage)) continue;
     const bar = key.indexOf('|');
-    const machine = str(s.machine) ?? str(s.host) ?? UNKNOWN_MACHINE; // never the raw host_id key
+    const machineId = str(s.machine) ?? str(s.host); // never the raw host_id key
+    const record = machineId && Array.isArray(st.machines) ? st.machines.find(m => isObj(m) && m.id === machineId) : null;
+    const machine = str(record && record.name) ?? machineId ?? UNKNOWN_MACHINE;
     const session = str(s.sessionId) ?? (bar > 0 && bar < key.length - 1 ? key.slice(bar + 1) : null);
     if (session === null) continue;
     const u = s.usage;

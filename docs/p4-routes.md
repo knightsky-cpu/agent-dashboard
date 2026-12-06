@@ -20,7 +20,7 @@ Add `import ops_routes` next to live.py's other imports (both files sit in `skil
 ## API
 
 - `ops_routes.respond(path) -> (body: bytes, content_type: str, headers: list of (name, value)) | None`. `None` means 404. The headers belong to that one response: a page's CSP carries the nonce written into that page's body, so never reuse them for another response.
-- `ops_routes.route(path)` and `ops_routes.headers(path)` are **deprecated** wrappers kept only for `tests/tools/ops_dev_server.py`, which calls them in that order on one thread. `route` hands the page's headers to the next `headers` call on the same thread, once. live.py must use `respond`.
+- The dev server and live.py wiring both use `respond`; the deprecated split `route` and `headers` wrappers have been removed.
 - `ops_routes.ASSETS` is `skill/assets/ops/`; `ops_routes.TEMPLATE` is `skill/assets/template.html`. Both are read on every request (each page response reads `index.html` once), so edits show without a restart.
 
 ## Route table

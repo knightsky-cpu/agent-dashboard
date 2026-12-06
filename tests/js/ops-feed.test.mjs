@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFeed, SSE_KINDS } from '../../skill/assets/ops/js/feed.js';
+import { planFor } from '../../skill/assets/ops/js/views.js';
 import { withKey as fmtWithKey } from '../../skill/assets/ops/js/fmt.js';
 
 const NOW = 1796551400000;
@@ -593,16 +594,18 @@ test('F7 a reconnect more than 10000 ids behind is a reset and starts at last_id
   h.feed.stop();
 });
 
-test('F10 events:false never opens /events or reads /history, but polls /live.json and /snapshot', async () => {
-  const h = harness(p1(), { events: false });
+test('LP1 accounts polls bounded history with snapshots every 15 s and never opens /events', async () => {
+  const h = harness(p1(), planFor('accounts'));
   h.feed.start();
   await flush();
   await h.advance(30000);
   assert.equal(h.sources.length, 0);
-  assert.equal(p1Paths(h).filter(p => p === '/history').length, 0);
+  assert.deepEqual(h.calls.filter(c => c.startsWith('/history')), [
+    '/history?since=1100&limit=1000&k=t', '/history?since=1500&limit=1000&k=t',
+    '/history?since=1500&limit=1000&k=t', '/history?since=1500&limit=1000&k=t']);
   assert.equal(p1Paths(h).filter(p => p === '/snapshot').length, 3);
   assert.equal(h.paths().filter(p => p === '/live.json').length, 3);
-  assert.deepEqual(h.actions.filter(a => a.type === 'collector'), [{ type: 'collector', on: true }]);
+  assert.ok(h.actions.filter(a => a.type === 'collector').every(a => a.on));
   h.feed.stop();
 });
 
@@ -659,4 +662,114 @@ test('F10 pause during an in-flight load dispatches nothing late; resume and pau
   h.feed.resume();
   await flush();
   assert.equal(h.timers.size, 0, 'resume after stop does nothing');
+});
+
+for (const [label, topId, from] of [['small', 30, 0], ['large', 2500, 2100]]) {
+  test(`LP1 history-only ${label} store pages and catches up on the next cycle`, async () => {
+    let topIdNow = topId;
+    const h = harness(p1({ '/snapshot': () => res(200, { ...SNAP, last_id: topIdNow }),
+      '/history': u => {
+        const since = Number(u.searchParams.get('since'));
+        const next = Math.min(topIdNow, since + 200);
+        return res(200, { events: next > since ? [{ id: next }] : [], next });
+      } }), { events: false });
+    h.feed.start(); await flush();
+    assert.equal(h.calls.find(c => c.startsWith('/history')), `/history?since=${from}&limit=1000&k=t`);
+    assert.equal(h.feed.stats().lastId, topId);
+    topIdNow += 10;
+    await h.advance(15000);
+    assert.equal(h.feed.stats().lastId, topIdNow);
+    assert.ok(h.actions.some(a => a.type === 'history' && a.body.events.some(e => e.id === topIdNow)));
+    assert.equal(h.sources.length, 0);
+    h.feed.stop();
+  });
+}
+
+for (const [label, status, delay] of [['off', 404, 60000], ['error', 500, 3000]]) {
+  test(`LP1 history-only history ${label} retries without opening a stream`, async () => {
+    let failing = true;
+    const h = harness(p1({ '/history': (u, hub) => failing ? res(status) : p1()['/history'](u, hub) }), { events: false });
+    h.feed.start(); await flush();
+    assert.ok(h.actions.some(a => status === 404 ? a.type === 'collector' && !a.on : a.type === 'error' && a.what === 'history'));
+    failing = false;
+    await h.advance(delay);
+    assert.equal(h.feed.stats().lastId, 1500);
+    assert.equal(h.sources.length, 0);
+    h.feed.stop();
+  });
+}
+
+for (const [label, newTop, newStore] of [['recreated', 300, 'fedcba9876543210'], ['far behind', 20000, STORE]]) {
+  test(`LP1 history-only ${label} store resets and bounds the new backfill`, async () => {
+    let snap = SNAP;
+    const h = harness(p1({ '/snapshot': () => res(200, snap), '/history': u => {
+      const since = Number(u.searchParams.get('since'));
+      return res(200, { events: [], next: Math.max(since, snap.last_id) });
+    } }), { events: false });
+    h.feed.start(); await flush();
+    snap = { ...SNAP, last_id: newTop, store_id: newStore };
+    await h.advance(15000);
+    assert.equal(h.actions.filter(a => a.type === 'reset').length, 1);
+    assert.ok(h.calls.includes(`/history?since=${Math.max(0, newTop - 400)}&limit=1000&k=t`));
+    assert.equal(h.sources.length, 0);
+    h.feed.stop();
+  });
+}
+
+test('LP1 history-only pause/stop discard late history and resume from the last id', async () => {
+  let release, pending = false;
+  const h = harness(p1({ '/history': (u, hub) => pending ? new Promise(r => { release = r; }) : p1()['/history'](u, hub) }), { events: false });
+  h.feed.start(); await flush();
+  pending = true;
+  await h.advance(15000);
+  assert.equal(typeof release, 'function', 'the polling cycle must request history');
+  h.feed.pause();
+  const n = h.actions.length, calls = h.calls.length;
+  release(res(200, { events: [{ id: 1501 }], next: 1501 }));
+  await h.advance(30000);
+  assert.equal(h.actions.length, n);
+  assert.equal(h.calls.length, calls);
+  pending = false;
+  h.feed.resume(); await flush();
+  assert.equal(h.calls.at(-1), '/history?since=1500&limit=1000&k=t');
+  pending = true;
+  await h.advance(15000);
+  h.feed.stop();
+  const stopped = h.actions.length;
+  release(res(200, { events: [{ id: 1501 }], next: 1501 }));
+  await h.advance(30000);
+  assert.equal(h.actions.length, stopped);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.sources.length, 0);
+});
+
+
+test('LP1 integration coverage: accounts feed backfills passive Codex usage into the store and refreshes it', async () => {
+  const { initial, reduce } = await import('../../skill/assets/ops/js/store.js');
+  const { cards, contexts } = await import('../../skill/assets/ops/js/accounts-model.js');
+  let state = initial(), last = 1500;
+  const h = harness(p1({
+    '/live.json': res(200, { machines: [{ id: 'alpha', name: 'Alpha display' }] }),
+    '/snapshot': () => res(200, { ...SNAP, last_id: last, hosts: { 'h-alpha': { machine_id: 'alpha' } } }),
+    '/history': u => {
+      const since = Number(u.searchParams.get('since'));
+      return res(200, { next: Math.max(since, last), events: since >= last ? [] : [{
+        id: last, v: 1, kind: 'token.usage', host_id: 'h-alpha', ts: NOW / 1000, ts_ingest: NOW / 1000,
+        provenance: 'observed', data: { harness: 'codex', session_id: 'session-synthetic',
+          last_input_tokens: last === 1500 ? 25 : 50, context_window: 100,
+          rate_limits: { primary: { used_percent: 12, window_minutes: 300 } } },
+      }] });
+    },
+  }), { ...planFor('accounts'), onAction: a => { state = reduce(state, a, {}); } });
+  h.feed.start(); await flush();
+  assert.equal(h.feed.stats().consumerErrors, 0);
+  assert.equal(cards(null, state, NOW)[0].status, 'ok');
+  assert.match(cards(null, state, NOW)[0].asOfText, /on Alpha display,/);
+  assert.equal(contexts(state)[0].text, '≈ 25%');
+  last++;
+  await h.advance(15000);
+  assert.equal(contexts(state)[0].text, '≈ 50%');
+  assert.equal(state.pulses.length, 0);
+  assert.equal(h.sources.length, 0);
+  h.feed.stop();
 });

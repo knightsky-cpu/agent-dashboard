@@ -422,3 +422,17 @@ test('cards: a Claude meter with null/NaN percent and a severity is grey (none)'
   assert.deepEqual(c.meters.map((m) => [m.text, m.level, m.colour, m.fill]), [
     ['—', 'none', COLOURS.none, 0], ['—', 'none', COLOURS.none, 0], ['—', 'none', COLOURS.none, 0]]);
 });
+
+
+test('LP1 account labels use the live machine display name and fall back to its id', () => {
+  const s = one({ rate_limits: { primary: { used_percent: 3 } }, last_input_tokens: 1, context_window: 4 }, SEC(NOW));
+  for (const name of ['Alpha display', '', null, undefined]) {
+    s.machines = [{ id: 'alpha', name }];
+    const expected = name || 'alpha';
+    assert.equal(codexLimits(s)[0].machine, expected);
+    assert.equal(contexts(s)[0].machine, expected);
+    assert.ok(cards(null, s, NOW)[0].asOfText.includes(`on ${expected},`));
+  }
+  s.machines = [{ id: 'bravo', name: 'Other display' }];
+  assert.equal(contexts(s)[0].machine, 'alpha');
+});

@@ -5,7 +5,7 @@ Usage: python3 -I tests/tools/ops_dev_server.py --port 8840 [--live FILE] [--eve
                                                 [--no-collector] [--key K] [--seed 1] [--retain 0]
 
 Serves skill/scripts/ops_routes.py routes (imported lazily; 500 while it is missing), /live.json
-from a fixture with deterministic CPU jitter, and the P1 hub routes (docs: P1 design §7) unless
+from a fixture with deterministic CPU jitter, /accounts.json with the disabled feed body, and the P1 hub routes (docs: P1 design §7) unless
 --no-collector, which makes them 404. The modelled hub store holds events-basic.jsonl (ids 1..N) at
 start and gains one replayed event every --every seconds (ids N+1, N+2, ...: the fixture looped with
 ts, ts_ingest and host_seq moved forward). /history and SSE data carry the same flat object (stored
@@ -36,7 +36,7 @@ BASE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "
 
 def merge_headers(base, extra):
     """Return (name, value) pairs: base first, then extra (a dict or a list of pairs, as
-    ops_routes.headers() returns); a later name replaces an earlier one, case-insensitively."""
+    ops_routes.respond() returns in its third item); a later name replaces an earlier one, case-insensitively."""
     merged = {}
     for pairs in (base.items(), extra.items() if isinstance(extra, dict) else (extra or ())):
         for k, v in pairs:
@@ -159,6 +159,13 @@ class Handler(BaseHTTPRequestHandler):
                     given = part[2:]
             if not hmac.compare_digest(given.encode(), CFG["key"].encode()):
                 return self.send_error(404)
+        if path == "/accounts.json":
+            if str(SCRIPTS) not in sys.path:
+                sys.path.insert(0, str(SCRIPTS))
+            accounts = importlib.import_module("accounts_feed")
+            feed = accounts.Feed(accounts.subprocess_runner, time.time, enabled=False)
+            feed.send(self, path, query)
+            return
         if path == "/live.json":
             return self.reply(jittered_live(), "application/json")
         if path in ("/snapshot", "/history", "/events"):
@@ -187,11 +194,10 @@ class Handler(BaseHTTPRequestHandler):
             routes = importlib.import_module("ops_routes")
         except ImportError:
             return self.send_error(500, "ops_routes not available")
-        got = routes.route(path)
+        got = routes.respond(path)
         if got is None:
             return self.send_error(404)
-        body, kind = got
-        extra = routes.headers(path) if hasattr(routes, "headers") else None
+        body, kind, extra = got
         self.reply(body, kind, extra)
 
     def history(self, query):

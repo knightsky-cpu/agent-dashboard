@@ -35,7 +35,7 @@ tests/tools/ops_dev_server.py      dev and test server, 127.0.0.1, ports 8800-88
 
 ## 2. Routes (spec for the P1 lead; full text in `docs/p4-routes.md`)
 
-All GET, all behind live.py's existing Host and `?k=` checks, called after those checks pass and before live.py's `body = kind = None` line (the wiring sends the response and returns). `ops_routes.respond(path) -> (body: bytes, content_type: str, headers: list of (name, value)) | None`; `None` means 404. (`route()` and `headers()` remain only as deprecated wrappers for the dev server.)
+All GET, all behind live.py's existing Host and `?k=` checks, called after those checks pass and before live.py's `body = kind = None` line (the wiring sends the response and returns). `ops_routes.respond(path) -> (body: bytes, content_type: str, headers: list of (name, value)) | None`; `None` means 404. The dev server uses the same response API; the deprecated split wrappers are removed.
 
 | Path | Returns |
 |---|---|
@@ -71,7 +71,7 @@ Relative module imports do not carry `?k=`, and live.py answers a request withou
 
 | Module | Exports | Must hold |
 |---|---|---|
-| `fmt.js` | `esc`, `PAL`, `hex`, `RATE`, `MB`, `GB`, `dur`, `ago`, `pct`, `withKey(path, search)`, `maskEmail` | `esc` escapes `& < > " '`; `hex` accepts only `#rgb`/`#rrggbb`, else a palette fallback; `withKey` never adds `k=` when there is none and keeps a `#fragment` last; `maskEmail` is for P4b only (no `p4/ops` caller) and its output still goes through `esc` |
+| `fmt.js` | `esc`, `PAL`, `hex`, `RATE`, `MB`, `GB`, `dur`, `ago`, `pct`, `withKey(path, search)` | `esc` escapes `& < > " '`; `hex` accepts only `#rgb`/`#rrggbb`, else a palette fallback; `withKey` never adds `k=` when there is none and keeps a `#fragment` last |
 | `provenance.js` | `norm`, `style`, `edgeStyle(type, p)`, `PROV`, `INFERRED` | `declared → reported`; anything unknown → `inferred`; inferred is always dashed, orange and prefixed `≈ `; observed never dashed; approve is double only when not inferred; shared tables frozen |
 | `match.js` | `matchProcs(machine, procs)` | Behaviour-identical to the classic template's `matchProcs` (parity test) |
 | `store.js` | `initial()`, `reduce(state, action, deps)`, `PACKET_KINDS` | See §6. Pure. `now` in actions is epoch **milliseconds**; envelope `ts`, `ts_ingest` and `stale_since` stay epoch **seconds** (floats) |
@@ -83,8 +83,8 @@ Relative module imports do not carry `?k=`, and live.py answers a request withou
 | `feed.js` | `SSE_KINDS`, `createFeed({fetch, EventSource, onAction, now, withKey, search, setTimeout, clearTimeout, events})` → `{start, stop, stats}` | See below |
 
 **`feed.js` protocol** (P1 §7):
-- **Polling:** `/live.json` every 15 s, and `/snapshot` on the same timer (F6), which updates only the host flags and the host → machine map, never the history.
-- **Event spine** (only when `events` is true; §7 lists the views): `/snapshot`, then `/history?since=<from>&limit=1000` paged until `next` stops moving, then one `EventSource('/events?since=<last id>')`. `<from>` is `max(0, snapshot.last_id - 400)` on a fresh load or after a reset (F7: never backfill the whole store), else the last id seen.
+- **Polling:** `/live.json` every 15 s, and `/snapshot` on the same timer (F6), which updates only the host flags and the host → machine map. Streaming views keep history in sync through events; history-only views then poll `/history`.
+- **History backfill** (all views with `feed: true`): `/snapshot`, then `/history?since=<from>&limit=1000` paged until `next` stops moving. When `events` is true, then open one `EventSource('/events?since=<last id>')`; when false, re-poll history on the 15-second snapshot cycle without opening a stream. `<from>` is `max(0, snapshot.last_id - 400)` on a fresh load or after a reset (F7: never backfill the whole store), else the last id seen.
 - **Items:** every `/history` item and every SSE `data` is the flat stored envelope `{v, kind, host_id, epoch, boot_id, host_seq, ts, mono, provenance, source, data}` plus `id` and `ts_ingest` (F1). There is no `env` wrapper. Hub events (`gap`, `collector.reset`) have `host_seq` null, `mono` null, `ts` = ingest time and `source.adapter` `"hub"`; other adapters are `collector`, `sampler`, `claude-register`, `codex-rollout`.
 - **SSE names:** P1 sends `event: <kind>`. `SSE_KINDS` lists all 15 P1 kinds (13 collector kinds plus `gap` and `collector.reset`) and must change with every P1 §4 change (F15); a test compares it with the fixture kinds.
 - **Reset:** `event: reset`, `id: <max_id>`, `data: {"store_id": "<16 hex>"}`, sent when `max_id - since > 10000`, `since < min_id - 1` or `since > max_id`. The feed closes the stream, dispatches `{type:'reset'}`, and reloads `/snapshot` then `/history` from `max(0, last_id - 400)`. A `/snapshot` whose `store_id` differs from the one held, or whose `last_id` is below the ids seen, also means the ids restarted (the store resets first).
@@ -136,7 +136,7 @@ Actions: `{type:'live', body, now}`, `{type:'snapshot', body, now, seen}`, `{typ
 | pipeline | Agent Activity column and the role columns (Plan, Build, Review, Merge, Human approval), labelled as roles, not live stages | `/live.json` + `/snapshot` + events |
 | graph | the mission graph, Tree \| Ring, filling the view | `/live.json` + `/snapshot` + events |
 | terminal | a static link to the terminal origin (§5), permanently | none |
-| accounts | the P4b panel when installed, else an empty state | `/live.json` (+ `/accounts.json` from P4b); no `/events` |
+| accounts | the P4b panel when installed, else an empty state | `/live.json` + `/snapshot` + bounded `/history` every 15 s (+ `/accounts.json` from P4b); no `/events` |
 
 At most one `/events` connection per page, held only while the page is visible (the hub allows 8 SSE clients in total).
 

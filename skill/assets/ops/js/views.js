@@ -14,7 +14,8 @@ const R = (id, module, opts, css = module) => Object.freeze({ id, module, css, o
 // header: 'full' on /ops; a one-line status strip in the focused views (no navigation).
 // fit: the area name the view root carries as data-fit (null on /ops, which may scroll).
 // feed: whether the page starts the (one) data feed; events: whether that feed opens /events (F10: the hub
-// caps SSE clients, so only views that draw the stream hold one; /view/terminal starts no feed at all).
+// caps SSE clients, so only views that draw the stream hold one). A feed with events:false backfills
+// history on the snapshot cycle for passive accounts usage; /view/terminal starts no feed at all.
 const PLANS = {
   __proto__: null,
   ops: { header: 'full', fit: null, legend: true, inspector: true, feed: true, events: true,

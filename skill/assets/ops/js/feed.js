@@ -19,9 +19,10 @@ const BACKOFF_S = [3, 6, 12, 24, 48, 60];
 // P1 §7 /snapshot and SSE reset: store_id is 16 hex; anything else is treated as absent.
 const storeIdOf = b => (b && typeof b.store_id === 'string' && b.store_id ? b.store_id : null);
 
-// events: false (views that do not need the stream) skips /history and /events; /snapshot is
-// still polled for the host flags. pause()/resume() follow page visibility: pause closes the
-// stream and stops polling; resume reloads /snapshot, backfills from lastId and reopens.
+// events: false backfills /history with each 15-second snapshot cycle, without /events.
+// This keeps passive usage available in accounts without holding a stream client.
+// pause()/resume() follow page visibility: pause closes the stream and stops polling;
+// resume reloads /snapshot, backfills from lastId and reopens only when events is true.
 export function createFeed({ fetch, EventSource, onAction, now, withKey, search, setTimeout, clearTimeout, events = true }) {
   let running = false, paused = false, liveTimer = null, p1Timer = null;
   let run = 0;      // bumped by start(), stop(), pause() and resume(), so a poll from an earlier run cannot reschedule
@@ -39,7 +40,7 @@ export function createFeed({ fetch, EventSource, onAction, now, withKey, search,
 
   async function pollLive() {
     const my = run;
-    if (ready) pollSnapshot();
+    if (ready) { if (events) pollSnapshot(); else load(); }
     let action;
     try {
       action = { type: 'live', body: await getJSON('/live.json') };
@@ -104,7 +105,6 @@ export function createFeed({ fetch, EventSource, onAction, now, withKey, search,
       storeId = storeIdOf(snap);
       emit({ type: 'collector', on: true });
       emit({ type: 'snapshot', body: snap, now: now(), seen: lastId });
-      if (!events) { loadFails = 0; ready = true; return; }
       what = 'history';
       if (lastId === 0 && top !== null) lastId = Math.max(0, top - BACKFILL);
       for (;;) {
@@ -117,7 +117,7 @@ export function createFeed({ fetch, EventSource, onAction, now, withKey, search,
       }
       loadFails = 0;
       ready = true;
-      openStream();
+      if (events) openStream();
     } catch (e) {
       if (my !== gen) return;
       if (e.status === 404) {

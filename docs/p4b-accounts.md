@@ -46,7 +46,7 @@ tests/fixtures/p4b/                    synthetic command outputs and bodies
 ## 3. Browser
 
 - `accounts-model.js` (pure):
-  - `cards(serverBody, state, now)` gives one card per provider: Claude and agy from the server body; Codex from the newest `token.usage.rate_limits` in the store, labelled "from the last Codex turn on <machine>, N min ago", never "live". `<machine>` is the machine id the store mapped through `/snapshot` `machine_id` (`session.machine` if present, else `session.host`); an unmapped host reads "unknown machine". The raw `host_id` and the `/live.json` `host` field are never shown.
+  - `cards(serverBody, state, now)` gives one card per provider: Claude and agy from the server body; Codex from the newest `token.usage.rate_limits` in the store, labelled "from the last Codex turn on <machine>, N min ago", never "live". `<machine>` is the display name from `state.machines` for the id mapped through `/snapshot` `machine_id` (`session.machine` if present, else `session.host`), falling back to that id when no display name exists; an unmapped host reads "unknown machine". The raw `host_id` and the `/live.json` `host` field are never shown.
   - `meters` per card: percent used, "resets in …", and colour. Claude's own severity wins; elsewhere amber at ≥80% and orange at ≥95%.
   - `chip(cards)` gives the header text (for example "Claude 42% wk") or "Accounts" when there is nothing.
   - `contexts(state)`: per session, Codex `last_input_tokens / context_window` (the newest turn) marked "≈"; a dash when `last_input_tokens` is absent. The cumulative `input_tokens` is never used (F4). Claude and agy "not available until P2".
@@ -55,6 +55,7 @@ tests/fixtures/p4b/                    synthetic command outputs and bodies
 - `accounts-panel.js` (DOM): it is self-contained (own `esc`), with no import from `p4/ops` modules, so this branch tests alone. It exports `mountAccountsChip(el, ctx)` and `mountAccountsPanel(el, ctx)`, each returning `{update(), destroy()}` (see `docs/p4-design.md` §5).
   - The panel fits 382×562 as a full-width card stack, and uses a side column at ≥ 900 px.
   - No `style=` attribute is ever rendered (the page's CSP has no `'unsafe-inline'` for styles). Meter colours and bar widths travel as `data-c` / `data-w` and are written through the CSSOM after each paint, re-checked as hex and 0-100.
+  - Context row session labels are the first 8 characters followed by "…"; the full session id is never inserted into the DOM.
   - When `enabled` is false it says "Account readings are off until the owner approves them" and still shows the passive Codex card.
 
 ## 4. Privacy

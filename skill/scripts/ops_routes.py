@@ -1,7 +1,6 @@
 """Routes for the P4 ops page (docs/p4-design.md §2-§3, docs/p4-routes.md). live.py calls respond() after its checks."""
 import re
 import secrets
-import threading
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets" / "ops"
@@ -30,7 +29,6 @@ BASE_HEADERS = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosni
 PAGE_CSP = ("default-src 'self'; script-src {script}; style-src 'self'; img-src 'self' data:; "
             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 ASSET_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-_HANDOFF = threading.local()
 
 
 def _read(path):
@@ -103,20 +101,3 @@ def respond(path):
         return _page(PAGES[path])
     hit = _asset(path)
     return None if hit is None else hit + (BASE_HEADERS + [("Content-Security-Policy", ASSET_CSP)],)
-
-
-def route(path):
-    """Deprecated (tests/tools/ops_dev_server.py only): respond() without headers. The page's headers are
-    handed to the next headers() call on the same thread, so the two still share one nonce."""
-    hit = respond(path)
-    _HANDOFF.headers = hit[2] if hit is not None and path in PAGES else None
-    return None if hit is None else hit[:2]
-
-
-def headers(path):
-    """Deprecated: the headers for the response route(path) just built on this thread. Each page nonce is
-    handed out once; without one, no script may run."""
-    if path not in PAGES:
-        return BASE_HEADERS + [("Content-Security-Policy", ASSET_CSP)]
-    got, _HANDOFF.headers = getattr(_HANDOFF, "headers", None), None
-    return got or _page_headers(None)

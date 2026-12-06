@@ -117,7 +117,8 @@ function paintStyles(el) {
 
 function contextHtml(x) {
   if (!x || typeof x !== 'object') return '';
-  const where = [str(x.machine), str(x.session)].filter(Boolean).join(' · ');
+  const session = str(x.session);
+  const where = [str(x.machine), session ? session.slice(0, 8) + '…' : ''].filter(Boolean).join(' · ');
   const prov = str(x.provider);
   const label = str(x.label) || where || PROVIDER_NAMES[prov] || prov || 'session';
   const head = str(x.harness) ? label + ' · ' + str(x.harness) : label;

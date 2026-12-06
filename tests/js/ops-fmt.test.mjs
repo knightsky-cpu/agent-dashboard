@@ -88,34 +88,13 @@ test('withKey keeps a #fragment last, with the key before it', () => {
   assert.equal(fmt.withKey('/ops#graph', ''), '/ops#graph');
 });
 
-test('maskEmail returns "" unless the local part and the domain label start with a letter or digit', () => {
-  for (const bad of ['<x@example.com', '"a"@example.com', '.a@example.com', 'a@-x.com', 'a@<b.com', '&@example.com', '\u00e9t\u00e9@example.com', 'a@\u00e9xample.com', ' a@example.com'])
-    assert.equal(fmt.maskEmail(bad), '', bad);
-  assert.equal(fmt.maskEmail('9x@0host.test'), '9•••@0•••.test');
-  assert.equal(fmt.maskEmail('Zed@Host.test'), 'Z•••@H•••.test');
-});
-
 test('PAL is frozen', () => {
   assert.ok(Object.isFrozen(fmt.PAL));
   assert.throws(() => { 'use strict'; fmt.PAL[0] = '#000000'; }, TypeError);
   assert.equal(fmt.hex('bad'), '#00e5ff');
 });
 
-test('maskEmail keeps the first letter of the local part and domain label, and the TLD', () => {
-  assert.equal(fmt.maskEmail('user@example.com'), 'u•••@e•••.com');
-  assert.equal(fmt.maskEmail('lane-1@alpha.test'), 'l•••@a•••.test');
-  assert.equal(fmt.maskEmail('x@mail.example.org'), 'x•••@m•••.org');
-});
 
-test('maskEmail returns "" for non-strings and for strings that are not an address', () => {
-  for (const bad of [null, undefined, 42, {}, ['a@b.c'], '', 'plain', '@example.com', 'user@', 'user@.com', 'user@example.'])
-    assert.equal(fmt.maskEmail(bad), '', String(bad));
-});
-
-test('maskEmail output never contains the rest of the address', () => {
-  const out = fmt.maskEmail('secretname@hiddenhost.test');
-  assert.ok(!out.includes('ecretname') && !out.includes('iddenhost'), out);
-});
 
 test('byte, rate and duration helpers stay identical to the classic template', async () => {
   const { readFileSync } = await import('node:fs');

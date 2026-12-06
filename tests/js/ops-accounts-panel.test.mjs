@@ -496,10 +496,10 @@ test('model shape: contexts use the model text and label by machine and session'
   const p = mountAccountsPanel(el, h.ctx);
   await flush();
   const t = el.innerHTML;
-  assert.match(t, /bravo · s-b1/);
+  assert.match(t, /bravo · s-b1…/);
   assert.match(t, />≈ 78%</);
   assert.match(t, /aria-valuenow="78"/);
-  assert.match(t, /bravo · s-b2<\/span><span class="acc-m-v">—</);
+  assert.match(t, /bravo · s-b2…<\/span><span class="acc-m-v">—</);
   assert.match(t, /Claude<\/span><span class="acc-m-v">not available until P2</);
   p.destroy();
 });
@@ -641,5 +641,26 @@ test('an element without querySelectorAll still renders (CSSOM step is skipped)'
   const p = mountAccountsPanel(el, makeCtx({ model: shapedModel() }).ctx);
   await flush();
   assert.match(el.innerHTML, /role="meter"/);
+  p.destroy();
+});
+
+
+test('LP1 context session ids are shortened before any DOM insertion, including meter attributes', async () => {
+  const ids = ['session-long-synthetic', 'short'];
+  const model = fakeModel({ contexts: () => ids.map((session, i) => ({
+    provider: 'codex', machine: '<Alpha display>', session,
+    percent: i ? null : 25, text: i ? '—' : '≈ 25%', estimate: true,
+  })) });
+  const el = fakeEl();
+  const writes = [];
+  Object.defineProperty(el, 'innerHTML', { get: () => writes.at(-1) || '', set: html => writes.push(html) });
+  const p = mountAccountsPanel(el, makeCtx({ model }).ctx);
+  await flush();
+  for (const html of writes) {
+    assert.ok(!html.includes(ids[0]));
+    assert.match(html, /&lt;Alpha display&gt; · session-…/);
+    assert.match(html, /&lt;Alpha display&gt; · short…/);
+    assert.doesNotMatch(html, /<Alpha display>/);
+  }
   p.destroy();
 });

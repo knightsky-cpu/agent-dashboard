@@ -1,5 +1,5 @@
-import base64
-import hashlib
+import importlib.util
+import io
 import json
 import shutil
 import re
@@ -19,7 +19,7 @@ import ops_routes
 
 class PageRouteTests(unittest.TestCase):
     def test_ops_serves_index_with_view_ops(self):
-        body, kind = ops_routes.route("/ops")
+        body, kind, _ = ops_routes.respond("/ops")
         self.assertEqual(kind, "text/html; charset=utf-8")
         self.assertIn(b'data-view="ops"', body)
         self.assertNotIn(b"__VIEW__", body)
@@ -27,7 +27,7 @@ class PageRouteTests(unittest.TestCase):
     def test_each_area_view_serves_index_with_its_name(self):
         for area in ("machines", "pipeline", "graph", "terminal", "accounts"):
             with self.subTest(area=area):
-                body, kind = ops_routes.route("/view/" + area)
+                body, kind, _ = ops_routes.respond("/view/" + area)
                 self.assertEqual(kind, "text/html; charset=utf-8")
                 self.assertEqual(body.count(('data-view="%s"' % area).encode()), 1)
                 self.assertNotIn(b"__VIEW__", body)
@@ -37,7 +37,7 @@ class PageRouteTests(unittest.TestCase):
                      "/view/", "/view/graph/", "/view//graph", "/view/Graph", "/view/other",
                      "/view/ops", "/view/graph/x", "/view/%67raph", "/view/graph\n", "/ops\n"):
             with self.subTest(path=path):
-                self.assertIsNone(ops_routes.route(path))
+                self.assertIsNone(ops_routes.respond(path))
 
 
 class FakeAssets:
@@ -67,19 +67,19 @@ class PagePlaceholderTests(unittest.TestCase):
         for text in ("<body></body>", '<body data-view="__VIEW__"><i data-view="__VIEW__"></i></body>'):
             with self.subTest(text=text), FakeAssets() as fake:
                 fake.write("index.html", text)
-                self.assertIsNone(ops_routes.route("/ops"))
-                self.assertIsNone(ops_routes.route("/view/graph"))
+                self.assertIsNone(ops_routes.respond("/ops"))
+                self.assertIsNone(ops_routes.respond("/view/graph"))
 
     def test_missing_index_is_none(self):
         with FakeAssets():
-            self.assertIsNone(ops_routes.route("/ops"))
+            self.assertIsNone(ops_routes.respond("/ops"))
 
     def test_index_is_read_at_request_time(self):
         with FakeAssets() as fake:
             fake.write("index.html", '<b data-view="__VIEW__">one</b>')
-            self.assertIn(b"one", ops_routes.route("/ops")[0])
+            self.assertIn(b"one", ops_routes.respond("/ops")[0])
             fake.write("index.html", '<b data-view="__VIEW__">two</b>')
-            self.assertEqual(ops_routes.route("/view/machines")[0], b'<b data-view="machines">two</b>')
+            self.assertEqual(ops_routes.respond("/view/machines")[0], b'<b data-view="machines">two</b>')
 
 
 class AssetRouteTests(unittest.TestCase):
@@ -87,8 +87,8 @@ class AssetRouteTests(unittest.TestCase):
         with FakeAssets() as fake:
             fake.write("ops.css", "a{}")
             fake.write("js/main.js", "export {};")
-            self.assertEqual(ops_routes.route("/ops/assets/ops.css"), (b"a{}", "text/css; charset=utf-8"))
-            self.assertEqual(ops_routes.route("/ops/assets/js/main.js"),
+            self.assertEqual(ops_routes.respond("/ops/assets/ops.css")[:2], (b"a{}", "text/css; charset=utf-8"))
+            self.assertEqual(ops_routes.respond("/ops/assets/js/main.js")[:2],
                              (b"export {};", "text/javascript; charset=utf-8"))
 
     def test_repo_module_is_served_byte_for_byte(self):
@@ -97,7 +97,7 @@ class AssetRouteTests(unittest.TestCase):
                        if re.fullmatch(r"[a-z0-9-]{1,40}\.js", p.name) and p.name != "status.js")
         if not names:
             self.skipTest("no module in skill/assets/ops/js yet")
-        self.assertEqual(ops_routes.route("/ops/assets/js/" + names[0].name)[0], names[0].read_bytes())
+        self.assertEqual(ops_routes.respond("/ops/assets/js/" + names[0].name)[0], names[0].read_bytes())
 
     def test_names_follow_the_strict_pattern(self):
         with FakeAssets() as fake:
@@ -109,10 +109,10 @@ class AssetRouteTests(unittest.TestCase):
                     fake.write(name + ".css", "x")
                 except OSError:
                     pass
-            self.assertIsNotNone(ops_routes.route("/ops/assets/%s.css" % ok))
+            self.assertIsNotNone(ops_routes.respond("/ops/assets/%s.css" % ok))
             for name in ("", "a" * 41, "A", "a_b", "a.b", "a b", "a%20b", "\u00e9", "a\n"):
                 with self.subTest(name=name):
-                    self.assertIsNone(ops_routes.route("/ops/assets/%s.css" % name))
+                    self.assertIsNone(ops_routes.respond("/ops/assets/%s.css" % name))
 
     def test_extension_must_match_folder(self):
         with FakeAssets() as fake:
@@ -122,14 +122,14 @@ class AssetRouteTests(unittest.TestCase):
             for path in ("/ops/assets/main.js", "/ops/assets/js/ops.css", "/ops/assets/notes.txt",
                          "/ops/assets/index.html", "/ops/assets/js/", "/ops/assets/"):
                 with self.subTest(path=path):
-                    self.assertIsNone(ops_routes.route(path))
+                    self.assertIsNone(ops_routes.respond(path))
 
     def test_missing_file_or_directory_is_none(self):
         with FakeAssets() as fake:
             (fake.assets / "dir.css").mkdir()
-            self.assertIsNone(ops_routes.route("/ops/assets/nope.css"))
-            self.assertIsNone(ops_routes.route("/ops/assets/dir.css"))
-            self.assertIsNone(ops_routes.route("/ops/assets/js/nope.js"))
+            self.assertIsNone(ops_routes.respond("/ops/assets/nope.css"))
+            self.assertIsNone(ops_routes.respond("/ops/assets/dir.css"))
+            self.assertIsNone(ops_routes.respond("/ops/assets/js/nope.js"))
 
     def test_traversal_and_odd_slashes_are_none(self):
         with FakeAssets() as fake:
@@ -142,7 +142,7 @@ class AssetRouteTests(unittest.TestCase):
                          "/ops//assets/ops.css", "/ops/assets/js//main.js", "/ops/assets/./ops.css",
                          "/ops/assets\\ops.css", "/ops/assets/ops.css/", "/ops/assets/ops.css\n"):
                 with self.subTest(path=path):
-                    self.assertIsNone(ops_routes.route(path))
+                    self.assertIsNone(ops_routes.respond(path))
 
     def test_symlink_pointing_outside_is_none(self):
         with FakeAssets() as fake:
@@ -150,14 +150,14 @@ class AssetRouteTests(unittest.TestCase):
             outside.write_text("secret")
             (fake.assets / "leak.css").symlink_to(outside)
             (fake.assets / "js" / "leak.js").symlink_to(outside)
-            self.assertIsNone(ops_routes.route("/ops/assets/leak.css"))
-            self.assertIsNone(ops_routes.route("/ops/assets/js/leak.js"))
+            self.assertIsNone(ops_routes.respond("/ops/assets/leak.css"))
+            self.assertIsNone(ops_routes.respond("/ops/assets/js/leak.js"))
 
     def test_symlink_inside_assets_is_served(self):
         with FakeAssets() as fake:
             fake.write("theme.css", "t")
             (fake.assets / "alias.css").symlink_to(fake.assets / "theme.css")
-            self.assertEqual(ops_routes.route("/ops/assets/alias.css")[0], b"t")
+            self.assertEqual(ops_routes.respond("/ops/assets/alias.css")[0], b"t")
 
 
 BEGIN = "// @pure:status begin"
@@ -169,7 +169,7 @@ class StatusModuleTests(unittest.TestCase):
     def test_status_module_wraps_the_template_block_byte_for_byte(self):
         text = TEMPLATE.read_text(encoding="utf-8")
         block = text[text.index(BEGIN) + len(BEGIN):text.index(END)]
-        body, kind = ops_routes.route("/ops/assets/js/status.js")
+        body, kind, _ = ops_routes.respond("/ops/assets/js/status.js")
         self.assertEqual(kind, "text/javascript; charset=utf-8")
         want = "const LIVE = true;\n" + block + "\nexport { liveStatus, liveBasis, badgeParts, actLabel };\n"
         self.assertEqual(body, want.encode("utf-8"))
@@ -186,22 +186,22 @@ class StatusModuleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "template.html"
             with mock.patch.object(ops_routes, "TEMPLATE", path):
-                self.assertIsNone(ops_routes.route("/ops/assets/js/status.js"), "missing template")
+                self.assertIsNone(ops_routes.respond("/ops/assets/js/status.js"), "missing template")
                 path.write_text(good, encoding="utf-8")
-                self.assertIn(b"const a = 1;", ops_routes.route("/ops/assets/js/status.js")[0])
+                self.assertIn(b"const a = 1;", ops_routes.respond("/ops/assets/js/status.js")[0])
                 for name, text in cases.items():
                     with self.subTest(name=name):
                         path.write_text(text, encoding="utf-8")
-                        self.assertIsNone(ops_routes.route("/ops/assets/js/status.js"))
+                        self.assertIsNone(ops_routes.respond("/ops/assets/js/status.js"))
 
     def test_generated_module_wins_over_a_file_on_disk(self):
         with FakeAssets() as fake:
             fake.write("js/status.js", "stale")
-            self.assertTrue(ops_routes.route("/ops/assets/js/status.js")[0].startswith(b"const LIVE = true;\n"))
+            self.assertTrue(ops_routes.respond("/ops/assets/js/status.js")[0].startswith(b"const LIVE = true;\n"))
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_generated_module_imports_in_node(self):
-        body = ops_routes.route("/ops/assets/js/status.js")[0].decode("utf-8")
+        body = ops_routes.respond("/ops/assets/js/status.js")[0].decode("utf-8")
         script = ("const m = await import('data:text/javascript,' + encodeURIComponent(process.argv[1]));"
                   "console.log(Object.keys(m).sort().join(','));"
                   "console.log(m.liveStatus({kind: 'codex', status: 'busy'}, [], true));")
@@ -402,7 +402,6 @@ class RespondTests(unittest.TestCase):
                 hit = ops_routes.respond(path)
                 self.assertIsNotNone(hit)
                 self.assertEqual(hit[2], BASE + [("Content-Security-Policy", ASSET_CSP)])
-                self.assertEqual(hit[:2], ops_routes.route(path))
 
     def test_unknown_paths_are_none(self):
         for path in ("/", "/ops/", "/view/other", "/ops/assets/../x.css", "/accounts.json", "/rollups"):
@@ -439,32 +438,6 @@ class RespondTests(unittest.TestCase):
                 nonce = boot_nonce(body)
                 self.assertIsNotNone(nonce)
                 self.assertEqual(dict(headers)["Content-Security-Policy"], page_csp(nonce))
-
-
-class DeprecatedWrapperTests(unittest.TestCase):
-    """route() then headers() on one thread (tests/tools/ops_dev_server.py) still share one nonce."""
-
-    def test_route_then_headers_share_the_nonce(self):
-        body, kind = ops_routes.route("/view/machines")
-        self.assertEqual(kind, "text/html; charset=utf-8")
-        self.assertEqual(dict(ops_routes.headers("/view/machines"))["Content-Security-Policy"],
-                         page_csp(boot_nonce(body)))
-
-    def test_headers_alone_never_reuse_an_old_nonce(self):
-        ops_routes.route("/ops")
-        ops_routes.headers("/ops")
-        self.assertEqual(dict(ops_routes.headers("/ops"))["Content-Security-Policy"], page_csp(None))
-        self.assertEqual(dict(ops_routes.headers("/ops/assets/theme.css"))["Content-Security-Policy"], ASSET_CSP)
-
-    def test_nonce_does_not_leak_across_threads(self):
-        import threading
-        ops_routes.route("/ops")
-        got = []
-        t = threading.Thread(target=lambda: got.append(ops_routes.headers("/ops")))
-        t.start()
-        t.join(30)
-        self.assertEqual(dict(got[0])["Content-Security-Policy"], page_csp(None))
-        ops_routes.headers("/ops")
 
 
 class FakeHandler:
@@ -524,6 +497,58 @@ class WiringDocTests(unittest.TestCase):
         self.assertIn("## Owner exception needed (one request)", doc)
         for needle in ("GET /rollups?host=", "WebKit", "lab-ops-ios", "fmt.withKey", "body = kind = None"):
             self.assertIn(needle, doc)
+
+
+class DevServerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("lp1_ops_dev_server", ROOT / "tests" / "tools" / "ops_dev_server.py")
+        cls.dev = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.dev)
+
+    def request(self, path, host="alpha", key="t"):
+        handler = self.dev.Handler.__new__(self.dev.Handler)
+        handler.path = path
+        handler.headers = {"Host": host}
+        handler.wfile = io.BytesIO()
+        handler.sent = []
+        handler.send_response = lambda code: setattr(handler, "status", code)
+        handler.send_error = lambda code, *args: setattr(handler, "status", code)
+        handler.send_header = lambda name, value: handler.sent.append((name, value))
+        handler.end_headers = lambda: None
+        with mock.patch.dict(self.dev.CFG, hosts={"alpha"}, key=key):
+            handler.do_GET()
+        return handler
+
+    def test_disabled_accounts_body_and_headers_run_no_commands(self):
+        import accounts_feed
+        with mock.patch.object(accounts_feed, "subprocess_runner", side_effect=AssertionError("no account command")) as runner:
+            for path in ("/accounts.json?k=t", "/accounts.json?k=t&refresh=1"):
+                with self.subTest(path=path):
+                    h = self.request(path)
+                    self.assertEqual(h.status, 200)
+                    self.assertEqual(json.loads(h.wfile.getvalue()), {"enabled": False, "providers": []})
+                    self.assertEqual(dict(h.sent)["Cache-Control"], "no-store")
+                    self.assertEqual(dict(h.sent)["Referrer-Policy"], "no-referrer")
+                    self.assertEqual(dict(h.sent)["X-Content-Type-Options"], "nosniff")
+                    self.assertEqual(int(dict(h.sent)["Content-Length"]), len(h.wfile.getvalue()))
+            runner.assert_not_called()
+
+    def test_accounts_keeps_host_and_key_checks(self):
+        for path, host in (("/accounts.json", "alpha"), ("/accounts.json?k=wrong", "alpha"),
+                           ("/accounts.json?k=t", "bravo")):
+            with self.subTest(path=path, host=host):
+                self.assertEqual(self.request(path, host).status, 404)
+
+    def test_respond_headers_stay_paired_with_each_page_body(self):
+        for path in ("/ops", "/view/accounts", "/view/terminal"):
+            with self.subTest(path=path):
+                with mock.patch.object(ops_routes, "respond", wraps=ops_routes.respond) as respond:
+                    h = self.request(path + "?k=t")
+                respond.assert_called_once_with(path)
+                self.assertEqual(h.status, 200)
+                self.assertEqual(dict(h.sent)["Content-Security-Policy"], page_csp(boot_nonce(h.wfile.getvalue())))
+        self.assertEqual(self.request("/view/other?k=t").status, 404)
 
 
 if __name__ == "__main__":

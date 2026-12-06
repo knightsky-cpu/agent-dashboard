@@ -28,16 +28,3 @@ export const withKey = (path, search) => {
   const h = path.indexOf('#'), base = h < 0 ? path : path.slice(0, h), frag = h < 0 ? '' : path.slice(h);
   return base + (base.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(k) + frag;
 };
-
-// "user@example.com" -> "u•••@e•••.com". Gives "" unless the input is local@label.tld and both the
-// local part and the first domain label start with [A-Za-z0-9].
-// The result is still data text: callers must pass it through esc like any other string.
-const ALNUM = /^[A-Za-z0-9]/;
-export const maskEmail = e => {
-  if (typeof e !== 'string') return '';
-  const at = e.lastIndexOf('@');
-  const local = e.slice(0, at), labels = e.slice(at + 1).split('.');
-  const tld = labels[labels.length - 1];
-  if (at < 1 || labels.length < 2 || !ALNUM.test(local) || !ALNUM.test(labels[0]) || !/^[a-z0-9-]+$/i.test(tld)) return '';
-  return local[0] + '•••@' + labels[0][0] + '•••.' + tld;
-};
