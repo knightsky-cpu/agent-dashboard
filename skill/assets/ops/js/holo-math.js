@@ -9,7 +9,11 @@ export const cross = (a, b) => {
   a = operand(a); b = operand(b);
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 };
-export const unit = a => { const n = Math.hypot(...(a ?? [])); return n && Number.isFinite(n) ? scale(a, 1 / n) : [0, 0, 0]; };
+export const unit = a => {
+  if (!Array.isArray(a)) return [0, 0, 0];
+  const n = Math.hypot(...a);
+  return n && Number.isFinite(n) ? scale(a, 1 / n) : [0, 0, 0];
+};
 export const transform = (m, p) => [dot(m?.slice(0, 3), p), dot(m?.slice(3, 6), p), dot(m?.slice(6, 9), p)];
 
 const TAU = 2 * Math.PI;

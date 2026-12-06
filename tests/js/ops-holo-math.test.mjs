@@ -183,3 +183,9 @@ test('LH1b vector helpers accept absent operands as zero without throwing', () =
     assert.deepEqual(math.transform(absent, absent), [0, 0, 0]);
   }
 });
+
+test('LH1c unit returns a safe zero vector for non-list operands', () => {
+  for (const value of [1, 0, true, false, '3', '123', {}, { 0: 3, length: 1 }, new Set([3])]) {
+    assert.deepEqual(math.unit(value), [0, 0, 0]);
+  }
+});

@@ -4,6 +4,9 @@ import { norm, style } from './provenance.js';
 import { matchProcs } from './match.js';
 
 const TAU = Math.PI * 2;
+// Measured age sets distance for every status, including not running: 18 at
+// zero age, logarithmic growth to 100 at ten minutes, then capped at 100.
+// Missing clocks also use the unknown shell; status affects rendering only.
 // Missing evidence occupies its own shell beyond the measured idle cap (100).
 // This is not an age measurement; render as "no observed activity".
 const UNOBSERVED_DISTANCE = 118;
@@ -15,12 +18,42 @@ const list = v => Array.isArray(v) ? v : [];
 const number = v => typeof v === 'number' && Number.isFinite(v);
 const text = v => typeof v === 'string' ? v : '';
 
-// An id-derived angular slot never depends on roster length or iteration order.
+// An id-derived preferred angle never depends on roster length or iteration order.
 // It is a visual placement, not a claim of a relationship between agents.
 function angle(id) {
   let hash = 2166136261;
   for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
   return (hash >>> 0) / 4294967296 * TAU;
+}
+
+// Separate each machine/stage onto 64 angular slots (at least 2π/64 apart for
+// the approved 50-agent scene). Larger bands get one slot per node. Reserve
+// residents from the previous scene first so arrivals/removals never shift them
+// within that capacity; first layouts and newcomers use sorted ids, then probe
+// forward from their preferred hash slot. This is placement, not event evidence.
+function spread(nodes, previous) {
+  const groups = new Map();
+  for (const node of nodes) {
+    const key = JSON.stringify([node.machine, node.stage]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(node);
+  }
+  const priorOf = node => {
+    const prior = own(previous?.byId, node.id);
+    return prior?.machine === node.machine && prior.name === node.name && prior.stage === node.stage
+      && number(prior.slot) ? prior : null;
+  };
+  for (const group of groups.values()) {
+    const count = Math.max(64, group.length), step = TAU / count, used = new Set();
+    group.sort((a, b) => Number(!!priorOf(b)) - Number(!!priorOf(a)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const node of group) {
+      const preferred = priorOf(node)?.slot ?? node.slot;
+      let slot = ((Math.round(preferred / step) % count) + count) % count;
+      while (used.has(slot)) slot = (slot + 1) % count;
+      used.add(slot);
+      node.slot = slot * step;
+    }
+  }
 }
 
 function cpuOf(procs) {
@@ -45,8 +78,10 @@ function nodeOf(a, cluster, inferred) {
 
 // Fresh output each time, no retained mutable cache or DOM dependency. byMachine
 // and byId have null prototypes, including for __proto__ and constructor ids.
-// Pass the preceding scene to freeze already-placed nodes when staleSince is
-// absent. First renders use liveAt as the last known clock, else unknown age.
+// Pass the preceding scene to retain angular slots and observed times after log
+// eviction, and freeze already-placed nodes when staleSince is absent. First
+// renders use liveAt as the last known clock, else unknown age. Removed agents
+// leave no cache behind; no prior evidence creates a new animation.
 export function layoutHolo(state, now, previous = null) {
   const clusters = [], nodes = [], byMachine = Object.create(null), byId = Object.create(null);
   const merged = new Map();
@@ -77,6 +112,7 @@ export function layoutHolo(state, now, previous = null) {
   // is parsed, and ambiguous names or pids never supply evidence for a node.
   const byName = new Map();
   for (const node of nodes) {
+    if (node.provenance === 'inferred') continue;
     const key = JSON.stringify([node.machine, node.name]);
     byName.set(key, byName.has(key) ? null : node);
   }
@@ -100,7 +136,7 @@ export function layoutHolo(state, now, previous = null) {
       joins.set(host, pids);
     }
     const node = joins.get(host).get(key.pid);
-    if (!node || node.provenance === 'inferred') continue;
+    if (!node) continue; // byName contains recorded nodes only
     const cluster = byMachine[host], seconds = number(event.ts_ingest) ? event.ts_ingest : event.ts;
     const ms = number(seconds) ? seconds * 1000 : null, time = number(ms) ? ms : null;
     if (cluster.stale && cluster.staleSince !== null && time !== null && time > cluster.staleSince) continue;
@@ -111,7 +147,7 @@ export function layoutHolo(state, now, previous = null) {
   for (const pulse of list(state?.pulses)) {
     if (!pulse || typeof pulse !== 'object') continue;
     const event = events.get(pulse.id);
-    if (!event || event.provenance !== 'observed' || event.host !== pulse.host || event.kind !== pulse.kind) continue;
+    if (!event || event.host !== pulse.host || event.kind !== pulse.kind) continue;
     const node = attributed.get(event.id);
     if (!node || node.name !== pulse.agent) continue;
     const cluster = byMachine[node.machine];
@@ -120,14 +156,20 @@ export function layoutHolo(state, now, previous = null) {
       seen.add(pulse.id);
     }
   }
+  spread(nodes, previous);
   for (const node of nodes) {
     const cluster = byMachine[node.machine], clock = cluster.stale ? cluster.staleSince ?? state?.liveAt : now;
+    const prior = own(previous?.byId, node.id);
+    const same = prior?.machine === node.machine && prior.name === node.name;
+    if (same && node.provenance !== 'inferred' && prior.provenance !== 'inferred' && number(prior.lastObserved)
+      && (!cluster.stale || cluster.staleSince === null || prior.lastObserved <= cluster.staleSince)) {
+      node.lastObserved = Math.max(node.lastObserved ?? -Infinity, prior.lastObserved);
+    }
     const age = number(clock) && node.lastObserved !== null ? Math.max(0, clock - node.lastObserved) : null;
     node.observed = node.lastObserved !== null;
-    node.distance = !node.observed ? UNOBSERVED_DISTANCE : node.status === 'off' ? 106 : age === null ? UNOBSERVED_DISTANCE
+    node.distance = age === null ? UNOBSERVED_DISTANCE
       : 18 + 82 * Math.log1p(Math.min(age, 600000) / 5000) / Math.log(121);
-    const prior = own(previous?.byId, node.id);
-    if (cluster.stale && cluster.staleSince === null && prior?.machine === node.machine && number(prior.distance)) {
+    if (cluster.stale && cluster.staleSince === null && same && number(prior.distance)) {
       node.distance = prior.distance;
     }
     node.position = [cluster.centre[0] + Math.cos(node.slot) * node.distance, HEIGHT[node.stage],

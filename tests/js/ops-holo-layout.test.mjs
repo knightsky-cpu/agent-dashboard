@@ -356,3 +356,115 @@ test('LH1b duplicate machine rosters participate in exact event attribution', ()
   assert.equal(model.nodes[1].lastObserved, NOW);
   assert.deepEqual(model.comets, [], 'the unchanged reducer pulse cannot join the duplicate roster');
 });
+
+test('LH1c observed off agents use the same measured age as running agents', () => {
+  const base = reducerState();
+  base.machines[0].agents[0].status = 'off';
+  const s = liveEvent(liveEvent(base, envelope(1, 42), NOW), envelope(2, 43), NOW);
+  for (const elapsed of [0, 7000, 600000, 6000000]) {
+    const [off, idle] = holo.layoutHolo(freeze(s), NOW + elapsed).nodes;
+    assert.equal(off.lastObserved, NOW);
+    assert.equal(off.observed, true);
+    assert.equal(off.status, 'off');
+    assert.ok(off.size > 0);
+    assert.equal(off.distance, idle.distance, `equal measured age at ${elapsed} ms`);
+  }
+  const history = reduce(base, { type: 'history', body: { events: [envelope(1, 42), envelope(2, 43)] }, now: NOW });
+  const stale = { ...history, hosts: { ...history.hosts,
+    alpha: { ...history.hosts.alpha, stale: true, staleSinceMs: NOW + 7000 } } };
+  const [off, idle] = holo.layoutHolo(freeze(stale), NOW + 600000).nodes;
+  assert.equal(off.distance, idle.distance);
+  assert.ok(off.distance > 30 && off.distance < 34);
+});
+
+test('LH1c inferred name collisions cannot erase recorded live or history attribution', () => {
+  const base = reducerState();
+  base.machines[0].unrecorded.push({ name: 'lane-1', tool: 'codex', proc: { cpu: 5 } });
+  for (const s of [liveEvent(base, envelope(1, 42), NOW),
+    reduce(base, { type: 'history', body: { events: [envelope(1, 42)] }, now: NOW })]) {
+    const model = scene(freeze(s));
+    const recorded = model.nodes.find(n => n.name === 'lane-1' && n.provenance !== 'inferred');
+    const inferred = model.nodes.find(n => n.provenance === 'inferred');
+    assert.equal(recorded.lastObserved, NOW);
+    assert.equal(inferred.lastObserved, null);
+    assert.equal(inferred.observed, false);
+    assert.deepEqual(model.comets.map(c => c.node), s.pulses.length ? [recorded.id] : []);
+  }
+});
+
+test('LH1c previous evidence survives real reducer log eviction without replaying comets', () => {
+  let s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  const first = freeze(scene(s));
+  for (let id = 2; id <= 402; id++) s = liveEvent(s, envelope(id, 43, NOW + id * 1000), NOW + id * 1000);
+  assert.equal(s.log.length, 400);
+  assert.ok(s.log.every(e => e.id !== 1), 'the reducer really evicted the older evidence');
+  const next = freeze(holo.layoutHolo(freeze(s), NOW + 403000, first));
+  assert.equal(next.nodes[0].lastObserved, NOW);
+  assert.equal(next.nodes[0].observed, true);
+  assert.ok(next.nodes[0].distance > first.nodes[0].distance && next.nodes[0].distance < 100);
+  assert.ok(next.comets.every(c => c.node !== next.nodes[0].id), 'carried evidence never invents a live pulse');
+  const later = holo.layoutHolo({ ...s, log: [], pulses: [] }, NOW + 700000, next);
+  assert.equal(later.nodes[0].lastObserved, NOW);
+  assert.equal(later.nodes[0].distance, 100);
+  assert.deepEqual(later.comets, []);
+  const newer = liveEvent(s, envelope(403, 42, NOW + 404000), NOW + 404000);
+  assert.equal(holo.layoutHolo(newer, NOW + 404000, next).nodes[0].lastObserved, NOW + 404000);
+});
+
+test('LH1c carried evidence wins over older backfill and survives a stale freeze', () => {
+  const prior = freeze(scene(liveEvent(reducerState(), envelope(1, 42), NOW)));
+  const older = liveEvent(reducerState(), envelope(1, 42, NOW - 1000), NOW);
+  assert.equal(holo.layoutHolo(older, NOW + 7000, prior).nodes[0].lastObserved, NOW);
+  const stale = { ...older, log: [], pulses: [], hosts: { alpha: { ...older.hosts.alpha, stale: true } } };
+  const model = holo.layoutHolo(freeze(stale), NOW + 7000, prior);
+  assert.equal(model.nodes[0].observed, true);
+  assert.equal(model.nodes[0].lastObserved, NOW);
+  assert.deepEqual(model.nodes[0].position, prior.nodes[0].position);
+  assert.deepEqual(model.comets, []);
+});
+
+test('LH1c previous evidence never moves to an inferred, replaced or removed node', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  s.machines[0].agents[0].id = '__proto__';
+  const first = freeze(scene(s));
+  for (const replacement of [agent('lane-1', 'build', { id: '__proto__', provenance: 'inferred' }),
+    agent('different', 'build', { id: '__proto__' })]) {
+    const model = holo.layoutHolo({ ...s, log: [], pulses: [], machines: [machine('alpha', [replacement])] }, NOW, first);
+    assert.equal(model.nodes[0].lastObserved, null);
+  }
+  const absent = holo.layoutHolo({ ...s, log: [], pulses: [], machines: [machine('alpha')] }, NOW, first);
+  assert.equal(absent.byId.__proto__, undefined);
+  const returned = holo.layoutHolo({ ...s, log: [], pulses: [] }, NOW, absent);
+  assert.equal(returned.nodes[0].lastObserved, null, 'removed evidence is not held in a hidden cache');
+});
+
+const separated = model => {
+  const slots = model.nodes.map(n => n.slot).sort((a, b) => a - b);
+  for (let i = 0; i < slots.length; i++) {
+    const gap = (i + 1 < slots.length ? slots[i + 1] : slots[0] + 2 * Math.PI) - slots[i];
+    assert.ok(gap >= 2 * Math.PI / 64 - 1e-12, `angular gap ${gap} is too small`);
+  }
+};
+
+test('LH1c fifty same-stage nodes have separated slots and deterministic first layouts', () => {
+  const s = state(Array.from({ length: 50 }, (_, i) => agent(`lane-${i}`, 'build', { id: `crowd-${i}` })));
+  const first = freeze(scene(freeze(s)));
+  separated(first);
+  assert.deepEqual(scene(s), first);
+  const reordered = scene({ ...s, machines: [machine('alpha', s.machines[0].agents.toReversed())] });
+  for (const node of first.nodes) assert.deepEqual(reordered.byId[node.id].position, node.position);
+  const next = holo.layoutHolo(s, NOW + 16, first);
+  for (const node of first.nodes) assert.equal(next.byId[node.id].slot, node.slot);
+});
+
+test('LH1c collision slots survive roster additions and removals with the previous scene', () => {
+  const roster = Array.from({ length: 50 }, (_, i) => agent(`lane-${i}`, 'build', { id: `crowd-${i}` }));
+  const first = freeze(scene(state(roster.slice(0, 30))));
+  const nextState = freeze(state([...roster.slice(30), ...roster.slice(0, 30).filter((_, i) => i % 3)].toReversed()));
+  const next = freeze(holo.layoutHolo(nextState, NOW + 16, first));
+  separated(next);
+  for (const node of next.nodes) {
+    if (first.byId[node.id]) assert.equal(node.slot, first.byId[node.id].slot, `resident ${node.id} moved`);
+  }
+  assert.deepEqual(holo.layoutHolo(nextState, NOW + 32, next), next);
+});
