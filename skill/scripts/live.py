@@ -38,7 +38,7 @@ from chat import read_feed  # noqa: E402
 import accounts_feed  # noqa: E402
 import ops_routes  # noqa: E402
 
-# Account experiments are not approved; serve only the disabled body, with no worker.
+# Importing starts no account commands or worker; main configures the approved feed.
 ACCOUNTS = accounts_feed.Feed(accounts_feed.subprocess_runner, time.time, enabled=False)
 
 STATE = {"payload": b"{}", "page": b"", "key": None, "phone": None, "hosts": set(), "chat": None,
@@ -342,6 +342,7 @@ class QuietServer(ThreadingHTTPServer):
 
 
 def main():
+    global ACCOUNTS
     ap = argparse.ArgumentParser()
     ap.add_argument("folder")
     ap.add_argument("--port", type=int, default=8790)
@@ -370,15 +371,22 @@ def main():
     refresh(folder)
     threading.Thread(target=loop, args=(folder, args.every), daemon=True).start()
     server = QuietServer(("0.0.0.0" if args.lan else "127.0.0.1", port), Handler)
+    ACCOUNTS = accounts_feed.Feed(accounts_feed.subprocess_runner, time.time, enabled=True,
+                                  cwd=folder / ".state" / "accounts")
+    accounts_stop = threading.Event()
     if args.lan:
         print(f"live dashboard every {args.every:g}s on the local network{'' if ip else ' (no network address found)'}; "
               f"on this computer open http://127.0.0.1:{port}/?k=... (key in {folder.name}/.live-key) and use Open on phone", flush=True)
     else:
         print(f"live dashboard on http://127.0.0.1:{port}/ every {args.every:g}s", flush=True)
     try:
+        ACCOUNTS.start(accounts_stop)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        accounts_stop.set()
+        ACCOUNTS._wake.set()
     return 0
 
 

@@ -5,7 +5,7 @@ Python 3.9, standard library only.
 The feed runs three fixed, read-only account commands on a cadence, parses
 their output into a small allow-listed shape and serves it at /accounts.json.
 
-- It ships disabled: a disabled feed never calls its runner.
+- Imports stay disabled; live.main enables the feed after startup configuration.
 - Commands are fixed argv tuples, never built from input, never run in a shell.
 - Parsers fail closed: an unknown shape gives {"status": "unsupported"} and
   never a guess or any of the raw text.
@@ -17,10 +17,11 @@ import math
 import re
 import subprocess
 import threading
+from pathlib import Path
 
 CLAUDE_ACCOUNT_ARGV = ("claude", "auth", "status", "--json")
 CLAUDE_USAGE_ARGV = ("claude", "-p", "/usage", "--output-format",
-                     "stream-json", "--no-session-persistence")
+                     "stream-json", "--verbose", "--no-session-persistence")
 AGY_USAGE_ARGV = ("agy", "usage", "--json")
 
 USAGE_EVERY = 300        # seconds, D-A4
@@ -58,7 +59,7 @@ MAX_TEXT = 64
 TEXT_RE = re.compile(r"[A-Za-z0-9 _.:+-]{1,%d}" % MAX_TEXT)
 
 AGY_GROUPS = ("Gemini Models", "Claude and GPT models")
-AGY_BUCKETS = ("Weekly", "Five Hour")
+AGY_WINDOWS = ("weekly", "5h")
 
 
 class _Unsupported(Exception):
@@ -127,9 +128,20 @@ def parse_claude_account(raw):
 def _claude_row(row):
     if not isinstance(row, dict) or not isinstance(row.get("is_active"), bool):
         raise _Unsupported()
+    scope = row.get("scope")
+    label = None
+    if scope is not None:
+        if not isinstance(scope, dict):
+            raise _Unsupported()
+        model = scope.get("model")
+        if model is not None:
+            if not isinstance(model, dict):
+                raise _Unsupported()
+            label = _text(model.get("display_name"), optional=True)
     return {
         "kind": _text(row.get("kind")),
         "group": _text(row.get("group"), optional=True),
+        "label": label,
         "percent": _number(row.get("percent"), 0, 100),
         "resets_at": _time(row.get("resets_at")),
         "severity": _text(row.get("severity"), optional=True),
@@ -139,11 +151,7 @@ def _claude_row(row):
 
 @_fail_closed
 def parse_claude_usage(raw):
-    """`claude -p /usage` stream-json → the last usage report's meters.
-
-    Assumed shape (synthetic, to be checked in E-A1 before enabling): one
-    line {"type": "usage_report", "limits": [rows], "extra_usage": {...}|null}.
-    """
+    """Read usage_report.rate_limits from the last assistant stream-json line."""
     try:
         text = raw.decode("utf-8")
     except (UnicodeDecodeError, AttributeError):
@@ -158,43 +166,52 @@ def parse_claude_usage(raw):
             raise _Unsupported()
         if not isinstance(item, dict):
             raise _Unsupported()
-        if item.get("type") == "usage_report":
-            report = item
-    if report is None or not isinstance(report.get("limits"), list):
+        if item.get("type") == "assistant":
+            report = item.get("usage_report")
+    if not isinstance(report, dict):
         raise _Unsupported()
-    extra = report.get("extra_usage")
-    if extra is not None and not isinstance(extra, dict):
+    limits = report.get("rate_limits", {"limits": []})
+    if not isinstance(limits, dict) or not isinstance(limits.get("limits"), list):
         raise _Unsupported()
+    extra = limits.get("extra_usage")
+    if extra is not None:
+        if not isinstance(extra, dict) or not isinstance(extra.get("is_enabled"), bool):
+            raise _Unsupported()
     return {"status": "ok",
-            "meters": [_claude_row(row) for row in report["limits"]],
-            "has_extra_usage": extra is not None}
+            "meters": [_claude_row(row) for row in limits["limits"]],
+            "plan_limits": bool(limits["limits"]),
+            "has_extra_usage": extra["is_enabled"] if extra is not None else False}
 
 
 @_fail_closed
 def parse_agy_usage(raw):
-    """`agy usage --json` → percent used per known group and bucket.
-
-    Assumed shape (synthetic, to be checked in E-A3 before enabling):
-    {"groups": [{"name", "buckets": [{"name", "remaining_fraction", "reset_time"}]}]}.
-    """
+    """Read command.data.groups, retaining known group names and windows only."""
     data = _json(raw)
-    groups = data.get("groups") if isinstance(data, dict) else None
+    command = data.get("command") if isinstance(data, dict) else None
+    payload = command.get("data") if isinstance(command, dict) else None
+    groups = payload.get("groups") if isinstance(payload, dict) else None
     if not isinstance(groups, list) or not groups:
         raise _Unsupported()
     meters = []
     for group in groups:
-        if not isinstance(group, dict) or group.get("name") not in AGY_GROUPS:
+        if not isinstance(group, dict):
             raise _Unsupported()
+        if group.get("name") not in AGY_GROUPS:
+            continue
         buckets = group.get("buckets")
         if not isinstance(buckets, list) or not buckets:
             raise _Unsupported()
         for bucket in buckets:
-            if not isinstance(bucket, dict) or bucket.get("name") not in AGY_BUCKETS:
+            if not isinstance(bucket, dict):
                 raise _Unsupported()
+            if bucket.get("window") not in AGY_WINDOWS:
+                continue
             left = _number(bucket.get("remaining_fraction"), 0, 1)
-            meters.append({"group": group["name"], "kind": bucket["name"],
+            meters.append({"group": group["name"], "kind": bucket["window"],
                            "percent": round((1 - left) * 100, 1),
                            "resets_at": _time(bucket.get("reset_time"))})
+    if not meters:
+        raise _Unsupported()
     return {"status": "ok", "meters": meters}
 
 
@@ -203,7 +220,7 @@ def parse_agy_usage(raw):
 FIXED_COMMANDS = (CLAUDE_ACCOUNT_ARGV, CLAUDE_USAGE_ARGV, AGY_USAGE_ARGV)
 
 
-def subprocess_runner(argv, timeout):
+def subprocess_runner(argv, timeout, cwd):
     """Run one of the fixed commands: no shell, no stdin, no stderr.
 
     Returns (returncode, stdout_bytes). A timeout gives (None, b""); a
@@ -213,9 +230,11 @@ def subprocess_runner(argv, timeout):
     if not isinstance(argv, (list, tuple)) or tuple(argv) not in FIXED_COMMANDS:
         raise ValueError("not a fixed accounts command")
     try:
+        cwd = Path(cwd)
+        cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
         done = subprocess.run(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=timeout, shell=False,
-                              check=False)
+                              check=False, cwd=cwd)
     except subprocess.TimeoutExpired:
         return None, b""
     except OSError:
@@ -239,8 +258,9 @@ class _Job:
 class Feed:
     """Cache, cadence and route for the three account commands."""
 
-    def __init__(self, runner, clock, enabled=False):
+    def __init__(self, runner, clock, enabled=False, cwd=None):
         self.runner, self.clock, self.enabled = runner, clock, bool(enabled)
+        self.cwd = Path(cwd) if cwd is not None else None
         self.jobs = {
             "claude_account": _Job(CLAUDE_ACCOUNT_ARGV, ACCOUNT_EVERY, parse_claude_account),
             "claude_usage": _Job(CLAUDE_USAGE_ARGV, USAGE_EVERY, parse_claude_usage),
@@ -263,7 +283,7 @@ class Feed:
 
     def _run(self, job, now):
         try:
-            code, out = self.runner(list(job.argv), RUN_TIMEOUT)
+            code, out = self.runner(list(job.argv), RUN_TIMEOUT, cwd=self.cwd)
         except Exception:
             code, out, error = None, b"", "runner"
         else:
@@ -375,6 +395,7 @@ class Feed:
         if account is not None:
             item["account_as_of"] = account.as_of
             item["has_extra_usage"] = bool(usage.good and usage.good["has_extra_usage"])
+            item["plan_limits"] = usage.good["plan_limits"] if usage.good else None
         return item
 
     def body(self):

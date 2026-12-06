@@ -213,7 +213,8 @@ test('cards: Claude rows verbatim, Claude severity wins, inactive kept and marke
   const c = byProvider(cards(fx('server-enabled.json'), {}, NOW)).claude;
   assert.equal(c.status, 'ok');
   assert.deepEqual(c.account, { email: 'u•••@e•••.com', plan: 'plan-a', org: true });
-  assert.deepEqual(c.meters.map((m) => m.label), ['session', 'weekly_all', 'weekly_scoped']);
+  assert.deepEqual(c.meters.map((m) => m.label), ['session', 'weekly_all', 'weekly_scoped · Model-B']);
+  assert.equal(c.planLimits, true);
   const [five, wk, scoped] = c.meters;
   assert.equal(five.text, '18%');
   assert.equal(five.resets, 'resets in 2 h 14 min');
@@ -227,6 +228,18 @@ test('cards: Claude rows verbatim, Claude severity wins, inactive kept and marke
   assert.equal(wk.active, true);
   assert.equal(c.asOf, 1796558100500);
   assert.equal(c.asOfText, 'as of 4 min ago');
+});
+
+test('cards: no plan limits is an explicit empty reading, including the chip', () => {
+  const body = fx('server-enabled.json');
+  body.providers = [{ ...body.providers[0], plan_limits: false }];
+  const c = byProvider(cards(body, {}, NOW)).claude;
+  assert.equal(c.planLimits, false);
+  assert.deepEqual(c.meters, []);
+  assert.equal(c.note, 'No plan limits reported');
+  assert.equal(chip([c]), 'Accounts');
+  body.providers[0].status = 'error';
+  assert.equal(byProvider(cards(body, {}, NOW)).claude.note, 'Reading failed');
 });
 
 test('cards: agy meters use thresholds and group labels', () => {

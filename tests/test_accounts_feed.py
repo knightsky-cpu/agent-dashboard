@@ -5,10 +5,15 @@ is ever executed: the feed gets a fake runner, and the production runner is
 tested with subprocess.run monkeypatched.
 """
 import json
+import contextlib
+import importlib.util
+import io
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill" / "scripts"))
 import accounts_feed as af
@@ -19,6 +24,10 @@ FIX = Path(__file__).resolve().parent / "fixtures" / "p4b"
 
 def fixture(name):
     return (FIX / name).read_bytes()
+
+
+def usage_stream(report):
+    return json.dumps({"type": "assistant", "message": {}, "usage_report": report}).encode()
 
 
 class MaskEmailTests(unittest.TestCase):
@@ -42,7 +51,7 @@ class FixedCommandTests(unittest.TestCase):
     def test_argv_lists_are_exact(self):
         self.assertEqual(af.CLAUDE_ACCOUNT_ARGV, ("claude", "auth", "status", "--json"))
         self.assertEqual(af.CLAUDE_USAGE_ARGV, ("claude", "-p", "/usage", "--output-format",
-                                                "stream-json", "--no-session-persistence"))
+                                                "stream-json", "--verbose", "--no-session-persistence"))
         self.assertEqual(af.AGY_USAGE_ARGV, ("agy", "usage", "--json"))
 
     def test_cadence_and_limits(self):
@@ -54,6 +63,24 @@ class FixedCommandTests(unittest.TestCase):
 
 
 class ClaudeAccountParserTests(unittest.TestCase):
+    def test_full_auth_shape_discards_private_fields_in_parser_and_route(self):
+        raw = fixture("claude-auth-full.json")
+        parsed = af.parse_claude_account(raw)
+        self.assertEqual(parsed, af.parse_claude_account(fixture("claude-auth.json")))
+        answers = dict(GOOD)
+        answers[af.CLAUDE_ACCOUNT_ARGV] = (0, raw)
+        feed, _, _ = make(answers=answers)
+        feed.tick(T0)
+        payload = body(feed)[0].decode()
+        original = json.loads(raw)
+        for key in ("orgId", "storedLoginOrganizationUuid", "projectsDirectory", "configDirectory",
+                    "authMethod", "apiProvider"):
+            for text in (json.dumps(parsed), payload):
+                self.assertNotIn(key, text)
+                self.assertNotIn(original[key], text)
+        self.assertNotIn(original["email"], payload)
+        self.assertNotIn(original["email"], json.dumps(parsed))
+
     def test_keeps_allow_listed_fields_masks_email_and_reduces_org(self):
         out = af.parse_claude_account(fixture("claude-auth.json"))
         self.assertEqual(out, {
@@ -86,37 +113,58 @@ class ClaudeUsageParserTests(unittest.TestCase):
         out = af.parse_claude_usage(fixture("claude-usage.jsonl"))
         self.assertEqual(out["status"], "ok")
         self.assertEqual(out["meters"], [
-            {"kind": "weekly_all", "group": "group-a", "percent": 42, "resets_at": "2026-12-10T00:00:00Z",
+            {"kind": "weekly_all", "group": "weekly", "label": None, "percent": 42, "resets_at": "2026-12-10T00:00:00+00:00",
              "severity": "normal", "is_active": True},
-            {"kind": "weekly_scoped", "group": "group-b", "percent": 81.5,
-             "resets_at": "2026-12-10T00:00:00Z", "severity": "warning", "is_active": False},
-            {"kind": "five_hour", "group": "group-a", "percent": 7, "resets_at": "2026-12-06T15:00:00Z",
+            {"kind": "weekly_scoped", "group": "weekly", "label": "Model-B", "percent": 81.5,
+             "resets_at": "2026-12-10T00:00:00+00:00", "severity": "warning", "is_active": False},
+            {"kind": "five_hour", "group": "session", "label": None, "percent": 7, "resets_at": "2026-12-06T15:00:00+00:00",
              "severity": "normal", "is_active": True},
         ])
         self.assertIs(out["has_extra_usage"], True)
+        self.assertIs(out["plan_limits"], True)
         text = json.dumps(out)
         self.assertNotIn("dropped-field", text)
         self.assertNotIn("example.com", text)
         self.assertNotIn("12.5", text)
 
-    def test_extra_usage_absent_or_null_is_false(self):
-        line = {"type": "usage_report", "limits": [], "extra_usage": None}
-        self.assertIs(af.parse_claude_usage(json.dumps(line).encode())["has_extra_usage"], False)
-        del line["extra_usage"]
-        self.assertIs(af.parse_claude_usage(json.dumps(line).encode())["has_extra_usage"], False)
+    def test_no_plan_limits_is_a_valid_report(self):
+        for raw in (fixture("claude-usage-no-limits.jsonl"),
+                    usage_stream({"rate_limits": {"limits": []}})):
+            with self.subTest(raw=raw):
+                out = af.parse_claude_usage(raw)
+                self.assertEqual(out, {"status": "ok", "meters": [],
+                                       "plan_limits": False, "has_extra_usage": False})
+
+    def test_extra_usage_keeps_only_the_enabled_boolean(self):
+        for extra, enabled in ((None, False), ({"is_enabled": False, "used_credits": 12.5}, False),
+                               ({"is_enabled": True, "monthly_limit": 12.5}, True)):
+            out = af.parse_claude_usage(usage_stream({"rate_limits": {"limits": [], "extra_usage": extra}}))
+            self.assertIs(out["has_extra_usage"], enabled)
+            self.assertNotIn("12.5", json.dumps(out))
+
+    def test_only_the_last_assistant_report_counts(self):
+        good = fixture("claude-usage.jsonl")
+        self.assertEqual(af.parse_claude_usage(good + b'\n{"type":"assistant","message":{}}'),
+                         {"status": "unsupported"})
+        self.assertIs(af.parse_claude_usage(good + b'\n{"type":"result","usage_report":{}}')["plan_limits"], True)
 
     def test_unknown_shapes_fail_closed_without_raw_text(self):
         bad_row = {"kind": "weekly_all", "group": "g", "percent": 1, "resets_at": None,
                    "severity": "normal", "is_active": True}
         cases = [fixture("claude-usage-malformed.jsonl"), fixture("claude-usage-no-report.jsonl"),
-                 b"", b"garbage user@example.com\n", b'{"type": "usage_report", "limits": "lots"}',
-                 b'{"type": "usage_report", "limits": [1]}']
+                 b"", b"garbage user@example.com\n", usage_stream({"rate_limits": {"limits": "lots"}}),
+                 usage_stream({"rate_limits": {"limits": [1]}}),
+                 usage_stream({"rate_limits": None}), usage_stream({"rate_limits": {}}),
+                 usage_stream({"rate_limits": {"limits": [], "extra_usage": {"is_enabled": "yes"}}}),
+                 usage_stream({"rate_limits": {"limits": [], "extra_usage": []}})]
         for key, value in (("percent", float("nan")), ("percent", -1), ("percent", True),
                            ("is_active", "yes"), ("kind", None), ("severity", "user@example.com"),
-                           ("resets_at", ["x"])):
+                           ("resets_at", ["x"]), ("scope", "Model-B"),
+                           ("scope", {"model": "Model-B"}),
+                           ("scope", {"model": {"display_name": "user@example.com"}})):
             row = dict(bad_row)
             row[key] = value
-            cases.append(json.dumps({"type": "usage_report", "limits": [row]}).encode())
+            cases.append(usage_stream({"rate_limits": {"limits": [row]}}))
         for raw in cases:
             with self.subTest(raw=raw[:60]):
                 self.assertEqual(af.parse_claude_usage(raw), {"status": "unsupported"})
@@ -126,19 +174,34 @@ class AgyUsageParserTests(unittest.TestCase):
     def test_converts_remaining_fraction_to_percent_used(self):
         out = af.parse_agy_usage(fixture("agy-usage.json"))
         self.assertEqual(out, {"status": "ok", "meters": [
-            {"group": "Gemini Models", "kind": "Weekly", "percent": 25.0, "resets_at": "2026-12-11T00:00:00Z"},
-            {"group": "Gemini Models", "kind": "Five Hour", "percent": 96.0, "resets_at": "2026-12-06T16:00:00Z"},
-            {"group": "Claude and GPT models", "kind": "Weekly", "percent": 50.0,
+            {"group": "Gemini Models", "kind": "weekly", "percent": 25.0, "resets_at": "2026-12-11T00:00:00Z"},
+            {"group": "Gemini Models", "kind": "5h", "percent": 96.0, "resets_at": "2026-12-06T16:00:00Z"},
+            {"group": "Claude and GPT models", "kind": "weekly", "percent": 50.0,
              "resets_at": "2026-12-11T00:00:00Z"},
-            {"group": "Claude and GPT models", "kind": "Five Hour", "percent": 0.0,
+            {"group": "Claude and GPT models", "kind": "5h", "percent": 0.0,
              "resets_at": "2026-12-06T17:00:00Z"},
         ]})
 
+    def test_unknown_groups_and_windows_are_skipped(self):
+        expected = af.parse_agy_usage(fixture("agy-usage.json"))
+        self.assertEqual(expected["status"], "ok")
+        for name in ("agy-usage-extra-group.json", "agy-usage-unknown-window.json"):
+            with self.subTest(name=name):
+                self.assertEqual(af.parse_agy_usage(fixture(name)), expected)
+
     def test_unknown_shapes_fail_closed_without_raw_text(self):
-        for raw in (fixture("agy-usage-malformed.json"), fixture("agy-usage-unknown-group.json"),
-                    b"", b"{}", b'{"groups": []}', b"user@example.com",
-                    b'{"groups": [{"name": "Gemini Models", "buckets": [{"name": "Daily", '
-                    b'"remaining_fraction": 0.5, "reset_time": "t"}]}]}'):
+        cases = [fixture("agy-usage-malformed.json"), fixture("agy-usage-unknown-group.json"),
+                 b"", b"{}", b'{"groups": []}', b"user@example.com"]
+        def stream(groups):
+            return json.dumps({"command": {"data": {"groups": groups}}}).encode()
+        cases.extend(stream(groups) for groups in ([], [None],
+            [{"name": "Gemini Models", "buckets": "bad"}],
+            [{"name": "Gemini Models", "buckets": [None]}],
+            [{"name": "Gemini Models", "buckets": [{"window": "daily"}]}]))
+        for value in (None, "0.5", True, -0.1, 1.1, float("nan")):
+            cases.append(stream([{"name": "Gemini Models", "buckets": [
+                {"window": "weekly", "remaining_fraction": value, "reset_time": None}]}]))
+        for raw in cases:
             with self.subTest(raw=raw[:60]):
                 self.assertEqual(af.parse_agy_usage(raw), {"status": "unsupported"})
 
@@ -157,9 +220,11 @@ class FakeRunner:
     def __init__(self, answers=None):
         self.answers = dict(GOOD if answers is None else answers)
         self.calls = []
+        self.cwd_calls = []
 
-    def __call__(self, argv, timeout):
+    def __call__(self, argv, timeout, cwd=None):
         self.calls.append((argv, timeout))
+        self.cwd_calls.append(cwd)
         answer = self.answers[tuple(argv)]
         if isinstance(answer, BaseException):
             raise answer
@@ -179,7 +244,7 @@ class FakeClock:
 
 def make(enabled=True, answers=None):
     runner, clock = FakeRunner(answers), FakeClock()
-    return af.Feed(runner, clock, enabled=enabled), runner, clock
+    return af.Feed(runner, clock, enabled=enabled, cwd=Path('.tmp/lane-p/accounts')), runner, clock
 
 
 def body(feed, query=""):
@@ -210,12 +275,24 @@ class DisabledFeedTests(unittest.TestCase):
 
 
 class CommandAndCadenceTests(unittest.TestCase):
+    def test_every_command_uses_the_same_supplied_working_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cwd = Path(folder) / "accounts"
+            runner = FakeRunner()
+            feed = af.Feed(runner, FakeClock(), enabled=True, cwd=cwd)
+            feed.tick(T0)
+            feed.tick(T0 + af.USAGE_EVERY)
+            feed.request_refresh(T0 + af.USAGE_EVERY + 1)
+            feed.step(T0 + af.USAGE_EVERY + 1)
+            self.assertEqual(runner.cwd_calls, [cwd] * 8)
+            self.assertTrue(all(tuple(argv) in GOOD for argv, _ in runner.calls))
+
     def test_first_tick_runs_the_three_fixed_argv_lists_with_the_timeout(self):
         feed, runner, _ = make()
         feed.tick(T0)
         self.assertEqual(runner.calls, [
             (["claude", "auth", "status", "--json"], 30),
-            (["claude", "-p", "/usage", "--output-format", "stream-json", "--no-session-persistence"], 30),
+            (["claude", "-p", "/usage", "--output-format", "stream-json", "--verbose", "--no-session-persistence"], 30),
             (["agy", "usage", "--json"], 30),
         ])
         for argv, _ in runner.calls:
@@ -430,8 +507,8 @@ class BackgroundThreadTests(unittest.TestCase):
         ran = threading.Event()
         inner = FakeRunner()
 
-        def runner_with_signal(argv, timeout):
-            out = inner(argv, timeout)
+        def runner_with_signal(argv, timeout, cwd=None):
+            out = inner(argv, timeout, cwd=cwd)
             if len(inner.calls) == 6:
                 ran.set()
             return out
@@ -599,10 +676,23 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(claude["account"]["plan"], "plan-a")
         self.assertEqual([m["percent"] for m in claude["meters"]], [42, 81.5, 7])
         self.assertIs(claude["has_extra_usage"], True)
+        self.assertIs(claude["plan_limits"], True)
         self.assertEqual(agy["status"], "ok")
         self.assertEqual(agy["account"], {})
         self.assertEqual(agy["as_of"], T0)
         self.assertEqual(len(agy["meters"]), 4)
+
+    def test_no_plan_limits_replaces_a_previous_meter_reading(self):
+        feed, runner, _ = make()
+        feed.tick(T0)
+        runner.answers[af.CLAUDE_USAGE_ARGV] = (0, fixture("claude-usage-no-limits.jsonl"))
+        feed.tick(T0 + af.USAGE_EVERY)
+        claude = provider(body(feed)[2], "claude")
+        self.assertEqual(claude["status"], "ok")
+        self.assertIs(claude["plan_limits"], False)
+        self.assertEqual(claude["meters"], [])
+        self.assertIs(claude["has_extra_usage"], False)
+        self.assertEqual(claude["as_of"], T0 + af.USAGE_EVERY)
 
     def test_raw_email_and_org_never_reach_the_body(self):
         cases = {
@@ -701,6 +791,9 @@ class ErrorKeepsPreviousReadingTests(unittest.TestCase):
 
 class SubprocessRunnerTests(unittest.TestCase):
     def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.cwd = Path(self.temp.name) / "accounts"
         self.real_run = af.subprocess.run
         self.seen = []
         self.result = subprocess.CompletedProcess([], 0, stdout=b"{}")
@@ -716,7 +809,7 @@ class SubprocessRunnerTests(unittest.TestCase):
         af.subprocess.run = self.real_run
 
     def test_no_shell_stdin_devnull_stderr_devnull_timeout(self):
-        self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30), (0, b"{}"))
+        self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30, cwd=self.cwd), (0, b"{}"))
         (args, kwargs), = self.seen
         self.assertEqual(args, (["agy", "usage", "--json"],))
         self.assertFalse(kwargs.get("shell", False))
@@ -725,35 +818,125 @@ class SubprocessRunnerTests(unittest.TestCase):
         self.assertIs(kwargs["stdout"], subprocess.PIPE)
         self.assertEqual(kwargs["timeout"], 30)
         self.assertFalse(kwargs.get("check", False))
+        self.assertEqual(kwargs["cwd"], self.cwd)
+        self.assertEqual(self.cwd.stat().st_mode & 0o777, 0o700)
+
+    def test_runner_reuses_the_fixed_folder(self):
+        for argv in af.FIXED_COMMANDS:
+            self.assertEqual(af.subprocess_runner(argv, 30, cwd=self.cwd), (0, b"{}"))
+        self.assertEqual([kwargs["cwd"] for _, kwargs in self.seen], [self.cwd] * 3)
+        self.assertEqual(list(self.cwd.iterdir()), [])
+
+    def test_cannot_create_working_folder_fails_without_a_command(self):
+        self.cwd.write_text("not a directory", encoding="utf-8")
+        self.assertEqual(af.subprocess_runner(af.AGY_USAGE_ARGV, 30, cwd=self.cwd), (127, b""))
+        self.assertEqual(self.seen, [])
 
     def test_refuses_any_argv_but_the_three_fixed_commands(self):
         for argv in (["agy", "usage"], "agy usage --json", ["sh", "-c", "agy usage --json"],
                      ["claude", "auth", "logout"], list(af.AGY_USAGE_ARGV) + ["--x"]):
             with self.subTest(argv=argv):
                 with self.assertRaises(ValueError):
-                    af.subprocess_runner(argv, 30)
+                    af.subprocess_runner(argv, 30, cwd=self.cwd)
         self.assertEqual(self.seen, [])
 
     def test_timeout_gives_none(self):
         self.result = subprocess.TimeoutExpired(["agy"], 30, output=b"partial user@example.com")
-        self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30), (None, b""))
+        self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30, cwd=self.cwd), (None, b""))
 
     def test_missing_command_gives_127(self):
         self.result = FileNotFoundError("agy")
-        self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30), (127, b""))
+        self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30, cwd=self.cwd), (127, b""))
 
     def test_output_is_truncated_just_past_the_cap(self):
         self.result = subprocess.CompletedProcess([], 0, stdout=b"x" * (af.OUTPUT_CAP + 500))
-        code, out = af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30)
+        code, out = af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30, cwd=self.cwd)
         self.assertEqual((code, len(out)), (0, af.OUTPUT_CAP + 1))
 
     def test_feed_rejects_a_truncated_production_output(self):
         self.result = subprocess.CompletedProcess([], 0, stdout=b" " * (af.OUTPUT_CAP + 500))
-        feed = af.Feed(af.subprocess_runner, FakeClock(), enabled=True)
+        feed = af.Feed(af.subprocess_runner, FakeClock(), enabled=True, cwd=self.cwd)
         feed.tick(T0)
         _, _, data = body(feed)
         self.assertEqual(provider(data, "agy")["error"], "too_large")
         self.assertEqual(len(self.seen), 3)
+
+
+class LiveAccountsStartupTests(unittest.TestCase):
+    def fresh_live(self):
+        script = FIX.parents[2] / "skill" / "scripts" / "live.py"
+        spec = importlib.util.spec_from_file_location("live_accounts_test", script)
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch("subprocess.run", side_effect=AssertionError("command at import")), \
+             mock.patch("subprocess.Popen", side_effect=AssertionError("command at import")), \
+             mock.patch("threading.Thread.start", side_effect=AssertionError("thread at import")):
+            spec.loader.exec_module(module)
+        self.assertFalse(module.ACCOUNTS.enabled)
+        self.assertEqual(module.ACCOUNTS.body(), {"enabled": False, "providers": []})
+        return module
+
+    def test_import_never_starts_commands_or_threads(self):
+        self.fresh_live()
+
+    def test_main_enables_the_feed_with_fixed_cwd_and_its_own_worker(self):
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as folder:
+                module = self.fresh_live()
+                runner = FakeRunner()
+                server = mock.Mock()
+                cwd = Path(folder).resolve() / ".state" / "accounts"
+
+                def serve():
+                    feed = module.ACCOUNTS
+                    self.assertTrue(feed.enabled)
+                    self.assertEqual(feed.cwd, cwd)
+                    start.assert_called_once()
+                    self.assertIs(start.call_args.args[0], feed)
+                    self.assertEqual(runner.calls, [])
+                    # Simulate a worker step; handlers themselves must use only the cache.
+                    feed.step(T0)
+                    self.assertEqual(runner.argvs(), list(af.FIXED_COMMANDS))
+                    self.assertEqual(runner.cwd_calls, [cwd] * 3)
+                    module.STATE["hosts"] = {"alpha"}
+                    module.STATE["key"] = "invented-key"
+                    for key, expected in ((None, 404), ("invented-key", 200)):
+                        handler = module.Handler.__new__(module.Handler)
+                        handler.path = "/accounts.json?refresh=1" + ("&k=" + key if key else "")
+                        handler.headers = {"Host": "alpha"}
+                        handler.client_address = ("alpha", 0)
+                        handler.wfile = io.BytesIO()
+                        handler.send_response = mock.Mock()
+                        handler.send_error = mock.Mock()
+                        handler.send_header = mock.Mock()
+                        handler.end_headers = mock.Mock()
+                        handler.do_GET()
+                        if expected == 404:
+                            handler.send_error.assert_called_once_with(404)
+                            self.assertFalse(feed.refresh_wanted)
+                        else:
+                            handler.send_response.assert_called_once_with(200)
+                            payload = json.loads(handler.wfile.getvalue())
+                            self.assertTrue(payload["enabled"])
+                            self.assertEqual(provider(payload, "claude")["status"], "ok")
+                            self.assertTrue(feed.refresh_wanted)
+                    self.assertEqual(len(runner.calls), 3)
+                    if interrupted:
+                        raise KeyboardInterrupt()
+
+                server.serve_forever.side_effect = serve
+                with mock.patch.object(module.sys, "argv", ["live.py", folder]), \
+                     mock.patch.object(module, "initialize_hub"), \
+                     mock.patch.object(module, "refresh"), \
+                     mock.patch.object(module.threading, "Thread", FakeThread), \
+                     mock.patch.object(module, "QuietServer", return_value=server), \
+                     mock.patch.object(af, "subprocess_runner", runner), \
+                     mock.patch.object(af.Feed, "start", autospec=True) as start, \
+                     mock.patch("subprocess.run", side_effect=AssertionError("real command")), \
+                     mock.patch("subprocess.Popen", side_effect=AssertionError("real command")), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(module.main(), 0)
+                    self.assertTrue(start.call_args.args[1].is_set())
+                    self.assertTrue(module.ACCOUNTS._wake.is_set())
 
 
 # Fix round (review finding 1): a deeply nested output, well under the cap,
@@ -832,13 +1015,13 @@ class FreeTextCharsetTests(unittest.TestCase):
                 self.assertEqual(af.parse_claude_account(raw), {"status": "unsupported"})
                 row = {"kind": "k", "group": bad, "percent": 1, "resets_at": None,
                        "severity": "normal", "is_active": True}
-                raw = json.dumps({"type": "usage_report", "limits": [row]}).encode()
+                raw = usage_stream({"rate_limits": {"limits": [row]}})
                 self.assertEqual(af.parse_claude_usage(raw), {"status": "unsupported"})
 
     def test_plain_words_and_iso_times_still_pass(self):
         row = {"kind": "weekly_all", "group": "Group A+1", "percent": 1,
                "resets_at": "2026-12-10T00:00:00.000+00:00", "severity": "normal", "is_active": True}
-        raw = json.dumps({"type": "usage_report", "limits": [row]}).encode()
+        raw = usage_stream({"rate_limits": {"limits": [row]}})
         self.assertEqual(af.parse_claude_usage(raw)["meters"][0]["group"], "Group A+1")
 
 

@@ -84,9 +84,9 @@ function cardHtml(c) {
   const title = str(c.name) || str(c.title) || str(c.label) || str(c.provider) || 'Account';
   const status = str(c.status);
   const sub = accountParts(c);
-  const note = str(c.note);
+  const note = str(c.note) || (c.planLimits === false ? 'No plan limits reported' : '');
   const asOf = str(c.asOfText) || (typeof c.asOf === 'string' ? c.asOf : '');
-  const meters = Array.isArray(c.meters) ? c.meters.filter((m) => m && typeof m === 'object') : [];
+  const meters = c.planLimits !== false && Array.isArray(c.meters) ? c.meters.filter((m) => m && typeof m === 'object') : [];
   const provider = str(c.provider).toLowerCase().replace(/[^a-z0-9-]/g, '');
   return `<article class="acc-card${provider ? ' acc-' + provider : ''}">`
     + `<header class="acc-card-h"><h3>${esc(title)}</h3>`

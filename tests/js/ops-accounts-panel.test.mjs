@@ -126,6 +126,29 @@ function makeCtx(over = {}) {
 
 const flush = () => new Promise((r) => setImmediate(r));
 
+test('panel: a no-plan-limits card shows the message in place of meters', async () => {
+  const el = fakeEl();
+  const h = makeCtx({ model: fakeModel({ cards: () => [{ ...claudeCard, planLimits: false }], contexts: () => [] }) });
+  const panel = mountAccountsPanel(el, h.ctx);
+  await flush();
+  assert.match(el.innerHTML, /No plan limits reported/);
+  assert.doesNotMatch(el.innerHTML, /role="meter"/);
+  panel.destroy();
+});
+
+test('panel: the real model renders a scoped label as escaped text', async () => {
+  const el = fakeEl();
+  const body = { enabled: true, providers: [{ provider: 'claude', status: 'ok', plan_limits: true,
+    meters: [{ kind: 'weekly_scoped', label: '<Model-B>', group: 'weekly', percent: 8 }] }] };
+  const h = makeCtx({ replies: { '/accounts.json': body } });
+  delete h.ctx.model;
+  const panel = mountAccountsPanel(el, h.ctx);
+  await flush();
+  assert.match(el.innerHTML, /weekly_scoped · &lt;Model-B&gt;/);
+  assert.doesNotMatch(el.innerHTML, /<Model-B>/);
+  panel.destroy();
+});
+
 // ---------- panel ----------
 
 test('panel loads /accounts.json on mount and renders the model cards', async () => {

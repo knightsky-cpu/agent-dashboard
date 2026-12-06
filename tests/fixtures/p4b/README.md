@@ -9,24 +9,26 @@ Everything here is invented. No file is based on a real reading: the email is
 | File | Stands in for | Expected parse |
 |---|---|---|
 | `claude-auth.json` | `claude auth status --json` | ok: email masked to `u•••@e•••.com`, `orgName` → `has_org: true` |
+| `claude-auth-full.json` | every observed auth key, invented values | ok: private identifiers, paths, auth method and provider dropped |
 | `claude-auth-malformed.json` | same, wrong types | unsupported |
 | `claude-auth-garbage.txt` | same, not JSON | unsupported |
-| `claude-usage.jsonl` | `claude -p /usage --output-format stream-json --no-session-persistence` | ok: the **last** `usage_report` line wins; extra row fields and the `extra_usage` contents are dropped |
+| `claude-usage.jsonl` | `claude -p /usage --output-format stream-json --verbose --no-session-persistence` | ok: the last `assistant.usage_report` wins; `rate_limits.limits` meters include scope labels, and extra usage keeps only `is_enabled` |
 | `claude-usage-malformed.jsonl` | same, a row with a text percent | unsupported |
+| `claude-usage-no-limits.jsonl` | a report without rate limits | ok: empty meters, `plan_limits: false` |
 | `claude-usage-no-report.jsonl` | same, no usage report line | unsupported |
 | `agy-usage.json` | `agy usage --json` | ok: `remaining_fraction` → percent used |
 | `agy-usage-malformed.json` | same, fraction out of range | unsupported |
-| `agy-usage-unknown-group.json` | same, an unknown group name | unsupported (fail closed) |
+| `agy-usage-unknown-group.json` | no known group | unsupported (no known meter) |
+| `agy-usage-extra-group.json` | known meters plus an unknown group | ok: unknown group ignored |
+| `agy-usage-unknown-window.json` | known meters plus an unknown window | ok: unknown window ignored |
 
-The stream-json usage-report line and the agy JSON layout are **assumed
-shapes**. The real formats have not been read (E-A1 and E-A3 are not
-approved). Check both parsers against a real, masked sample before the feed
-is enabled.
+The owner approved E-A1 to E-A5 and the lead ran them on 2026-12-06.
+These fixtures match the shapes recorded in LP3, with invented values only:
 
-Assumed shapes:
-
-- Claude usage line: `{"type": "usage_report", "limits": [{"kind", "group", "percent", "resets_at", "severity", "is_active"}], "extra_usage": {...} | null}`.
-- agy: `{"groups": [{"name": "Gemini Models" | "Claude and GPT models", "buckets": [{"name": "Weekly" | "Five Hour", "remaining_fraction": 0..1, "reset_time"}]}]}`.
+- Claude: system hook/init lines, the last assistant's top-level `usage_report`
+  with `rate_limits.limits` and `rate_limits.extra_usage`, then a result line.
+- agy: `command.data.groups`, known group names and bucket `window` values
+  `weekly` or `5h`; other group names/windows are skipped.
 
 ## Server and store bodies (other lane)
 

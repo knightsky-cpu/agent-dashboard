@@ -207,13 +207,15 @@ function account(a) {
 function serverCard(p, now) {
   const provider = p.provider;
   const status = Object.prototype.hasOwnProperty.call(NOTES, p.status) ? p.status : 'unsupported';
-  const rows = Array.isArray(p.meters) ? p.meters.filter(isObj) : [];
+  const planLimits = provider === 'claude' && typeof p.plan_limits === 'boolean' ? p.plan_limits : null;
+  const rows = planLimits !== false && Array.isArray(p.meters) ? p.meters.filter(isObj) : [];
   const meters = rows.map((r) => {
     const kind = str(r.kind);
     const group = str(r.group);
+    const windowLabel = kind === 'weekly' ? 'Weekly' : kind === '5h' ? 'Five Hour' : kind;
     const label = provider === 'claude'
-      ? (kind ?? group ?? 'usage')
-      : ([group, kind].filter(Boolean).join(' · ') || 'usage');
+      ? [kind ?? group ?? 'usage', str(r.label)].filter(Boolean).join(' · ')
+      : ([group, windowLabel].filter(Boolean).join(' · ') || 'usage');
     return meter({
       label,
       percent: r.percent ?? r.percent_used ?? r.used_percent,
@@ -229,10 +231,11 @@ function serverCard(p, now) {
     name: NAMES[provider],
     account: account(p.account),
     meters,
+    planLimits,
     status,
     asOf,
     asOfText: asOf === null ? '' : `as of ${ago(asOf, now)}`,
-    note: NOTES[status],
+    note: status === 'ok' && planLimits === false ? 'No plan limits reported' : NOTES[status],
   };
 }
 

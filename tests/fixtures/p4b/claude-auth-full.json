@@ -1,0 +1,17 @@
+{
+  "loggedIn": true,
+  "authMethod": "invented-auth",
+  "apiProvider": "invented-provider",
+  "email": "user@example.com",
+  "orgName": "Example Org Alpha",
+  "subscriptionType": "plan-a",
+  "planTier": "tier-1",
+  "loginExpiresAt": null,
+  "analyticsDisabled": true,
+  "projectsDirectory": ".tmp/lane-p/home/projects",
+  "configDirectory": ".tmp/lane-p/home/config",
+  "consoleProfileSignInOffered": false,
+  "orgId": "invented-org-id",
+  "storedClaudeAiLogin": true,
+  "storedLoginOrganizationUuid": "invented-org-uuid"
+}

@@ -4,7 +4,7 @@ Track 2 · branch `p4/ops`, continued in lane P. Implements `docs/p4-design.md` 
 
 ## Wiring
 
-`import ops_routes` sits next to live.py's other imports (both files sit in `skill/scripts/`). In `Handler.do_GET`, these six lines run right after the `?k=` check: after the `return` under `hmac.compare_digest`, and **before** the existing P1 dispatch and live.py's `body = kind = None` line. The snippet sends the whole response and returns, so that line (which would reset anything assigned earlier) never runs for an ops route. The disabled accounts feed's early return follows this block (`docs/p4b-accounts.md` §5).
+`import ops_routes` sits next to live.py's other imports (both files sit in `skill/scripts/`). In `Handler.do_GET`, these six lines run right after the `?k=` check: after the `return` under `hmac.compare_digest`, and **before** the existing P1 dispatch and live.py's `body = kind = None` line. The snippet sends the whole response and returns, so that line (which would reset anything assigned earlier) never runs for an ops route. The accounts feed's early return follows this block (`docs/p4b-accounts.md` §5).
 
 ```python
         hit = ops_routes.respond(path)
@@ -88,7 +88,7 @@ P1's exception covered `/events`, `/history` and `/snapshot` only. The P4 owner 
 | `/ops` | built (this file) |
 | `/view/machines`, `/view/pipeline`, `/view/graph`, `/view/terminal`, `/view/accounts` | built; `/view/terminal` is only a static link to the terminal origin (D44 a), never a terminal host (D46 b) |
 | `/ops/assets/<name>.css`, `/ops/assets/js/<name>.js` (and the generated `status.js`) | built |
-| `/accounts.json` | wired in LP2 with the feed disabled (`docs/p4b-accounts.md`); same early-return wiring as above |
+| `/accounts.json` | wired in LP2; LP3 enables the feed at server startup while imports remain disabled (`docs/p4b-accounts.md`); same early-return wiring as above |
 | `GET /rollups?host=<host_id>&res=60\|900&since=<bucket>` | **proposed, not built** |
 
 **Proposed `/rollups`** (for machine sparklines; until it exists the page shows current values only):
@@ -104,4 +104,4 @@ mkdir -p .tmp/t2 && TMPDIR="$PWD/.tmp/t2" python3 -I -m unittest discover -s tes
 
 `tests/test_ops_routes.py` also runs the snippet above from this file against a fake handler, so keep it the first `python` block.
 
-`tests/test_ops_wiring.py` drives the real `live.Handler` with fake transports and synthetic state, without sockets. It covers every page and installed asset, authentication, raw invalid paths and escaping symlinks, per-response nonce/body matching, disabled accounts and refresh, and the unchanged classic and P1 responses.
+`tests/test_ops_wiring.py` drives the real `live.Handler` with fake transports and synthetic state, without sockets. It covers every page and installed asset, authentication, raw invalid paths and escaping symlinks, per-response nonce/body matching, import-disabled accounts and refresh, and the unchanged classic and P1 responses. LP3 startup tests in `tests/test_accounts_feed.py` cover the enabled feed with a fake runner and fixed cwd.
