@@ -48,7 +48,7 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN.
 2. **`ingest(host_id, header, raw_lines, since, now)`**, exactly as in design §7, returning `(inserted, rejected, repull)`. A bad header raises `BadHeader`. Test each rule:
    - **The fixture into an empty store** with `since=39` gives `(8, 0, False)` and no gap. With `since=0` it gives `(8, 0, False)` plus a gap covering 1–39 (`from_seq`, `to_seq`).
    - **A re-ingest with `since=39`** gives `(0, 0, False)`.
-   - **Cursor rule:** a trailing rejected line still moves `last_seq` to the header's `last_seq`, with no re-pull. An empty reply keeps `last_seq = since`.
+   - **Cursor rule:** a trailing rejected line still moves `last_seq` to the header's `last_seq`, with no re-pull. An empty reply with no gap keeps `last_seq = since`. After a gap is recorded, `last_seq` is at least `header.first_seq - 1`, so a repeated empty reply records no second gap.
    - **Epoch then re-pull:** with `since=10` and a new epoch, then the re-pull with `since=0` on the same new epoch, there is exactly **one** `collector.reset` in total. The epoch change also clears `latest_sample`: a new-epoch `host.sample` with seq 3 replaces a stored sample whose seq was 500.
    - **Envelope rebuild:** an extra top-level key (`cwd`) and an over-long `source.adapter` are not stored. Use a `heartbeat` for the extra-key test.
    - **Duplicate host_ids** are covered in H2.
@@ -67,7 +67,7 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN.
      - a 300 KiB line;
      - nesting 7 deep in `host.sample`;
      - a `data.cwd` key, which is removed (not stored) while the event is kept.
-   - **`last_seq`** is never above the header's `last_seq`.
+   - **`last_seq`** is never below `since`, and never above `max(since, header.last_seq)`.
    - **`repull`** is true when the epoch was reset with `since != 0`, or when the new `last_seq` is below the header's.
 3. **`record_error(host_id, kind, now)`** stores only short kinds. **`mark_ok(host_id, now, t_before, t_after, header_now)`** updates `last_ok`, clears `stale_since` and updates the offsets list per design §7: discard round trips over 2 s, median of the last 20.
 4. **`snapshot(now, interval)`** returns the shape in design §7: `stale`, `stale_since` (derived per §7) and `sample_fresh`. A host that was never pulled is stale, with `stale_since` set to the row's creation time.

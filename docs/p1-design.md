@@ -207,7 +207,7 @@ Hub events have:
   - If `since != 0`, store nothing else from the reply, set `last_seq = 0`, and return `repull = True`.
   - If `since == 0`, ingest normally, including the gap rule.
 - **Gap (same epoch):** if `header.first_seq > since + 1`, insert `gap {"from_seq": since+1, "to_seq": first_seq-1}`.
-- **New `last_seq`:** `max(since, the highest integer host_seq in (since, header.last_seq])` across every line that parsed, **including rejected and duplicate lines**. `repull` is true when that value is below `header.last_seq`. An empty reply keeps `last_seq = since`.
+- **New `last_seq`:** `max(since, the highest integer host_seq in (since, header.last_seq])` across every line that parsed, **including rejected and duplicate lines**, and also at least `header.first_seq - 1` whenever a gap was recorded (the seqs below `first_seq` are gone from the spool, and the gap event already says so). `repull` is true when that value is below `header.last_seq`. An empty reply with no gap keeps `last_seq = since`. So a gap is recorded once, not on every pull. In the same epoch, `since` above `header.last_seq` keeps `last_seq = since` and stores nothing.
 - **`latest_sample`:** replaced only by a `host.sample` with a higher `host_seq` in the current epoch. `latest_sample_ts` is its `ts`.
 - **Duplicates** count neither as inserted nor as rejected.
 
