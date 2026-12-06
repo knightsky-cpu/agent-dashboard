@@ -90,12 +90,25 @@ const state = () => ({ machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff'
     { name: 'planner', kind: 'plan', title: 'Synthetic plan', status: 'idle', procs: [] }],
   unrecorded: [{ name: 'scratch', tool: 'claude', proc: { cpu: 4, rss: 1024, n: 1 } }] }],
   hosts: {}, hostMap: {}, pulses: [], breaks: [], log: [], lastId: 0 });
-function setup(view = 'pipeline') {
+function setup(view = 'pipeline', geometry = null) {
   const { doc, el } = dom(); let ui = defaults();
   const storage = { getItem() { return this.value || null; }, setItem(k, v) { this.value = v; } };
   const ctx = { view, get ui() { return ui; }, now: () => 1000000,
     setUi(patch) { ui = { ...ui, ...patch }; save(storage, ui); }, openInspector() {} };
-  const handle = pipeline(el, ctx), s = state(); handle.render(s);
+  if (geometry) doc.defaultView.ResizeObserver = class {
+    constructor(callback) { geometry.observe = callback; }
+    observe() {} disconnect() { geometry.disconnected = true; }
+  };
+  const handle = pipeline(el, ctx), s = state();
+  if (geometry) {
+    doc.defaultView.innerWidth = geometry.viewport;
+    const rail = el.querySelector('.pl-rail');
+    rail.clientWidth = geometry.width;
+    Object.defineProperty(rail, 'clientHeight', { get: () => parseFloat(rail.style.height) || 44 });
+    el.querySelector('canvas').getContext = () => geometry.canvas;
+    s.machines = geometry.machines;
+  }
+  handle.render(s);
   return { doc, el, handle, ctx, storage, s, render: () => handle.render(s, new Set(['ui'])) };
 }
 
@@ -307,5 +320,148 @@ test('LP6: L still hides the expanded Activity legend; collapsed summary retains
   assert.equal(x.el.querySelector('.pl-ml').hidden, false);
   x.ctx.setUi({ activityCollapsed: false }); x.render();
   assert.equal(x.el.querySelector('.pl-ml').hidden, true);
+  x.handle.destroy();
+});
+
+
+// Record actual draw calls from mount(), rather than duplicating its geometry algorithm.
+function geometrySetup(view, width, viewport = width + 24, count = 15) {
+  const strokes = [], dots = [];
+  let path = [];
+  const canvas = { setTransform() {}, clearRect() { strokes.length = 0; dots.length = 0; },
+    beginPath() { path = []; }, moveTo(x, y) { path.push([x, y]); }, lineTo(x, y) { path.push([x, y]); },
+    stroke() { strokes.push({ points: path.slice(), color: this.strokeStyle }); },
+    arc(x, y) { dots.push([x, y]); }, fill() {}, fillText() {}, setLineDash() {} };
+  const machines = ['alpha', 'bravo', 'charlie'].map((id, mi) => ({ id, name: id, color: ['#00e5ff', '#a6ff00', '#ff7a2f'][mi],
+    agents: Array.from({ length: count }, (_, i) => i).filter(i => i % 3 === mi)
+      .map(i => ({ name: 'lane-' + i, kind: 'codex', status: 'idle', procs: [] })) }));
+  const geometry = { width, viewport, machines, canvas, strokes, dots };
+  const x = setup(view, geometry);
+  return { ...x, geometry };
+}
+function assertJoined(x, minimum = 44) {
+  const rail = x.el.querySelector('.pl-rail'), ports = x.el.querySelectorAll('[data-port]');
+  const close = (a, b) => Math.abs(a - b) < .001;
+  const rects = [];
+  for (const port of ports) {
+    assert.ok(rail.contains(port), 'port is over the canvas rail, not in a detached list');
+    const [left, top, width, height] = ['left', 'top', 'width', 'height'].map(k => parseFloat(port.style[k]));
+    assert.ok([left, top, width, height].every(Number.isFinite), 'port has CSSOM geometry');
+    assert.ok(width >= minimum && height >= minimum, 'target is at least ' + minimum + ' CSS px');
+    assert.ok(left >= 0 && top >= 0 && left + width <= rail.clientWidth + .001 && top + height <= rail.clientHeight + .001, 'port fits rail');
+    const onEdge = ([a, b]) => (close(a, left + width / 2) && close(b, top + height))
+      || (close(a, left + width) && close(b, top + height / 2));
+    const connector = x.geometry.strokes.find(s => s.color === '#6d7bd0' && s.points.length === 2 && s.points.some(onEdge));
+    assert.ok(connector, 'trunk connector ends exactly on button edge');
+    const junction = connector.points.find(p => !onEdge(p));
+    assert.ok(x.geometry.dots.some(p => close(p[0], junction[0]) && close(p[1], junction[1])), 'connector meets drawn trunk junction');
+    const member = x.geometry.strokes.find(s => s.color === port.dataset.c && s.points.some(p => close(p[0], junction[0]) && close(p[1], junction[1])));
+    assert.ok(member, 'its machine lane meets the same junction');
+    assert.equal(port.getAttribute('aria-haspopup'), 'dialog');
+    assert.equal(port.getAttribute('style'), null, 'no markup style attribute');
+    rects.push({ left, top, width, height });
+  }
+  for (const [i, a] of rects.entries()) for (const b of rects.slice(i + 1)) {
+    assert.ok(a.left + a.width <= b.left || b.left + b.width <= a.left || a.top + a.height <= b.top || b.top + b.height <= a.top, 'targets do not overlap');
+  }
+  return rects;
+}
+for (const [width, viewport] of [[296, 320], [358, 382], [538, 562], [645, 669], [762, 786], [927, 951], [1416, 1440]]) {
+  test('LP6b: joined full-width ports and minimum targets at ' + viewport + 'px', () => {
+    const x = geometrySetup('pipeline', width, viewport);
+    const rects = assertJoined(x);
+    assert.ok(Math.max(...rects.map(r => r.left + r.width)) >= width - 8, 'drawing reaches the far edge');
+    if (width === 358) assert.ok(new Set(rects.map(r => r.top)).size > 1, 'narrow ports wrap with their bus');
+    x.handle.destroy();
+  });
+}
+test('LP6b: resize, observer, roster changes and collapse/reopen keep buttons joined on both surfaces', () => {
+  for (const view of ['pipeline', 'ops']) {
+    const x = geometrySetup(view, 358, 382);
+    assertJoined(x);
+    const rail = x.el.querySelector('.pl-rail');
+    rail.clientWidth = 927; x.doc.defaultView.innerWidth = 951;
+    x.handle.resize(951, 669); assertJoined(x);
+    rail.clientWidth = 296; x.geometry.observe(); assertJoined(x);
+    x.s.machines[0].agents.push({ name: 'lane-extra', kind: 'build', status: 'idle', procs: [] });
+    x.handle.render(x.s, new Set(['agents']));
+    assert.equal(assertJoined(x).length, 16);
+    x.ctx.setUi({ activityCollapsed: true }); x.render();
+    assert.equal(rail.hidden, true);
+    rail.clientWidth = 538; x.geometry.observe();
+    x.ctx.setUi({ activityCollapsed: false }); x.render(); assertJoined(x);
+    x.handle.destroy(); assert.equal(x.geometry.disconnected, true);
+  }
+});
+test('LP6b: desktop ops column uses joined vertical targets sized from the roster', () => {
+  const x = geometrySetup('ops', 152, 1440);
+  x.handle.resize(1416, 900);
+  const rects = assertJoined(x);
+  assert.ok(new Set(rects.map(r => r.top)).size === 15);
+  x.handle.destroy();
+});
+
+
+test('LP6b: actual wide and narrow button rectangles retain at least 44px targets', () => {
+  for (const width of [296, 927]) {
+    const x = geometrySetup('pipeline', width);
+    for (const port of x.el.querySelectorAll('[data-port]')) {
+      assert.ok(parseFloat(port.style.width) >= 44 && parseFloat(port.style.height) >= 44, 'button target geometry is missing or undersized');
+    }
+    x.handle.destroy();
+  }
+});
+
+
+test('LP6b: replacing port markup for a machine label change keeps its geometry', () => {
+  const x = geometrySetup('pipeline', 358, 382);
+  const old = x.el.querySelector('[data-port]');
+  x.s.machines[0].name = 'New synthetic label';
+  x.handle.render(x.s, new Set(['machines']));
+  assert.notEqual(x.el.querySelector('[data-port]'), old);
+  assertJoined(x);
+  x.handle.destroy();
+});
+test('LP6b: CSS keeps the rail at its roster height and overlays native targets without shrinking them', () => {
+  const p = css('pipeline');
+  assert.match(p, /^\.pl-rail\{[^}]*flex:none/m);
+  assert.match(p, /\.pl \.pl-ports\{[^}]*position:absolute;inset:0/);
+  assert.match(p, /\.pl-port\{[^}]*position:absolute;box-sizing:border-box/);
+  assert.match(p, /\.pl-port\.prov-inferred\{[^}]*border-style:dashed/);
+  assert.doesNotMatch(p, /\.pl-port\.stale\{[^}]*border-color:/, 'stale borders must not override inferred orange');
+});
+
+
+// Preservation coverage for the changed highlight geometry; event eligibility remains store-owned.
+test('LP6b coverage: observed machine pulses light every wrapped segment, stale pulses light nothing', () => {
+  for (const stale of [false, true]) {
+    const x = geometrySetup('pipeline', 296, 320);
+    const agents = x.s.machines.flatMap(m => m.agents);
+    x.s.machines[0].agents = agents;
+    x.s.machines[1].agents = []; x.s.machines[2].agents = [];
+    x.s.hostMap = { synthetic: 'alpha' }; x.s.hosts = { alpha: { hostId: 'synthetic', stale } };
+    x.s.pulses = [{ id: 1, at: 1000000, host: 'alpha' }]; x.s.lastId = 1;
+    x.handle.render(x.s, new Set(['agents', 'hosts', 'pulses']));
+    assert.equal(x.el.querySelectorAll('.pl-fx .lane').length, stale ? 0 : 3);
+    x.handle.destroy();
+  }
+});
+test('LP6b coverage: empty rosters and larger root fonts retain finite, non-overlapping geometry', () => {
+  const x = geometrySetup('pipeline', 296, 320);
+  x.doc.defaultView.getComputedStyle = () => ({ fontSize: '20px', getPropertyValue: () => '' });
+  x.handle.resize(320, 562); assertJoined(x);
+  const oldHeight = x.el.querySelector('.pl-rail').clientHeight;
+  x.s.machines = []; x.handle.render(x.s, new Set(['machines']));
+  assert.equal(x.el.querySelectorAll('[data-port]').length, 0);
+  assert.ok(x.el.querySelector('.pl-rail').clientHeight < oldHeight);
+  x.handle.destroy();
+});
+
+
+test('LP6b: machine ids matching inherited object names retain joined geometry', () => {
+  const x = geometrySetup('pipeline', 358, 382);
+  x.s.machines[0].id = '__proto__';
+  x.handle.render(x.s, new Set(['machines']));
+  assertJoined(x);
   x.handle.destroy();
 });

@@ -15,7 +15,7 @@
 .pl-bh b{font:700 .75rem/1 var(--disp);letter-spacing:.14em;text-transform:uppercase;color:var(--ink);white-space:nowrap}
 .pl-bh span{font:400 .6875rem/1.4 var(--mono);color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pl-note{margin:0 0 .35rem;padding:.3rem .45rem;border:1px dashed var(--edge);border-radius:4px;font:400 .6875rem/1.35 var(--mono);color:var(--dim)}
-.pl-rail{position:relative;flex:1 1 auto;min-height:2.75rem}
+.pl-rail{position:relative;flex:none;min-height:2.75rem}
 .pl:not(.fit)[data-mode="columns"] .pl-rail{min-height:calc(var(--np,8) * 1.25rem + .75rem)}
 .pl-rail canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 .pl-fx{position:absolute;inset:0;pointer-events:none}
@@ -166,10 +166,10 @@
 .pl.activity-collapsed{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto}
 .pl.activity-collapsed .pl-bh{margin-bottom:0}
 .pl.activity-collapsed .pl-bh .pl-ml{flex-basis:auto;order:0}
-.pl .pl-ports{display:grid;grid-template-columns:repeat(auto-fit,minmax(44px,1fr));gap:.25rem;margin:.35rem 0}
-.pl-port{min-width:44px;min-height:44px;padding:.25rem;border:1px solid var(--c);border-radius:4px;background:var(--card-bg);color:var(--card-text);font:500 .8125rem var(--mono);cursor:pointer}
-.pl-port.prov-inferred{color:var(--card-inferred)}
-.pl-port.stale{border-color:var(--faint)}
+.pl .pl-ports{position:absolute;inset:0;pointer-events:none}
+.pl-port{position:absolute;box-sizing:border-box;pointer-events:auto;min-width:44px;min-height:44px;padding:.25rem;border:1px solid var(--c);border-radius:4px;background:var(--card-bg);color:var(--card-text);font:500 .8125rem var(--mono);cursor:pointer}
+.pl-port.prov-inferred{border-style:dashed;border-color:var(--card-inferred);color:var(--card-inferred)}
+.pl-port.stale:not(.prov-inferred){border-color:var(--faint)}
 .pl-port.pulse{box-shadow:0 0 8px var(--c)}
 .pl-popover{position:fixed;inset:0;z-index:80;display:grid;align-items:start;justify-items:center;overflow:auto;padding:1rem;background:#000b;overscroll-behavior:contain}
 .pl .pl-pop-card{position:relative;inset:auto;width:min(100%,52rem);max-height:none;margin:auto;padding:1rem;background:var(--card-bg);color:var(--card-text)}

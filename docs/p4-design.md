@@ -175,8 +175,14 @@ Only `role` (a known role id or null), `logCollapsed` and `activityCollapsed` (b
 existing `lab-ops-ui` localStorage record. They default to all roles and both panels expanded. No agent
 data, selection or popover details are persisted.
 
-The bus's numbered ports are native buttons in a wrapping list with 44 px minimum targets, replacing
-the canvas-only boxes. The canvas retains machine membership lanes and junctions. A port opens one
+The bus's numbered ports are native buttons over the canvas rail, with CSSOM rectangles shared by the
+trunk junctions and the machine-lane connections (LP6b). Targets are at least 44×44 CSS px. Focused
+pipeline views use the full rail width at every tier, with multiple joined bus rows when the targets
+cannot fit in one row. The desktop /ops side bus keeps its vertical arrangement with the same target
+minimum. Rail height comes from width, port count and machine lanes, never viewport height; it cannot
+flex-grow or shrink separately from the drawing. Resize, the rail's ResizeObserver, roster changes and
+button-markup replacement recompute positions. Each wrapped row retains its machine lanes, breaks and
+observed-event highlights. The canvas retains machine membership lanes and junctions. A port opens one
 larger dialog over the page using the existing inspector's full details plus role, port, process summary
 and stale label. Inferred ports open their inferred process details. The close button, backdrop tap or
 Escape dismisses it and returns focus to the port, including after a port-list rerender; if the agent

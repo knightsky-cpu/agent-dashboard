@@ -242,8 +242,8 @@ export function mount(el, ctx) {
     + '<button type="button" data-activity-toggle aria-expanded="true" aria-controls="activity-content">Hide</button></div>'
     + '<div id="activity-content" class="pl-activity">'
     + '<p class="pl-note" hidden></p>'
-    + '<div class="pl-rail"><canvas aria-hidden="true"></canvas><div class="pl-fx" aria-hidden="true"></div></div>'
-    + '<div class="pl-ports" aria-label="Agent ports"></div>'
+    + '<div class="pl-rail"><canvas aria-hidden="true"></canvas><div class="pl-fx" aria-hidden="true"></div>'
+    + '<div class="pl-ports" aria-label="Agent ports"></div></div>'
     + '<div class="pl-key buskey" role="note" aria-label="' + TITLE + ' key">' + KEY_HTML + '</div>'
     + '<button type="button" class="lgb pl-lgc" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend</span></button>'
     + '</div></section>'
@@ -381,97 +381,81 @@ export function mount(el, ctx) {
     root.style.setProperty('--rw', ROLES.map(r => r.weight + 'fr').join(' '));
   }
 
-  /* ---- canvas: trunk, machine lanes, port chips (redrawn only when the geometry or the data changes) ---- */
+  /* ---- canvas: native buttons share its geometry, sized from rail width and roster only ---- */
   function draw() {
-    const cv = R.cv, W = R.rail.clientWidth, H = R.rail.clientHeight;
-    if (doc.hidden || !W || !H) { G = null; return; }
+    const cv = R.cv, W = R.rail.clientWidth;
+    if (doc.hidden || R.rail.hidden || !W) { G = null; return; }
+    const u = (parseFloat(win.getComputedStyle(doc.documentElement).fontSize) || 16) / 16;
+    const P = model.ports, n = P.length, nm = model.machines.length;
+    // A focused bus is always full-width, including its columns tier. Only /ops' side bus is vertical.
+    const vert = !A.fit && !A.strip;
+    const target = Math.max(44, 44 * u), pad = 4, gap = 8;
+    const perRow = vert ? Math.max(1, n) : Math.max(1, Math.floor((W - 2 * pad + gap) / (target + gap)));
+    const rows = Math.max(1, Math.ceil(n / perRow));
+    const rowH = pad + target + 10 + 9 + Math.max(0, nm - 1) * 6 + gap;
+    const H = n ? (vert ? 2 * pad + n * (target + gap) - gap : rows * rowH) : target;
+    R.rail.style.height = H + 'px';
     const dpr = Math.min(1.5, win.devicePixelRatio || 1);
     const cw = Math.round(W * dpr), ch = Math.round(H * dpr);
     if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
     const c = cv.getContext('2d');
-    if (!c) return;
+    if (!c) { G = null; return; }
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, W, H);
-    const u = (parseFloat(win.getComputedStyle(doc.documentElement).fontSize) || 16) / 16;
-    const mono = win.getComputedStyle(root).getPropertyValue('--mono').trim() || 'ui-monospace, Menlo, monospace';
-    const fs = Math.max(win.innerWidth < 1180 ? 11 : 9.5, 9 * u);
-    const P = model.ports, n = P.length;
     c.lineCap = 'round'; c.lineJoin = 'round';
-    if (!n) { G = null; return; }
-    const vert = !A.strip;
-    // geometry: along = the axis ports are spread on; across = lanes
-    const chipW = vert ? 26 * u : Math.max(10, Math.min(26 * u, W / n - 3));
-    const step = vert ? (H - 12 * u) / n : (W - 8 * u) / n;
-    const chipH = vert ? Math.max(9, Math.min(14 * u, step - 3)) : Math.max(12, Math.min(16 * u, H * 0.28));
-    const pos = vert ? portPos(n, H - 12 * u, 6 * u) : portPos(n, W - 8 * u, 4 * u);
-    const nm = model.machines.length;
-    const trunk = vert ? 4 * u + chipW + 9 * u : 3 * u + chipH + 7 * u;
-    const lane0 = trunk + 9 * u, laneEnd = vert ? Math.min(W - 6 * u, lane0 + 10 * u * Math.max(1, nm)) : H - 4 * u;
-    const lstep = nm > 1 ? Math.min((vert ? 9 : 5) * u, (laneEnd - lane0) / (nm - 1)) : 0;
-    const laneAt = mi => lane0 + mi * lstep;
-    // pt(a, b): a along the port axis, b across it
-    const pt = (a, b) => (vert ? [b, a] : [a, b]);
-    const line = (a0, b0, a1, b1) => { const p = pt(a0, b0), q2 = pt(a1, b1); c.beginPath(); c.moveTo(p[0], p[1]); c.lineTo(q2[0], q2[1]); c.stroke(); };
-    const first = pos[0], lastP = pos[n - 1];
-    // trunk
-    c.strokeStyle = TRUNK; c.globalAlpha = 0.75; c.lineWidth = 1.6 * u; line(first, trunk, lastP, trunk);
-    c.globalAlpha = 0.16; c.lineWidth = 6 * u; line(first, trunk, lastP, trunk); c.globalAlpha = 1;
-    // machine lanes: a line through the ports of each machine's agents, ticks to the trunk; stale lanes dimmed and dashed
-    const lanes = {};
-    model.machines.forEach((m, mi) => {
-      const ps = m.ports.map(i => pos[i]);
-      const b = laneAt(mi);
-      lanes[m.id] = { b, a0: ps.length ? Math.min(...ps) : first, a1: ps.length ? Math.max(...ps) : first, color: m.color };
-      if (!ps.length) return;
-      const L = lanes[m.id];
-      c.strokeStyle = m.color; c.setLineDash(m.stale ? [3 * u, 3 * u] : []);
-      c.globalAlpha = m.stale ? 0.25 : 0.6; c.lineWidth = 1.2 * u;
-      if (L.a1 > L.a0) line(L.a0, b, L.a1, b);
-      c.globalAlpha = m.stale ? 0.15 : 0.28; c.lineWidth = 1;
-      for (const a of ps) line(a, trunk, a, b);
-      c.setLineDash([]);
-      c.fillStyle = m.color; c.globalAlpha = m.stale ? 0.35 : 0.9;
-      for (const a of ps) { const p = pt(a, b); c.beginPath(); c.arc(p[0], p[1], 1.7 * u, 0, Math.PI * 2); c.fill(); }
-      if (m.breaks) { // a break in the feed: the lane is cut before its first port, never interpolated
-        const a = L.a0 - Math.min(7 * u, step * 0.45);
-        c.globalAlpha = 0.95; c.strokeStyle = '#e8ecff'; c.lineWidth = 1.2 * u;
-        line(a - 1.5 * u, b - 3 * u, a - 1.5 * u, b + 3 * u); line(a + 1.5 * u, b - 3 * u, a + 1.5 * u, b + 3 * u);
-      }
-      c.globalAlpha = 1;
-    });
-    // ports reaching on towards the role columns (vertical) or the role brackets (strip)
-    if (vert) {
-      const xEnd = W - 2 * u, xs = laneAt(Math.max(0, nm - 1)) + 6 * u;
-      if (xEnd > xs + 8 * u) {
-        P.forEach((card, i) => { c.strokeStyle = card.color; c.globalAlpha = card.stale ? 0.08 : 0.18; c.lineWidth = 1; c.setLineDash(card.inferred ? [3 * u, 2 * u] : []); line(pos[i], xs, pos[i], xEnd); });
-        c.setLineDash([]); c.globalAlpha = 1;
-      }
-    } else {
-      const by = laneAt(Math.max(0, nm - 1)) + 6 * u, ly = by + 5 * u + fs / 2;
-      if (ly + fs / 2 <= H + 1) {
-        c.font = '600 ' + fs + 'px ' + mono; c.textAlign = 'center'; c.textBaseline = 'middle';
-        let k = 0;
-        model.roles.forEach((r, ri) => {
-          const ids = r.cards.map(x => x.port); if (!ids.length) { return; }
-          const x0 = pos[ids[0]] - step / 2 + 1.5, x1 = pos[ids[ids.length - 1]] + step / 2 - 1.5;
-          c.strokeStyle = '#3c4780'; c.lineWidth = 1; c.beginPath(); c.moveTo(x0, by - 3 * u); c.lineTo(x0, by); c.lineTo(x1, by); c.lineTo(x1, by - 3 * u); c.stroke();
-          c.fillStyle = '#8d96bf'; c.fillText(String(ri + 1), (x0 + x1) / 2, ly); k++;
-        });
-      }
+    const chips = Object.create(null), lanes = Object.create(null), buttons = new Map([...R.ports.querySelectorAll('[data-port]')].map(p => [p.dataset.port, p]));
+    const line = (a0, b0, a1, b1) => {
+      c.beginPath(); c.moveTo(vert ? b0 : a0, vert ? a0 : b0);
+      c.lineTo(vert ? b1 : a1, vert ? a1 : b1); c.stroke();
+    };
+    const dot = (a, b, radius) => {
+      c.beginPath(); c.arc(vert ? b : a, vert ? a : b, radius, 0, Math.PI * 2); c.fill();
+    };
+    for (let row = 0; row < rows && n; row++) {
+      const cards = P.slice(row * perRow, (row + 1) * perRow), offset = vert ? 0 : row * rowH;
+      const pos = cards.map((_, i) => vert ? pad + target / 2 + i * (target + gap)
+        : cards.length === 1 ? W / 2 : pad + target / 2 + i * (W - 2 * pad - target) / (cards.length - 1));
+      const trunk = offset + pad + target + 10, lane0 = trunk + 9;
+      const laneAt = mi => vert ? lane0 + mi * Math.max(0, W - pad - lane0) / Math.max(1, nm - 1) : lane0 + mi * 6;
+      c.strokeStyle = TRUNK; c.globalAlpha = .75; c.lineWidth = 1.6 * u;
+      line(pos[0], trunk, pos.at(-1), trunk);
+      c.globalAlpha = .16; c.lineWidth = 6 * u; line(pos[0], trunk, pos.at(-1), trunk);
+      model.machines.forEach((m, mi) => {
+        const ps = cards.flatMap((card, i) => card.machine === m.id ? [pos[i]] : []);
+        if (!ps.length) return;
+        const b = laneAt(mi), a0 = Math.min(...ps), a1 = Math.max(...ps);
+        (lanes[m.id] ||= []).push({ b, a0, a1, color: m.color });
+        c.strokeStyle = m.color; c.setLineDash(m.stale ? [3 * u, 3 * u] : []);
+        c.globalAlpha = m.stale ? .25 : .6; c.lineWidth = 1.2 * u;
+        if (a1 > a0) line(a0, b, a1, b);
+        c.globalAlpha = m.stale ? .15 : .28; c.lineWidth = 1;
+        for (const a of ps) line(a, trunk, a, b);
+        c.setLineDash([]); c.fillStyle = m.color; c.globalAlpha = m.stale ? .35 : .9;
+        for (const a of ps) dot(a, b, 1.7 * u);
+        // Every wrapped segment retains its break marker; no connection is invented between rows.
+        if (m.breaks) {
+          const a = a0 - 7;
+          c.globalAlpha = .95; c.strokeStyle = '#e8ecff'; c.lineWidth = 1.2 * u;
+          line(a - 1.5 * u, b - 3 * u, a - 1.5 * u, b + 3 * u);
+          line(a + 1.5 * u, b - 3 * u, a + 1.5 * u, b + 3 * u);
+        }
+      });
+      cards.forEach((card, i) => {
+        const a = pos[i], rect = vert ? { x: pad, y: a - target / 2, w: target, h: target }
+          : { x: a - target / 2, y: offset + pad, w: target, h: target };
+        chips[card.id] = rect;
+        const button = buttons.get(card.id);
+        if (button) {
+          button.style.left = rect.x + 'px'; button.style.top = rect.y + 'px';
+          button.style.width = rect.w + 'px'; button.style.height = rect.h + 'px';
+        }
+        c.strokeStyle = TRUNK; c.globalAlpha = .5; c.lineWidth = 1;
+        line(a, vert ? rect.x + rect.w : rect.y + rect.h, a, trunk);
+        c.globalAlpha = 1; c.fillStyle = TRUNK; dot(a, trunk, 1.8 * u);
+      });
     }
-    // Port junctions on the rail; the numbered boxes are real buttons in the wrapping port list.
-    c.font = '500 ' + fs + 'px ' + mono; c.textAlign = 'center'; c.textBaseline = 'middle';
-    const chips = {};
-    P.forEach((card, i) => {
-      const a = pos[i];
-      const [x, y] = vert ? [4 * u, a - chipH / 2] : [a - chipW / 2, 3 * u];
-      const [w, h] = [vert ? chipW : chipW, chipH];
-      chips[card.id] = { x, y, w, h };
-      c.strokeStyle = TRUNK; c.globalAlpha = 0.5; c.lineWidth = 1;
-      if (vert) line(a, x + w, a, trunk); else line(a, y + h, a, trunk);
-      c.globalAlpha = 1; c.fillStyle = TRUNK; { const p = pt(a, trunk); c.beginPath(); c.arc(p[0], p[1], 1.8 * u, 0, Math.PI * 2); c.fill(); }
-    });
-    G = { vert, u, lanes, chips, trunk };
+    c.globalAlpha = 1; c.setLineDash([]);
+    G = n ? { vert, u, lanes, chips } : null;
   }
 
   /* ---- pulses: short-lived DOM highlights over the canvas; fading is a CSS transition, never a loop ---- */
@@ -485,10 +469,10 @@ export function mount(el, ctx) {
     later(() => i.remove(), rm ? 1200 : 1300);
   }
   function lightMachine(id) {
-    const L = G && G.lanes[id];
-    if (!L) return;
-    const pad = 4 * G.u, a0 = L.a0 - pad, a1 = L.a1 + pad;
-    flash(G.vert ? { x: L.b - 3 * G.u, y: a0, w: 6 * G.u, h: a1 - a0 } : { x: a0, y: L.b - 3 * G.u, w: a1 - a0, h: 6 * G.u }, L.color, 'lane');
+    for (const L of G && G.lanes[id] || []) {
+      const pad = 4 * G.u, a0 = L.a0 - pad, a1 = L.a1 + pad;
+      flash(G.vert ? { x: L.b - 3 * G.u, y: a0, w: 6 * G.u, h: a1 - a0 } : { x: a0, y: L.b - 3 * G.u, w: a1 - a0, h: 6 * G.u }, L.color, 'lane');
+    }
   }
   function lightCard(id) {
     const card = model.ports.find(x => x.id === id);
@@ -556,7 +540,7 @@ export function mount(el, ctx) {
       + '">' + esc((c.inferred ? '≈ ' : '') + c.pn) + '</button>').join('');
     if (ph !== portsHTML) {
       const active = doc.activeElement, id = active && active.dataset && active.dataset.port;
-      R.ports.innerHTML = ph; portsHTML = ph;
+      R.ports.innerHTML = ph; portsHTML = ph; drawSig = ''; // replacement buttons need their CSSOM positions again
       if (id) { const p = [...R.ports.querySelectorAll('[data-port]')].find(p => p.dataset.port === id); if (p) p.focus({ preventScroll: true }); }
     }
     renderPopover(state);
