@@ -165,7 +165,7 @@ Hub events have:
 ## 7. The hub
 
 **Configuration.** Each machine in `dashboard.json` may carry `"collector": {"enabled": true, "ssh": "<alias>", "host_id": "<optional>"}`.
-- `alias` must satisfy `re.fullmatch(r"[A-Za-z0-9._-]{1,64}")`.
+- `alias` must satisfy `re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")` (never a leading `-`).
 - `host_id` defaults to the machine `id`, and must satisfy the host_id pattern; otherwise the machine is skipped with a logged kind.
 - **Restart needed:** enabling or disabling a collector needs a restart of `live.py`.
 
@@ -241,7 +241,7 @@ Hub events have:
 **Pull.** `runner(argv, timeout)` returns `(returncode, stdout_bytes, capped)` and raises `TimeoutError` on a timeout.
 - **The production runner, `ssh_runner`,** uses `Popen(stdin=DEVNULL, stderr=DEVNULL)`, reads at most 64 MiB + 1 bytes, and kills the process at the cap or after a 20 s timeout.
 - **The argv:** `["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "IdentitiesOnly=yes", "--", alias, "read", str(last_seq), "5000"]`
-- **At the cap:** `ssh_runner` returns the killed process's return code with `capped = True`. `pull_once` checks `capped` **first** and ignores the return code. It drops the trailing partial line, ingests the complete lines, and re-pulls.
+- **At the cap:** `ssh_runner` returns the killed process's return code with `capped = True`. `pull_once` checks `capped` **first** and ignores the return code. It drops the trailing partial line, ingests the complete lines, and re-pulls only if that ingest made progress (the same progress guard as `repull`); otherwise the normal interval applies.
 - **Exit codes:**
   - 3 means `record_error("not initialized")`;
   - 2 means `"refused"`;

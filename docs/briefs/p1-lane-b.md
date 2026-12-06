@@ -121,6 +121,14 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN.
 
 ### H3 · routes in `live.py` (AGENTS.md §7 exception)
 
+0. **Fixes from the H2 review (in `hub_pull.py`/`hub_store.py`, each with its own RED test first):**
+   - a capped reply re-pulls at once only when its ingest made progress (design §7);
+   - an immediate re-pull starts promptly: when a pull finishes with a re-pull due, wake `run` (an event it waits on), so it does not sleep the full interval;
+   - `ssh_runner` starts the child in its own session and kills the whole process group at the cap or timeout, so a descendant holding stdout cannot outlive it (Linux and macOS);
+   - split a capped or large reply into lines without holding many copies (bounded extra memory; test with a synthetic reply near the cap is not required, a unit test of the splitter is);
+   - the alias pattern refuses a leading `-` (design §7);
+   - `pull_once` reads one host's `last_seq` through a small store method instead of a full `snapshot()`.
+
 1. **`start_hub(folder, runner, thread_factory)`** returns `(store, puller)`, or `None` when no machine is selected. It starts the puller thread through `thread_factory`.
    - **In `main()`:** call it before `refresh()`, inside `try/except Exception`, logging only the exception type. Keep the result, or `None`, in `STATE["hub"]`.
    - **Test:** when `Store()` raises inside `start_hub`, `main`'s wrapper leaves `STATE["hub"] = None`. Test the wrapper function, not `main()`.
