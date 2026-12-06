@@ -183,6 +183,7 @@ Hub events have:
   - `now` must be finite.
   - A bad header means `record_error("bad header")`, and nothing is stored.
 - **The stored body** is rebuilt from known fields only:
+  - the envelope fields `kind`, `host_id`, `epoch`, `host_seq`, `ts` and `mono` (hub events: `host_seq` and `mono` null, `ts` the ingest time);
   - `v == 1`;
   - `provenance` from its set;
   - `source.adapter` and `source.version` strings of at most 64 characters;
@@ -268,7 +269,7 @@ Hub events have:
   - **Reset:** `event: reset`, with `id: <max_id>`, is sent and the stream ends when `max_id - since > 10000` or `since < min_id - 1`.
   - **Locking:** the stream never holds `live.LOCK`.
 - **`/history?since=&limit=`:** `{"events": [...], "next": <last id returned, or since when the result is empty>}`.
-- **`/snapshot`:** `{"last_id", "hosts": {<host_id>: {"last_seq", "stale", "stale_since", "offset_s", "sample_fresh", "latest_sample"}}}`.
+- **`/snapshot`:** `{"last_id", "hosts": {<host_id>: {"machine_id", "last_seq", "stale", "stale_since", "offset_s", "sample_fresh", "latest_sample"}}}`. `machine_id` is the `dashboard.json` machine `id` the host_id belongs to (or null if no enabled machine maps to it), so the page never needs the SSH alias. `ts_ingest` everywhere is epoch seconds (float), like `ts`.
 - **`/live.json`:** the same shape as today. Per machine: if its collector is enabled, it is in the running Puller, it is not stale and its sample is fresh, use `sane(copy of latest_sample)`. Otherwise use the probe exactly as today.
 
 ## 8. Lead runbook (in order; not Codex)

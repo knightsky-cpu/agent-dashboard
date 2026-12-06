@@ -119,7 +119,7 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN.
    - **In `main()`:** call it before `refresh()`, inside `try/except Exception`, logging only the exception type. Keep the result, or `None`, in `STATE["hub"]`.
    - **Test:** when `Store()` raises inside `start_hub`, `main`'s wrapper leaves `STATE["hub"] = None`. Test the wrapper function, not `main()`.
    - **Tests:** call `start_hub` on a temporary folder with a fake runner that raises if used, and a fake thread factory. Never call `main()`.
-2. **Routes, after the unchanged Host and key checks:** `/events`, `/history` and `/snapshot`, per design §7.
+2. **Routes, after the unchanged Host and key checks:** `/events`, `/history` and `/snapshot`, per design §7. `/snapshot` adds `machine_id` per host from the selected machines (the store's `snapshot()` stays as in H1; the route merges it in).
    - **No hub:** with no hub, all three return 404.
    - **Bad values:** a non-integer `since`, `limit` or `Last-Event-ID` returns 400.
    - **Clamping:** `limit` is clamped to 1–1000 and `since` to at least 0.
