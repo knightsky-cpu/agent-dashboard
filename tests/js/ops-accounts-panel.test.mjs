@@ -8,7 +8,7 @@ const panelUrl = new URL('../../skill/assets/ops/js/accounts-panel.js', import.m
 const modelUrl = new URL('../../skill/assets/ops/js/accounts-model.js', import.meta.url);
 const { mountAccountsChip, mountAccountsPanel } = await import(panelUrl);
 
-const OFF_TEXT = 'Account readings are off until the owner approves them';
+const OFF_TEXT = 'Account readings are off on this server';
 const FIVE_MIN = 5 * 60 * 1000;
 const COOLDOWN = 60 * 1000;
 

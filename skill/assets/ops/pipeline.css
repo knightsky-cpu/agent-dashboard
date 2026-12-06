@@ -50,6 +50,13 @@
 .pl[data-mode="band"] .pl-ml,.pl[data-mode="stack"] .pl-ml{margin-top:0}
 .pl[data-mode="stack"] .pl-key>div:not(.pl-ml){display:none}
 .pl[data-mode="stack"] .pl-note{margin-bottom:.2rem;padding:.15rem .35rem}
+/* /ops can scroll: size the strip to its contents instead of reserving the focused-view height.
+   Give the absolutely positioned canvas a rail height without stretching the whole bus. */
+@media (max-width:1180px){
+  .pl:not(.fit)[data-mode="band"],.pl:not(.fit)[data-mode="stack"]{grid-template-rows:auto auto}
+  .pl:not(.fit) .pl-bus{align-self:start}
+  .pl:not(.fit)[data-mode="band"] .pl-rail,.pl:not(.fit)[data-mode="stack"] .pl-rail{flex:none;height:2.75rem}
+}
 @media (max-width:1180px),(pointer:coarse){.pl .lgb{min-width:44px;min-height:44px}}
 
 /* ---------- role columns ---------- */

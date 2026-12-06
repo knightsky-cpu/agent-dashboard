@@ -14,7 +14,7 @@ try { realModel = await import('./accounts-model.js'); } catch (_) { realModel =
 const POLL_MS = 5 * 60 * 1000; // D-A4: usage every 5 min
 const COOLDOWN_MS = 60 * 1000; // D-A4: on-demand refresh at most once per 60 s
 const PATH = '/accounts.json';
-const OFF_TEXT = 'Account readings are off until the owner approves them';
+const OFF_TEXT = 'Account readings are off on this server';
 const FAIL_TEXT = 'Account readings unavailable right now';
 const EMPTY_TEXT = 'No account data yet';
 const TONES = new Set(['ok', 'amber', 'orange', 'none']);

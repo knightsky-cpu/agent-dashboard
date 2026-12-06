@@ -141,6 +141,16 @@ Actions: `{type:'live', body, now}`, `{type:'snapshot', body, now, seen}`, `{typ
 
 At most one `/events` connection per page, held only while the page is visible (the hub allows 8 SSE clients in total).
 
+**LP4 /ops responsive layout:** the machine stack uses full-width cards, one per row, at 520 px and below,
+with no horizontal scroller or scroll snap. Collapsed cards put cpu, gpu and mem side by side in three
+groups beneath the name; expanded cards retain their detailed readings. From 521 px through 1180 px,
+cards wrap in an auto-fit grid with a 7.5rem minimum (capped at the available width); five compact cards
+fit one row at about 669 px with the default font size. At 1180 px and below, the non-focused Agent
+Activity bus sizes to its content, with a 2.75rem canvas rail in strip layouts; focused-view sizing and
+the desktop layout keep their existing rules. The lead checks the rendered results at 382×562, 669×786,
+390×844, 1440×900 and 2560×1440. The disabled accounts panel says "Account readings are off on this server";
+account approval was granted before LP4.
+
 ## 8. Provenance rules on screen (investigation §7.3)
 
 Observed: solid. Reported (and declared): outlined. Inferred: dashed, orange, with "≈". Only observed events animate. Clicking a pulsed element opens the inspector with its source event id.
