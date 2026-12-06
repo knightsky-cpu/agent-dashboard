@@ -47,11 +47,20 @@ def metrics_darwin():
     cores = int(sh(["sysctl", "-n", "hw.ncpu"]).strip())
     loads = [float(x) for x in re.findall(r"[\d.]+", sh(["sysctl", "-n", "vm.loadavg"]))[:3]]
     total = int(sh(["sysctl", "-n", "hw.memsize"]).strip())
-    m = re.search(r"free percentage:\s*(\d+)%", sh(["memory_pressure"], timeout=20))
-    pct = None if not m else 100 - int(m.group(1))
+    try:
+        level = int(sh(["sysctl", "-n", "kern.memorystatus_level"]).strip())
+    except ValueError:
+        level = -1
+    if 0 <= level <= 100:
+        pct = 100 - level
+        note = "from memory status level"
+    else:
+        m = re.search(r"free percentage:\s*(\d+)%", sh(["memory_pressure"], timeout=20))
+        pct = None if not m else 100 - int(m.group(1))
+        note = "from memory pressure"
     return {"ok": True, "cores": cores, "load": loads, "mem_total": total,
             "mem_used": None if pct is None else round(total * pct / 100),
-            "mem_used_pct": pct, "mem_note": "from memory pressure"}
+            "mem_used_pct": pct, "mem_note": note}
 
 
 def metrics_linux():
