@@ -6,7 +6,7 @@ Read `AGENTS.md`, then `docs/p1-design.md` (v2). The design is the contract, and
 ## Your lane: the only files you may change
 
 - New: `skill/scripts/hub_store.py`, `skill/scripts/hub_pull.py`
-- `skill/scripts/live.py`, in H3 only; owner exception in AGENTS.md §7: three new GET routes
+- `skill/scripts/live.py`, in H3 (owner exception in AGENTS.md §7: three new GET routes) and in H4 for exactly two changes: `live.refresh` passes the hub callable to `snapshot.collect`, and the `/live.json` payload drops each machine's `collector` block. No route, port, bind, Host or key change.
 - `skill/scripts/snapshot.py`, in H4 only
 - New: `tests/test_hub_*.py` and `tests/fixtures/hub/**`
 - Read-only for you: `tests/fixtures/contract/read-v1.jsonl`, which the lead owns
