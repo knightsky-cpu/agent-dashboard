@@ -263,6 +263,14 @@ def activity(tool, paths, state, now):
     return None, None
 
 
+def decide_activity(acts, tool, cpu):
+    act = next((a for a in ("busy", "wait", "idle") if a in acts), None)
+    # A long, quiet tool run (tests, a build) writes no log, but its process tree uses CPU.
+    if act == "idle" and tool in ("agy", "codex") and cpu >= BUSY_CPU:
+        return "busy", "inferred"
+    return act, "observed" if act is not None else None
+
+
 def tmux_panes():
     panes = {}
     for line in sh(["tmux", "list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}"], partial=True).splitlines():
@@ -372,10 +380,7 @@ def processes(darwin):
                 acts.append(act)
             if q is not None:
                 quiet.append(q)
-        g["act"] = next((a for a in ("busy", "wait", "idle") if a in acts), None)
-        # A long, quiet tool run (tests, a build) writes no log, but its process tree uses CPU.
-        if g["act"] == "idle" and g["tool"] in ("agy", "codex") and g["cpu"] >= BUSY_CPU:
-            g["act"] = "busy"
+        g["act"], g["act_basis"] = decide_activity(acts, g["tool"], g["cpu"])
         g["quiet"] = min(quiet) if quiet else None
     out = []
     for g in groups.values():
