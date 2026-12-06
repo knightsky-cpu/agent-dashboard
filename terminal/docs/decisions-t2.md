@@ -13,6 +13,10 @@ Recorded 2026-12-06 from the owner's answers, after the loopback experiments E19
 
 Performance did not decide D41: Go and Python measured the same (sub-millisecond echo, about 13 s per 50 MiB flood through tmux, both bounded by the macOS PTY). Dependencies and deployment did: Go needs one third-party package and has passkey ECDSA in its standard library; Python needs `websockets` and `cryptography`.
 
+## D41 outcome (2026-12-06, afternoon)
+
+**D41 and D58 are Go.** The Linux PTY pass ran on the Delta (E19-Linux): a standard-library Go gateway (about 30 lines of `pty_linux.go`: `/dev/ptmx`, `TIOCSPTLCK`, `TIOCGPTN`), cross-compiled from the Mac to a static binary, passed every E19 criterion: byte-exact output, back-pressure within the window, UTF-8 split in both directions, SIGTERM with 1001 and no orphans, and reattach. Python passed as well; performance does not separate them on Linux either. The owner then approved Go 1.27.4 and `github.com/coder/websocket` v1.8.15 (vendored under `terminal/gateway/vendor/`, pinned in `go.sum`), and the AGENTS.md change for Go. `github.com/creack/pty` is not needed.
+
 ## Rules for the gateway build (from the experiments; apply whatever the runtime)
 
 1. Check session validity before acting on **every** WebSocket frame; close a device's sockets at once on revoke or rotation. (E26: input kept flowing after revocation.)
@@ -26,10 +30,11 @@ Performance did not decide D41: Go and Python measured the same (sub-millisecond
 9. The page calls `new WebglAddon()` with no argument and keeps `customGlyphs` in the Terminal options; decode PTY output as a stream.
 10. Byte-exact tests use `stty -opost` (macOS adds stray CR bytes under load).
 11. If Go is used: every Go build gets a scratch HOME and redirected caches (Go writes telemetry counters to the real home even with `GOTELEMETRY=off`).
+12. Read coalescing (rule 7) is for macOS only. On Linux the PTY has no such cap: a pause after each read cuts throughput sharply (E19-Linux: 433 MiB/s with no pause, 25 MiB/s with a 0.1 ms pause).
+13. Reap each terminal's process independently of the PTY reader, close the master within a time limit, signal the whole session or the foreground process group (not only the shell's group), and start the gateway with default signal handling. (E19-Linux: started under `nohup`, a background job kept the PTY slave open and the Go scratch gateway left a zombie for 100 s.)
+14. Keep the drain on close (rule 6) everywhere: Linux has no close stall, and the drain costs nothing there.
 
 ## Still open
 
-- The Linux PTY pass (D41 condition), on the Delta or another approved Linux host.
-- Go adoption: the AGENTS.md change, the toolchain pin, the WebSocket library pin.
 - D54 copy behaviour, after the browser copy matrix.
 - The browser checklists (Safari, Firefox, Edge) and every phone leg, which need T1.

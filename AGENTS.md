@@ -65,6 +65,7 @@ Stay inside the pass: no hidden refactors, speculative features or clean-up outs
   `mkdir -p .tmp/<lane> && TMPDIR="$PWD/.tmp/<lane>" python3 -I -m unittest discover -s tests -t . -p 'test_*.py' -v`
 - **Python:** standard library and `unittest` only, always run with `python3 -I`. Temporary files only through `tempfile.TemporaryDirectory()`, which then lands in `.tmp/<lane>`.
 - **JavaScript:** Node's built-in runner only, `node --test --test-timeout=120000 tests/js/`. No npm packages.
+- **Go, for the terminal gateway under `terminal/gateway/` only (owner, 2026-12-06):** Go 1.27.4 exactly (`GOTOOLCHAIN=local`), `CGO_ENABLED=0`; the standard library plus `github.com/coder/websocket` v1.8.15 (h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=), vendored by the lead and built with `-mod=vendor`, `GOPROXY=off`, `GOTELEMETRY=off`; every Go command runs with HOME, GOCACHE, GOPATH, GOMODCACHE and GOTMPDIR under `.tmp/<lane>`; verify with `go vet ./...` and `go test ./...` from `terminal/gateway/`, and build linux/amd64 and darwin/arm64.
 - **Time limits:**
   - give every command your shell tool's timeout (120000 ms);
   - every `subprocess` call in a test passes `timeout=`;
@@ -102,6 +103,7 @@ Next pass (proposal only): <...>
 - **Never run the real probe.** Do not call `probe.main()`, `processes()`, `metrics_*()` or `system_detail()` unpatched. Never execute `probe.py` or import it without the `__main__` guard. Never paste real probe output anywhere.
 - **Never start, stop or signal** the live dashboard server, `agent-dash`, the Claude, Codex or agy apps, or any process you did not start. Stop your own processes by exact pid only.
 - **Never SSH, never use the network**, and never add dependencies (no pip, npm or brew, and no downloads).
+  - **One exception (owner, 2026-12-06):** the Go module `github.com/coder/websocket` v1.8.15, vendored by the lead under `terminal/gateway/vendor/` and pinned by its checksum in `terminal/gateway/go.sum`. Builders use it only through the vendor folder, offline, and never change, upgrade or add to it.
 - **Files:** never create, change or delete anything outside your worktree. That includes the rest of this repository, `~/.claude/skills/agent-dashboard/` (the lead deploys there) and `/tmp`. Never use `rm -rf` except on your literal `.tmp/<lane>` path, and never use `sed -i`.
 - **Portability:**
   - The server moves to a Linux machine later. Never remove or break Linux code paths, and never make tests depend on running on macOS.
