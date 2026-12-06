@@ -186,7 +186,23 @@ def lan_ip():
             ip = ""
         if ip:
             return ip
-    return ""
+    # UDP connect selects a route without sending a packet.
+    import ipaddress
+
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("192.0.2.1", 9))
+            ip = sock.getsockname()[0]
+        finally:
+            sock.close()
+        address = ipaddress.IPv4Address(ip)
+        if (address.is_loopback or address.is_link_local or
+                address in ipaddress.IPv4Network("100.64.0.0/10")):
+            return ""
+        return ip
+    except (OSError, ValueError):
+        return ""
 
 
 def tailnet_ip():
@@ -199,6 +215,27 @@ def tailnet_ip():
         ip = out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else ""
         if ip.startswith("100."):
             return ip
+    return ""
+
+
+def tailnet_name():
+    """This computer's validated Tailscale DNS name, or an empty string."""
+    for cli in ("/Applications/Tailscale.app/Contents/MacOS/Tailscale", "tailscale"):
+        try:
+            out = subprocess.run([cli, "status", "--json"], capture_output=True, text=True, timeout=5)
+            if out.returncode != 0:
+                continue
+            status = json.loads(out.stdout)
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            continue
+        if not isinstance(status, dict) or not isinstance(status.get("Self"), dict):
+            continue
+        name = status["Self"].get("DNSName")
+        if not isinstance(name, str):
+            continue
+        name = name.rstrip(".")
+        if name.endswith(".ts.net") and re.fullmatch(r"[a-z0-9.-]+", name):
+            return name
     return ""
 
 
@@ -367,6 +404,9 @@ def main():
             STATE["hosts"].add(f"{ts}:{port}")
             STATE["phone"] = f"http://{ts}:{port}/?k={STATE['key']}"
             ip = ip or ts
+        name = tailnet_name()
+        if name:
+            STATE["hosts"].update((name, f"{name}:443"))
     initialize_hub(folder)
     refresh(folder)
     threading.Thread(target=loop, args=(folder, args.every), daemon=True).start()
