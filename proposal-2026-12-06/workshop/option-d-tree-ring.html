@@ -13,6 +13,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="./theme.css">
+<script>/* legends hidden? set before first paint (same rule as the LEGEND controller below) */
+try { const m = /legend=(hidden|shown)\b/.exec(location.hash), v = JSON.parse(localStorage.getItem('lab-optD-tree-ring-legend') || 'null');
+  if (m ? m[1] === 'hidden' : v && v.shown === false) document.documentElement.classList.add('lg-off'); } catch (e) {}</script>
 <style>
 /* VOICE  a night-shift pipeline console: inputs on the left, a numbered bus in the middle, the work stages on the right
    PICTURE every agent owns one port on the bus; lanes on the bus are the declared routes (delegate, review, merge, approve)
@@ -449,6 +452,61 @@ html.dk-max,html.dk-max body{overflow:hidden}
 @media (prefers-reduced-motion:reduce){.dock,.dk-sw .thumb{transition:none}}
 
 /* =====================================================================================================================
+   LEGENDS · every key that explains how to read the board collapses together, like the mission graph's Hide:
+     the page legend card (with its dock section and the Tree / Ring sections), the event-bus key, the ring's
+     "Reading the ring" key in the dock's side column, and the mode key in the dock's status bar.
+   SHOWN   exactly today's look; the page card carries a small Hide tab on its top edge, the ring key one in its heading
+   HIDDEN  each key is gone (no reserved space) and a small Legend chip sits where it was. One shared preference:
+           L, the tab or any chip toggles all of them; remembered in localStorage, #legend=hidden|shown overrides
+   ===================================================================================================================== */
+html.lg-off .lg,html.lg-off .buskey,html.lg-off .rg-side section.key,html.lg-off .dk-key{display:none!important}
+.lgw{position:relative;margin-top:.875rem}
+.lgw>.lg{margin-top:0}
+.lgb{all:unset;box-sizing:border-box;position:relative;z-index:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;-webkit-tap-highlight-color:transparent}
+.lgb-c{display:inline-flex;align-items:center;gap:.35rem;font:600 .6875rem/1 var(--disp);letter-spacing:.08em;text-transform:uppercase;white-space:nowrap;color:var(--dim);
+  border:1px solid #2b3670;border-radius:4px;padding:.3rem .5rem;background:#0b0f26}
+.lgb .ic{font-size:.8125rem;line-height:.8;color:var(--n1)}
+.lgb kbd{font:500 .5625rem var(--mono);opacity:.65}
+.lgb:hover .lgb-c{color:var(--ink);border-color:var(--n1)}
+.lgb:focus-visible{outline:none}
+.lgb:focus-visible .lgb-c{outline:2px solid var(--n1);outline-offset:1px;color:var(--ink)}
+.lgb.show .lgb-c{color:var(--ink);border-color:#36438a;box-shadow:0 0 10px #00e5ff22}
+/* the page card's tab sits on the card's top edge, in the gap above it, so the card itself is unchanged */
+#lgTg{position:absolute;z-index:3;right:.75rem;top:0;transform:translateY(-50%)}
+html.lg-off .lgw{display:flex;justify-content:flex-end}
+html.lg-off #lgTg{position:relative;transform:none}
+/* the bus key's chip takes the key's place at the foot of the bus column */
+.bus-lgc{display:none;align-self:flex-start;margin-top:auto;margin-left:1.6rem;margin-bottom:.25rem}
+html.lg-off .bus-lgc{display:inline-flex}
+/* the ring key: a Hide button in its heading; hidden, a Legend chip heads the side column instead */
+.rg-side h4 .lgb{margin:-.15rem 0}
+.rg-side h4 .lgb-c{font:600 .6875rem/1 var(--disp);letter-spacing:.08em;text-transform:uppercase;color:var(--dim);padding:.12rem .4rem} /* beats .rg-side h4 span */
+.rg-side h4 .lgb .ic{font:400 .8125rem/.8 var(--disp);letter-spacing:0;color:var(--n1)}
+.rg-side h4 .lgb:hover .lgb-c,.rg-side h4 .lgb:focus-visible .lgb-c{color:var(--ink)}
+.rg-side section.keyc{display:none;grid-column:1/-1;order:-1;padding-top:.45rem} /* a slim strip at the head of the side column, so no grid cell is held for it */
+html.lg-off .rg-side section.keyc{display:block}
+/* the status bar's mode key: a chip where the key was (the key itself shows from 1640 px wide) */
+.dk-lgc{display:none}
+.dk-lgc .lgb-c{padding:.22rem .45rem}
+@media (min-width:1640px){html.lg-off .dk-lgc{display:inline-flex}}
+.buskey:focus,.dk-key:focus{outline:none}
+.buskey:focus-visible,.dk-key:focus-visible{outline:2px solid var(--n1);outline-offset:2px}
+/* revealing is a short fade; hiding is instant */
+@keyframes lgIn{from{opacity:0;transform:translateY(4px)}}
+html.lg-anim .lg,html.lg-anim .buskey,html.lg-anim .rg-side section.key,html.lg-anim .dk-key{animation:lgIn .16s ease-out}
+@media (prefers-reduced-motion:reduce){html.lg-anim .lg,html.lg-anim .buskey,html.lg-anim .rg-side section.key,html.lg-anim .dk-key{animation:none}}
+/* touch layouts: 44 px targets (the visible chip stays small where it sits on an edge or in a heading), no 9 px key hints */
+@media (max-width:1180px),(pointer:coarse){
+  .lgb{min-width:44px;min-height:44px}
+  .lgb kbd{display:none}
+  .lgb.show .lgb-c{min-height:44px;padding:0 .85rem}
+  #lgTg{top:-14px;transform:none;align-items:flex-start;padding-top:3px}
+  html.lg-off #lgTg{top:0;align-items:center;padding-top:0}
+  .rg-side h4 .lgb{align-items:flex-start;padding-top:.3rem;margin:-.45rem 0 -1.45rem}
+}
+@media (min-width:521px) and (max-width:1180px){.bus-lgc{margin-left:.3rem}}
+
+/* =====================================================================================================================
    SUB-DESKTOP TIERS (the iPhone Duo, phones, small tablets). The layout follows the AVAILABLE width and height only,
    never the device or the user agent, and re-lays out live on every resize, rotation or fold:
      ≤520 wide    folded Duo (466) and phones: compact header with total chips, swipeable machine chips, a horizontal
@@ -698,7 +756,7 @@ html.dk-max,html.dk-max body{overflow:hidden}
     <div class="mcol" id="mcol" aria-label="Machines"></div>
     <div class="bus" id="bus" aria-label="Event bus: one numbered port per agent">
       <div class="colh"><b>Event bus</b><span id="busrate">22 ports</span></div>
-      <div class="buskey" aria-hidden="true">
+      <div class="buskey" id="busKey" role="note" aria-label="Event bus key" tabindex="-1" data-lgpair="busLgc">
         <div><i style="border-color:#6d7bd0"></i>trunk, any message</div>
         <div><i style="border-color:#8f9cff;opacity:.8"></i>delegate</div>
         <div><i style="border-color:#ffd21f"></i>review</div>
@@ -706,6 +764,7 @@ html.dk-max,html.dk-max body{overflow:hidden}
         <div><i style="border-color:#ffd21f;border-top-style:double;border-top-width:3px"></i>approve</div>
         <div><i style="border-color:#ff7a2f;border-top-style:dashed"></i>≈ inferred</div>
       </div>
+      <button type="button" class="lgb show bus-lgc" id="busLgc" data-lgt="chip" data-lgpair="busKey" aria-expanded="true" aria-controls="lgCard busKey rgKey dkKeyT dkKeyR" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend<kbd aria-hidden="true">L</kbd></span></button>
     </div>
     <!-- below 521 px wide: a compact horizontal bus (numbered ports) whose packets run to the stage tabs -->
     <div class="bstrip" id="bstrip" aria-hidden="true"><div class="bs-h"><b>Event bus</b><span id="bsrate">22 ports</span></div><div class="bs-rail" id="bsRail"></div></div>
@@ -733,9 +792,12 @@ html.dk-max,html.dk-max body{overflow:hidden}
   </div>
 </div>
 
-<section class="pn lg" aria-label="Legend">
-  <div class="legend" id="legend"></div>
-</section>
+<div class="lgw" id="lgWrap">
+  <section class="pn lg" id="lgCard" aria-label="Legend">
+    <div class="legend" id="legend"></div>
+  </section>
+  <button type="button" class="lgb" id="lgTg" data-lgt="tab" aria-expanded="true" aria-controls="lgCard busKey rgKey dkKeyT dkKeyR" aria-keyshortcuts="L" title="Hide every legend and key (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▾</span><span class="t">Hide legend</span><kbd aria-hidden="true">L</kbd></span></button>
+</div>
 </div>
 
 <!-- ===== Tree / Ring mission graph: ONE fixed bottom dock. Header card (drag handle, Tree | Ring switch, counters, max, collapse),
@@ -763,7 +825,7 @@ html.dk-max,html.dk-max body{overflow:hidden}
       <button class="dk-btn" id="dkCol" type="button" aria-expanded="true" aria-controls="dkBody" title="Collapse to the live strip (G)"><span class="ic" aria-hidden="true">▾</span><span class="t">Hide</span><kbd>G</kbd></button>
     </div>
   </div>
-  <p id="dkDesc" class="vh">One mission graph in two views. Tree: the command hierarchy left to right, from the main coordinator through the coordinators, builders and Codex lanes in one row per machine, first-pass and verdict reviewers, to the merger and the owner's approval. Ring: every agent on a ring of machine arcs with every declared route as a chord. Each agent is a button: Enter opens it in the inspector. Keys: T tree, R ring, G collapse, F maximise, Escape back.</p>
+  <p id="dkDesc" class="vh">One mission graph in two views. Tree: the command hierarchy left to right, from the main coordinator through the coordinators, builders and Codex lanes in one row per machine, first-pass and verdict reviewers, to the merger and the owner's approval. Ring: every agent on a ring of machine arcs with every declared route as a chord. Each agent is a button: Enter opens it in the inspector. Keys: T tree, R ring, G collapse, F maximise, L shows or hides the legends, Escape back.</p>
   <div class="dk-body" id="dkBody">
     <div class="tr" id="trWrap">
       <div class="tr-in" id="trIn">
@@ -783,10 +845,11 @@ html.dk-max,html.dk-max body{overflow:hidden}
       <aside class="rg-side" id="rgSide" aria-label="Signal ring details: top talkers, busy and waiting agents, key"></aside>
     </div>
   </div>
-  <div class="dk-ft" id="dkFt" aria-hidden="true">
-    <span class="dk-key" data-for="tree"><span><i style="border-color:#8f9cff"></i>delegate</span><span><i style="border-color:#ffd21f"></i>review</span><span><i style="border-color:#00ffa3"></i>merge</span><span><i class="dbl"></i>approve</span><span><i style="border-color:#ff7a2f;border-top-style:dashed"></i>≈ inferred</span><span><b class="pad"></b>pad = traces join</span></span>
-    <span class="dk-key" data-for="ring"><span><i style="border-color:#8f9cff;border-top-width:1px"></i>delegate</span><span><i style="border-color:#ffd21f;border-top-width:1px"></i>review</span><span><i class="thk" style="border-color:#00ffa3"></i>merge</span><span><i class="dbl"></i>approve</span><span><i style="border-color:#ff7a2f;border-top-style:dashed"></i>≈ inferred</span><span><b class="bd"></b>bead = 1 hand-off</span></span>
-    <span class="dk-keys"><kbd>T</kbd>tree <kbd>R</kbd>ring <kbd>G</kbd>hide <kbd>F</kbd>max <kbd>Esc</kbd>back</span>
+  <div class="dk-ft" id="dkFt">
+    <span class="dk-key" data-for="tree" id="dkKeyT" role="note" aria-label="Tree view key" tabindex="-1" data-lgpair="dkLgc"><span><i style="border-color:#8f9cff"></i>delegate</span><span><i style="border-color:#ffd21f"></i>review</span><span><i style="border-color:#00ffa3"></i>merge</span><span><i class="dbl"></i>approve</span><span><i style="border-color:#ff7a2f;border-top-style:dashed"></i>≈ inferred</span><span><b class="pad"></b>pad = traces join</span></span>
+    <span class="dk-key" data-for="ring" id="dkKeyR" role="note" aria-label="Ring view key" tabindex="-1" data-lgpair="dkLgc"><span><i style="border-color:#8f9cff;border-top-width:1px"></i>delegate</span><span><i style="border-color:#ffd21f;border-top-width:1px"></i>review</span><span><i class="thk" style="border-color:#00ffa3"></i>merge</span><span><i class="dbl"></i>approve</span><span><i style="border-color:#ff7a2f;border-top-style:dashed"></i>≈ inferred</span><span><b class="bd"></b>bead = 1 hand-off</span></span>
+    <button type="button" class="lgb show dk-lgc" id="dkLgc" data-lgt="chip" data-lgpair="dkKeyT dkKeyR" aria-expanded="true" aria-controls="lgCard busKey rgKey dkKeyT dkKeyR" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend<kbd aria-hidden="true">L</kbd></span></button>
+    <span class="dk-keys" aria-hidden="true"><kbd>T</kbd>tree <kbd>R</kbd>ring <kbd>G</kbd>hide <kbd>F</kbd>max <kbd>L</kbd>legend <kbd>Esc</kbd>back</span>
   </div>
 </section>
 
@@ -1569,6 +1632,11 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------------- legend ---------------- */
+// one Hide / Legend toggle; `pair` is where focus goes when this control disappears (the counterpart in the same place)
+const LG_IDS = 'lgCard busKey rgKey dkKeyT dkKeyR';
+const LG_BTN = (id, pair, show) => '<button type="button" class="lgb' + (show ? ' show' : '') + '" id="' + id + '" data-lgt="' + (show ? 'chip' : 'hide') + '" data-lgpair="' + pair
+  + '" aria-expanded="true" aria-controls="' + LG_IDS + '" aria-keyshortcuts="L" title="' + (show ? 'Show the legends (L)' : 'Hide every legend and key (L)') + '"><span class="lgb-c"><span class="ic" aria-hidden="true">'
+  + (show ? '▸' : '▾') + '</span>' + (show ? 'Legend' : 'Hide') + '<kbd aria-hidden="true">L</kbd></span></button>';
 const lgShape = h => shapeSVG({harness: h, provenance: 'declared'}, '#c9d0f0');
 $('#legend').innerHTML =
   '<div class="grp"><b>Status</b><span><i style="background:var(--n1);box-shadow:0 0 8px var(--n1)"></i>busy, in its machine colour</span><span><i style="background:var(--review)"></i>in review</span><span><i style="background:var(--wait)"></i>waiting</span><span><i style="background:var(--idle)"></i>idle</span></div>'
@@ -2530,7 +2598,8 @@ const GRAPH = (() => {
       + '</div>';
     side.innerHTML = '<section><h4>Top talkers <span>events, last minute</span></h4><div data-s="talk"></div></section>'
       + '<section><h4>Busy <span data-s="nb"></span></h4><div class="chips" data-s="busy"></div><h4>Waiting <span data-s="nw"></span></h4><div class="chips" data-s="wait"></div></section>'
-      + '<section class="key"><h4>Reading the ring</h4>' + KEY_HTML + '</section>'
+      + '<section class="key" id="rgKey"><h4>Reading the ring ' + LG_BTN('rgKeyHide', 'rgKeyShow', false) + '</h4>' + KEY_HTML + '</section>'
+      + '<section class="keyc">' + LG_BTN('rgKeyShow', 'rgKeyHide', true) + '</section>'
       + '<section><h4>Machine arcs <span>clockwise from the top</span></h4><div data-s="arcs"></div></section>'
       + '<section><h4>Signal trace <span>hand-offs, newest first</span></h4><ol class="sgt" data-s="trace"></ol></section>';
     const SS = {}; side.querySelectorAll('[data-s]').forEach(el => { SS[el.dataset.s] = el; });
@@ -2825,6 +2894,48 @@ const GRAPH = (() => {
   };
 })();
 window.__GRAPH = GRAPH;
+
+/* ---------------- legends: ONE shared shown / hidden preference for every key on the board ----------------
+   L (not while typing), the page card's Hide tab, the ring key's Hide button or any Legend chip toggles all of them.
+   Remembered in localStorage next to the dock's state; the URL hash (#legend=hidden|shown) overrides, as #graph / #state do. */
+const LEGEND = (() => {
+  const KEY = 'lab-optD-tree-ring-legend', root = document.documentElement;
+  const fromHash = () => { const m = /legend=(hidden|shown)\b/.exec(location.hash); return m ? m[1] === 'shown' : null; };
+  let shown = (store.get(KEY, {}) || {}).shown !== false, at = 0;
+  { const h = fromHash(); if (h != null) shown = h; }
+  const vis = el => !!el && el.getClientRects().length > 0;
+  function apply(anim) {
+    root.classList.toggle('lg-off', !shown);
+    document.querySelectorAll('[data-lgt]').forEach(b => b.setAttribute('aria-expanded', String(shown)));
+    const tab = $('#lgTg');
+    tab.querySelector('.ic').textContent = shown ? '▾' : '▸';
+    tab.querySelector('.t').textContent = shown ? 'Hide legend' : 'Legend';
+    tab.classList.toggle('show', !shown);
+    tab.title = shown ? 'Hide every legend and key (L)' : 'Show the legends (L)';
+    root.classList.remove('lg-anim');
+    if (anim && shown && !RM) { void root.offsetWidth; root.classList.add('lg-anim'); clearTimeout(at); at = setTimeout(() => root.classList.remove('lg-anim'), 240); }
+  }
+  function set(v) {
+    if (v === shown) return;
+    const had = document.activeElement;
+    shown = v; apply(true); store.set(KEY, {shown});
+    // focus never falls back to the page body: a control (or key) that just disappeared hands focus to its counterpart in the same place
+    if (had && had !== document.body && !vis(had) && had.dataset.lgpair) {
+      const to = had.dataset.lgpair.split(' ').map(id => document.getElementById(id)).find(vis);
+      if (to) to.focus({preventScroll: true});
+    }
+  }
+  document.addEventListener('click', e => { const b = e.target.closest('[data-lgt]'); if (b) set(!shown); });
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    const t = e.target; if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (e.key === 'l' || e.key === 'L') { e.preventDefault(); set(!shown); }
+  });
+  window.addEventListener('hashchange', () => { const h = fromHash(); if (h != null) set(h); });
+  apply(false); store.set(KEY, {shown});
+  return {shown: () => shown, set};
+})();
+window.__LEGEND = LEGEND;
 
 /* ---------------- start ---------------- */
 var blq = 0;
