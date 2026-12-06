@@ -187,6 +187,9 @@ class Spool:
             if (type(interval) not in (int, float) or not 1 <= interval <= 3600
                     or not math.isfinite(interval)):
                 raise ValueError("invalid adapter_interval")
+            interval = self.config["sample_interval"]
+            if type(interval) not in (int, float) or not 1 <= interval <= 3600 or not math.isfinite(interval):
+                raise ValueError("invalid config limit")
             state_path = self.home / "state.json"
             try:
                 self.state = _validate_state(_load_json(state_path))
@@ -470,7 +473,11 @@ def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono):
                 if key in previous:
                     current[key] = previous[key]
                 else:
-                    current[key] = {"pid": pid, "start": float(start_value(raw_key)),
+                    value = start_value(raw_key)
+                    if value is None:
+                        current.update({old: data for old, data in previous.items() if data["pid"] == pid})
+                        continue
+                    current[key] = {"pid": pid, "start": float(value),
                                     "tool": group["tool"], "label": group["label"]}
         for key in list(previous):
             if key not in current:
@@ -481,6 +488,154 @@ def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono):
                 previous[key] = data
                 spool.emit("proc.start", data, now, mono, adapter="sampler")
     spool.save_state()
+
+
+class CodexRollouts:
+    def __init__(self, sessions_root, mono=time.monotonic):
+        self.sessions_root = Path(sessions_root)
+        self.mono = mono
+
+    def _emit(self, spool, state, kind, data, now):
+        spool.emit(kind, data, now, self.mono(), adapter="codex-rollout", version=state["version"])
+
+    def _unsupported(self, spool, state, reason, now):
+        if not state["unsupported"]:
+            state["unsupported"] = reason
+            self._emit(spool, state, "adapter.unsupported",
+                       {"adapter": "codex-rollout", "reason": reason}, now)
+
+    @staticmethod
+    def _parse(raw):
+        try:
+            value = json.loads(raw, parse_constant=_reject_constant)
+            return value if isinstance(value, dict) else {}
+        except (ValueError, UnicodeError, RecursionError):
+            return {}
+
+    @staticmethod
+    def _object(value):
+        return value if isinstance(value, dict) else {}
+
+    def _map(self, value, state):
+        payload = self._object(value.get("payload"))
+        data = {"harness": "codex", "session_id": state["session_id"]}
+        if value.get("type") == "compacted" and type(payload.get("window_number")) is int:
+            data["window_number"] = payload["window_number"]
+            return "compaction", data
+        if value.get("type") != "event_msg":
+            return None, None
+        event_type = payload.get("type")
+        if event_type in ("task_started", "task_complete") and isinstance(payload.get("turn_id"), str):
+            data["turn_id"] = payload["turn_id"]
+            if event_type == "task_started":
+                return "turn.start", data
+            if type(payload.get("duration_ms")) is int:
+                data["duration_ms"] = payload["duration_ms"]
+                return "turn.end", data
+        if event_type != "token_count":
+            return None, None
+        info = self._object(payload.get("info"))
+        total = self._object(info.get("total_token_usage"))
+        for key in ("total_tokens", "input_tokens", "output_tokens"):
+            if type(total.get(key)) is int:
+                data[key] = total[key]
+        for source, target in ((info.get("model_context_window"), "context_window"),
+                               (self._object(info.get("last_token_usage")).get("input_tokens"), "last_input_tokens")):
+            if type(source) is int:
+                data[target] = source
+        limits = payload.get("rate_limits")
+        if isinstance(limits, dict):
+            data["rate_limits"] = {}
+            for name in ("primary", "secondary"):
+                part = limits.get(name)
+                if not isinstance(part, dict):
+                    continue
+                cleaned = {}
+                percent = part.get("used_percent")
+                if type(percent) is int or (type(percent) is float and math.isfinite(percent)):
+                    cleaned["used_percent"] = percent
+                for key in ("window_minutes", "resets_at"):
+                    if type(part.get(key)) is int:
+                        cleaned[key] = part[key]
+                data["rate_limits"][name] = cleaned
+        return "token.usage", data
+
+    def poll(self, spool, now):
+        tracked = spool.state["codex"]
+        candidates = []
+        for path in self.sessions_root.glob("[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/rollout-*.jsonl"):
+            try:
+                info = os.stat(path, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_mtime >= now - 86400:
+                candidates.append((info.st_mtime, path))
+        seen = set()
+        for _, path in sorted(candidates, reverse=True)[:50]:
+            name = path.relative_to(self.sessions_root).as_posix()
+            with ExitStack() as stack:
+                try:
+                    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                except FileNotFoundError:
+                    continue
+                stack.callback(os.close, descriptor)
+                info = os.fstat(descriptor)
+                if not stat.S_ISREG(info.st_mode) or info.st_mtime < now - 86400:
+                    continue
+                seen.add(name)
+                stream = stack.enter_context(os.fdopen(descriptor, "rb", closefd=False))
+                state = tracked.setdefault(name, {"offset": 0, "session_id": None, "version": "",
+                                           "unsupported": False, "last_usage_ts": None, "pending_usage": None})
+                if state["unsupported"] and state["session_id"] is None:
+                    continue
+                first_sight = state["session_id"] is None
+                stream.seek(state["offset"])
+                while True:
+                    raw = stream.readline(1048577)
+                    if len(raw) > 1048576:
+                        # Discard the rest without joining chunks or parsing content.
+                        while raw and not raw.endswith(b"\n"):
+                            raw = stream.readline(1048577)
+                        complete = raw.endswith(b"\n")
+                        if complete:
+                            state["offset"] = stream.tell()
+                        if complete or state["session_id"] is not None:
+                            self._unsupported(spool, state, "line too long", now)
+                        if not complete or state["session_id"] is None:
+                            break
+                        continue
+                    if not raw.endswith(b"\n"):
+                        break
+                    state["offset"] = stream.tell()
+                    value = self._parse(raw)
+                    if state["session_id"] is None:
+                        payload = value.get("payload")
+                        if (value.get("type") != "session_meta" or not isinstance(payload, dict)
+                                or not isinstance(payload.get("id"), str)
+                                or not isinstance(payload.get("cli_version"), str)):
+                            self._unsupported(spool, state, "first line not session_meta", now)
+                            break
+                        state["session_id"] = payload["id"]
+                        state["version"] = payload["cli_version"]
+                        self._emit(spool, state, "session.start",
+                                   {"harness": "codex", "session_id": state["session_id"],
+                                    "version": state["version"]}, now)
+                        continue
+                    kind, data = self._map(value, state)
+                    if kind == "token.usage":
+                        state["pending_usage"] = _cap_strings(data)
+                    elif kind is not None and not first_sight:
+                        self._emit(spool, state, kind, data, now)
+                if (state["pending_usage"] is not None
+                        and (state["last_usage_ts"] is None or now - state["last_usage_ts"] >= 10)):
+                    data = state["pending_usage"]
+                    state["pending_usage"] = None
+                    state["last_usage_ts"] = now
+                    self._emit(spool, state, "token.usage", data, now)
+        for name in list(tracked):
+            if name not in seen:
+                del tracked[name]
+        spool.save_state()
 
 
 class ClaudeRegister:
@@ -576,6 +731,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
         except Exception as exc:
             _report_error("collector", exc)
         claude = ClaudeRegister(claude_dir, mono=mono)
+        codex = CodexRollouts(codex_root, mono=mono)
         next_sample = mono()
         next_adapter = next_sample
         next_heartbeat = next_sample + 30
@@ -589,10 +745,11 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                     _report_error("sampler", exc)
                 next_sample = mono() + spool.config["sample_interval"]
             if mono() >= next_adapter:
-                try:
-                    claude.poll(spool, clock())
-                except Exception as exc:
-                    _report_error("claude-register", exc)
+                for adapter, name in ((claude, "claude-register"), (codex, "codex-rollout")):
+                    try:
+                        adapter.poll(spool, clock())
+                    except Exception as exc:
+                        _report_error(name, exc)
                 next_adapter = mono() + spool.config["adapter_interval"]
             if mono() >= next_heartbeat:
                 try:
