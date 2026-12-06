@@ -40,7 +40,7 @@ Five tracks run in this order. A track starts only when you approve it. Every ph
 
 | Step | What | Result |
 |---|---|---|
-| P4 Option D | Rebuild the page as Option D with the Tree \| Ring bottom panel, driven by real events from P1–P3. Width tiers for the Duo (folded, and unfolded in both orientations). | The ops center, animating only on real events |
+| P4 Option D | Rebuild the page as Option D with the Tree \| Ring bottom panel, driven by real events from P1–P3. The numbered column of agent ports is titled **"Agent Activity"** (owner, 2026-12-06; it was "Event bus"). Width tiers for the Duo (folded, and unfolded in both orientations). | The ops center, animating only on real events |
 | P4a Focused views | One route per area: `/view/machines`, `/view/pipeline`, `/view/graph`, `/view/terminal`, `/view/accounts` (agreed with the iOS plan's D13; `/view/conversations` was dropped with the conversation picker). Each route has no top navigation of its own, since the app's tabs provide it, and a same-origin link to another route switches tabs in the app. They also work as wallboard pages. In the iOS spike, the content area inside the tabs measured **382x562 pt folded** (the tabs sit in the side bar) and **669x786 pt unfolded portrait** (bottom tab bar). Each view must fit those sizes. | Each area on its own screen, no long scrolling |
 | P4b Accounts and usage | One panel for Claude, ChatGPT/Codex and agy accounts, usage and limits, plus context use per session (Part 3, E-A1 to E-A5). | Header chip plus the full panel |
 | P5 Access and replay | HTTPS through `tailscale serve` (never Funnel), replay scrubber, alerts | Phone access anywhere on the tailnet; post-mortems |

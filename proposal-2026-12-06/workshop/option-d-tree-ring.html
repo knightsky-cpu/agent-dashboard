@@ -3,7 +3,7 @@
      in two switchable views: Tree (the G2 Command Tree laid out left to right, a wide short band) and Ring (the G4 Signal
      Matrix, a taller panel with a square ring and a side column). Collapsed strip / docked panel / maximised overlay.
      Option D notes follow. Option D · Pipeline Bus. Primary orientation: LANDSCAPE wallboard. 1920x1080 and up shows everything above the fold
-     (machines | numbered event bus | five stage columns | log, dispatch and tokens in a side column); a 1440x900 laptop shows
+     (machines | numbered Agent Activity line | five stage columns | log, dispatch and tokens in a side column); a 1440x900 laptop shows
      the board first and scrolls to the bottom row of panels; a phone collapses to machine strip + stage tabs. Illustrative only. -->
 <html lang="en">
 <head>
@@ -754,9 +754,9 @@ html.lg-anim .lg,html.lg-anim .buskey,html.lg-anim .rg-side section.key,html.lg-
   <div class="board" id="board">
     <canvas class="cv" id="base" aria-hidden="true"></canvas>
     <div class="mcol" id="mcol" aria-label="Machines"></div>
-    <div class="bus" id="bus" aria-label="Event bus: one numbered port per agent">
-      <div class="colh"><b>Event bus</b><span id="busrate">22 ports</span></div>
-      <div class="buskey" id="busKey" role="note" aria-label="Event bus key" tabindex="-1" data-lgpair="busLgc">
+    <div class="bus" id="bus" aria-label="Agent Activity: one numbered port per agent">
+      <div class="colh"><b>Agent Activity</b><span id="busrate">22 ports</span></div>
+      <div class="buskey" id="busKey" role="note" aria-label="Agent Activity key" tabindex="-1" data-lgpair="busLgc">
         <div><i style="border-color:#6d7bd0"></i>trunk, any message</div>
         <div><i style="border-color:#8f9cff;opacity:.8"></i>delegate</div>
         <div><i style="border-color:#ffd21f"></i>review</div>
@@ -767,7 +767,7 @@ html.lg-anim .lg,html.lg-anim .buskey,html.lg-anim .rg-side section.key,html.lg-
       <button type="button" class="lgb show bus-lgc" id="busLgc" data-lgt="chip" data-lgpair="busKey" aria-expanded="true" aria-controls="lgCard busKey rgKey dkKeyT dkKeyR" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend<kbd aria-hidden="true">L</kbd></span></button>
     </div>
     <!-- below 521 px wide: a compact horizontal bus (numbered ports) whose packets run to the stage tabs -->
-    <div class="bstrip" id="bstrip" aria-hidden="true"><div class="bs-h"><b>Event bus</b><span id="bsrate">22 ports</span></div><div class="bs-rail" id="bsRail"></div></div>
+    <div class="bstrip" id="bstrip" aria-hidden="true"><div class="bs-h"><b>Agent Activity</b><span id="bsrate">22 ports</span></div><div class="bs-rail" id="bsRail"></div></div>
     <!-- stage tabs below 521 px; a stage navigator for the scrolling stage columns from 521 to 899 px -->
     <div class="tabs" id="tabs" role="tablist" aria-label="Pipeline stage"></div>
     <div class="stages" id="stages" data-tab="build"></div>
@@ -999,7 +999,7 @@ const cardHTML = a => {
   const st = ast(a.id), inf = a.provenance === 'inferred';
   return '<div class="ag s-' + st.status + ' prov-' + a.provenance + '" style="--c:' + L.color(a.machine) + '" data-id="' + a.id + '" tabindex="0" role="button" aria-haspopup="dialog" aria-expanded="false"'
     + ' aria-label="' + esc(a.name + ', ' + L.KIND[a.kind] + ' on ' + L.machine(a.machine).name + ', port ' + PN(a.id) + (inf ? ', inferred, not in records' : '')) + '">'
-    + '<div class="r1">' + shapeSVG(a, statusColor(a)) + '<b class="nm">' + esc(a.name) + '</b><i class="led" title="turn in progress"></i><span class="pt" title="bus port">' + PN(a.id) + '</span></div>'
+    + '<div class="r1">' + shapeSVG(a, statusColor(a)) + '<b class="nm">' + esc(a.name) + '</b><i class="led" title="turn in progress"></i><span class="pt" title="activity port">' + PN(a.id) + '</span></div>'
     + '<div class="r2"><span class="kd">' + esc(L.KIND[a.kind]) + '</span><span class="st">' + esc(L.STATUS[st.status]) + '</span></div>'
     + (inf ? '<div class="tt dsh">≈ inferred, not in records</div>' : '<div class="tt">' + esc(a.title) + '</div>')
     + '<div class="r4"><span class="pr"></span><span class="cx"><i></i></span><span class="cxv"></span></div>'
@@ -1585,7 +1585,7 @@ function renderInsp() {
     observed: 'Observed from a hook or log. Drawn solid.', inferred: '≈ Inferred, not in records: a running process matched by heuristic. Drawn dashed.'}[a.provenance];
   insp.innerHTML = '<div class="ih">' + shapeSVG(a, statusColor(a)) + '<h2>' + esc(a.name) + '</h2><span class="s-' + st.status + '" style="--c:' + col + '"><span class="st">' + esc(L.STATUS[st.status]) + '</span></span>'
     + '<button class="x" data-close aria-label="Close inspector">×</button></div>'
-    + '<div class="ik">' + esc(L.KIND[a.kind]) + ' · stage ' + (L.stages.indexOf(a.stage) + 1) + ' ' + esc(SNAME[a.stage]) + ' · bus port ' + PN(a.id) + (awaiting.has(a.id) ? ' · <b style="color:var(--review)">awaiting approval</b>' : '') + '</div>'
+    + '<div class="ik">' + esc(L.KIND[a.kind]) + ' · stage ' + (L.stages.indexOf(a.stage) + 1) + ' ' + esc(SNAME[a.stage]) + ' · activity port ' + PN(a.id) + (awaiting.has(a.id) ? ' · <b style="color:var(--review)">awaiting approval</b>' : '') + '</div>'
     + '<div class="row"><span>Machine</span><b><i class="dot" style="background:' + col + ';box-shadow:0 0 6px ' + col + '"></i>' + esc(m.name + ' · ' + m.os) + '</b></div>'
     + '<div class="row"><span>Harness</span><b>' + esc(HARN[a.harness] || a.harness) + '</b></div>'
     + '<div class="row"><span>Model</span><b>' + esc(a.model || 'not applicable') + '</b></div>'
@@ -1642,7 +1642,7 @@ $('#legend').innerHTML =
   '<div class="grp"><b>Status</b><span><i style="background:var(--n1);box-shadow:0 0 8px var(--n1)"></i>busy, in its machine colour</span><span><i style="background:var(--review)"></i>in review</span><span><i style="background:var(--wait)"></i>waiting</span><span><i style="background:var(--idle)"></i>idle</span></div>'
   + '<div class="grp"><b>Harness</b><span>' + lgShape('claude') + 'Claude</span><span>' + lgShape('codex') + 'Codex</span><span>' + lgShape('agy') + 'agy</span><span>' + lgShape('person') + 'person</span></div>'
   + '<div class="grp"><b>Provenance</b><span><span class="line-obs"></span>observed, solid</span><span><span class="box decl"></span>declared or reported, outlined</span><span><span class="line-inf"></span><span class="box dsh"></span>≈ inferred, not in records, dashed</span><span style="color:var(--wait)">≈ test run: result read from a command</span></div>'
-  + '<div class="grp"><b>Bus</b><span>port nn = one agent\'s tap on the bus</span><span><span class="pk"></span>a packet = one real message or hand-off event</span><span><span class="pk amb"></span>approval</span><span>a lit route = one tool, shell, edit or turn event</span></div>'
+  + '<div class="grp"><b>Agent Activity</b><span>port nn = one agent\'s port on the activity line</span><span><span class="pk"></span>a packet = one real message or hand-off event</span><span><span class="pk amb"></span>approval</span><span>a lit route = one tool, shell, edit or turn event</span></div>'
   + '<div class="grp"><b>Cards</b><span>glow: tool, shell or edit</span><span style="color:var(--err)">red flash: error or retry</span><span style="color:var(--review)">amber frame: awaiting approval</span><span style="color:var(--n4)">gauge drop + compacted</span><span>lit dot: turn in progress</span></div>'
   + '<div class="grp"><b>Mission graph dock</b><span>one panel, two views: <kbd class="mgk">T</kbd> tree · <kbd class="mgk">R</kbd> ring (or the switch on its header)</span><span><kbd class="mgk">G</kbd> collapse to a live strip · <kbd class="mgk">F</kbd> maximise · <kbd class="mgk">Esc</kbd> back</span><span>drag its top edge to resize; each view keeps its own height</span><span>selecting a node opens the inspector and lights its stage card and bus path; selecting a card lights its node</span></div>'
   // Tree view (G2 Command Tree, left to right)
