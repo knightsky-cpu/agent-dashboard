@@ -18,6 +18,7 @@ CONTENT = {key: "private-%s-marker" % key for key in (
     "prompt", "tool_input", "tool_response", "error", "message", "last_assistant_message",
     "compact_summary", "custom_instructions", "task_subject", "task_description", "content",
     "cwd", "transcript_path", "path", "command")}
+HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invalid", "999.999.999.999")
 CASES = [
     ("PreToolUse", "tool.start", {"tool_name": "Read", "tool_use_id": "use-1"}),
     ("PostToolUse", "tool.end", {"tool_name": "Read", "tool_use_id": "use-1", "ok": True}),
@@ -63,7 +64,7 @@ class HookTests(unittest.TestCase):
                 payload = dict(CONTENT, hook_event_name=name, session_id="session-1", **fields)
                 payload["notification_type"] = "permission_prompt"
                 if kind == "message.send":
-                    payload["tool_input"] = dict(CONTENT, recipient="lane-2")
+                    payload["tool_input"] = dict(CONTENT, to="lane-2")
                 self.call(payload)
                 event = self.lines()[-1]
                 expected = dict(fields, harness="claude", session_id="session-1", hook_pid=os.getppid())
@@ -112,7 +113,7 @@ class HookTests(unittest.TestCase):
     def test_symlinks_nonregular_files_and_size_cap_are_refused(self):
         self.home.mkdir()
         inbox = self.home / "inbox"
-        inbox.mkdir()
+        inbox.mkdir(mode=0o700)
         path = inbox / "claude-session-1.jsonl"
         target = self.home / "untouched"
         target.write_bytes(b"unchanged")
@@ -161,22 +162,148 @@ class HookTests(unittest.TestCase):
             payload = dict(hook_event_name=name, session_id="session-1", **fields)
             payload["notification_type"] = "permission_prompt"
             if kind == "message.send":
-                payload["tool_input"] = {"recipient": "lane-2"}
+                payload["tool_input"] = {"to": "lane-2"}
             required = {"session_id"} | (set(fields) - {"ok", "teammate_name", "error_type"})
+            required.discard("recipient")  # Invalid/missing to falls back to tool.start.
             if kind == "approval.wait":
                 required.discard("tool_name")
             for key in required:
                 missing = dict(payload)
                 missing.pop(key)
-                # SendMessage's identifying tool name changes the mapping when absent.
-                if kind == "message.send" and key == "recipient":
-                    missing["tool_input"] = {"recipient": "../bad"}
                 self.call(missing)
         self.assertEqual(self.lines(), [])
         self.call(dict(hook_event_name="StopFailure", session_id="session-1", error_type="bad error text"))
         self.assertNotIn("error_type", self.lines()[-1]["data"])
 
-    def test_cli_zero_exit_silence_and_latency(self):
+    def test_sendmessage_reads_only_to_and_preserves_supported_shapes(self):
+        for recipient in ("lane-2", "worker [3fa9c1]", "worker [ABCD0123456789ef]"):
+            self.call(dict(CONTENT, hook_event_name="PreToolUse", session_id="session-1",
+                           tool_name="SendMessage", tool_use_id="use-1",
+                           tool_input=dict(CONTENT, to=recipient, recipient="private-ignored")))
+            event = self.lines()[-1]
+            self.assertEqual(event["kind"], "message.send")
+            self.assertEqual(event["data"]["recipient"], recipient)
+            self.assertNotIn("private-", json.dumps(event))
+
+    def test_sendmessage_missing_or_invalid_to_falls_back_to_tool_start(self):
+        for tool_input in (None, {}, {"recipient": "lane-2"}, *(
+                {"to": bad} for bad in (True, "../bad", "worker [abc]", "worker [1234567890abcdef0]",
+                                       "worker [nohex]", "worker  [abcd]", "x" * 65, *HOSTILE_METADATA,
+                                       "192.0.2.1 [abcd]"))):
+            before = len(self.lines())
+            self.call(dict(hook_event_name="PreToolUse", session_id="session-1", tool_name="SendMessage",
+                           tool_use_id="use-1", tool_input=tool_input))
+            self.assertEqual(len(self.lines()), before + 1)
+            event = self.lines()[-1]
+            self.assertEqual(event["kind"], "tool.start")
+            self.assertEqual(event["data"]["tool_name"], "SendMessage")
+            self.assertNotIn("recipient", event["data"])
+
+    def test_short_and_failed_appends_roll_back_before_next_event(self):
+        good = dict(hook_event_name="Stop", session_id="session-1")
+        self.call(good)
+        path = self.home / "inbox/claude-session-1.jsonl"
+        before = path.read_bytes()
+        original = os.write
+        for raises in (False, True):
+            def broken(descriptor, raw):
+                count = original(descriptor, raw[:13])
+                if raises:
+                    raise OSError("synthetic append failure")
+                return count
+            with patch.object(self.hook.os, "write", side_effect=broken) as write:
+                self.call(good)
+                self.assertEqual(write.call_count, 1)
+            self.assertEqual(path.read_bytes(), before)
+        self.call(good)
+        self.assertEqual(len(self.lines()), 2)
+
+    def test_existing_inbox_permissions_and_ownership_are_never_changed(self):
+        self.home.mkdir()
+        inbox = self.home / "inbox"
+        inbox.mkdir(mode=0o755)
+        inbox.chmod(0o755)
+        good = dict(hook_event_name="Stop", session_id="session-1")
+        self.call(good)
+        self.assertEqual(stat.S_IMODE(inbox.stat().st_mode), 0o755)
+        self.assertEqual(list(inbox.iterdir()), [])
+        inbox.chmod(0o700)
+        # Simulate a different owner without needing privileges or real account data.
+        with patch.object(self.hook.os, "getuid", return_value=os.getuid() + 1):
+            self.call(good)
+        self.assertEqual(list(inbox.iterdir()), [])
+        self.call(good)
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_locked_retired_descriptor_retries_the_fresh_file_without_waiting(self):
+        good = dict(hook_event_name="Stop", session_id="session-1")
+        self.call(good)
+        path = self.home / "inbox/claude-session-1.jsonl"
+        original = self.hook.fcntl.flock
+        calls = []
+
+        def retired_and_locked(descriptor, operation):
+            calls.append(operation)
+            if len(calls) == 1:
+                path.rename(path.with_name(".draining-synthetic"))
+                raise BlockingIOError("synthetic lock held by collector")
+            return original(descriptor, operation)
+
+        with patch.object(self.hook.fcntl, "flock", side_effect=retired_and_locked):
+            self.call(good)
+        self.assertTrue(path.exists())
+        self.assertEqual(len(self.lines()), 1)
+        self.assertTrue(all(operation == self.hook.fcntl.LOCK_EX | self.hook.fcntl.LOCK_NB
+                            for operation in calls))
+
+    def test_missing_inbox_is_created_and_unread_backlog_cap_is_enforced(self):
+        good = dict(hook_event_name="Stop", session_id="session-1")
+        clock = patch.object(self.hook.time, "time", return_value=1000.25)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.call(good)
+        inbox = self.home / "inbox"
+        self.assertEqual(stat.S_IMODE(inbox.stat().st_mode), 0o700)
+        path = inbox / "claude-session-1.jsonl"
+        raw = path.read_bytes()
+        # Exactly at the cap succeeds; one more event must leave bytes unchanged.
+        with patch.object(self.hook, "MAX_FILE_BYTES", len(raw) * 2):
+            self.call(good)
+            self.assertEqual(path.read_bytes(), raw * 2)
+            self.call(good)
+            self.assertEqual(path.read_bytes(), raw * 2)
+
+    def test_hostile_metadata_is_rejected_in_every_text_field_and_lab_field(self):
+        for name, kind, fields in CASES:
+            payload = dict(hook_event_name=name, session_id="session-1", **fields)
+            payload.setdefault("agent_id", "agent-1")
+            payload["notification_type"] = "permission_prompt"
+            if kind == "message.send":
+                payload["tool_input"] = {"to": "lane-2"}
+                payload.pop("recipient")
+            for key, value in list(payload.items()):
+                if not isinstance(value, str):
+                    continue
+                for bad in HOSTILE_METADATA:
+                    with self.subTest(kind=kind, field=key, bad=bad):
+                        event = self.hook._metadata(dict(payload, **{key: bad}), {})
+                        self.assertNotIn(bad, json.dumps(event))
+        for key in ("LAB_AGENT_ID", "LAB_ROLE", "LAB_TASK_ID", "LAB_PARENT_AGENT"):
+            for bad in HOSTILE_METADATA:
+                event = self.hook._metadata(dict(hook_event_name="Stop", session_id="session-1"), {key: bad})
+                self.assertNotIn("lab", event["data"])
+
+    def test_hook_own_time_in_process(self):
+        payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+        stdin = type("SyntheticStdin", (), {"buffer": io.BytesIO(payload)})()
+        with patch.object(self.hook.sys, "stdin", stdin):
+            started = time.perf_counter()
+            self.assertEqual(self.hook.main(environ={"LAB_COLLECTOR_HOME": str(self.home)}), 0)
+            elapsed = time.perf_counter() - started
+        self.assertEqual(len(self.lines()), 1)
+        self.assertLess(elapsed, 0.05)
+
+    def test_cli_zero_exit_silence_smoke(self):
         payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
         started = time.perf_counter()
         result = subprocess.run([sys.executable, "-I", str(self.path)], input=payload,
@@ -185,7 +312,7 @@ class HookTests(unittest.TestCase):
         elapsed = time.perf_counter() - started
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
         self.assertEqual(len(self.lines()), 1)
-        self.assertLess(elapsed, 0.05)
+        self.assertLess(elapsed, 5)
 
     def test_lane_python39_syntax(self):
         from tests.test_collector_syntax import violations

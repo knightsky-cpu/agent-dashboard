@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tests.test_lab_hook import CONTENT
+from tests.test_lab_hook import CONTENT, HOSTILE_METADATA
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
@@ -58,6 +58,35 @@ class HubHooksTests(unittest.TestCase):
             self.assertNotIn("lab", clean)
         self.assertEqual(self.hub._data("compaction", dict(harness="codex", session_id="synthetic", window_number=2)),
                          dict(harness="codex", session_id="synthetic", window_number=2))
+
+    def test_message_reference_shapes_are_accepted_and_other_shapes_rejected(self):
+        for recipient in ("lane-2", "worker [3fa9c1]", "worker [ABCD0123456789ef]"):
+            data = dict(self.data("message.send"), recipient=recipient)
+            self.assertEqual(self.hub._data("message.send", data), data)
+        for bad in (*HOSTILE_METADATA, "worker [abc]", "worker [nohex]", "192.0.2.1 [abcd]",
+                    "worker [1234567890abcdef0]", "x" * 65):
+            with self.assertRaises(ValueError, msg=bad):
+                self.hub._data("message.send", dict(self.data("message.send"), recipient=bad))
+
+    def test_hostile_metadata_rejected_in_every_required_optional_and_lab_field(self):
+        optional = {"tool.end": {"duration_ms": 1}, "approval.wait": {"tool_name": "Read"},
+                    "task.create": {"teammate_name": "lane-1"},
+                    "task.done": {"teammate_name": "lane-1"}, "turn.stop": {"error_type": "error"}}
+        for kind in CASES:
+            data = self.data(kind)
+            for key in data:
+                for bad in HOSTILE_METADATA:
+                    with self.subTest(kind=kind, field=key, bad=bad):
+                        with self.assertRaises(ValueError):
+                            self.hub._data(kind, dict(data, **{key: bad}))
+            for key in dict(optional.get(kind, {}), agent_id="agent-1"):
+                if key in data:
+                    continue
+                for bad in HOSTILE_METADATA:
+                    self.assertNotIn(key, self.hub._data(kind, dict(data, **{key: bad})))
+            for key in ("agent_id", "role", "task_id", "parent"):
+                for bad in HOSTILE_METADATA:
+                    self.assertNotIn("lab", self.hub._data(kind, dict(data, lab={key: bad})))
 
     def test_ingest_accepts_all_hook_kinds_and_adapter(self):
         with tempfile.TemporaryDirectory() as directory:

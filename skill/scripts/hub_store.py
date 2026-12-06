@@ -108,10 +108,12 @@ def _check_data_keys(value):
 
 
 def _hook_check(value, form):
-    patterns = {"id": r"[A-Za-z0-9._:@-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
+    patterns = {"id": r"[A-Za-z0-9._:-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
+                "recipient": r"[A-Za-z0-9._:-]{1,64}(?: \[[A-Fa-f0-9]{4,16}\])?",
                 "error": r"[A-Za-z0-9_-]{1,64}"}
     if form in patterns:
-        return isinstance(value, str) and re.fullmatch(patterns[form], value) is not None
+        return (isinstance(value, str) and re.fullmatch(patterns[form], value) is not None
+                and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", value.split(" [", 1)[0]) is None)
     if form == "bool":
         return type(value) is bool
     if form == "pid":
@@ -197,7 +199,7 @@ def _data(kind, data):
     elif kind == "subagent.stop":
         result = _hook_metadata(data, {"agent_id": "id", "agent_type": "name"})
     elif kind == "message.send":
-        result = _hook_metadata(data, {"tool_use_id": "id", "recipient": "id"})
+        result = _hook_metadata(data, {"tool_use_id": "id", "recipient": "recipient"})
     elif kind == "approval.wait":
         result = _hook_metadata(data, {}, {"tool_name": "name"})
     elif kind == "task.create":

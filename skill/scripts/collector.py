@@ -40,7 +40,7 @@ HOOK_FIELDS = {
     "tool.end": {"tool_name": "name", "tool_use_id": "id", "ok": "bool"},
     "subagent.start": {"agent_id": "id", "agent_type": "name"},
     "subagent.stop": {"agent_id": "id", "agent_type": "name"},
-    "message.send": {"tool_use_id": "id", "recipient": "id"},
+    "message.send": {"tool_use_id": "id", "recipient": "recipient"},
     "approval.wait": {}, "task.create": {"task_id": "id"}, "task.done": {"task_id": "id"},
     "turn.stop": {"ok": "bool"}, "compaction": {"trigger": "trigger"},
 }
@@ -56,10 +56,12 @@ for _kind, _key in (("tool.end", "duration_ms"), ("approval.wait", "tool_name"),
 
 
 def _hook_check(value, form):
-    patterns = {"id": r"[A-Za-z0-9._:@-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
+    patterns = {"id": r"[A-Za-z0-9._:-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
+                "recipient": r"[A-Za-z0-9._:-]{1,64}(?: \[[A-Fa-f0-9]{4,16}\])?",
                 "error": r"[A-Za-z0-9_-]{1,64}"}
     if form in patterns:
-        return isinstance(value, str) and re.fullmatch(patterns[form], value) is not None
+        return (isinstance(value, str) and re.fullmatch(patterns[form], value) is not None
+                and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", value.split(" [", 1)[0]) is None)
     if form == "bool":
         return type(value) is bool
     if form == "pid":
@@ -178,13 +180,23 @@ def _validate_state(state):
 
 
 def _valid_hook_state(name, entry):
-    return (isinstance(name, str) and re.fullmatch(r"claude-[A-Za-z0-9._:@-]{1,128}\.jsonl", name) is not None
+    return (_hook_source_name(name) is not None
             and isinstance(entry, dict) and set(entry) == {"offset", "dev", "ino", "size", "mtime_ns", "quiet_since"}
             and all(type(entry[key]) is int and entry[key] >= 0
                     for key in ("offset", "dev", "ino", "size", "mtime_ns"))
             and type(entry["quiet_since"]) in (int, float)
             and 0 <= entry["quiet_since"] <= 10 ** 12
             and math.isfinite(entry["quiet_since"]))
+
+
+def _hook_source_name(name):
+    if not isinstance(name, str):
+        return None
+    source = re.sub(r"^\.draining-[0-9a-f]{16}-", "", name)
+    if (source.startswith("claude-") and source.endswith(".jsonl")
+            and _hook_check(source[7:-6], "id")):
+        return source
+    return None
 
 
 def _valid_codex_state(entry):
@@ -752,6 +764,43 @@ class ClaudeHooks:
         self.inbox = Path(inbox)
         self.mono = mono
 
+    def _drain(self, spool, stream, size, source, state, now):
+        stream.seek(state["offset"])
+        while stream.tell() < size:
+            before = state["offset"]
+            raw = stream.readline(4097)
+            oversized = len(raw) > 4096
+            if oversized:
+                while raw and not raw.endswith(b"\n"):
+                    raw = stream.readline(4097)
+            if not raw.endswith(b"\n"):
+                break
+            kind, data, timestamp = "adapter.unsupported", None, now
+            reason = "line too long" if oversized else "missing or mistyped field"
+            if not oversized:
+                try:
+                    value = json.loads(raw, parse_constant=_reject_constant)
+                    if (not isinstance(value, dict) or type(value.get("v")) is not int
+                            or value["v"] != 1 or value.get("kind") not in HOOK_FIELDS
+                            or type(value.get("ts")) not in (int, float)
+                            or not 0 <= value["ts"] <= 10 ** 12
+                            or not math.isfinite(value["ts"])):
+                        raise ValueError("invalid hook line")
+                    data = _hook_data(value["kind"], value.get("data"))
+                    if source != "claude-%s.jsonl" % data["session_id"]:
+                        raise ValueError("invalid hook session")
+                    kind, timestamp = value["kind"], value["ts"]
+                except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+                    data = None
+            if data is None:
+                data = {"adapter": "claude-hook", "reason": reason}
+            state["offset"] = stream.tell()
+            try:
+                spool.emit(kind, data, timestamp, self.mono(), adapter="claude-hook")
+            except Exception:
+                state["offset"] = before
+                raise
+
     def poll(self, spool, now):
         tracked = spool.state.setdefault("claude_hooks", {})
         try:
@@ -762,7 +811,8 @@ class ClaudeHooks:
         try:
             seen = set()
             for name in sorted(os.listdir(directory)):
-                if re.fullmatch(r"claude-[A-Za-z0-9._:@-]{1,128}\.jsonl", name) is None:
+                source = _hook_source_name(name)
+                if source is None:
                     continue
                 seen.add(name)
                 try:
@@ -782,45 +832,33 @@ class ClaudeHooks:
                         elif (info.st_size, info.st_mtime_ns) != (state["size"], state["mtime_ns"]):
                             state.update(size=info.st_size, mtime_ns=info.st_mtime_ns, quiet_since=now)
                         stream = stack.enter_context(os.fdopen(descriptor, "rb", closefd=False))
-                        stream.seek(state["offset"])
-                        while stream.tell() < info.st_size:
-                            before = state["offset"]
-                            raw = stream.readline(4097)
-                            oversized = len(raw) > 4096
-                            if oversized:
-                                while raw and not raw.endswith(b"\n"):
-                                    raw = stream.readline(4097)
-                            if not raw.endswith(b"\n"):
-                                break
-                            kind, data, timestamp = "adapter.unsupported", None, now
-                            reason = "line too long" if oversized else "missing or mistyped field"
-                            if not oversized:
-                                try:
-                                    value = json.loads(raw, parse_constant=_reject_constant)
-                                    if (not isinstance(value, dict) or type(value.get("v")) is not int
-                                            or value["v"] != 1 or value.get("kind") not in HOOK_FIELDS
-                                            or type(value.get("ts")) not in (int, float)
-                                            or not 0 <= value["ts"] <= 10 ** 12
-                                            or not math.isfinite(value["ts"])):
-                                        raise ValueError("invalid hook line")
-                                    data = _hook_data(value["kind"], value.get("data"))
-                                    if name != "claude-%s.jsonl" % data["session_id"]:
-                                        raise ValueError("invalid hook session")
-                                    kind, timestamp = value["kind"], value["ts"]
-                                except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-                                    data = None
-                            if data is None:
-                                data = {"adapter": "claude-hook", "reason": reason}
-                            state["offset"] = stream.tell()
+                        self._drain(spool, stream, info.st_size, source, state, now)
+                        if state["offset"] != info.st_size:
+                            continue
+                        if name == source:
+                            latest = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                            if (latest.st_dev, latest.st_ino) != (info.st_dev, info.st_ino):
+                                continue
+                            private = ".draining-%s-%s" % (secrets.token_hex(8), source)
+                            # Persist the private checkpoint before rename so a restart
+                            # can recover either side of the rename without replaying.
+                            tracked[private] = state
+                            spool.save_state()
                             try:
-                                spool.emit(kind, data, timestamp, self.mono(), adapter="claude-hook")
-                            except Exception:
-                                state["offset"] = before
+                                os.rename(name, private, src_dir_fd=directory, dst_dir_fd=directory)
+                            except OSError:
+                                del tracked[private]
                                 raise
-                        latest = os.stat(name, dir_fd=directory, follow_symlinks=False)
-                        if (state["offset"] == info.st_size and now - state["quiet_since"] >= 60
-                                and (latest.st_dev, latest.st_ino, latest.st_size, latest.st_mtime_ns) ==
-                                (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)):
+                            del tracked[name]
+                            seen.discard(name)
+                            name = private
+                            seen.add(name)
+                        # A writer already holding the file may finish after rename.
+                        # Defer deletion until that writer releases its nonblocking lock.
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        latest = os.fstat(descriptor)
+                        self._drain(spool, stream, latest.st_size, source, state, now)
+                        if state["offset"] == os.fstat(descriptor).st_size:
                             os.unlink(name, dir_fd=directory)
                             seen.discard(name)
                 except FileNotFoundError:

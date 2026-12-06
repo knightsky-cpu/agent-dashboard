@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Silent, metadata-only observer. Installation is a separate owner action."""
+import fcntl
 import json
 import math
 import os
@@ -13,12 +14,21 @@ MAX_LINE_BYTES = 4096
 MAX_FILE_BYTES = 1048576
 
 
+def _text(value, pattern):
+    return (isinstance(value, str) and re.fullmatch(pattern, value) is not None
+            and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", value.split(" [", 1)[0]) is None)
+
+
 def _id(value):
-    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:@-]{1,128}", value) is not None
+    return _text(value, r"[A-Za-z0-9._:-]{1,128}")
 
 
 def _name(value):
-    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9 ._:-]{1,64}", value) is not None
+    return _text(value, r"[A-Za-z0-9 ._:-]{1,64}")
+
+
+def _recipient(value):
+    return _text(value, r"[A-Za-z0-9._:-]{1,64}(?: \[[A-Fa-f0-9]{4,16}\])?")
 
 
 def _duration(value):
@@ -45,10 +55,12 @@ def _metadata(payload, environ):
     if kind in ("tool.start", "tool.end"):
         checks.update(tool_name=_name, tool_use_id=_id)
         if name == "PreToolUse" and payload.get("tool_name") == "SendMessage":
-            kind = "message.send"
-            checks = dict(session_id=_id, tool_use_id=_id, recipient=_id)
             tool_input = payload.get("tool_input")
-            data["recipient"] = tool_input.get("recipient") if isinstance(tool_input, dict) else None
+            recipient = tool_input.get("to") if isinstance(tool_input, dict) else None
+            if _recipient(recipient):
+                kind = "message.send"
+                checks = dict(session_id=_id, tool_use_id=_id, recipient=_recipient)
+                data["recipient"] = recipient
         if kind == "tool.end":
             data["ok"] = name == "PostToolUse"
             optional["duration_ms"] = _duration
@@ -94,18 +106,48 @@ def _append(home, session, raw):
             pass
         inbox = os.open("inbox", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
         try:
-            os.fchmod(inbox, 0o700)
-            descriptor = os.open("claude-%s.jsonl" % session,
-                                 os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                                 0o600, dir_fd=inbox)
-            try:
-                info = os.fstat(descriptor)
-                if not stat.S_ISREG(info.st_mode) or info.st_size + len(raw) > MAX_FILE_BYTES:
+            info = os.fstat(inbox)
+            if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+                return
+            name = "claude-%s.jsonl" % session
+            # Retry only when retirement moved the file opened by this hook.
+            for _ in range(3):
+                descriptor = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT |
+                                     os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=inbox)
+                try:
+                    info = os.fstat(descriptor)
+                    if not stat.S_ISREG(info.st_mode):
+                        return
+                    try:
+                        # Keep a rollback from truncating another hook's append.
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        try:
+                            current = os.stat(name, dir_fd=inbox, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        if (current.st_dev, current.st_ino) == (info.st_dev, info.st_ino):
+                            return
+                        continue
+                    try:
+                        current = os.stat(name, dir_fd=inbox, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+                        continue
+                    info = os.fstat(descriptor)
+                    if info.st_size + len(raw) > MAX_FILE_BYTES:
+                        return
+                    os.fchmod(descriptor, 0o600)
+                    try:
+                        if os.write(descriptor, raw) != len(raw):
+                            raise OSError("short write")
+                    except BaseException:
+                        os.ftruncate(descriptor, info.st_size)
+                        raise
                     return
-                os.fchmod(descriptor, 0o600)
-                os.write(descriptor, raw)
-            finally:
-                os.close(descriptor)
+                finally:
+                    os.close(descriptor)
         finally:
             os.close(inbox)
     finally:

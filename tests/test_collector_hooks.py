@@ -8,7 +8,7 @@ from unittest.mock import patch
 from tests.test_collector_spool import CollectorCase
 from tests.test_collector_run import FakeClock
 from tests.test_collector_sampler import fake_probe
-from tests.test_lab_hook import CONTENT, CASES, ROOT
+from tests.test_lab_hook import CONTENT, CASES, ROOT, HOSTILE_METADATA
 
 
 class HooksTests(CollectorCase):
@@ -16,7 +16,7 @@ class HooksTests(CollectorCase):
         super().setUp()
         self.config()
         self.inbox = self.home / "inbox"
-        self.inbox.mkdir()
+        self.inbox.mkdir(mode=0o700)
         self.path = self.inbox / "claude-session-1.jsonl"
         self.clock = FakeClock()
 
@@ -91,21 +91,19 @@ class HooksTests(CollectorCase):
         self.collector.ClaudeHooks(linked).poll(writer, 1001)
         self.assertEqual(self.events(), [])
 
-    def test_quiet_consumed_file_deleted_but_partial_and_active_files_kept(self):
+    def test_consumed_files_retire_promptly_while_partial_files_wait(self):
         self.path.write_bytes(self.line())
         partial = self.inbox / "claude-partial.jsonl"
         partial.write_bytes(self.line()[:-1])
         writer, adapter = self.spool(), self.adapter()
         adapter.poll(writer, 1000)
-        adapter.poll(writer, 1059)
-        self.assertTrue(self.path.exists())
+        self.assertFalse(self.path.exists())
         with self.path.open("ab") as stream:
             stream.write(self.line())
-        adapter.poll(writer, 1060)
-        self.assertTrue(self.path.exists())
-        adapter.poll(writer, 1121)
+        adapter.poll(writer, 1001)
         self.assertFalse(self.path.exists())
         self.assertTrue(partial.exists())
+        self.assertEqual(list(self.inbox.glob(".draining-*")), [])
         self.assertEqual(len(self.events()), 2)
 
     def test_replacement_truncation_and_emit_failure_retry(self):
@@ -133,7 +131,7 @@ class HooksTests(CollectorCase):
         writer.save_state()
         writer.close()
         writer = self.spool()
-        self.path.write_bytes(self.line())
+        self.path.write_bytes(self.line() + self.line()[:-1])
         self.adapter().poll(writer, 1000)
         self.assertEqual(len(self.events()), 1)
         self.assertEqual(set(writer.state["claude_hooks"]), {self.path.name})
@@ -169,7 +167,7 @@ class HooksTests(CollectorCase):
             payload = dict(CONTENT, hook_event_name=name, session_id="session-1", **fields)
             payload["notification_type"] = "permission_prompt"
             if kind == "message.send":
-                payload["tool_input"] = dict(CONTENT, recipient="lane-2")
+                payload["tool_input"] = dict(CONTENT, to="lane-2")
             self.assertEqual(modules["lab_hook"].main(io.BytesIO(json.dumps(payload).encode()),
                              {"LAB_COLLECTOR_HOME": str(self.home), "LAB_PARENT_AGENT": "lead"}), 0)
         writer = self.spool()
@@ -216,7 +214,7 @@ class HooksTests(CollectorCase):
                             self.collector._hook_data(kind, dict(data, **{key: bad}))
 
     def test_unreadable_file_keeps_offset_across_restart_and_other_files_continue(self):
-        self.path.write_bytes(self.line())
+        self.path.write_bytes(self.line() + self.line()[:-1])
         writer, adapter = self.spool(), self.adapter()
         adapter.poll(writer, 1000)
         other = self.inbox / "claude-session-2.jsonl"
@@ -237,3 +235,180 @@ class HooksTests(CollectorCase):
         writer = self.spool()
         self.adapter().poll(writer, 1002)
         self.assertEqual(len(self.events()), 2)
+
+    def test_removal_race_drains_old_file_and_preserves_fresh_hook_file(self):
+        self.path.write_bytes(self.line())
+        writer, adapter = self.spool(), self.adapter()
+        rename, unlink = os.rename, os.unlink
+        injected = []
+
+        def append_before_removal():
+            injected.append(True)
+            with self.path.open("ab") as stream:
+                stream.write(self.line())
+
+        def racing_rename(source, target, *args, **kwargs):
+            if source == self.path.name and not injected:
+                append_before_removal()
+                result = rename(source, target, *args, **kwargs)
+                # A hook after rename must use a fresh canonical inbox file.
+                self.path.write_bytes(self.line())
+                return result
+            return rename(source, target, *args, **kwargs)
+
+        def racing_unlink(name, *args, **kwargs):
+            if name == self.path.name and not injected:
+                append_before_removal()
+            return unlink(name, *args, **kwargs)
+
+        with patch.object(self.collector.os, "rename", side_effect=racing_rename):
+            with patch.object(self.collector.os, "unlink", side_effect=racing_unlink):
+                adapter.poll(writer, 1000)
+                adapter.poll(writer, 1121)
+        self.assertEqual(injected, [True])
+        self.assertEqual(len(self.events()), 3)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(list(self.inbox.glob(".draining-*")), [])
+
+    def test_7000_hook_calls_with_regular_polls_deliver_every_event(self):
+        spec = importlib.util.spec_from_file_location("synthetic_hook", ROOT / "skill/scripts/lab_hook.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        self.inbox.chmod(0o700)
+        writer, adapter = self.spool(), self.adapter()
+        for index in range(7000):
+            payload = json.dumps(dict(hook_event_name="PreToolUse", session_id="session-1",
+                                      tool_name="Read", tool_use_id="use-%s" % index)).encode()
+            self.assertEqual(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}), 0)
+            if (index + 1) % 100 == 0:
+                adapter.poll(writer, 1000 + index / 1000)
+        events = self.events()
+        self.assertEqual(len(events), 7000)
+        self.assertEqual([event["data"]["tool_use_id"] for event in events],
+                         ["use-%s" % index for index in range(7000)])
+
+    def hook_module(self):
+        spec = importlib.util.spec_from_file_location("synthetic_hook", ROOT / "skill/scripts/lab_hook.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        self.inbox.chmod(0o700)
+        return hook
+
+    def test_hook_reopens_if_its_descriptor_was_retired_before_append(self):
+        hook = self.hook_module()
+        self.path.write_bytes(self.line())
+        writer, adapter = self.spool(), self.adapter()
+        original = os.open
+        raced = []
+
+        def opened_before_retirement(name, *args, **kwargs):
+            descriptor = original(name, *args, **kwargs)
+            if name == self.path.name and not raced:
+                raced.append(True)
+                adapter.poll(writer, 1000)
+                self.assertFalse(self.path.exists())
+            return descriptor
+
+        payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+        with patch.object(hook.os, "open", side_effect=opened_before_retirement):
+            self.assertEqual(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}), 0)
+        adapter.poll(writer, 1001)
+        self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "turn.stop"])
+
+    def test_retirement_waits_for_open_writer_then_drains_after_restart(self):
+        hook = self.hook_module()
+        self.path.write_bytes(self.line())
+        writer, adapter = self.spool(), self.adapter()
+        original = os.write
+        raced = []
+
+        def paused_writer(descriptor, raw):
+            if not raced:
+                raced.append(True)
+                adapter.poll(writer, 1000)
+                self.assertFalse(self.path.exists())
+                self.assertEqual(len(list(self.inbox.glob(".draining-*"))), 1)
+            return original(descriptor, raw)
+
+        payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+        with patch.object(hook.os, "write", side_effect=paused_writer):
+            self.assertEqual(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}), 0)
+        writer.close()
+        writer = self.spool()
+        self.adapter().poll(writer, 1001)
+        self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "turn.stop"])
+        self.assertEqual(list(self.inbox.glob(".draining-*")), [])
+
+    def test_draining_emit_failure_restarts_at_the_last_committed_offset(self):
+        self.path.write_bytes(self.line())
+        writer, adapter = self.spool(), self.adapter()
+        rename, emit = os.rename, writer.emit
+        calls = []
+
+        def append_at_rename(source, target, *args, **kwargs):
+            with self.path.open("ab") as stream:
+                stream.write(self.line())
+            return rename(source, target, *args, **kwargs)
+
+        def fail_second(*args, **kwargs):
+            calls.append(True)
+            if len(calls) == 2:
+                raise OSError("synthetic spool failure")
+            return emit(*args, **kwargs)
+
+        with patch.object(self.collector.os, "rename", side_effect=append_at_rename):
+            with patch.object(writer, "emit", side_effect=fail_second):
+                adapter.poll(writer, 1000)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(len(list(self.inbox.glob(".draining-*"))), 1)
+        writer.close()
+        writer = self.spool()
+        self.adapter().poll(writer, 1001)
+        self.assertEqual(len(self.events()), 2)
+        self.assertEqual(list(self.inbox.glob(".draining-*")), [])
+
+    def test_offset_is_checkpointed_before_emit_and_rolled_back_after_failed_append(self):
+        raw = self.line()
+        self.path.write_bytes(raw * 2 + raw[:-1])
+        writer, adapter = self.spool(), self.adapter()
+        original = os.write
+        checkpoints = []
+
+        def fail_second(descriptor, content):
+            saved = json.loads((self.home / "state.json").read_text())
+            checkpoints.append(saved["claude_hooks"][self.path.name]["offset"])
+            if len(checkpoints) == 2:
+                raise OSError("synthetic spool failure")
+            return original(descriptor, content)
+
+        with patch.object(self.collector.os, "write", side_effect=fail_second):
+            adapter.poll(writer, 1000)
+        self.assertEqual(checkpoints, [len(raw), len(raw) * 2])
+        self.assertEqual(writer.state["claude_hooks"][self.path.name]["offset"], len(raw))
+        saved = json.loads((self.home / "state.json").read_text())
+        self.assertEqual(saved["claude_hooks"][self.path.name]["offset"], len(raw))
+        writer.close()
+        writer = self.spool()
+        self.adapter().poll(writer, 1001)
+        self.assertEqual(len(self.events()), 2)
+
+    def test_collector_revalidates_reference_recipient_and_all_hostile_metadata(self):
+        from tests.test_hub_store_hooks import CASES as kinds
+        for kind, fields in kinds.items():
+            data = dict(harness="claude", session_id="session-1", hook_pid=101, **fields)
+            for key in data:
+                for bad in HOSTILE_METADATA:
+                    with self.subTest(kind=kind, field=key, bad=bad):
+                        with self.assertRaises(ValueError):
+                            self.collector._hook_data(kind, dict(data, **{key: bad}))
+            optional = {"agent_id", "tool_name", "teammate_name", "error_type"} - set(data)
+            for key in optional:
+                for bad in HOSTILE_METADATA:
+                    self.assertNotIn(key, self.collector._hook_data(kind, dict(data, **{key: bad})))
+            for key in ("agent_id", "role", "task_id", "parent"):
+                for bad in HOSTILE_METADATA:
+                    self.assertNotIn("lab", self.collector._hook_data(kind, dict(data, lab={key: bad})))
+        for recipient in ("lane-2", "worker [3fa9c1]", "worker [ABCD0123456789ef]"):
+            data = dict(harness="claude", session_id="session-1", hook_pid=101,
+                        tool_use_id="use-1", recipient=recipient)
+            self.assertEqual(self.collector._hook_data("message.send", data), data)
