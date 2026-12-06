@@ -116,8 +116,17 @@ def sse_stream(store, since, write, stopped, sleep, poll=SSE_POLL, ping=SSE_PING
 
 
 def refresh(folder):
-    data, metrics = collect(folder)
-    payload = json.dumps({"updated": metrics["taken"], "metrics": metrics, "machines": data["machines"],
+    hub = STATE["hub"]
+    hub_snapshot = None
+    if hub is not None:
+        store, puller = hub
+        def hub_snapshot():
+            return ({machine["host_id"] for machine in puller.machines},
+                    store.snapshot(time.time(), puller.interval))
+    data, metrics = collect(folder, hub=hub_snapshot)
+    machines = [{key: value for key, value in machine.items() if key != "collector"}
+                for machine in data["machines"]]
+    payload = json.dumps({"updated": metrics["taken"], "metrics": metrics, "machines": machines,
                           "network": data.get("network"), "source": data.get("source")},
                          ensure_ascii=False).encode()
     page_data = dict(data, metrics=metrics, live=True, every=EVERY[0],

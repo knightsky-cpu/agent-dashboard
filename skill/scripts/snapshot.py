@@ -10,6 +10,7 @@ source piped to "python3 -I -" over ssh in batch mode) and writes
 DASHBOARD_DIR/metrics.json: CPU load, memory and the agent CLI processes.
 Read-only everywhere.
 """
+import copy
 import json
 import os
 import subprocess
@@ -64,12 +65,24 @@ def sane(r):
     return r
 
 
-def collect(folder):
+def collect(folder, hub=None):
     folder = Path(folder).resolve()
     data = json.loads((folder / "dashboard.json").read_text())
     machines = data["machines"]
+    selected, store_snapshot = hub() if hub is not None else (set(), {"hosts": {}})
+
+    def reading(machine):
+        collector = machine.get("collector")
+        if isinstance(collector, dict) and collector.get("enabled") is True:
+            host_id = collector.get("host_id", machine["id"])
+            host = store_snapshot["hosts"].get(host_id)
+            if (host_id in selected and host is not None and not host["stale"]
+                    and host["sample_fresh"] and host["latest_sample"] is not None):
+                return sane(copy.deepcopy(host["latest_sample"]))
+        return probe(machine.get("host", "local"), folder)
+
     with ThreadPoolExecutor(max_workers=max(1, len(machines))) as pool:
-        results = list(pool.map(lambda m: probe(m.get("host", "local"), folder), machines))
+        results = list(pool.map(reading, machines))
     metrics = {m["id"]: r for m, r in zip(machines, results)}
     metrics["taken"] = datetime.now().astimezone().isoformat(timespec="seconds")
     return data, metrics

@@ -830,6 +830,7 @@ class StoreTests(unittest.TestCase):
             self.assertTrue(issues(source))
         paths = list((ROOT / "skill" / "scripts").glob("hub_*.py"))
         paths.append(ROOT / "skill" / "scripts" / "live.py")
+        paths.append(ROOT / "skill" / "scripts" / "snapshot.py")
         paths += list((ROOT / "tests").glob("test_hub_*.py"))
         for path in paths:
             with self.subTest(file=path.name):
