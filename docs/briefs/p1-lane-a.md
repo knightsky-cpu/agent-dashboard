@@ -164,6 +164,10 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN, unless i
 
 ### C4 · the Codex rollout adapter
 
+0. **Fixes from the C2 review (in `collector.py`, each with its own RED test first):**
+   - a `start_value` of None is treated like a None start key: keep the previous entry for that pid and emit nothing for it, without dropping the diff for other pids;
+   - `sample_interval` from `config.json` must be an int or float (not bool), finite and between 1 and 3600, else `Spool`/`run` refuses it with `ValueError` like the other config limits.
+
 - **`CodexRollouts(sessions_root)`** has `.poll(spool, now)`. Its events use `adapter="codex-rollout"`, and that is also its `adapter.unsupported` value.
 - **Wiring:** `run()` builds it from `codex_root` and polls it every `adapter_interval`. RED test: `run(max_loops=2)` with a fake rollout tree emits `session.start`.
 - **Incomplete first line:** if a file has no complete first line yet, do nothing and retry on the next poll. Judge `session_meta` only on a complete line.
