@@ -3,11 +3,13 @@
 package wsterm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -82,7 +84,8 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		b.requests.Add(1)
 		b.mu.Unlock()
 		defer b.requests.Done()
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{b.pattern}, CompressionMode: websocket.CompressionDisabled})
+		upgradeWriter := &captureWriter{ResponseWriter: w}
+		conn, err := websocket.Accept(upgradeWriter, r, &websocket.AcceptOptions{OriginPatterns: []string{b.pattern}, CompressionMode: websocket.CompressionDisabled})
 		if err != nil {
 			used.Store(false)
 			return
@@ -90,7 +93,7 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		conn.SetReadLimit(maxMessage)
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		s := &socket{bridge: b, id: sessionID, terminal: terminal, conn: conn, ctx: ctx, cancel: cancel, stopping: make(chan struct{}), closed: make(chan struct{}), terminalDone: make(chan struct{})}
+		s := &socket{bridge: b, id: sessionID, terminal: terminal, conn: conn, transport: upgradeWriter.conn, ctx: ctx, cancel: cancel, stopping: make(chan struct{}), closed: make(chan struct{}), terminalDone: make(chan struct{})}
 		b.mu.Lock()
 		b.sockets[s] = struct{}{}
 		stopped := b.stopped
@@ -150,11 +153,35 @@ func (b *Bridge) Shutdown(ctx context.Context) error {
 	}
 }
 
+// Capture the accepted transport: the library's CloseNow cannot interrupt
+// a Close already in progress. Closing this connection enforces closeWindow.
+type captureWriter struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (w *captureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.conn = conn
+	}
+	return conn, rw, err
+}
+
+// Narrow transport seam lets control-path tests run without a listener.
+type socketConnection interface {
+	Read(context.Context) (websocket.MessageType, []byte, error)
+	Write(context.Context, websocket.MessageType, []byte) error
+	Close(websocket.StatusCode, string) error
+	CloseNow() error
+}
+
 type socket struct {
 	bridge       *Bridge
 	id           string
 	terminal     Terminal
-	conn         *websocket.Conn
+	conn         socketConnection
+	transport    io.Closer
 	ctx          context.Context
 	cancel       context.CancelFunc
 	once         sync.Once
@@ -169,7 +196,12 @@ func (s *socket) stop(code websocket.StatusCode) {
 		go func() { defer close(s.terminalDone); _ = s.terminal.Close() }()
 		go func() {
 			// A peer that stops reading must not delay revocation or shutdown.
-			timer := time.AfterFunc(closeWindow, func() { _ = s.conn.CloseNow() })
+			timer := time.AfterFunc(closeWindow, func() {
+				s.cancel()
+				if s.transport != nil {
+					_ = s.transport.Close()
+				}
+			})
 			_ = s.conn.Close(code, "")
 			timer.Stop()
 			s.cancel()
@@ -246,7 +278,7 @@ func resizeMessage(data []byte) (uint16, uint16, error) {
 	if err := decoder.Decode(&value); err != nil {
 		return 0, 0, err
 	}
-	if err := decoder.Decode(new(any)); err != io.EOF || value.Type != "resize" || value.Rows == 0 || value.Cols == 0 {
+	if err := decoder.Decode(new(any)); err != io.EOF || value.Type != "resize" || value.Rows == 0 || value.Cols == 0 || value.Rows > 1000 || value.Cols > 1000 {
 		return 0, 0, errors.New("invalid resize control")
 	}
 	return value.Rows, value.Cols, nil

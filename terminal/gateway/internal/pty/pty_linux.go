@@ -16,9 +16,9 @@ func openMaster() (*os.File, string, error) {
 	}
 	var locked int32
 	var number uint32
-	err = ioctl(file.Fd(), syscall.TIOCSPTLCK, unsafe.Pointer(&locked))
+	err = ioctl(file, syscall.TIOCSPTLCK, unsafe.Pointer(&locked))
 	if err == nil {
-		err = ioctl(file.Fd(), syscall.TIOCGPTN, unsafe.Pointer(&number))
+		err = ioctl(file, syscall.TIOCGPTN, unsafe.Pointer(&number))
 	}
 	if err != nil {
 		file.Close()

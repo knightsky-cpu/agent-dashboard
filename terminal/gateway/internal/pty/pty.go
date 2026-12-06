@@ -13,12 +13,21 @@ type Pair struct {
 	Slave  *os.File
 }
 
-func ioctl(fd uintptr, request uintptr, argument unsafe.Pointer) error {
-	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, request, uintptr(argument))
-	if errno != 0 {
-		return errno
+// Control holds a descriptor reference without Fd's switch to blocking mode.
+// This also prevents Close/reuse from changing the ioctl's target.
+func ioctl(file *os.File, request uintptr, argument unsafe.Pointer) error {
+	raw, err := file.SyscallConn()
+	if err != nil {
+		return err
 	}
-	return nil
+	var ioctlErr error
+	err = raw.Control(func(fd uintptr) {
+		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, request, uintptr(argument))
+		if errno != 0 {
+			ioctlErr = errno
+		}
+	})
+	return errors.Join(err, ioctlErr)
 }
 
 func Open() (*Pair, error) {
@@ -47,12 +56,12 @@ func (p *Pair) Resize(rows, cols uint16) error {
 		return errors.New("terminal dimensions must be positive")
 	}
 	size := windowSize{Rows: rows, Cols: cols}
-	return ioctl(p.Master.Fd(), syscall.TIOCSWINSZ, unsafe.Pointer(&size))
+	return ioctl(p.Master, syscall.TIOCSWINSZ, unsafe.Pointer(&size))
 }
 
 func (p *Pair) Size() (rows, cols uint16, err error) {
 	var size windowSize
-	err = ioctl(p.Master.Fd(), syscall.TIOCGWINSZ, unsafe.Pointer(&size))
+	err = ioctl(p.Master, syscall.TIOCGWINSZ, unsafe.Pointer(&size))
 	return size.Rows, size.Cols, err
 }
 
@@ -60,6 +69,6 @@ func (p *Pair) Size() (rows, cols uint16, err error) {
 // differ from the shell's group when job control is enabled.
 func (p *Pair) ForegroundGroup() (int, error) {
 	var group int32
-	err := ioctl(p.Master.Fd(), syscall.TIOCGPGRP, unsafe.Pointer(&group))
+	err := ioctl(p.Master, syscall.TIOCGPGRP, unsafe.Pointer(&group))
 	return int(group), err
 }

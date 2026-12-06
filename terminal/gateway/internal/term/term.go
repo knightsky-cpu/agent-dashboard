@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"sync"
 	"syscall"
@@ -38,18 +39,42 @@ type Process struct {
 	waitErr    error
 	closeErr   error
 	closeLimit time.Duration
+	enumerate  func(int) ([]sessionProcess, error)
+	sendSignal func(int, syscall.Signal) error
+	foreground func() (int, error)
+	source     io.Reader
+}
+
+var childSignals sync.Once
+
+func defaultChildSignals() {
+	childSignals.Do(func() {
+		// The runtime's sigInstallGoHandler preserves inherited SIG_IGN for
+		// HUP and INT. Keeping Notify active makes exec reset them to default,
+		// while this gateway continues to discard originally ignored signals.
+		for _, sig := range []os.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM} {
+			if signal.Ignored(sig) {
+				signal.Notify(make(chan os.Signal, 1), sig)
+			}
+		}
+	})
 }
 
 func Start(ctx context.Context, args []string, options Options) (*Process, error) {
+	return start(ctx, args, options, sessionProcesses)
+}
+
+func start(ctx context.Context, args []string, options Options, enumerate func(int) ([]sessionProcess, error)) (*Process, error) {
 	if len(args) == 0 || args[0] == "" {
 		return nil, errors.New("a terminal command is required")
 	}
-	if options.Rows == 0 || options.Cols == 0 || options.CloseTimeout < 0 {
+	if options.Rows == 0 || options.Cols == 0 || (options.CloseTimeout != 0 && options.CloseTimeout < 50*time.Millisecond) {
 		return nil, errors.New("invalid terminal options")
 	}
 	if options.CloseTimeout == 0 {
 		options.CloseTimeout = 2 * time.Second
 	}
+	defaultChildSignals()
 	pair, err := pty.Open()
 	if err != nil {
 		return nil, err
@@ -62,6 +87,7 @@ func Start(ctx context.Context, args []string, options Options) (*Process, error
 		pair: pair, output: make(chan []byte, 2), closing: make(chan struct{}),
 		readDone: make(chan struct{}), childDone: make(chan struct{}),
 		closeDone: make(chan struct{}), closeLimit: options.CloseTimeout,
+		enumerate: enumerate, sendSignal: syscall.Kill, foreground: pair.ForegroundGroup, source: pair.Master,
 	}
 	command := exec.CommandContext(ctx, args[0], args[1:]...)
 	command.Stdin, command.Stdout, command.Stderr = pair.Slave, pair.Slave, pair.Slave
@@ -74,7 +100,7 @@ func Start(ctx context.Context, args []string, options Options) (*Process, error
 	// CommandContext must terminate the terminal job, rather than just the shell.
 	command.Cancel = func() error {
 		go process.Close()
-		return nil
+		return os.ErrProcessDone
 	}
 	process.cmd = command
 	if err := command.Start(); err != nil {
@@ -111,7 +137,7 @@ func (p *Process) pump() {
 	defer close(p.output)
 	for {
 		buffer := make([]byte, readSize)
-		n, err := p.pair.Master.Read(buffer)
+		n, err := p.source.Read(buffer)
 		if n != 0 {
 			select {
 			case <-p.closing:
@@ -135,6 +161,8 @@ func (p *Process) pump() {
 	}
 }
 
+// Read preserves a forced-close error (os.ErrClosed) when the close deadline
+// interrupts the master; a drained or hung-up terminal ends with io.EOF.
 func (p *Process) Read(buffer []byte) (int, error) {
 	if len(buffer) == 0 {
 		return 0, nil
@@ -164,17 +192,57 @@ func (p *Process) Write(buffer []byte) (int, error) {
 
 func (p *Process) Resize(rows, cols uint16) error { return p.pair.Resize(rows, cols) }
 
+// Each round takes a fresh session snapshot; cached group IDs must never be
+// used after their last member has left the session (PID/group reuse).
 func (p *Process) signalJob(signal syscall.Signal, groups map[int]bool) {
-	if group, err := p.pair.ForegroundGroup(); err == nil && group > 1 {
-		groups[group] = true
+	clear(groups)
+	members, err := p.enumerate(p.PID())
+	if err != nil {
+		// If enumeration is unavailable, retain the previous foreground/shell
+		// signalling strategy, with escalation. Never cache groups across rounds.
+		if group, e := p.foreground(); e == nil && group > 1 {
+			groups[group] = true
+		}
+		select {
+		case <-p.childDone:
+		default:
+			groups[p.PID()] = true
+		}
+		for group := range groups {
+			_ = p.sendSignal(-group, signal)
+		}
+		return
 	}
-	groups[p.PID()] = true
+	for _, member := range members {
+		if member.group > 1 {
+			groups[member.group] = true
+		}
+	}
 	for group := range groups {
-		_ = syscall.Kill(-group, signal)
+		// Revalidate immediately before signalling, including after another
+		// group was signalled: exit/reap may have removed this group meanwhile.
+		current, e := p.enumerate(p.PID())
+		if e != nil {
+			continue
+		}
+		for _, member := range current {
+			if member.group == group {
+				_ = p.sendSignal(-group, signal)
+				break
+			}
+		}
 	}
 }
 
-// Close releases back-pressure, signals the foreground job and shell group,
+func (p *Process) sessionAlive() bool {
+	members, err := p.enumerate(p.PID())
+	// On enumeration failure the child/reader channels and foreground fallback
+	// still drive the bounded shutdown; refusal is not treated as evidence of
+	// a successfully enumerated empty session.
+	return err == nil && len(members) > 0
+}
+
+// Close releases back-pressure and signals every group in the terminal session,
 // drains through EOF, and reaps independently. A stuck slave has a hard limit.
 func (p *Process) Close() error {
 	p.closeOnce.Do(func() {
@@ -191,7 +259,7 @@ func (p *Process) Close() error {
 			reader = nil
 		default:
 		}
-		if child == nil && reader == nil {
+		if child == nil && reader == nil && !p.sessionAlive() {
 			p.closeErr = p.pair.Master.Close()
 			return
 		}
@@ -203,7 +271,9 @@ func (p *Process) Close() error {
 		defer terminate.Stop()
 		defer kill.Stop()
 		defer deadline.Stop()
-		for child != nil || reader != nil {
+		poll := time.NewTicker(5 * time.Millisecond)
+		defer poll.Stop()
+		for child != nil || reader != nil || p.sessionAlive() {
 			select {
 			case <-child:
 				child = nil
@@ -213,7 +283,9 @@ func (p *Process) Close() error {
 				p.signalJob(syscall.SIGTERM, groups)
 			case <-kill.C:
 				p.signalJob(syscall.SIGKILL, groups)
+			case <-poll.C:
 			case <-deadline.C:
+				p.signalJob(syscall.SIGKILL, groups)
 				p.closeErr = context.DeadlineExceeded
 				p.pair.Master.Close()
 				return

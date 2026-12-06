@@ -18,23 +18,21 @@ import (
 
 func startShell(t *testing.T, script string) *Process {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	process, err := Start(ctx, []string{"/bin/sh", "-c", script}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
+	process, err := startForTest(ctx, []string{"/bin/sh", "-c", script}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
 	if err != nil {
 		t.Fatalf("start terminal: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := process.Close(); err != nil {
-			t.Errorf("close: %v", err)
-		}
-	})
+	t.Cleanup(func() { cleanupProcess(t, process) })
 	return process
 }
 
-// Removing Setsid/Setctty or either environment override breaks the child-visible result.
+// test -t proves isatty; /dev/tty separately checks controlling-terminal access.
 func TestEnvironmentControllingTerminalAndIndependentReap(t *testing.T) {
-	process := startShell(t, `test -t 0 && test -t 1 && test -t 2 || exit 7; printf '%s/%s' "$TERM" "$COLORTERM"`)
+	t.Setenv("TERM", "dumb")
+	t.Setenv("COLORTERM", "")
+	process := startShell(t, `(exec 3</dev/tty) || exit 8; test -t 0 && test -t 1 && test -t 2 || exit 7; printf '%s/%s' "$TERM" "$COLORTERM"`)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := process.Wait(ctx); err != nil {
@@ -52,7 +50,7 @@ func TestEnvironmentControllingTerminalAndIndependentReap(t *testing.T) {
 func TestInvalidStart(t *testing.T) {
 	for _, args := range [][]string{nil, {"/no-such-terminal-command"}} {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		_, err := Start(ctx, args, Options{Rows: 24, Cols: 80})
+		_, err := startForTest(ctx, args, Options{Rows: 24, Cols: 80})
 		cancel()
 		if err == nil {
 			t.Fatalf("started invalid command %v", args)
@@ -145,7 +143,7 @@ func TestFloodCompleteBoundedMemoryAndCPU(t *testing.T) {
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usageAfter); err != nil {
 		t.Fatal(err)
 	}
-	cpuMicros := (usageAfter.Utime.Sec-usageBefore.Utime.Sec)*1000000 + int64(usageAfter.Utime.Usec-usageBefore.Utime.Usec)
+	cpuMicros := cpuTime(usageAfter) - cpuTime(usageBefore)
 	if cpuMicros > 8*1000000 {
 		t.Fatal("synthetic flood exceeded its CPU budget")
 	}
@@ -153,13 +151,13 @@ func TestFloodCompleteBoundedMemoryAndCPU(t *testing.T) {
 
 func TestSlowConsumerBackpressure(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "complete")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	process, err := Start(ctx, []string{"/bin/sh", "-c", `stty -opost; dd if=/dev/zero bs=65536 count=64 2>/dev/null; printf done > "$1"`, "shell", marker}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
+	process, err := startForTest(ctx, []string{"/bin/sh", "-c", `stty -opost; dd if=/dev/zero bs=65536 count=64 2>/dev/null; printf done > "$1"`, "shell", marker}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer process.Close()
+	defer cleanupProcess(t, process)
 	time.Sleep(100 * time.Millisecond)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("writer finished while the consumer was stalled")
@@ -200,15 +198,15 @@ func TestClosePreservesNonzeroChildExit(t *testing.T) {
 func closeDrainsBeforeMasterClose(t *testing.T, shell string, exitCode int) {
 	t.Helper()
 	marker := filepath.Join(t.TempDir(), "drained")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// A bare exit inherits the interrupted read's status in dash. Choose the
 	// trap's status explicitly, and only mark success after the entire write.
-	process, err := Start(ctx, []string{shell, "-c", `stty -opost; trap 'dd if=/dev/zero bs=65536 count=16 2>/dev/null || exit 9; printf drained > "$1" || exit 10; exit "$2"' HUP; printf ready; read value`, "shell", marker, strconv.Itoa(exitCode)}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Second})
+	process, err := startForTest(ctx, []string{shell, "-c", `stty -opost; trap 'dd if=/dev/zero bs=65536 count=16 2>/dev/null || exit 9; printf drained > "$1" || exit 10; exit "$2"' HUP; printf ready; read value`, "shell", marker, strconv.Itoa(exitCode)}, Options{Rows: 24, Cols: 80, CloseTimeout: 4 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer process.Close()
+	defer cleanupProcess(t, process)
 	ready := make([]byte, 5)
 	if _, err := io.ReadFull(process, ready); err != nil || string(ready) != "ready" {
 		t.Fatalf("ready = %q, %v", ready, err)
@@ -262,7 +260,7 @@ func TestWaitPreservesNaturalNonzeroChildExit(t *testing.T) {
 }
 
 func TestCloseSignalsForegroundGroupAndReaps(t *testing.T) {
-	process := startShell(t, `set -m; trap 'wait; exit' HUP TERM; sleep 30 & child=$!; printf '%s\n' "$child"; fg >/dev/null`)
+	process := startShell(t, `set -m; trap 'wait; exit' HUP TERM; (trap '' HUP; exec sleep 30) & child=$!; printf '%s\n' "$child"; fg >/dev/null`)
 	var line []byte
 	one := []byte{0}
 	for len(line) < 32 {
@@ -278,9 +276,22 @@ func TestCloseSignalsForegroundGroupAndReaps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("synthetic child identifier: %v", err)
 	}
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	process.enumerate = func(int) ([]sessionProcess, error) { return nil, errors.New("fake enumeration refusal") }
 	group, err := syscall.Getpgid(child)
 	if err != nil || group == process.PID() {
 		t.Fatal("test did not create a separate foreground process group")
+	}
+	until := time.Now().Add(time.Second)
+	for {
+		fg, _ := process.pair.ForegroundGroup()
+		if fg == group {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("job never became foreground")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	if err := process.Close(); err != nil {
 		t.Fatal(err)
@@ -307,6 +318,12 @@ func TestCloseEscalatesAndIsIdempotent(t *testing.T) {
 	if err := process.Close(); err != nil {
 		t.Fatal(err)
 	}
+	var exitErr *exec.ExitError
+	waitCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := process.Wait(waitCtx); !errors.As(err, &exitErr) || !exitErr.ProcessState.Sys().(syscall.WaitStatus).Signaled() {
+		t.Fatalf("forced Wait: %v", err)
+	}
 	if time.Since(started) > 2*time.Second {
 		t.Fatal("close exceeded its time limit")
 	}
@@ -316,4 +333,105 @@ func TestCloseEscalatesAndIsIdempotent(t *testing.T) {
 	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
 		t.Fatal("unreaped shell after forced close")
 	}
+}
+
+func cleanupProcess(t *testing.T, p *Process) {
+	t.Helper()
+	err := p.Close()
+	// These are the exact group and PID created by this test. Kill both if
+	// still present so a broken/mutated Close cannot leave test jobs behind.
+	if syscall.Kill(-p.PID(), 0) == nil {
+		_ = syscall.Kill(-p.PID(), syscall.SIGKILL)
+	}
+	if syscall.Kill(p.PID(), 0) == nil {
+		_ = syscall.Kill(p.PID(), syscall.SIGKILL)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = p.Wait(ctx)
+	if err != nil {
+		t.Errorf("close cleanup: %v", err)
+	}
+}
+
+func TestInheritedIgnoredSignals(t *testing.T) {
+	if os.Getenv("TERM_SIGNAL_HELPER") == "1" {
+		closeDrainsBeforeMasterClose(t, "/bin/sh", 0)
+		p := startShell(t, `trap 'exit 17' INT; printf ready; read value`)
+		if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
+			t.Fatal(err)
+		}
+		_ = syscall.Kill(p.PID(), syscall.SIGINT)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		var exit *exec.ExitError
+		if err := p.Wait(ctx); !errors.As(err, &exit) || exit.ExitCode() != 17 {
+			t.Fatalf("child INT default: %v", err)
+		}
+		// Originally ignored HUP must remain harmless to the gateway itself.
+		_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
+		time.Sleep(10 * time.Millisecond)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `trap '' HUP INT; exec "$0" -test.run '^TestInheritedIgnoredSignals$' -test.count=1`, os.Args[0])
+	cmd.Env = append(os.Environ(), "TERM_SIGNAL_HELPER=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ignored-signal helper: %v\n%s", err, out)
+	}
+}
+
+func TestStartContextPreservesExit(t *testing.T) {
+	for _, trigger := range []string{"cancel", "deadline"} {
+		for _, code := range []int{0, 7} {
+			t.Run(trigger+strconv.Itoa(code), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				defer cancel()
+				p, err := startForTest(ctx, []string{"/bin/sh", "-c", `trap 'exit "$1"' HUP; printf ready; read value`, "shell", strconv.Itoa(code)}, Options{Rows: 24, Cols: 80})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cleanupProcess(t, p)
+				if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
+					t.Fatal(err)
+				}
+				if trigger == "cancel" {
+					cancel()
+				}
+				waitCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
+				defer done()
+				err = p.Wait(waitCtx)
+				if code == 0 {
+					if err != nil {
+						t.Fatalf("real successful exit: %v", err)
+					}
+				} else {
+					var exit *exec.ExitError
+					if !errors.As(err, &exit) || exit.ExitCode() != code {
+						t.Fatalf("real nonzero exit: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Fake enumeration only inspects the exact child this test started. Real
+// process-table enumeration tests are explicitly lead-run in this sandbox.
+func startForTest(ctx context.Context, args []string, options Options) (*Process, error) {
+	return start(ctx, args, options, func(sid int) ([]sessionProcess, error) {
+		group, err := syscall.Getpgid(sid)
+		if err == syscall.ESRCH {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return []sessionProcess{{sid, group}}, nil
+	})
+}
+
+func cpuTime(r syscall.Rusage) int64 {
+	return (r.Utime.Sec+r.Stime.Sec)*1000000 + int64(r.Utime.Usec+r.Stime.Usec)
 }

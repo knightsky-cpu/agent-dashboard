@@ -1,11 +1,15 @@
 package wsterm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -272,7 +276,7 @@ func TestExactOriginRequired(t *testing.T) {
 }
 
 func TestInvalidResizeIsPolicyViolation(t *testing.T) {
-	for _, message := range []string{`[]`, `null`, `{"type":"resize","rows":0,"cols":80}`, `{"type":"resize","rows":24,"cols":65536}`, `{"type":"resize","rows":24,"cols":80,"extra":1}`, `{"type":"other","rows":24,"cols":80}`, `{"type":"resize","rows":24,"cols":80} {}`} {
+	for _, message := range []string{`[]`, `null`, `{"type":"resize","rows":0,"cols":80}`, `{"type":"resize","rows":24,"cols":65536}`, `{"type":"resize","rows":1001,"cols":80}`, `{"type":"resize","rows":24,"cols":1001}`, `{"type":"resize","rows":65535,"cols":65535}`, `{"type":"resize","rows":24,"cols":80,"extra":1}`, `{"type":"other","rows":24,"cols":80}`, `{"type":"resize","rows":24,"cols":80} {}`} {
 		t.Run(message, func(t *testing.T) {
 			terminal := newTerminal(t)
 			_, _, origin := setup(t, terminal)
@@ -399,5 +403,145 @@ func TestInvalidConfiguration(t *testing.T) {
 	}
 	if _, err := New("https://terminal.example", nil); err == nil {
 		t.Fatal("accepted missing gate")
+	}
+}
+
+func TestRevokedResizeNeverApplied(t *testing.T) {
+	terminal := newTerminal(t)
+	_, gate, origin := setup(t, terminal)
+	c := dial(t, origin)
+	if err := c.Write(testContext(t), websocket.MessageBinary, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	awaitInput(t, terminal)
+	gate.valid.Store(false)
+	_ = c.Write(testContext(t), websocket.MessageText, []byte(`{"type":"resize","rows":40,"cols":100}`))
+	wantClose(t, c, websocket.StatusPolicyViolation)
+	select {
+	case <-terminal.sizes:
+		t.Fatal("revoked resize applied")
+	default:
+	}
+}
+
+type revokedTailTerminal struct {
+	*testTerminal
+	gate    *testGate
+	release chan struct{}
+	once    sync.Once
+}
+
+func (f *revokedTailTerminal) Read(b []byte) (int, error) {
+	<-f.release
+	f.gate.valid.Store(false)
+	return copy(b, "forbidden"), io.EOF
+}
+func (f *revokedTailTerminal) Close() error {
+	f.once.Do(func() { close(f.release) })
+	return f.testTerminal.Close()
+}
+func TestGateBeforeOutputEOFTail(t *testing.T) {
+	terminal := &revokedTailTerminal{testTerminal: newTerminal(t), release: make(chan struct{})}
+	_, gate, origin := setup(t, terminal)
+	terminal.gate = gate
+	c := dial(t, origin)
+	if err := c.Write(testContext(t), websocket.MessageBinary, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	awaitInput(t, terminal.testTerminal)
+	// No further client frame: the output flush alone must refuse this tail.
+	terminal.once.Do(func() { close(terminal.release) })
+	wantClose(t, c, websocket.StatusPolicyViolation)
+}
+
+func TestSingleAttachConflict(t *testing.T) {
+	terminal := newTerminal(t)
+	gate := &testGate{}
+	gate.valid.Store(true)
+	var handler http.Handler
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
+	bridge, err := New(server.URL, gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler = bridge.Handler("session-a", terminal)
+	defer server.Close()
+	defer bridge.Shutdown(testContext(t))
+	_ = dial(t, server.URL)
+	second, response, err := websocket.Dial(testContext(t), "ws"+strings.TrimPrefix(server.URL, "http"), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": []string{server.URL}}})
+	if second != nil {
+		second.CloseNow()
+	}
+	if err == nil || response == nil || response.StatusCode != http.StatusConflict {
+		t.Fatal("second attachment not refused with 409")
+	}
+}
+
+func TestStalledPeerShutdownBound(t *testing.T) {
+	for _, flood := range []bool{false, true} {
+		t.Run(strconv.FormatBool(flood), func(t *testing.T) {
+			var terminal Terminal = newTerminal(t)
+			if flood {
+				terminal = &floodTerminal{total: 50 * 1024 * 1024}
+			}
+			bridge, _, origin := setup(t, terminal)
+			_ = dial(t, origin)
+			// Intentionally never read: the peer cannot complete the close handshake.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := bridge.Shutdown(ctx); err != nil {
+				t.Fatalf("stalled peer held Shutdown: %v", err)
+			}
+		})
+	}
+}
+
+type shutdownWriter struct {
+	http.ResponseWriter
+	bridge *Bridge
+	done   chan error
+}
+
+func (w *shutdownWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		w.done <- w.bridge.Shutdown(ctx)
+	}()
+	until := time.Now().Add(time.Second)
+	for {
+		w.bridge.mu.Lock()
+		stopped := w.bridge.stopped
+		w.bridge.mu.Unlock()
+		if stopped {
+			break
+		}
+		if time.Now().After(until) {
+			return nil, nil, errors.New("shutdown did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+func TestShutdownDuringAccept(t *testing.T) {
+	terminal := newTerminal(t)
+	gate := &testGate{}
+	gate.valid.Store(true)
+	var bridge *Bridge
+	done := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bridge.Handler("session-a", terminal).ServeHTTP(&shutdownWriter{ResponseWriter: w, bridge: bridge, done: done}, r)
+	}))
+	var err error
+	bridge, err = New(server.URL, gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	defer bridge.Shutdown(testContext(t))
+	c := dial(t, server.URL)
+	wantClose(t, c, websocket.StatusGoingAway)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
