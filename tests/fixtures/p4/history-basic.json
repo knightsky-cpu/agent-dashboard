@@ -1,0 +1,1597 @@
+{
+ "events": [
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 1,
+   "ts": 1796551205.0,
+   "mono": 50005.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Darwin"
+   },
+   "id": 1,
+   "ts_ingest": 1796551206.25
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "bravo-1",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0002",
+   "boot_id": "00000000-0000-4000-8000-000000000002",
+   "host_seq": 1,
+   "ts": 1796551210.0,
+   "mono": 50010.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 2,
+   "ts_ingest": 1796551211.25
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 1,
+   "ts": 1796551215.0,
+   "mono": 50015.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 3,
+   "ts_ingest": 1796551216.25
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "delta",
+   "epoch": "dddddddddddddddddddddddddddd0004",
+   "boot_id": "00000000-0000-4000-8000-000000000004",
+   "host_seq": 1,
+   "ts": 1796551220.0,
+   "mono": 50020.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Darwin"
+   },
+   "id": 4,
+   "ts_ingest": 1796551221.25
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "echo",
+   "epoch": "eeeeeeeeeeeeeeeeeeeeeeeeeeee0005",
+   "boot_id": "00000000-0000-4000-8000-000000000005",
+   "host_seq": 1,
+   "ts": 1796551225.0,
+   "mono": 50025.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 5,
+   "ts_ingest": 1796551226.25
+  },
+  {
+   "v": 1,
+   "kind": "heartbeat",
+   "host_id": "echo",
+   "epoch": "eeeeeeeeeeeeeeeeeeeeeeeeeeee0005",
+   "boot_id": "00000000-0000-4000-8000-000000000005",
+   "host_seq": 2,
+   "ts": 1796551230.0,
+   "mono": 50030.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {},
+   "id": 6,
+   "ts_ingest": 1796551231.25
+  },
+  {
+   "v": 1,
+   "kind": "heartbeat",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 2,
+   "ts": 1796551235.0,
+   "mono": 50035.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {},
+   "id": 7,
+   "ts_ingest": 1796551236.25
+  },
+  {
+   "v": 1,
+   "kind": "host.sample",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 3,
+   "ts": 1796551240.0,
+   "mono": 50040.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "ok": true,
+    "cores": 10,
+    "load": [
+     2.1,
+     1.8,
+     1.5
+    ],
+    "mem_total": 34359738368,
+    "mem_used": 16492674417,
+    "mem_used_pct": 48,
+    "mem_note": "from memory status level",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "coordinator",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 6.2,
+      "rss": 342884352,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4101
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "merger",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.3,
+      "rss": 344981504,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4103
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "planning",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 4.8,
+      "rss": 343932928,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4102
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      16.5,
+      23.5,
+      19.5,
+      26.5,
+      22.5,
+      18.5,
+      25.5,
+      21.5,
+      17.5,
+      24.5
+     ],
+     "cpu_pct": 21.5,
+     "net": [
+      130000,
+      45000
+     ],
+     "cpu": {
+      "model": "Example CPU 10-core",
+      "p": 5,
+      "e": 5
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "wired": 2147483648,
+      "compressed": 1073741824,
+      "cached": 3221225472
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "id": 8,
+   "ts_ingest": 1796551241.25
+  },
+  {
+   "v": 1,
+   "kind": "host.sample",
+   "host_id": "bravo-1",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0002",
+   "boot_id": "00000000-0000-4000-8000-000000000002",
+   "host_seq": 2,
+   "ts": 1796551245.0,
+   "mono": 50045.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "ok": true,
+    "cores": 16,
+    "load": [
+     3.4,
+     3.0,
+     2.6
+    ],
+    "mem_total": 68719476736,
+    "mem_used": 25426206392,
+    "mem_used_pct": 37,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "builder-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 18.4,
+      "rss": 377487360,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5201
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "builder-2",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 378535936,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5202
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "reviewer-1",
+      "state": "waiting",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.1,
+      "rss": 379584512,
+      "procs": 3,
+      "act": "wait",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5203
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "scratch-lane",
+      "state": "idle",
+      "n": 1,
+      "up": 900,
+      "cpu": 0.0,
+      "rss": 378535936,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5299
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      21.0,
+      28.0,
+      24.0,
+      31.0,
+      27.0,
+      23.0,
+      30.0,
+      26.0,
+      22.0,
+      29.0,
+      25.0,
+      21.0,
+      28.0,
+      24.0,
+      31.0,
+      27.0
+     ],
+     "cpu_pct": 26.0,
+     "net": [
+      136000,
+      48000
+     ],
+     "cpu": {
+      "model": "Example CPU 16-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "id": 9,
+   "ts_ingest": 1796551246.25
+  },
+  {
+   "v": 1,
+   "kind": "host.sample",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 2,
+   "ts": 1796551250.0,
+   "mono": 50050.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "ok": true,
+    "cores": 12,
+    "load": [
+     4.2,
+     3.9,
+     3.1
+    ],
+    "mem_total": 34359738368,
+    "mem_used": 18897856102,
+    "mem_used_pct": 55,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "codex",
+      "label": "lane-1",
+      "state": "",
+      "n": 1,
+      "up": 3600,
+      "cpu": 12.5,
+      "rss": 412090368,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": 12,
+      "pids": [
+       6301
+      ]
+     },
+     {
+      "tool": "codex",
+      "label": "lane-2",
+      "state": "",
+      "n": 2,
+      "up": 3600,
+      "cpu": 22.0,
+      "rss": 413138944,
+      "procs": 5,
+      "act": "busy",
+      "act_basis": "inferred",
+      "quiet": 400,
+      "pids": [
+       6302,
+       6305
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      36.0,
+      43.0,
+      39.0,
+      46.0,
+      42.0,
+      38.0,
+      45.0,
+      41.0,
+      37.0,
+      44.0,
+      40.0,
+      36.0
+     ],
+     "cpu_pct": 41.0,
+     "net": [
+      132000,
+      46000
+     ],
+     "cpu": {
+      "model": "Example CPU 12-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "id": 10,
+   "ts_ingest": 1796551251.25
+  },
+  {
+   "v": 1,
+   "kind": "host.sample",
+   "host_id": "delta",
+   "epoch": "dddddddddddddddddddddddddddd0004",
+   "boot_id": "00000000-0000-4000-8000-000000000004",
+   "host_seq": 2,
+   "ts": 1796551255.0,
+   "mono": 50055.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "ok": true,
+    "cores": 8,
+    "load": [
+     0.9,
+     0.8,
+     0.7
+    ],
+    "mem_total": 17179869184,
+    "mem_used": 4982162063,
+    "mem_used_pct": 29,
+    "mem_note": "from memory status level",
+    "procs": [
+     {
+      "tool": "agy",
+      "label": "agy-reviewer",
+      "state": "",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.4,
+      "rss": 344981504,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": 600,
+      "pids": [
+       7401
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      4.5,
+      11.5,
+      7.5,
+      14.5,
+      10.5,
+      6.5,
+      13.5,
+      9.5
+     ],
+     "cpu_pct": 9.5,
+     "net": [
+      128000,
+      44000
+     ],
+     "cpu": {
+      "model": "Example CPU 8-core",
+      "p": 4,
+      "e": 4
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "wired": 2147483648,
+      "compressed": 1073741824,
+      "cached": 3221225472
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "id": 11,
+   "ts_ingest": 1796551256.25
+  },
+  {
+   "v": 1,
+   "kind": "proc.start",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 4,
+   "ts": 1796551260.0,
+   "mono": 50060.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "pid": 4101,
+    "start": 1796547600.0,
+    "tool": "claude",
+    "label": "coordinator"
+   },
+   "id": 12,
+   "ts_ingest": 1796551261.25
+  },
+  {
+   "v": 1,
+   "kind": "session.start",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 5,
+   "ts": 1796551265.0,
+   "mono": 50065.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000001",
+    "pid": 4101,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "coordinator",
+    "status": "busy"
+   },
+   "id": 13,
+   "ts_ingest": 1796551266.25
+  },
+  {
+   "v": 1,
+   "kind": "session.start",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 6,
+   "ts": 1796551270.0,
+   "mono": 50070.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000002",
+    "pid": 4102,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "planning",
+    "status": "busy"
+   },
+   "id": 14,
+   "ts_ingest": 1796551271.25
+  },
+  {
+   "v": 1,
+   "kind": "session.start",
+   "host_id": "bravo-1",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0002",
+   "boot_id": "00000000-0000-4000-8000-000000000002",
+   "host_seq": 3,
+   "ts": 1796551275.0,
+   "mono": 50075.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000003",
+    "pid": 5201,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "builder-1",
+    "status": "busy"
+   },
+   "id": 15,
+   "ts_ingest": 1796551276.25
+  },
+  {
+   "v": 1,
+   "kind": "session.start",
+   "host_id": "bravo-1",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0002",
+   "boot_id": "00000000-0000-4000-8000-000000000002",
+   "host_seq": 4,
+   "ts": 1796551280.0,
+   "mono": 50080.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000004",
+    "pid": 5203,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "reviewer-1",
+    "status": "busy"
+   },
+   "id": 16,
+   "ts_ingest": 1796551281.25
+  },
+  {
+   "v": 1,
+   "kind": "session.update",
+   "host_id": "bravo-1",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0002",
+   "boot_id": "00000000-0000-4000-8000-000000000002",
+   "host_seq": 5,
+   "ts": 1796551285.0,
+   "mono": 50085.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000004",
+    "pid": 5203,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "reviewer-1",
+    "status": "waiting"
+   },
+   "id": 17,
+   "ts_ingest": 1796551286.25
+  },
+  {
+   "v": 1,
+   "kind": "proc.start",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 3,
+   "ts": 1796551290.0,
+   "mono": 50090.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "pid": 6301,
+    "start": 1796547600.0,
+    "tool": "codex",
+    "label": "lane-1"
+   },
+   "id": 18,
+   "ts_ingest": 1796551291.25
+  },
+  {
+   "v": 1,
+   "kind": "session.start",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 4,
+   "ts": 1796551295.0,
+   "mono": 50095.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "version": "9.9"
+   },
+   "id": 19,
+   "ts_ingest": 1796551296.25
+  },
+  {
+   "v": 1,
+   "kind": "turn.start",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 5,
+   "ts": 1796551300.0,
+   "mono": 50100.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "turn_id": "turn-1"
+   },
+   "id": 20,
+   "ts_ingest": 1796551301.25
+  },
+  {
+   "v": 1,
+   "kind": "token.usage",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 6,
+   "ts": 1796551305.0,
+   "mono": 50105.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "total_tokens": 48000,
+    "input_tokens": 41000,
+    "output_tokens": 7000,
+    "context_window": 200000,
+    "last_input_tokens": 23000,
+    "rate_limits": {
+     "primary": {
+      "used_percent": 31.5,
+      "window_minutes": 300,
+      "resets_at": 1796558400
+     },
+     "secondary": {
+      "used_percent": 8.0,
+      "window_minutes": 10080,
+      "resets_at": 1796810400
+     }
+    }
+   },
+   "id": 21,
+   "ts_ingest": 1796551306.25
+  },
+  {
+   "v": 1,
+   "kind": "turn.end",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 7,
+   "ts": 1796551310.0,
+   "mono": 50110.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "turn_id": "turn-1",
+    "duration_ms": 42000
+   },
+   "id": 22,
+   "ts_ingest": 1796551311.25
+  },
+  {
+   "v": 1,
+   "kind": "compaction",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 8,
+   "ts": 1796551315.0,
+   "mono": 50115.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "window_number": 2
+   },
+   "id": 23,
+   "ts_ingest": 1796551316.25
+  },
+  {
+   "v": 1,
+   "kind": "adapter.unsupported",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 9,
+   "ts": 1796551320.0,
+   "mono": 50120.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "adapter": "codex-rollout",
+    "reason": "first line not session_meta"
+   },
+   "id": 24,
+   "ts_ingest": 1796551321.25
+  },
+  {
+   "v": 1,
+   "kind": "session.update",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 7,
+   "ts": 1796551325.0,
+   "mono": 50125.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000001",
+    "pid": 4101,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "coordinator",
+    "status": "idle"
+   },
+   "id": 25,
+   "ts_ingest": 1796551326.25
+  },
+  {
+   "v": 1,
+   "kind": "gap",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": null,
+   "ts": 1796551331.25,
+   "mono": null,
+   "provenance": "observed",
+   "source": {
+    "adapter": "hub",
+    "version": "1"
+   },
+   "data": {
+    "from_seq": 8,
+    "to_seq": 10
+   },
+   "id": 26,
+   "ts_ingest": 1796551331.25
+  },
+  {
+   "v": 1,
+   "kind": "session.update",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 11,
+   "ts": 1796551335.0,
+   "mono": 50135.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000001",
+    "pid": 4101,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "coordinator",
+    "status": "busy"
+   },
+   "id": 27,
+   "ts_ingest": 1796551336.25
+  },
+  {
+   "v": 1,
+   "kind": "proc.start",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 12,
+   "ts": 1796551340.0,
+   "mono": 50140.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "pid": 4109,
+    "start": 1796551320.0,
+    "tool": "claude",
+    "label": "lane-9"
+   },
+   "id": 28,
+   "ts_ingest": 1796551341.25
+  },
+  {
+   "v": 1,
+   "kind": "session.start",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 13,
+   "ts": 1796551345.0,
+   "mono": 50145.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000009",
+    "pid": 4109,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "lane-9",
+    "status": "busy"
+   },
+   "id": 29,
+   "ts_ingest": 1796551346.25
+  },
+  {
+   "v": 1,
+   "kind": "session.end",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 14,
+   "ts": 1796551350.0,
+   "mono": 50150.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000009",
+    "pid": 4109,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "lane-9",
+    "status": "idle"
+   },
+   "id": 30,
+   "ts_ingest": 1796551351.25
+  },
+  {
+   "v": 1,
+   "kind": "proc.exit",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 15,
+   "ts": 1796551355.0,
+   "mono": 50155.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "pid": 4109,
+    "start": 1796551320.0,
+    "tool": "claude",
+    "label": "lane-9"
+   },
+   "id": 31,
+   "ts_ingest": 1796551356.25
+  },
+  {
+   "v": 1,
+   "kind": "proc.exit",
+   "host_id": "delta",
+   "epoch": "dddddddddddddddddddddddddddd0004",
+   "boot_id": "00000000-0000-4000-8000-000000000004",
+   "host_seq": 3,
+   "ts": 1796551360.0,
+   "mono": 50160.0,
+   "provenance": "inferred",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "pid": 7402,
+    "start": 1796550600.0,
+    "tool": "agy",
+    "label": "agy-helper"
+   },
+   "id": 32,
+   "ts_ingest": 1796551361.25
+  },
+  {
+   "v": 1,
+   "kind": "collector.reset",
+   "host_id": "bravo-1",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0012",
+   "boot_id": "00000000-0000-4000-8000-000000000002",
+   "host_seq": null,
+   "ts": 1796551366.25,
+   "mono": null,
+   "provenance": "observed",
+   "source": {
+    "adapter": "hub",
+    "version": "1"
+   },
+   "data": {
+    "old_epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0002",
+    "new_epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0012"
+   },
+   "id": 33,
+   "ts_ingest": 1796551366.25
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "bravo-1",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0012",
+   "boot_id": "00000000-0000-4000-8000-000000000002",
+   "host_seq": 1,
+   "ts": 1796551370.0,
+   "mono": 50170.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 34,
+   "ts_ingest": 1796551371.25
+  },
+  {
+   "v": 1,
+   "kind": "host.sample",
+   "host_id": "bravo-1",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0012",
+   "boot_id": "00000000-0000-4000-8000-000000000002",
+   "host_seq": 2,
+   "ts": 1796551375.0,
+   "mono": 50175.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "ok": true,
+    "cores": 16,
+    "load": [
+     3.4,
+     3.0,
+     2.6
+    ],
+    "mem_total": 68719476736,
+    "mem_used": 25426206392,
+    "mem_used_pct": 37,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "builder-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 18.4,
+      "rss": 377487360,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5201
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "builder-2",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 378535936,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5202
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "reviewer-1",
+      "state": "waiting",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.1,
+      "rss": 379584512,
+      "procs": 3,
+      "act": "wait",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5203
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "scratch-lane",
+      "state": "idle",
+      "n": 1,
+      "up": 900,
+      "cpu": 0.0,
+      "rss": 378535936,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5299
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      21.0,
+      28.0,
+      24.0,
+      31.0,
+      27.0,
+      23.0,
+      30.0,
+      26.0,
+      22.0,
+      29.0,
+      25.0,
+      21.0,
+      28.0,
+      24.0,
+      31.0,
+      27.0
+     ],
+     "cpu_pct": 26.0,
+     "net": [
+      136000,
+      48000
+     ],
+     "cpu": {
+      "model": "Example CPU 16-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "id": 35,
+   "ts_ingest": 1796551376.25
+  },
+  {
+   "v": 1,
+   "kind": "session.start",
+   "host_id": "bravo-1",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0012",
+   "boot_id": "00000000-0000-4000-8000-000000000002",
+   "host_seq": 3,
+   "ts": 1796551380.0,
+   "mono": 50180.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000003",
+    "pid": 5201,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "builder-1",
+    "status": "busy"
+   },
+   "id": 36,
+   "ts_ingest": 1796551381.25
+  },
+  {
+   "v": 1,
+   "kind": "heartbeat",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+   "boot_id": "00000000-0000-4000-8000-000000000001",
+   "host_seq": 16,
+   "ts": 1796551385.0,
+   "mono": 50185.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {},
+   "id": 37,
+   "ts_ingest": 1796551386.25
+  },
+  {
+   "v": 1,
+   "kind": "turn.start",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 10,
+   "ts": 1796551390.0,
+   "mono": 50190.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "turn_id": "turn-2"
+   },
+   "id": 38,
+   "ts_ingest": 1796551391.25
+  },
+  {
+   "v": 1,
+   "kind": "token.usage",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 11,
+   "ts": 1796551395.0,
+   "mono": 50195.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "total_tokens": 150500,
+    "input_tokens": 132000,
+    "output_tokens": 18500,
+    "context_window": 200000,
+    "last_input_tokens": 61000
+   },
+   "id": 39,
+   "ts_ingest": 1796551396.25
+  },
+  {
+   "v": 1,
+   "kind": "turn.end",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 12,
+   "ts": 1796551400.0,
+   "mono": 50200.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "turn_id": "turn-2",
+    "duration_ms": 61000
+   },
+   "id": 40,
+   "ts_ingest": 1796551401.25
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "foxtrot",
+   "epoch": "ffffffffffffffffffffffffffff0006",
+   "boot_id": "00000000-0000-4000-8000-000000000006",
+   "host_seq": 1,
+   "ts": 1796551405.0,
+   "mono": 50205.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 41,
+   "ts_ingest": 1796551406.25
+  },
+  {
+   "v": 1,
+   "kind": "turn.start",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 13,
+   "ts": 1796551410.0,
+   "mono": 50210.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "turn_id": "turn-3"
+   },
+   "id": 42,
+   "ts_ingest": 1796551411.25
+  },
+  {
+   "v": 1,
+   "kind": "token.usage",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 14,
+   "ts": 1796551415.0,
+   "mono": 50215.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "total_tokens": 277000,
+    "input_tokens": 246000,
+    "output_tokens": 31000,
+    "context_window": 200000,
+    "last_input_tokens": 88000,
+    "rate_limits": {
+     "primary": {
+      "used_percent": 52.5,
+      "window_minutes": 300,
+      "resets_at": 1796558400
+     },
+     "secondary": {
+      "used_percent": 9.5,
+      "window_minutes": 10080,
+      "resets_at": 1796810400
+     }
+    }
+   },
+   "id": 43,
+   "ts_ingest": 1796551416.25
+  },
+  {
+   "v": 1,
+   "kind": "turn.end",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0003",
+   "boot_id": "00000000-0000-4000-8000-000000000003",
+   "host_seq": 15,
+   "ts": 1796551420.0,
+   "mono": 50220.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "codex-rollout",
+    "version": "1"
+   },
+   "data": {
+    "harness": "codex",
+    "session_id": "cccccccc-0000-4000-8000-000000000001",
+    "turn_id": "turn-3",
+    "duration_ms": 88000
+   },
+   "id": 44,
+   "ts_ingest": 1796551421.25
+  },
+  {
+   "v": 1,
+   "kind": "heartbeat",
+   "host_id": "foxtrot",
+   "epoch": "ffffffffffffffffffffffffffff0006",
+   "boot_id": "00000000-0000-4000-8000-000000000006",
+   "host_seq": 2,
+   "ts": 1796551425.0,
+   "mono": 50225.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {},
+   "id": 45,
+   "ts_ingest": 1796551426.25
+  }
+ ],
+ "next": 45
+}

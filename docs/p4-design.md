@@ -1,0 +1,149 @@
+# P4 design: the Option D page and its focused views
+
+Track 2 · branch `p4/ops` · 2026-12-06. This is the contract every Track 2 pass builds against. Change it only through the Track 2 lead. Aligned with the committed P1 design (main at 37e50ad, §3, §4, §7) and the P1 lead's compatibility report (F1-F16, R3-R13).
+
+## 0. Owner decisions this rests on (2026-12-06)
+
+- **D10:** vanilla ES modules and import maps, no build step, no framework. A library is vendored only after the owner approves it by name, version and source. P4 uses none.
+- **D11:** 3D is an optional showcase, off by default and never on the wallboard. P4 builds no 3D.
+- **D14:** the classic page keeps its 3+2 layout and is not touched.
+- **D44 (a) / D46 (b):** the terminal lives only on its own origin; the dashboard shows static links to it, and no terminal route is ever reachable through the dashboard server.
+- **Shipping:** the new page has its own routes, behind the same Host and `?k=` checks, under one owner exception (`docs/p4-routes.md`, "Owner exception needed"). `/` stays the classic page until the owner says otherwise.
+- **Fonts:** not vendored yet (needs approval). Font stacks fall back to local fonts: `--disp` and `--text` use `system-ui`, `--mono` uses `ui-monospace, Menlo`. No request leaves the server's origin.
+
+## 1. Files (all new; nothing existing is edited)
+
+```
+skill/assets/ops/index.html        page shell; one template for /ops and every /view/<area>
+skill/assets/ops/theme.css         tokens (from the workshop theme, no remote fonts)
+skill/assets/ops/chrome.css        layout, width tiers, header, legend, inspector, views
+skill/assets/ops/machines.css      one sheet per DOM region: machines, pipeline, panels, dock
+skill/assets/ops/pipeline.css
+skill/assets/ops/panels.css
+skill/assets/ops/dock.css
+skill/assets/ops/accounts.css      arrives from p4/accounts (P4b); absent on p4/ops
+skill/assets/ops/js/*.js           ES modules (pure ones listed in §4; DOM ones in §5)
+skill/scripts/ops_routes.py        route helper that live.py calls (P1 lead wires it)
+docs/p4-routes.md                  the route spec for the P1 lead and the owner exception request
+tests/js/ops-*.test.mjs            node --test, no packages
+tests/test_ops_routes.py           unittest, Python 3.9, python3 -I
+tests/fixtures/p4/                 synthetic data only, P1-shaped (see its README)
+tests/tools/ops_dev_server.py      dev and test server, 127.0.0.1, ports 8800-8849 only
+```
+
+`skill/assets/ops/js/status.js` does **not** exist on disk. `ops_routes.py` builds it on request from the classic template's `@pure:status` block (§3), so the status logic stays single-source.
+
+## 2. Routes (spec for the P1 lead; full text in `docs/p4-routes.md`)
+
+All GET, all behind live.py's existing Host and `?k=` checks, called after those checks pass and before live.py's `body = kind = None` line (the wiring sends the response and returns). `ops_routes.respond(path) -> (body: bytes, content_type: str, headers: list of (name, value)) | None`; `None` means 404. (`route()` and `headers()` remain only as deprecated wrappers for the dev server.)
+
+| Path | Returns |
+|---|---|
+| `/ops` | `index.html` with `data-view="ops"` and a fresh nonce on the boot script |
+| `/view/machines`, `/view/pipeline`, `/view/graph`, `/view/terminal`, `/view/accounts` | the same with `data-view="<area>"` |
+| `/ops/assets/<name>.css` and `/ops/assets/js/<name>.js` | the file, if `<name>` matches `[a-z0-9-]{1,40}` and the file exists under `skill/assets/ops/` |
+| `/ops/assets/js/status.js` | the generated status module |
+
+No other path. No directory listing, no `..`, no symlinks followed outside `skill/assets/ops/`. Every response carries live.py's headers (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`) plus a CSP:
+
+- **Pages:** `default-src 'self'; script-src 'nonce-<n>' 'strict-dynamic'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. `<n>` is 128 random bits, base64url, new for every response, and the same value is written as `nonce="<n>"` on the one `<script data-boot>` of that body (`index.html` is read once per request). No hash, no `'self'`, no `'unsafe-inline'` in `script-src`. Without exactly one boot script the page gets `script-src 'none'`.
+- **Assets:** `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
+- **No inline styles:** `style-src 'self'` has no `'unsafe-inline'`, so no module writes `style="..."` into markup or calls `setAttribute('style', …)`. Sizes and colours are set through the CSSOM (`el.style.setProperty('--c', hex(c))`, `el.style.width = …`), which CSP allows. Colours still pass through `hex`.
+- **WebKit:** only headless Chromium has run this policy. The lab-ops-ios session checks every keyed `/ops` and `/view/*` in WebKit (iOS Simulator) before integration.
+
+`/view/terminal` is permanently a static page with a link to the terminal origin (D44 a). It never hosts, frames or proxies a terminal, and the CSP (`connect-src 'self'`, `frame-ancestors 'none'`, `default-src 'self'`) could not reach one anyway (D46 b).
+
+Not built, proposed in the same owner exception: `GET /rollups?host=<host_id>&res=60|900&since=<bucket>` → `{"host", "res", "rows": [[bucket, cpu_pct, mem_pct, load1, n], ...]}`, at most 1440 rows, for machine sparklines. Until it exists the page shows current values only.
+
+## 3. Loading the page with the key
+
+Relative module imports do not carry `?k=`, and live.py answers a request without the key with 404. So:
+
+1. `index.html` has one small inline boot script in `<head>`, trusted by the response's nonce. It reads `k` from `location.search` and writes an import map whose keys are the absolute module URLs (`/ops/assets/js/store.js`) and whose values are the same URLs plus `?k=<encoded key>`. It then adds one stylesheet link per name in `data-css` (each with an `onerror` that removes the link quietly, so a sheet that is not installed breaks nothing) and `<script type="module" src="/ops/assets/js/main.js?k=…">`. It copies `document.currentScript.nonce` onto the import map and the main script.
+2. The module and sheet names come from the boot script's `data-modules` and `data-css`. Every `.js` under `skill/assets/ops/js/`, the generated `status`, and P4b's `accounts-panel` and `accounts-model` must be in `data-modules`; every `.css` under `skill/assets/ops/` and P4b's `accounts` must be in `data-css` (a test enforces both). A module missing from the map loads without `?k=` and gets 404.
+3. Modules import each other with relative paths (`./store.js`), which Node also resolves for tests. The browser resolves them to absolute URLs, which the import map then rewrites.
+4. Every `fetch` and `EventSource` URL, every stylesheet `main.js` adds, and every link between views (`<a href>` to another `/view/<area>` or `/ops`) is built by `fmt.withKey(path, location.search)`, which appends the same key. A plain browser or wallboard that follows a view link therefore keeps the key.
+5. **Where the key appears:** the import map, the resource URLs the boot script writes, the URLs built with `fmt.withKey` (requests, stylesheets and view-link `href`s). `Referrer-Policy: no-referrer` keeps it out of `Referer`. It is never rendered as visible text, logged, put in `localStorage`, added to the terminal link, or sent to another origin.
+
+`status.js` is generated as `const LIVE = true;\n` + the exact block between `// @pure:status begin` and `// @pure:status end` + `\nexport { liveStatus, liveBasis, badgeParts, actLabel };\n`. A test asserts the block in the generated file is byte-identical to the template's.
+
+## 4. Pure modules (no DOM; each has `tests/js/ops-<name>.test.mjs`)
+
+| Module | Exports | Must hold |
+|---|---|---|
+| `fmt.js` | `esc`, `PAL`, `hex`, `RATE`, `MB`, `GB`, `dur`, `ago`, `pct`, `withKey(path, search)`, `maskEmail` | `esc` escapes `& < > " '`; `hex` accepts only `#rgb`/`#rrggbb`, else a palette fallback; `withKey` never adds `k=` when there is none and keeps a `#fragment` last; `maskEmail` is for P4b only (no `p4/ops` caller) and its output still goes through `esc` |
+| `provenance.js` | `norm`, `style`, `edgeStyle(type, p)`, `PROV`, `INFERRED` | `declared → reported`; anything unknown → `inferred`; inferred is always dashed, orange and prefixed `≈ `; observed never dashed; approve is double only when not inferred; shared tables frozen |
+| `match.js` | `matchProcs(machine, procs)` | Behaviour-identical to the classic template's `matchProcs` (parity test) |
+| `store.js` | `initial()`, `reduce(state, action, deps)`, `PACKET_KINDS` | See §6. Pure. `now` in actions is epoch **milliseconds**; envelope `ts`, `ts_ingest` and `stale_since` stay epoch **seconds** (floats) |
+| `derive.js` | `emptyText`, `counters`, `dispatch`, `rate(log, nowMs, windowS)`, `tokens`, `contexts` | No event ⇒ "No recent events", never 0; Claude and agy tokens/context ⇒ "not available until P2"; Codex context % = `last_input_tokens / context_window` (newest turn), carries `≈`, and is not shown when `last_input_tokens` is absent; the cumulative `input_tokens` is never divided by the window (F4); counters include `check` and `other` and sum to `all`; `rate` uses `ts_ingest` (hub clock) |
+| `tiers.js` | `SUB_W`, `widthTier(w)`, `tierInfo(w, h, coarse)`, `MODES`, `autoMode(w, h, saved)`, `SPEC`, `dockHeight(s, vh, rem)`, `AREAS`, `ROLES`, `viewLayout(area, w, h, {count, saved})` | Tiers per §7; every boundary tested; NaN-safe |
+| `ui-state.js` | `KEY`, `STATES`, `parseHash`, `defaults`, `load(storage, {hash, w, h})`, `save(storage, s)`, `keyAction(evt)`, `step(s, action)`, `gripKey(...)` | Hash overrides storage; bad JSON ⇒ defaults; `max` never restored; an automatic mode is never saved as the user's choice; `L` legend, `T`/`R` mode, `G` hide dock, `F` max, `Escape` close; modifiers, repeat and inputs ignored |
+| `tree-layout.js` | `buildBands`, `layoutTree(model, W, H, u, opts)`, `prep`, `route`, `jumper`, `junctions`, `designator` | Tiers from `kind`; works with no edges and no parents (P1); empty machine ⇒ thin band; deterministic; no NaN; prototype-safe maps |
+| `ring-layout.js` | `wrapPi`, `GAP`, `MIN_ARC`, `allocRing(machines)`, `nodeAngles`, `geo(R, opts)`, `fitRing(W, H, opts)`, `chordPts` | Arcs clockwise from −π/2; slots sum to 2π; empty machine gets `MIN_ARC`; deterministic; finite for degenerate input |
+| `feed.js` | `SSE_KINDS`, `createFeed({fetch, EventSource, onAction, now, withKey, search, setTimeout, clearTimeout, events})` → `{start, stop, stats}` | See below |
+
+**`feed.js` protocol** (P1 §7):
+- **Polling:** `/live.json` every 15 s, and `/snapshot` on the same timer (F6), which updates only the host flags and the host → machine map, never the history.
+- **Event spine** (only when `events` is true; §7 lists the views): `/snapshot`, then `/history?since=<from>&limit=1000` paged until `next` stops moving, then one `EventSource('/events?since=<last id>')`. `<from>` is `max(0, snapshot.last_id - 400)` on a fresh load or after a reset (F7: never backfill the whole store), else the last id seen.
+- **Items:** every `/history` item and every SSE `data` is the flat stored envelope `{v, kind, host_id, epoch, boot_id, host_seq, ts, mono, provenance, source, data}` plus `id` and `ts_ingest` (F1). There is no `env` wrapper. Hub events (`gap`, `collector.reset`) have `host_seq` null, `mono` null, `ts` = ingest time and `source.adapter` `"hub"`; other adapters are `collector`, `sampler`, `claude-register`, `codex-rollout`.
+- **SSE names:** P1 sends `event: <kind>`. `SSE_KINDS` lists all 15 P1 kinds (13 collector kinds plus `gap` and `collector.reset`) and must change with every P1 §4 change (F15); a test compares it with the fixture kinds.
+- **Reset:** `event: reset`, `id: <max_id>`, `data: {"store_id": "<16 hex>"}`, sent when `max_id - since > 10000`, `since < min_id - 1` or `since > max_id`. The feed closes the stream, dispatches `{type:'reset'}`, and reloads `/snapshot` then `/history` from `max(0, last_id - 400)`. A `/snapshot` whose `store_id` differs from the one held, or whose `last_id` is below the ids seen, also means the ids restarted (the store resets first).
+- **Errors:** a 404 on any P1 route ⇒ `{type:'collector', on:false}` and retry every 60 s; an SSE error closes the stream and reconnects through `/snapshot` and `/history`; separate backoffs (3, 6, 12, 24, 48, 60 s) for loads and stream; a 503 (the hub's 8-client cap) backs off the same way. Dedupe by id happens in the store. A throwing consumer never stops polling (`stats().consumerErrors`).
+- **One feed per page** (F10): `main.js` creates at most one feed, and opens `/events` only in views that need events. `stop()` closes the stream and the timers while `document.hidden`; `start()` on becoming visible reloads `/live.json`, `/snapshot` and `/history` from the last id, then reopens the stream.
+
+## 5. DOM modules (thin; smoke-tested with a fake DOM where practical, otherwise by the headless checks)
+
+**Mount interface.** Every DOM module except `main.js` exports `mount(el, ctx)` returning `{render(state, dirty), resize(w, h), destroy()}`. `ctx = {esc, hex, ui, setUi(patch), select(id), selected(), openInspector(ref), now(), reducedMotion(), view, withKey(path)}`. `render` is called by `main.js` inside its single rAF loop only when something changed (`dirty` is a Set of `'machines' | 'agents' | 'log' | 'pulses' | 'hosts' | 'ui'`). Each DOM module owns its own stylesheet (`machines.css`, `pipeline.css`, `panels.css`, `dock.css`; `chrome.css` for header, legend, inspector and views). Markup strings never contain `style="..."` (§2); per-element sizes and colours are applied through the CSSOM after insertion.
+
+`main.js` (wires feed → store → render, one rAF loop with dirty flags, nothing drawn while hidden, DPR capped at 1.5, live `matchMedia('(prefers-reduced-motion: reduce)')`, stops the feed while hidden), `header.js` (its links to other views use `ctx.withKey`), `machines.js`, `pipeline.js` (Agent Activity column + role columns), `panels.js`, `dock.js` (Tree | Ring controller), `tree-view.js`, `ring-view.js`, `inspector.js`, `legend.js`, `views.js` (per-area plan and mounting), `terminal-view.js`, `accounts-slot.js` (dynamic `import('./accounts-panel.js')`; on failure an empty state "Accounts panel not installed").
+
+**`terminal-view.js`** is permanently a static link to the terminal's own origin (D44 a): a bare `https://` origin set at deploy time, rendered as a plain `<a href>` without the page key; when none is configured, an empty state saying so. It never hosts, frames or connects to a terminal, and nothing on this page reads or runs a shell (D46 b).
+
+**The accounts interface** (P4b ships `accounts-panel.js` and `accounts-model.js` on branch `p4/accounts`; `p4/ops` must work without them): `accounts-panel.js` exports `mountAccountsChip(el, ctx)` and `mountAccountsPanel(el, ctx)`, each returning `{update(), destroy()}`. `ctx = {fetchJSON(path) → Promise, getState() → store state, subscribe(fn) → unsubscribe, openPanel()}`. Codex usage is read from `state.sessions` (§6: `harness === 'codex'`, `usage.rate_limits`, `usage.last_input_tokens`, `usage.context_window`, `usageTs`); P1 never sends `plan_type` or `resets_in_seconds`. The page calls the chip in its header and the panel in `/view/accounts` and in the bottom row next to "Tokens & context". All text from data goes through `esc`; all colours through `hex`. The machine `host` field from `/live.json` is never rendered.
+
+## 6. Store semantics
+
+Actions: `{type:'live', body, now}`, `{type:'snapshot', body, now, seen}`, `{type:'history', body, now}`, `{type:'event', id, kind, env, now}` (`env` is the flat SSE `data` object itself, never a wrapper; `id` and `kind` are the SSE `id:` and `event:` lines, and `env.kind` wins when present), `{type:'reset'}`, `{type:'collector', on}`, `{type:'error', what, now}`.
+
+- **Machines and agents** come from `/live.json` `machines[]` (records, provenance `reported`) and `metrics[<machine id>]` (observed). Look metrics up by machine id; never iterate `metrics` keys (`taken` lives there). A body without a `machines` array is ignored and the previous state kept. P1 never serves a machine's `collector` block; the store drops `collector` and `host` from every record anyway, and the `host` field is never rendered.
+- **Hosts → machines:** only through `/snapshot` `hosts[<host_id>].machine_id` (`state.hostMap`). A `host_id` may differ from the machine id (a `collector.host_id` override). Never join by name, never read the collector block or SSH alias. A host with `machine_id` null, or not in the snapshot yet, is kept per host under `state.unknown` and shown at machine level as "unknown machine"; when a later snapshot maps it, its log, session and break entries move to that machine.
+- **Status** per agent: `liveStatus` and `liveBasis` from `status.js`, on the procs that `matchProcs` gives that agent. Unmatched procs become "not in records" nodes, always `inferred`.
+- **Snapshot** sets per-host `stale`, `staleSince` (`stale_since`, float epoch seconds or null; `staleSinceMs` for display), `sampleFresh`, `offset` (`offset_s`) and the latest sample (`latest_sample` is the `host.sample` **data object**, not an envelope). It also records `store_id`. A stale host is drawn dimmed with "stale since HH:MM" and never animates. It is re-read every 15 s (§4), so a host that goes stale or recovers changes without a reload.
+- **Events** are flat envelopes (§4), applied in id order; an id ≤ `lastId` is dropped. The run log keeps 400 entries and excludes `heartbeat` and `host.sample`; each entry keeps `ts` (host clock) and `ts_ingest` (hub clock). Log text is composed from `data` fields only.
+- **Animation** (the `pulses` list, consumed by the views): only envelopes with `provenance === 'observed'` produce a pulse, only when they arrive live (SSE, not `/history`), only for a host that is not stale, and only for `proc.start`, `proc.exit`, `session.start`, `session.update`, `session.end`, `turn.start`, `turn.end`, `compaction`, `gap`, `collector.reset`. Pulses attach to a machine, or to an agent card only through an exact Claude pid join (`session.*.data.pid ∈ latest_sample.procs[].pids` of a matched group). `PACKET_KINDS` is empty in P1: nothing travels along an edge.
+- **Edges:** none in P1. Machine → agent membership is the only structure. `awaiting` is always empty.
+- **Sessions** live in `state.sessions`, keyed `<host_id>|<session_id>`: `{hostId, host, harness, sessionId, agent, status, ended, usage, usageTs, turns, lastTurnMs, compactions}`. `host` is the mapped machine id or null. `usage` is the last `token.usage` `data`; `usageTs` its envelope `ts` (epoch seconds). In `usage`, `input_tokens` is the session's **cumulative** input and `last_input_tokens` the newest turn's input (what fills the context window). Codex `token.usage`, `turn.*` and `compaction` attach to the machine through `host_id` and to the session id, never to a card.
+- **`gap` / `collector.reset`** add a visible break marker for that host. Never interpolated.
+- **`reset`** returns `initial()` except UI-independent config.
+- **Collector off** (P1 routes 404): the bus, log and graph show "Event feed not enabled yet: showing 15-second snapshots". Polling surfaces keep working.
+
+## 7. Width tiers and the focused views
+
+| Tier | Condition | Page |
+|---|---|---|
+| `fold` | w < 520 | one column; folded Duo (382×562) and phones |
+| `narrow` | 520 ≤ w < 900 | unfolded portrait (669×786, 669×951) |
+| `mid` | 900 ≤ w < 1180 | landscape (951×669) |
+| `wide` | 1180 ≤ w < 1800 | desktop |
+| `wall` | w ≥ 1800 | side panels move right; ≥ 2300 root font 20px |
+
+`/ops` is the full Option D page (it may scroll on small screens). Each `/view/<area>` has **no top navigation of its own**, fits the viewport with **no page scroll** at 382×562, 669×786, 951×669 and desktop, and scrolls only inside its own lists. A same-origin link to another `/view/<area>` is a plain `<a href>` built with `fmt.withKey` (§3), which the app turns into a tab switch. Every view root carries `data-fit="<area>"`.
+
+| View | Shows | Feed |
+|---|---|---|
+| `/ops` | everything | `/live.json` + `/snapshot` + events |
+| machines | machine blocks with bars and details | `/live.json` + `/snapshot` + events |
+| pipeline | Agent Activity column and the role columns (Plan, Build, Review, Merge, Human approval), labelled as roles, not live stages | `/live.json` + `/snapshot` + events |
+| graph | the mission graph, Tree \| Ring, filling the view | `/live.json` + `/snapshot` + events |
+| terminal | a static link to the terminal origin (§5), permanently | none |
+| accounts | the P4b panel when installed, else an empty state | `/live.json` (+ `/accounts.json` from P4b); no `/events` |
+
+At most one `/events` connection per page, held only while the page is visible (the hub allows 8 SSE clients in total).
+
+## 8. Provenance rules on screen (investigation §7.3)
+
+Observed: solid. Reported (and declared): outlined. Inferred: dashed, orange, with "≈". Only observed events animate. Clicking a pulsed element opens the inspector with its source event id.
+
+## 9. Privacy
+
+Fixtures use machines `alpha`, `bravo`, `charlie`, `delta`, `echo` (host_ids include `bravo-1` and an unmapped `foxtrot`) and labels like `lane-1`. No real hosts, users, paths, emails or usage figures anywhere. The machine `host` field is never rendered; the SSH alias never reaches the browser.

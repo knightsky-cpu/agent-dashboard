@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent dashboard</title>
+<!-- The CSP hashes only this script's text: change modules and sheets in the data- attributes, not the code. -->
+<script data-boot data-css="theme chrome dock machines panels pipeline accounts" data-modules="main status fmt provenance match store derive tiers ui-state tree-layout ring-layout feed header machines pipeline panels dock tree-view ring-view inspector legend views terminal-view accounts-slot accounts-panel accounts-model">
+(() => {
+  const s = document.currentScript;
+  const d = s.dataset;
+  const nonce = s.nonce || '';
+  const k = new URLSearchParams(location.search).get('k');
+  const q = k ? '?k=' + encodeURIComponent(k) : '';
+  const words = t => (t || '').split(/\s+/).filter(Boolean);
+  const js = '/ops/assets/js/';
+  const imports = {};
+  for (const n of words(d.modules)) imports[js + n + '.js'] = js + n + '.js' + q;
+  const map = document.createElement('script');
+  map.type = 'importmap';
+  if (nonce) map.nonce = nonce;
+  map.textContent = JSON.stringify({imports});
+  const nodes = [map];
+  for (const n of words(d.css)) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.onerror = () => link.remove();
+    link.href = '/ops/assets/' + n + '.css' + q;
+    nodes.push(link);
+  }
+  const main = document.createElement('script');
+  main.type = 'module';
+  if (nonce) main.nonce = nonce;
+  main.src = js + 'main.js' + q;
+  nodes.push(main);
+  document.head.append(...nodes);
+})();
+</script>
+</head>
+<body data-view="__VIEW__">
+<!-- Regions (contract §5): main.js keeps the ones views.js plans for this view and removes the rest. -->
+<main id="app" class="app">
+<header id="hdr" class="hdr"></header>
+<div id="board" class="board">
+<section id="machines" class="region" aria-label="Machines"></section>
+<section id="pipeline" class="region" aria-label="Agent Activity and role columns"></section>
+</div>
+<section id="panels" class="region" aria-label="Run log, dispatch, tokens and context"></section>
+<section id="area" class="region" aria-live="polite"></section>
+<div id="legend" class="lgw"></div>
+<section id="dock" class="region" aria-label="Mission graph"></section>
+<aside id="insp" class="insp" aria-label="Inspector" hidden></aside>
+</main>
+<noscript><p class="noscript">This page needs JavaScript.</p></noscript>
+</body>
+</html>

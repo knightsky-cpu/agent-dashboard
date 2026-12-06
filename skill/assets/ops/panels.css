@@ -1,0 +1,132 @@
+/* Bottom-row panels (panels.js): Run log, Dispatch, Tokens & context, accounts slot.
+   Ported from the workshop prototype's .side block. Width tiers come from html[data-tier] (set by main.js):
+   wide (default) three columns; mid and narrow two columns with the log full width; fold one column;
+   wall a right-hand column with a taller log and two-line rows. No infinite animations. */
+.side-wrap{container:side/inline-size}
+.side{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr) minmax(0,1fr);gap:.875rem;align-items:stretch;font-size:.875rem;line-height:1.45}
+.side:has(#acctSlot:not(:empty)){grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)}
+.side .pn{position:relative;background:var(--panel,#0a0d1c);border:1px solid var(--edge,#1c2340);border-radius:8px;padding:.55rem .75rem .6rem;display:flex;flex-direction:column;min-width:0}
+.side .pn-acct:has(#acctSlot:empty){display:none}
+.side .acct-slot{min-width:0}
+.side .ph{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;margin-bottom:.4rem}
+.side .ttl{font:700 .75rem/1 var(--disp,system-ui,sans-serif);letter-spacing:.12em;text-transform:uppercase;color:var(--dim,#8d96bf)}
+.side .ph span:not(.ttl){font:400 .625rem var(--mono,ui-monospace,Menlo,monospace);color:var(--dim,#8d96bf);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side .empty{margin:.35rem .1rem;color:var(--dim,#8d96bf);font:400 .75rem/1.4 var(--text,system-ui,sans-serif)}
+.side .note{margin:.35rem 0 0;color:var(--dim,#8d96bf);font-size:.6875rem;line-height:1.4}
+.side .note b{color:var(--ink,#e8ecff);font-weight:500}
+.side .gl{width:.8rem;height:.8rem;flex:none;color:var(--c,var(--dim,#8d96bf));overflow:visible}
+
+/* ---------- run log ---------- */
+.side .log{container-type:inline-size;height:13.5rem;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;font:400 .6875rem/1.55 var(--mono,ui-monospace,Menlo,monospace);background:#06081280;border:1px solid #ffffff08;border-radius:4px;padding:.25rem .4rem}
+.side .lr{display:grid;grid-template-columns:4.3rem 6px 5.2rem 7.4rem minmax(0,1fr) 4.8rem;gap:.5rem;align-items:center;white-space:nowrap;
+  width:100%;margin:0;padding:0 .15rem;border:0;border-radius:2px;background:none;color:inherit;font:inherit;text-align:left;cursor:default}
+.side button.lr{cursor:pointer}
+.side button.lr:hover{background:#ffffff0a}
+.side button.lr:focus-visible{outline:2px solid var(--n1,#00e5ff);outline-offset:-1px}
+.side .lr time{color:#6f78a3;font-variant-numeric:tabular-nums}
+.side .lr .d{width:6px;height:6px;border-radius:50%;background:var(--c);box-shadow:0 0 6px var(--c)}
+.side .lr .a{color:var(--ink,#e8ecff);overflow:hidden;text-overflow:ellipsis}
+.side .lr .ty,.side .lr .dd{overflow:hidden;text-overflow:ellipsis}
+.side .lr .ty{color:#9aa3cc}
+.side .lr .ty.k-proc{color:#7fe8ff}
+.side .lr .ty.k-session{color:#c9b8ff}
+.side .lr .ty.k-turn,.side .lr .ty.k-token,.side .lr .ty.k-compaction{color:#c8ff6e}
+.side .lr .ty.k-adapter{color:var(--err,#ff3b5c)}
+.side .lr .ty.k-gap{color:var(--review,#ffd21f)}
+.side .lr .dd{color:#b6bddc}
+.side .lr .pv{color:#7b84ad;text-align:right;overflow:hidden;text-overflow:ellipsis}
+.side .lr .pv.dsh{color:var(--wait,#ff7a2f)}
+/* inferred: dashed and orange, never a solid dot */
+.side .lr.dsh{box-shadow:inset 2px 0 0 -1px var(--wait,#ff7a2f);border-left:1px dashed var(--wait,#ff7a2f)}
+.side .lr.dsh .d{background:none;border:1px dashed var(--wait,#ff7a2f);box-shadow:none}
+/* gap / collector.reset: a visible break in the log, never interpolated across */
+.side .lr.brk{margin:.15rem 0;border-top:1px dashed var(--review,#ffd21f);border-bottom:1px dashed var(--review,#ffd21f);
+  background:repeating-linear-gradient(135deg,#ffd21f12 0 6px,transparent 6px 12px)}
+.side .lr.brk .dd{color:var(--review,#ffd21f);font-weight:500;white-space:normal}
+/* one-shot highlight for a newly observed, pulsed row (finite, removed by the next render) */
+.side .lr.nw{animation:side-lr-new 1.4s ease-out 1}
+@keyframes side-lr-new{from{background:#ffffff1f}to{background:transparent}}
+
+/* ---------- dispatch ---------- */
+.side .dr{display:grid;grid-template-columns:4.2rem minmax(0,1fr) 4.6rem;gap:.15rem .5rem;align-items:center;padding:.32rem 0;border-bottom:1px solid #ffffff0b;font-size:.6875rem}
+.side .dr:last-of-type{border-bottom:0}
+.side .dr>b{font:700 .8125rem var(--disp,system-ui,sans-serif);color:var(--c);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side .dr.stale{opacity:.5}
+.side .dr .blk{display:flex;gap:3px;flex-wrap:wrap}
+.side .dr .blk i{width:9px;height:9px;border-radius:2px;background:var(--idle,#5d678f)}
+.side .dr .blk i.s-busy{background:var(--c)}
+.side .dr .blk i.s-review{background:var(--review,#ffd21f)}
+.side .dr .blk i.s-wait{background:var(--wait,#ff7a2f)}
+.side .dr .blk i.s-check{background:var(--switch,#6d7bd0)}
+.side .dr .blk i.s-off{background:var(--faint,#3a4268)}
+.side .dr .blk i.dsh{outline:1px dashed var(--wait,#ff7a2f);outline-offset:1px}
+.side .dr .blk i.u{background:none;outline:none;border:1px dashed var(--wait,#ff7a2f)}
+.side .dr .blk .none{color:var(--dim,#8d96bf);font-size:.625rem}
+.side .dr .dn{font:400 .625rem var(--mono,ui-monospace,Menlo,monospace);color:var(--dim,#8d96bf);text-align:right;white-space:nowrap}
+.side .dr .dn b{font:500 .6875rem var(--mono,ui-monospace,Menlo,monospace);color:var(--ink,#e8ecff)}
+.side .bar{grid-column:2/4;height:4px;border-radius:2px;background:#ffffff10;overflow:hidden}
+.side .bar i{display:block;height:100%;border-radius:2px;background:var(--c);box-shadow:0 0 8px var(--c)}
+
+/* ---------- tokens and context ---------- */
+.side .hx{display:grid;grid-template-columns:4.6rem minmax(0,1fr) 4rem;gap:.2rem .5rem;align-items:center;font-size:.6875rem;margin-bottom:.2rem}
+.side .hx .hn{display:flex;align-items:center;gap:.3rem;color:var(--ink,#e8ecff);white-space:nowrap}
+.side .hx .hs{color:var(--dim,#8d96bf);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side .hx .hs.na{color:#6f78a3;font-style:italic}
+.side .hx .v{font:500 .6875rem var(--mono,ui-monospace,Menlo,monospace);text-align:right;color:var(--dim,#8d96bf);white-space:nowrap}
+.side .hx .v.dsh{color:var(--wait,#ff7a2f)}
+.side .cxl{margin-top:.45rem;border-top:1px dashed var(--edge,#1c2340);padding-top:.35rem}
+.side .cr{display:grid;grid-template-columns:minmax(0,7.6rem) minmax(0,1fr) 3rem;gap:.15rem .5rem;align-items:center;font-size:.6875rem;padding:.1rem 0}
+.side .cr .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:.3rem}
+.side .cr .gb{position:relative;height:6px;border-radius:3px;background:#ffffff10}
+.side .cr .gb i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--c);box-shadow:0 0 8px var(--c)}
+.side .cr .gb i.hot{background:var(--wait,#ff7a2f);box-shadow:0 0 8px var(--wait,#ff7a2f)}
+.side .cr.dsh .gb{outline:1px dashed color-mix(in srgb,var(--wait,#ff7a2f) 70%,transparent);outline-offset:1px}
+.side .cr .v{font:500 .6875rem var(--mono,ui-monospace,Menlo,monospace);text-align:right;white-space:nowrap}
+.side .cr.dsh .v{color:var(--wait,#ff7a2f)}
+.side .cr.na .n{color:var(--dim,#8d96bf)}
+.side .cr.na .nt{grid-column:2/4;color:#6f78a3;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- width tiers ---------- */
+html[data-tier="mid"] .side,html[data-tier="narrow"] .side,
+html[data-tier="mid"] .side:has(#acctSlot:not(:empty)),html[data-tier="narrow"] .side:has(#acctSlot:not(:empty)){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+html[data-tier="mid"] .side .pn-log,html[data-tier="narrow"] .side .pn-log,
+html[data-tier="mid"] .side .pn-acct,html[data-tier="narrow"] .side .pn-acct{grid-column:1/-1}
+html[data-tier="fold"] .side,html[data-tier="fold"] .side:has(#acctSlot:not(:empty)){grid-template-columns:minmax(0,1fr)}
+html[data-tier="wall"] .side{display:flex;flex-direction:column}
+html[data-tier="wall"] .side .log{height:15.5rem}
+html[data-tier="wall"] .side .lr{grid-template-columns:4.1rem 6px minmax(0,1fr) 7.2rem 5.2rem;grid-template-areas:"t d a y p" ". . x x x";gap:0 .45rem;padding:.1rem .15rem;border-bottom:1px solid #ffffff08}
+html[data-tier="wall"] .side .lr time{grid-area:t}
+html[data-tier="wall"] .side .lr .d{grid-area:d}
+html[data-tier="wall"] .side .lr .a{grid-area:a}
+html[data-tier="wall"] .side .lr .ty{grid-area:y}
+html[data-tier="wall"] .side .lr .dd{grid-area:x;color:#8d96bf}
+html[data-tier="wall"] .side .lr .pv{grid-area:p}
+html[data-tier="wall"] .side .lr.brk .dd{color:var(--review,#ffd21f)}
+
+/* no data-tier on <html> (main.js not wired yet): follow the region's own width instead */
+@container side (max-width:34rem){html:not([data-tier]) .side{display:flex;flex-direction:column}}
+@container side (min-width:34rem) and (max-width:74rem){
+  html:not([data-tier]) .side,html:not([data-tier]) .side:has(#acctSlot:not(:empty)){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  html:not([data-tier]) .side .pn-log,html:not([data-tier]) .side .pn-acct{grid-column:1/-1}
+}
+
+/* the log adapts to its own width (a 4-column row at 1440 is as tight as a phone): drop the provenance
+   column first, then the kind; an inferred row keeps its "≈" in the text. The wall tier keeps two-line rows. */
+@container (max-width:40rem){
+  html:not([data-tier="wall"]) .side .lr{grid-template-columns:4.3rem 6px 5.2rem 7.2rem minmax(0,1fr);gap:.45rem}
+  html:not([data-tier="wall"]) .side .lr .pv{display:none}
+  html:not([data-tier="wall"]) .side .lr.dsh .dd::before{content:"\2248  ";color:var(--wait,#ff7a2f)}
+}
+@container (max-width:30rem){
+  html:not([data-tier="wall"]) .side .lr{grid-template-columns:3.9rem 6px 5.2rem minmax(0,1fr);gap:.4rem}
+  html:not([data-tier="wall"]) .side .lr .ty{display:none}
+}
+
+/* ---------- compact: the pipeline view's log-only strip fills its region and scrolls inside ---------- */
+.side-wrap:has(>.side.compact){height:100%;min-height:0}
+.side.compact{display:flex;flex-direction:column;height:100%;min-height:0}
+.side.compact .pn-log{flex:1 1 auto;min-height:0}
+.side.compact .log{flex:1 1 auto;height:auto;min-height:3rem}
+html .side.compact{display:flex}
+
+@media (prefers-reduced-motion:reduce){.side .lr.nw{animation:none}}

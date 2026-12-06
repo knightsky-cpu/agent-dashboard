@@ -1,0 +1,479 @@
+// The mission graph dock (contract §5, §6, §8), ported from the Option D prototype's GRAPH controller.
+// One panel, two views (Tree | Ring), three states (collapsed | expanded | max). In /view/graph it fills the view.
+// P1 honesty: no edges, nothing travels, no approval holds, so the counters are busy and waiting only; the live dot
+// and every pulse come from observed events only (the store makes pulses for nothing else); stale hosts never pulse.
+// The helpers above mount() are pure and unit tested; mount() (DOM) is covered by the headless checks.
+import { esc as escape, hex } from './fmt.js';
+import { counters, emptyText } from './derive.js';
+import { dockHeight, SUB_W } from './tiers.js';
+import { STATES, step, gripKey } from './ui-state.js';
+import { INFERRED, norm } from './provenance.js';
+import { machineOf, hostOf } from './views.js';
+import * as treeView from './tree-view.js';
+import * as ringView from './ring-view.js';
+
+export const PULSE_LIFE = 1100; // ms an observed pulse ring animates
+export const STILL_LIFE = 1300; // ms a reduced-motion still highlight stays
+export const NO_FLIGHT = 'hand-offs in flight: n/a until P2';
+export const SUB = Object.freeze({
+  tree: 'command ▸ coordination ▸ lanes by machine ▸ first pass ▸ verdict ▸ merge ▸ owner',
+  ring: 'every agent on a ring of machine arcs · routes arrive with P2',
+});
+
+const own = (o, k) => (o !== null && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
+const list = v => (Array.isArray(v) ? v : []);
+const str = v => (v === undefined || v === null ? '' : String(v));
+const pad2 = n => String(n).padStart(2, '0');
+const num = (v, d) => (v !== null && v !== '' && Number.isFinite(+v) ? +v : d);
+const hm = s => { const d = new Date(s * 1000); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+
+// The same ids as the pipeline cards, so a selection made anywhere highlights everywhere.
+export const agentId = (machine, name, unrecorded) => str(machine) + (unrecorded ? '|proc|' : '|agent|') + str(name);
+
+export function selectedId(ref) {
+  if (!ref || typeof ref !== 'object' || (ref.type !== 'agent' && ref.type !== 'unrecorded')) return null;
+  return agentId(ref.machine, ref.name, ref.type === 'unrecorded');
+}
+
+const KIND = { coord: 'Claude coordinator', merge: 'Claude merger', plan: 'Claude planning', build: 'Claude builder', codex: 'Codex lane',
+  agy: 'agy first pass', verify: 'Claude review', agent: 'Agent', subagent: 'Claude subagent', human: 'Person' };
+const STATUS = { busy: 'busy', review: 'in review', wait: 'waiting', idle: 'idle', check: 'check', off: 'not running' };
+const STC = { review: '#ffd21f', wait: '#ff7a2f', idle: '#5d678f', off: '#5d678f', check: '#6d7bd0' };
+const HARN = { claude: 'Claude', codex: 'Codex', agy: 'agy', person: 'Person' };
+const ROLES = ['plan', 'build', 'review', 'merge', 'approval'];
+const ROLE_OF = { coord: 'plan', plan: 'plan', agy: 'review', verify: 'review', merge: 'merge', human: 'approval' };
+const roleOf = k => (typeof k === 'string' && Object.hasOwn(ROLE_OF, k) ? ROLE_OF[k] : 'build');
+const harnessOf = k => (k === 'codex' ? 'codex' : k === 'agy' ? 'agy' : k === 'human' ? 'person' : 'claude');
+
+// Harness glyph: circle Claude, hexagon Codex, diamond agy, square person; inferred: dashed orange stroke.
+export function glyph(harness, fill, inferred) {
+  const at = 'class="shp" fill="' + hex(fill) + '" stroke="' + (inferred ? INFERRED : '#0b0b0b') + '" stroke-width="'
+    + (inferred ? 1.3 : 1) + '"' + (inferred ? ' stroke-dasharray="2 1.4"' : '');
+  let el;
+  if (harness === 'codex') {
+    const p = [0, 1, 2, 3, 4, 5].map(k => { const t = (Math.PI / 3) * k + Math.PI / 6; return (5.8 * Math.cos(t)).toFixed(2) + ',' + (5.8 * Math.sin(t)).toFixed(2); }).join(' ');
+    el = '<polygon points="' + p + '" ' + at + '/>';
+  } else if (harness === 'agy') el = '<rect x="-4.1" y="-4.1" width="8.2" height="8.2" transform="rotate(45)" ' + at + '/>';
+  else if (harness === 'person') el = '<rect x="-4.7" y="-4.7" width="9.4" height="9.4" ' + at + '/>';
+  else el = '<circle r="5.2" ' + at + '/>';
+  return '<svg class="sh" viewBox="-6.5 -6.5 13 13" aria-hidden="true">' + el + '</svg>';
+}
+
+// store state -> the graph model both views draw. Ports follow the pipeline's order (role, then machine, records
+// before unrecorded procs), so "port 07" is the same agent on the bus, the tree and the ring.
+// {machines: [{id, name, os, color, stale, staleText, breaks, ids}], agents: [...], byId, tree: {machines, agents, edges: []}}
+export function graphModel(state) {
+  const s = state || {}, by = {}, byId = Object.create(null);
+  for (const r of ROLES) by[r] = [];
+  const breaks = list(s.breaks);
+  const machines = list(s.machines).filter(m => m && typeof m.id === 'string').map((m, mi) => {
+    const color = hex(m.color, mi), h = hostOf(s, m.id) || {}, stale = h.stale === true;
+    const mm = { id: m.id, name: str(m.name || m.id), os: str(m.os), color, stale,
+      staleText: stale ? (Number.isFinite(h.staleSince) ? 'stale since ' + hm(h.staleSince) : 'stale') : '',
+      breaks: breaks.filter(b => b && machineOf(s, b.host) === m.id).length, ids: [] };
+    const base = { machine: mm.id, machineName: mm.name, color, stale, staleText: mm.staleText };
+    for (const a of list(m.agents)) {
+      if (!a || typeof a !== 'object') continue;
+      const status = str(a.status) || 'idle', harness = harnessOf(a.kind), label = STATUS[status] || status;
+      const badge = a.badge && typeof a.badge === 'object' && a.badge.text ? str(a.badge.text) : label;
+      const basisInferred = !!(a.basis && typeof a.basis === 'object' && norm(a.basis.basis) === 'inferred');
+      by[roleOf(a.kind)].push({ ...base, id: agentId(m.id, a.name), name: str(a.name), kind: str(a.kind) || 'agent', harness,
+        kindLabel: str(a.kindLabel || KIND[a.kind] || a.kind || 'Agent'), status, statusLabel: badge, basisInferred,
+        provenance: 'reported', inferred: false, ref: { type: 'agent', machine: mm.id, name: str(a.name) } });
+    }
+    for (const u of list(m.unrecorded)) {
+      if (!u || typeof u !== 'object') continue;
+      const p = u.proc && typeof u.proc === 'object' ? u.proc : {}, tool = str(u.tool || p.tool);
+      const harness = harnessOf(tool), act = typeof p.act === 'string' ? p.act : null;
+      const status = Object.hasOwn(STATUS, act) ? act : 'idle';
+      by[harness === 'agy' ? 'review' : 'build'].push({ ...base, id: agentId(m.id, u.name, true), name: str(u.name),
+        kind: harness === 'codex' ? 'codex' : harness === 'agy' ? 'agy' : 'build', harness, kindLabel: HARN[harness] + ' process',
+        status, statusLabel: '≈ ' + (act ? STATUS[status] : 'running'), basisInferred: true,
+        provenance: 'inferred', inferred: true, ref: { type: 'unrecorded', machine: mm.id, name: str(u.name) } });
+    }
+    return mm;
+  });
+  const agents = ROLES.flatMap(r => by[r]);
+  const mIndex = new Map(machines.map(m => [m.id, m]));
+  agents.forEach((a, i) => {
+    a.port = i; a.pn = pad2(i + 1);
+    a.fill = a.status === 'busy' ? a.color : STC[a.status] || STC.idle;
+    a.svg = glyph(a.harness, a.fill, a.inferred);
+    byId[a.id] = a;
+    const m = mIndex.get(a.machine); if (m) m.ids.push(a.id);
+  });
+  return { machines, agents, byId,
+    tree: { machines: machines.map(m => ({ id: m.id, color: m.color })),
+      agents: agents.map(a => ({ id: a.id, name: a.name, kind: a.kind, machine: a.machine, provenance: a.provenance, harness: a.harness })),
+      edges: [] } };
+}
+
+// The /view/graph dock fills its view and so never collapses; a maximised dock stays maximised.
+export function effState(ui, fill) {
+  const s = ui && STATES.includes(ui.state) ? ui.state : 'expanded';
+  return fill && s === 'collapsed' ? 'expanded' : s;
+}
+
+// o: {ui, fill, vw, vh, rem, headerH, footH, bodyW}. total: the dock's height in px (null: CSS sizes it);
+// body: the graph body's height; dockVar: the --dock-h the page reserves (null: leave it as it is).
+export function dockSize(o) {
+  const ui = (o && o.ui) || {}, state = effState(ui, o && o.fill), mode = ui.mode === 'ring' ? 'ring' : 'tree';
+  const rem = num(o && o.rem, 16), u = rem / 16, hh = Math.max(0, num(o && o.headerH, 0)), fh = Math.max(0, num(o && o.footH, 0));
+  const vw = num(o && o.vw, 0), vh = num(o && o.vh, 0), strip = Math.round(hh + fh + 1);
+  const d = dockHeight({ mode, state, h: ui.h || {}, w: vw, chrome: Math.max(0, hh + fh - Math.round(92 * u)),
+    bodyW: num(o && o.bodyW, vw), headerH: hh, stripH: strip }, vh, rem);
+  const out = { state, mode, low: d.low, cap: d.cap };
+  if (o && o.fill) return { ...out, total: null, body: null, dockVar: 0 };
+  if (state === 'max') return { ...out, total: null, body: null, dockVar: null };
+  if (state === 'collapsed') return { ...out, total: strip, body: 0, dockVar: strip };
+  return { ...out, total: d.height, body: Math.max(0, d.height - hh - fh - 1), dockVar: d.height };
+}
+
+// Records only (derive.counters): an unrecorded process is never counted as a busy agent.
+export function headerCounts(state) {
+  const c = counters(state);
+  return { busy: c.busy || 0, waiting: c.wait || 0 };
+}
+
+export function summary(mode, state, c) {
+  return (mode === 'ring' ? 'Ring' : 'Tree') + ' view, ' + (state === 'max' ? 'maximised' : state) + ': ' + c.busy + ' busy, '
+    + c.waiting + ' waiting. Routes and hand-offs between agents arrive with P2.';
+}
+
+// The header's "last event": the newest run-log entry, or the empty and collector-off texts.
+export function lastEvent(state, esc = escape) {
+  const s = state || {};
+  if (s.collector === false) { const t = str(s.notice) || emptyText.collectorOff; return { text: t, html: esc(t) }; }
+  const log = list(s.log), e = log[log.length - 1];
+  if (!e) return { text: emptyText.events, html: esc(emptyText.events) };
+  const mid = machineOf(s, e.host), m = list(s.machines).find(x => x && x.id === mid), name = m ? str(m.name || m.id) : mid ? str(mid) : 'unknown machine';
+  const inf = norm(e.provenance) === 'inferred';
+  return { text: '#' + e.id + ' ' + name + ' · ' + (inf ? '≈ ' : '') + str(e.text),
+    html: '<b>#' + esc(e.id) + '</b> ' + esc(name) + ' · ' + (inf ? '<span class="w">≈ </span>' : '') + esc(e.text) };
+}
+
+// Pulses (observed events only, made by the store) -> what the views draw now: {kind: 'agent'|'machine', id, k 0..1, still, eventId}.
+// An exact pid join lights its agent; any other pulse lights its machine. Stale hosts and unknown machines never pulse.
+export function pulseFx(state, model, now, rm) {
+  const s = state || {}, out = [], life = rm ? STILL_LIFE : PULSE_LIFE;
+  if (!model) return out;
+  for (const p of list(s.pulses)) {
+    if (!p || !Number.isFinite(p.at)) continue;
+    const age = Math.max(0, now - p.at);
+    if (!(age < life)) continue;
+    if (own(own(s.hosts, p.host), 'stale') === true) continue;
+    const mid = machineOf(s, p.host), m = model.machines.find(x => x.id === mid);
+    if (!m || m.stale) continue;
+    const aid = p.agent ? agentId(mid, p.agent) : null;
+    const fx = { k: rm ? 1 : Math.min(1, age / life), still: !!rm, eventId: p.id, color: m.color };
+    if (aid && model.byId[aid]) out.push({ kind: 'agent', id: aid, ...fx });
+    else out.push({ kind: 'machine', id: m.id, ...fx });
+  }
+  return out;
+}
+
+// The newest pulse for an agent within 5 s: clicking a pulsed element opens the inspector with its source event (§8).
+export function recentPulse(state, id, now) {
+  const ps = list(state && state.pulses);
+  for (let i = ps.length - 1; i >= 0; i--) {
+    const p = ps[i];
+    if (p && p.agent && agentId(machineOf(state, p.host), p.agent) === id && now - p.at < 5000) return p.id;
+  }
+  return null;
+}
+
+// The live dot blinks once for each new pulse (an observed event), never for backfill or an old pulse seen late.
+export function newPulses(state, seen, now) {
+  const s = state || {};
+  let from = seen;
+  const reset = Number.isFinite(s.lastId) && s.lastId < seen;
+  if (reset) from = 0;
+  let last = from, blink = false;
+  for (const p of list(s.pulses)) {
+    if (!p || !(p.id > from) || (reset && p.id > s.lastId)) continue;
+    last = Math.max(last, p.id);
+    if (now - p.at <= 2000) blink = true;
+  }
+  return { blink, last };
+}
+
+/* ------------------------------------------------------------------ DOM ------------------------------------------------------------------ */
+
+const TREE_ICON = '<svg viewBox="0 0 18 14" aria-hidden="true"><rect x=".8" y="5.4" width="3.6" height="3.2" fill="currentColor"/><path d="M4.4 7h3.4M7.8 2.6v8.8M7.8 2.6h3M7.8 11.4h3" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="10.8" y="1" width="6" height="3.2" rx=".5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="10.8" y="9.8" width="6" height="3.2" rx=".5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+const RING_ICON = '<svg viewBox="-8 -7 16 14" aria-hidden="true"><circle r="5.9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-dasharray="6.6 2.6"/><path d="M-4.1 -2.6Q0 0 3.4 3.4M-4.6 2.2Q0 0 4.4 -2.4" fill="none" stroke="currentColor" stroke-width=".9"/></svg>';
+const FOOT_RING = '<span><i class="k-arc"></i>machine arc</span><span><b class="pr"></b>pulse = 1 observed event</span>'
+  + '<span><i class="k-inf"></i>≈ inferred, not in records</span><span>no chords until P2</span>';
+const DESC = 'One mission graph in two views. Tree: agents in tiers by their recorded kind, from the main coordinator through the coordinators, '
+  + 'builders and Codex lanes in one row per machine, first-pass and verdict reviewers, to the merger and the owner. Ring: every agent on a ring '
+  + 'of machine arcs. Routes between agents arrive with P2. Each agent is a button: Enter opens it in the inspector. '
+  + 'Keys: T tree, R ring, G collapse, F maximise, L shows or hides the legends, Escape back.';
+
+export function mount(el, ctx) {
+  const doc = el.ownerDocument, win = doc.defaultView, html = doc.documentElement;
+  const esc = ctx.esc || escape;
+  const fill = ctx.view === 'graph' || !!(ctx.opts && ctx.opts.fill);
+  el.classList.add('dock');
+  el.classList.toggle('fill', fill);
+  el.setAttribute('aria-describedby', 'dkDesc');
+  el.innerHTML = '<div class="dk-hd">'
+    + '<div class="dk-edge" aria-hidden="true"></div>'
+    + '<div class="dk-grip" role="separator" aria-orientation="horizontal" tabindex="0" aria-controls="dkBody" '
+    + 'aria-label="Resize the mission graph. Up and down arrow keys change its height; Enter resets it." title="Drag to resize · double-click resets"><i></i></div>'
+    + '<span class="dk-live" aria-hidden="true" title="Lights once per observed event"></span>'
+    + '<div class="dk-tt"><b>Mission graph</b><span class="dk-sub"></span></div>'
+    + '<div class="dk-sw" role="radiogroup" aria-label="Graph type: T for tree, R for ring"><i class="thumb" aria-hidden="true"></i>'
+    + '<button type="button" role="radio" data-mode="tree" aria-checked="true" tabindex="0" title="Command tree (T)">' + TREE_ICON + '<span class="t">Tree</span><kbd>T</kbd></button>'
+    + '<button type="button" role="radio" data-mode="ring" aria-checked="false" tabindex="-1" title="Signal ring (R)">' + RING_ICON + '<span class="t">Ring</span><kbd>R</kbd></button></div>'
+    + '<div class="dk-cts" aria-hidden="true" title="' + esc(NO_FLIGHT) + '"><span data-k="bsy" title="busy agents"><b>0</b>busy</span>'
+    + '<span data-k="wai" title="waiting agents"><b>0</b>wait<i class="lf">ing</i></span></div>'
+    + '<span class="dk-last" aria-hidden="true"></span>'
+    + '<span class="vh dk-sum"></span>'
+    + '<div class="dk-bts">'
+    + '<button class="dk-btn dk-max" type="button" aria-pressed="false"><span class="ic mx" aria-hidden="true">⤢</span><span class="t">Max</span><kbd>F</kbd></button>'
+    + '<button class="dk-btn dk-col" type="button" aria-expanded="true" aria-controls="dkBody"><span class="ic" aria-hidden="true">▾</span><span class="t">Hide</span><kbd>G</kbd></button>'
+    + '</div></div>'
+    + '<p id="dkDesc" class="vh">' + DESC + '</p>'
+    + '<div class="dk-body" id="dkBody"><p class="dk-note" role="status" hidden></p>'
+    + '<div class="dk-view" data-v="tree"></div><div class="dk-view" data-v="ring" hidden></div></div>'
+    + '<div class="dk-ft">'
+    + '<span class="dk-key" data-for="tree" role="note" aria-label="Tree view key">' + treeView.KEY_TREE + '</span>'
+    + '<span class="dk-key" data-for="ring" role="note" aria-label="Ring view key">' + FOOT_RING + '</span>'
+    + '<button type="button" class="lgb dk-lgc" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend<kbd aria-hidden="true">L</kbd></span></button>'
+    + '<span class="dk-keys" aria-hidden="true"><kbd>T</kbd>tree <kbd>R</kbd>ring ' + (fill ? '' : '<kbd>G</kbd>hide ') + '<kbd>F</kbd>max <kbd>L</kbd>legend <kbd>Esc</kbd>back</span>'
+    + '</div>';
+  const q = s => el.querySelector(s);
+  const R = { hd: q('.dk-hd'), grip: q('.dk-grip'), edge: q('.dk-edge'), live: q('.dk-live'), sub: q('.dk-sub'), sw: q('.dk-sw'),
+    bsy: q('[data-k="bsy"] b'), wai: q('[data-k="wai"] b'), last: q('.dk-last'), sum: q('.dk-sum'), max: q('.dk-max'), col: q('.dk-col'),
+    body: q('.dk-body'), note: q('.dk-note'), ft: q('.dk-ft'), lgc: q('.dk-lgc'),
+    views: { tree: q('.dk-view[data-v="tree"]'), ring: q('.dk-view[data-v="ring"]') } };
+  const radios = [...R.sw.querySelectorAll('[role="radio"]')];
+  if (fill) { R.col.hidden = true; R.grip.hidden = true; R.edge.hidden = true; }
+
+  let model = graphModel({}), last = null, fx = [], seen = 0, size = null, applied = '', dragH = 0, drag = null, swipe = null;
+  let inerted = [], blinkT = 0, stillT = 0, hdrH = -1;
+  const timers = new Set();
+  const later = (fn, ms) => { const t = win.setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
+  const ui = () => ctx.ui || {};
+  const now = () => (ctx.now ? ctx.now() : Date.now());
+  const rm = () => !!(ctx.reducedMotion && ctx.reducedMotion());
+  const invalidate = k => { if (ctx.invalidate) ctx.invalidate(k); };
+  const state = () => effState(ui(), fill);
+  const mode = () => (ui().mode === 'ring' ? 'ring' : 'tree');
+  const showing = () => state() !== 'collapsed' && !doc.hidden;
+
+  // the views share this ctx: the model, the pulses to draw, the selection and whether they are on screen
+  const sub = Object.create(ctx, {
+    graph: { value: () => model }, fx: { value: () => fx }, dockState: { value: state }, fill: { value: fill },
+    selId: { value: () => selectedId(ctx.selected ? ctx.selected() : null) },
+    pick: { value: (id, kbd) => pick(id, kbd) },
+    legendShown: { value: () => ui().legend !== false },
+  });
+  const views = { tree: treeView.mount(R.views.tree, Object.create(sub, { active: { value: () => mode() === 'tree' && showing() } })),
+    ring: ringView.mount(R.views.ring, Object.create(sub, { active: { value: () => mode() === 'ring' && showing() } })) };
+
+  // Opens (or, for the open agent, closes) the inspector; a node pulsed in the last 5 s carries its source event id.
+  function pick(id, kbd) {
+    const a = model.byId[id];
+    if (!a) return;
+    const ref = { ...a.ref };
+    const ev = last ? recentPulse(last, id, now()) : null;
+    if (ev != null) ref.eventId = ev;
+    if (kbd) ref.kbd = true;
+    if (ctx.openInspector) ctx.openInspector(ref); else if (ctx.select) ctx.select(ref);
+  }
+
+  /* ---- state, mode and size ---- */
+  function applyUi() {
+    const st = state(), md = mode(), key = st + '|' + md + '|' + fill;
+    if (key === applied) return false;
+    const was = applied.split('|')[0], hadFocus = el.contains(doc.activeElement) ? doc.activeElement : null, swFocus = R.sw.contains(doc.activeElement);
+    if ((st === 'max') !== (was === 'max')) { el.classList.add('nt'); later(() => el.classList.remove('nt'), 60); }
+    applied = key;
+    el.dataset.state = st; el.dataset.mode = md;
+    html.classList.toggle('dk-max', st === 'max');
+    setInert(st === 'max');
+    radios.forEach(b => { const on = b.dataset.mode === md; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
+    R.views.tree.hidden = md !== 'tree'; R.views.ring.hidden = md !== 'ring';
+    R.sub.textContent = SUB[md];
+    const col = st === 'collapsed';
+    R.col.setAttribute('aria-expanded', String(!col));
+    R.col.querySelector('.ic').textContent = col ? '▴' : '▾'; R.col.querySelector('.t').textContent = col ? 'Show' : 'Hide';
+    R.col.title = col ? 'Expand the mission graph (G)' : 'Collapse to the live strip (G)';
+    R.col.setAttribute('aria-label', col ? 'Expand the mission graph' : 'Collapse the mission graph to a live strip');
+    R.max.setAttribute('aria-pressed', String(st === 'max')); R.max.querySelector('.t').textContent = st === 'max' ? 'Restore' : 'Max';
+    R.max.title = st === 'max' ? 'Restore (F or Esc)' : 'Maximise (F); Esc returns';
+    R.max.setAttribute('aria-label', st === 'max' ? 'Restore the mission graph' : 'Maximise the mission graph');
+    el.setAttribute('aria-label', 'Mission graph, ' + (md === 'tree' ? 'command tree' : 'signal ring') + ', ' + (st === 'max' ? 'maximised' : st));
+    // focus never falls back to the page body
+    if (swFocus) { const r = radios.find(b => b.dataset.mode === md); if (r) r.focus({ preventScroll: true }); }
+    else if (hadFocus && was === 'max' && st !== 'max') R.max.focus({ preventScroll: true });
+    else if (hadFocus && st === 'collapsed' && !R.hd.contains(hadFocus)) R.col.focus({ preventScroll: true });
+    else if (st === 'max' && !hadFocus) { el.setAttribute('tabindex', '-1'); el.focus({ preventScroll: true }); }
+    return true;
+  }
+  // max: the overlay owns focus, so everything else in the page is inert (the inspector stays usable above it)
+  function setInert(on) {
+    inerted.forEach(x => { x.inert = false; });
+    inerted = [];
+    if (!on || !el.parentElement) return;
+    for (const x of el.parentElement.children) if (x !== el && x.id !== 'insp' && !x.inert) { x.inert = true; inerted.push(x); }
+  }
+  function measure() {
+    const rem = parseFloat(win.getComputedStyle(html).fontSize) || 16;
+    const s = dockSize({ ui: dragH ? { ...ui(), h: { ...(ui().h || {}), [mode()]: dragH } } : ui(), fill, vw: win.innerWidth, vh: win.innerHeight,
+      rem, headerH: R.hd.offsetHeight, footH: R.ft.offsetHeight, bodyW: R.body.clientWidth });
+    if (s.total == null) el.style.height = ''; else el.style.height = s.total + 'px';
+    if (s.dockVar != null) html.style.setProperty('--dock-h', s.dockVar + 'px');
+    const bodyH = s.body == null ? '' : s.body + 'px';
+    for (const k of ['tree', 'ring']) if (R.views[k].style.height !== bodyH) R.views[k].style.height = bodyH;
+    R.grip.setAttribute('aria-valuemin', String(s.low)); R.grip.setAttribute('aria-valuemax', String(s.cap));
+    R.grip.setAttribute('aria-valuenow', String(s.state === 'expanded' && s.total ? s.total : 0));
+    R.grip.setAttribute('aria-valuetext', (s.mode === 'tree' ? 'Tree' : 'Ring') + ' panel ' + (s.total || 0) + ' pixels high');
+    size = s;
+    return s;
+  }
+
+  /* ---- render ---- */
+  function render(st, dirty) {
+    const all = !dirty || !last;
+    const has = k => all || dirty.has(k);
+    if (has('machines') || has('agents') || has('hosts') || has('ui') || has('log')) model = graphModel(st);
+    const uiChanged = applyUi();
+    if (all || uiChanged || has('ui') || !size) measure();
+    const c = headerCounts(st);
+    if (R.bsy.textContent !== String(c.busy)) R.bsy.textContent = String(c.busy);
+    if (R.wai.textContent !== String(c.waiting)) R.wai.textContent = String(c.waiting);
+    const le = lastEvent(st, esc);
+    if (R.last.innerHTML !== le.html) R.last.innerHTML = le.html;
+    R.last.title = le.text;
+    R.sum.textContent = summary(mode(), state(), c);
+    const off = st && st.collector === false;
+    R.note.hidden = !off; R.note.textContent = off ? str(st.notice) || emptyText.collectorOff : '';
+    const legend = ui().legend !== false;
+    R.lgc.setAttribute('aria-expanded', String(legend));
+    // the live dot: only a new pulse (an observed event) lights it, briefly; a CSS fade, never a loop
+    if (st && Number.isFinite(st.lastId) && st.lastId < seen) seen = 0;
+    if (has('pulses')) {
+      const np = newPulses(st, seen, now());
+      seen = np.last;
+      if (np.blink && !doc.hidden) {
+        R.live.classList.add('on');
+        win.clearTimeout(blinkT); blinkT = later(() => R.live.classList.remove('on'), rm() ? 450 : 280);
+      }
+    }
+    fx = pulseFx(st, model, now(), rm());
+    // reduced motion: a still highlight, cleared once by a timer (no frame loop runs under reduced motion)
+    if (rm() && fx.length) {
+      const end = Math.min(...list(st && st.pulses).filter(p => p && Number.isFinite(p.at)).map(p => p.at + STILL_LIFE).filter(t => t > now()));
+      if (Number.isFinite(end)) { win.clearTimeout(stillT); stillT = later(() => invalidate('pulses'), end - now() + 30); }
+    }
+    last = st;
+    if (state() === 'collapsed') return;
+    const v = views[mode()];
+    const d = new Set(dirty || []);
+    if (all || uiChanged) ['machines', 'agents', 'hosts', 'ui', 'pulses', 'log'].forEach(k => d.add(k));
+    try { v.render(st, d); } catch (e) { /* one view never stops the dock */ }
+  }
+
+  /* ---- controls ---- */
+  const setUi = p => { if (ctx.setUi) ctx.setUi(p); };
+  const onClick = e => {
+    const t = e.target;
+    const r = t.closest('[role="radio"]');
+    if (r && R.sw.contains(r)) { setUi(step(ui(), r.dataset.mode)); return; }
+    if (t.closest('.dk-col')) { setUi(step(ui(), 'dock')); return; }
+    if (t.closest('.dk-max')) { setUi(step(ui(), 'max')); return; }
+    if (t.closest('.dk-lgc')) { setUi({ legend: true }); }
+  };
+  const onSwKey = e => {
+    const k = e.key;
+    let m = null;
+    if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'ArrowRight' || k === 'ArrowDown') m = mode() === 'tree' ? 'ring' : 'tree';
+    else if (k === 'Home') m = 'tree'; else if (k === 'End') m = 'ring';
+    if (m) { e.preventDefault(); setUi(step(ui(), m)); }
+  };
+  // drag the grip or the top edge; each mode keeps its own height, saved when the drag ends
+  const onDown = e => {
+    if (fill || state() !== 'expanded' || e.button !== 0 || !size) return;
+    drag = { y: e.clientY, h: size.total };
+    el.classList.add('drag');
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ }
+    e.preventDefault();
+  };
+  const onMove = e => {
+    if (!drag || !size) return;
+    dragH = Math.round(Math.max(size.low, Math.min(size.cap, drag.h + (drag.y - e.clientY))));
+    invalidate('ui');
+  };
+  const onUp = e => {
+    if (drag) {
+      drag = null; el.classList.remove('drag');
+      if (dragH) { const h = dragH; dragH = 0; setUi({ h: { ...(ui().h || {}), [mode()]: h } }); }
+    }
+    if (swipe && e && e.pointerId === swipe.id) {
+      const dy = e.clientY - swipe.y, st = state();
+      swipe = null;
+      if (Math.abs(dy) < 8) { if (st === 'collapsed') setUi(step(ui(), 'dock')); return; }
+      if (dy < -24) setUi(step(ui(), st === 'collapsed' ? 'dock' : 'max'));
+      else if (dy > 24) setUi(step(ui(), st === 'max' ? 'escape' : 'dock'));
+    }
+  };
+  const onCancel = () => { swipe = null; if (drag) { drag = null; dragH = 0; el.classList.remove('drag'); invalidate('ui'); } };
+  const onDbl = () => setUi({ h: { ...(ui().h || {}), [mode()]: 0 } });
+  const onGripKey = e => {
+    if (!size || size.total == null) return;
+    const r = gripKey(e, size.total, win.innerHeight, size.low, size.cap);
+    if (r === null) return;
+    e.preventDefault();
+    setUi({ h: { ...(ui().h || {}), [mode()]: r === 'reset' ? 0 : r } });
+  };
+  // below a desktop the header is also a bottom-sheet handle: tap the strip to open it, swipe up to open or maximise,
+  // swipe down to restore or collapse
+  const onHdDown = e => {
+    if (fill || win.innerWidth >= SUB_W || e.button !== 0 || e.target.closest('button,[role="separator"],.dk-edge')) return;
+    swipe = { y: e.clientY, id: e.pointerId };
+  };
+  el.addEventListener('click', onClick);
+  R.sw.addEventListener('keydown', onSwKey);
+  R.grip.addEventListener('pointerdown', onDown);
+  R.edge.addEventListener('pointerdown', onDown);
+  R.grip.addEventListener('dblclick', onDbl);
+  R.grip.addEventListener('keydown', onGripKey);
+  R.hd.addEventListener('pointerdown', onHdDown);
+  win.addEventListener('pointermove', onMove);
+  win.addEventListener('pointerup', onUp);
+  win.addEventListener('pointercancel', onCancel);
+  // the header can wrap to two lines on narrow screens: re-measure when its height changes
+  const ro = win.ResizeObserver ? new win.ResizeObserver(() => {
+    const h = R.hd.offsetHeight;
+    if (h !== hdrH) { hdrH = h; size = null; invalidate('ui'); }
+  }) : null;
+  if (ro) ro.observe(R.hd);
+
+  return {
+    render,
+    resize(w, h) {
+      size = null;
+      if (last) render(last, new Set(['ui']));
+    },
+    destroy() {
+      for (const t of timers) win.clearTimeout(t);
+      timers.clear();
+      if (ro) ro.disconnect();
+      setInert(false);
+      html.classList.remove('dk-max');
+      el.removeEventListener('click', onClick);
+      R.sw.removeEventListener('keydown', onSwKey);
+      R.grip.removeEventListener('pointerdown', onDown);
+      R.edge.removeEventListener('pointerdown', onDown);
+      R.grip.removeEventListener('dblclick', onDbl);
+      R.grip.removeEventListener('keydown', onGripKey);
+      R.hd.removeEventListener('pointerdown', onHdDown);
+      win.removeEventListener('pointermove', onMove);
+      win.removeEventListener('pointerup', onUp);
+      win.removeEventListener('pointercancel', onCancel);
+      views.tree.destroy(); views.ring.destroy();
+      el.innerHTML = '';
+    },
+  };
+}

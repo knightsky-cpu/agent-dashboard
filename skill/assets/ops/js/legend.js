@@ -1,0 +1,64 @@
+// The page legend (prototype #lgCard), collapsible with L or its tab (contract §5, §8).
+// P1 has no edges, so the route and packet entries of the prototype are replaced by what P1 really draws.
+import { shapeSVG } from './inspector.js';
+
+const shape = h => shapeSVG(h, '#c9d0f0', false);
+
+export function legendHTML() {
+  return '<div class="legend">'
+    + '<div class="grp"><b>Status</b><span><i class="sw-busy"></i>busy, in its machine colour</span>'
+    + '<span><i class="sw-review"></i>in review</span><span><i class="sw-wait"></i>waiting</span>'
+    + '<span><i class="sw-idle"></i>idle</span><span><i class="sw-check"></i>check</span>'
+    + '<span><i class="sw-off"></i>not running</span></div>'
+    + '<div class="grp"><b>Harness</b><span>' + shape('claude') + 'Claude</span><span>' + shape('codex') + 'Codex</span><span>'
+    + shape('agy') + 'agy</span><span>' + shape('person') + 'person</span></div>'
+    + '<div class="grp"><b>Provenance</b><span><span class="line-obs"></span>observed, solid</span>'
+    + '<span><span class="box decl"></span>reported, outlined (from the records)</span>'
+    + '<span><span class="line-inf"></span><span class="box dsh"></span>≈ inferred, not in records, dashed</span>'
+    + '<span>only observed events animate</span></div>'
+    + '<div class="grp"><b>Agent Activity</b><span>port nn = one agent\'s port on the activity line</span>'
+    + '<span><span class="pk"></span>a lit port = one observed process or session event</span>'
+    + '<span>nothing travels between agents until P2 (no hand-off data yet)</span></div>'
+    + '<div class="grp"><b>Machines</b><span>bars: cpu, gpu, memory from the latest sample</span>'
+    + '<span class="lg-dim">dimmed with "stale since HH:MM": the host stopped reporting; it never animates</span>'
+    + '<span><span class="brk"></span>break marker: a gap or a collector reset, never filled in</span></div>'
+    + '<div class="grp"><b>Mission graph dock</b><span>one panel, two views: <kbd class="mgk">T</kbd> tree · <kbd class="mgk">R</kbd> ring</span>'
+    + '<span><kbd class="mgk">G</kbd> collapse · <kbd class="mgk">F</kbd> maximise · <kbd class="mgk">Esc</kbd> back · <kbd class="mgk">L</kbd> legend</span>'
+    + '<span>selecting a node or card opens the inspector</span></div>'
+    + '<div class="grp" data-lg="tree"><b>Tree view · Command tree</b><span>tiers left to right by record kind: command ▸ coordination ▸ builders and Codex lanes, one row band per machine ▸ reviewers ▸ merger ▸ owner</span>'
+    + '<span>chip = one agent; glow = busy in its machine colour, amber = in review, orange = waiting, grey = idle</span>'
+    + '<span>no traces until P2: the records hold no delegation links yet</span></div>'
+    + '<div class="grp" data-lg="ring"><b>Ring view · Signal matrix</b><span>ring = every agent in its machine\'s arc, port numbers outside</span>'
+    + '<span>an arc pulses once per observed event on that machine</span><span>no chords until P2: the records hold no routes yet</span></div>'
+    + '</div>';
+}
+
+const tabHTML = shown => '<span class="lgb-c"><span class="ic" aria-hidden="true">' + (shown ? '▾' : '▸') + '</span><span class="t">'
+  + (shown ? 'Hide legend' : 'Legend') + '</span><kbd aria-hidden="true">L</kbd></span>';
+
+// DOM: el is #legend. The visibility itself is the html.lg-off class main.js sets from ui.legend.
+export function mount(el, ctx) {
+  el.innerHTML = '<section class="pn lg" id="lgCard" aria-label="Legend">' + legendHTML() + '</section>'
+    + '<button type="button" class="lgb" id="lgTg" aria-controls="lgCard" aria-keyshortcuts="L"></button>';
+  const tab = el.querySelector('#lgTg');
+  const onClick = () => ctx.setUi({ legend: !ctx.ui.legend });
+  tab.addEventListener('click', onClick);
+  let last = null;
+  const render = () => {
+    const shown = ctx.ui.legend !== false, mode = ctx.ui.mode === 'ring' ? 'ring' : 'tree';
+    const key = shown + mode;
+    if (key === last) return;
+    last = key;
+    tab.innerHTML = tabHTML(shown);
+    tab.classList.toggle('show', !shown);
+    tab.setAttribute('aria-expanded', String(shown));
+    tab.title = shown ? 'Hide every legend and key (L)' : 'Show the legends (L)';
+    el.querySelectorAll('[data-lg]').forEach(g => { g.hidden = g.dataset.lg !== mode; });
+  };
+  render();
+  return {
+    render(state, dirty) { if (!dirty || dirty.has('ui')) render(); },
+    resize() {},
+    destroy() { tab.removeEventListener('click', onClick); el.innerHTML = ''; },
+  };
+}

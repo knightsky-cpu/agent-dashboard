@@ -1,0 +1,100 @@
+/* Machine blocks (.mc), ported from the Option D prototype. Owned by js/machines.js.
+   Tokens come from theme.css; each has a fallback so the blocks still read without it.
+   No sparkline (no history route yet), no tailnet row, no infinite animation. */
+
+.mcol{--mc-edge:var(--edge,#1c2340);--mc-panel:var(--panel,#0a0d1c);--mc-dim:var(--dim,#8d96bf);--mc-ink:var(--ink,#e8ecff);
+  --mc-wait:var(--wait,#ff7a2f);--mc-mono:var(--mono,ui-monospace,Menlo,monospace);--mc-disp:var(--disp,system-ui,sans-serif);
+  position:relative;z-index:1;font-family:var(--text,system-ui,sans-serif);color:var(--mc-ink)}
+.mcol.mstack{display:flex;flex-direction:column;gap:.5rem}
+/* /view/machines: a grid; columns come from tiers.viewLayout (set inline by machines.js); only this list scrolls. */
+.mcol.mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(16.25rem,1fr));gap:.75rem;align-content:start;align-items:start;
+  height:100%;max-height:100%;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.mcol .mempty{margin:0;padding:.75rem;color:var(--mc-dim);font:400 .8125rem/1.4 var(--mc-mono)}
+
+.mc{--c:#00e5ff;position:relative;border:1px solid color-mix(in srgb,var(--c) 50%,var(--mc-edge));border-radius:8px;padding:.45rem .625rem .4rem;cursor:pointer;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--c) 10%,var(--mc-panel)),var(--mc-panel) 55%);box-shadow:0 0 18px color-mix(in srgb,var(--c) 12%,transparent);
+  transition:box-shadow .9s ease-out,border-color .9s ease-out,background-color .9s ease-out}
+.mc:hover{border-color:var(--c)}
+.mc:focus-visible{outline:2px solid var(--c);outline-offset:2px}
+.mc header{display:flex;align-items:baseline;gap:.5rem}
+.mc h3{margin:0;font:700 1.125rem/1.05 var(--mc-disp);color:var(--c);text-shadow:0 0 12px color-mix(in srgb,var(--c) 55%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:55%}
+.mc .os{color:var(--mc-dim);font-size:.6875rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.mc .tg2{font:500 .625rem var(--mc-mono);color:var(--c);white-space:nowrap}
+.mc .tg2::before{content:"\25B8 ";display:inline-block}
+.mc[aria-expanded="true"] .tg2::before{content:"\25BE "}
+.mc .inf{color:var(--mc-wait);border:1px dashed color-mix(in srgb,var(--mc-wait) 60%,transparent);border-radius:3px;padding:0 .2rem}
+.mc .inf::before{content:"\2248 "}
+
+.mc .kv{display:grid;grid-template-columns:1.8rem minmax(0,1fr) 2.3rem 5.6rem;gap:.1rem .4rem;align-items:center;margin-top:.3rem;font:400 .6875rem/1.25 var(--mc-mono)}
+.mc .kv .k{color:var(--mc-dim)}
+.mc .bar{display:block;height:5px;border-radius:4px;background:#ffffff10;overflow:hidden}
+.mc .bar i{display:block;height:100%;border-radius:4px;background:var(--c);box-shadow:0 0 10px var(--c)} /* no width transition: readings are never interpolated */
+.mc .bar i.hot{background:var(--mc-wait);box-shadow:0 0 10px var(--mc-wait)}
+.mc .bar.none{background:repeating-linear-gradient(90deg,#ffffff10 0 4px,transparent 4px 8px)}
+.mc .kv .v{font:600 .75rem/1.25 var(--mc-disp);text-align:right;font-variant-numeric:tabular-nums}
+.mc .kv .x{color:var(--mc-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.625rem}
+.mc .nl{display:flex;gap:0 .7rem;font:400 .625rem/1.5 var(--mc-mono);color:var(--mc-dim);margin-top:.2rem;white-space:nowrap;overflow:hidden}
+.mc .nl b{color:var(--mc-ink);font-weight:500}
+.mc .down,.mc .stl{margin:.3rem 0 0;font:400 .6875rem/1.35 var(--mc-mono);color:var(--mc-dim)}
+.mc .stl{color:var(--mc-wait)}
+
+/* Stale host: dimmed, never animated. Offline (ok:false): no bars. */
+.mc.stale{opacity:.55;filter:saturate(.35);box-shadow:none;transition:none}
+.mc.off{background:var(--mc-panel)}
+
+/* Observed machine-level event: a brief highlight (the class lives PULSE_MS), easing back out. */
+.mc.pulse{border-color:var(--c);box-shadow:inset 2px 0 0 var(--c),0 0 0 1px var(--c),0 0 22px color-mix(in srgb,var(--c) 55%,transparent);transition-duration:.08s}
+
+.mc .hd{margin-top:.35rem;border-top:1px dashed var(--mc-edge);padding-top:.35rem;cursor:default}
+.mc .hd h4{margin:0 0 .2rem;font:600 .6875rem var(--mc-disp);color:var(--mc-dim)}
+.mc .cores{display:flex;gap:2px;height:1.6rem;margin-bottom:.35rem}
+.mc .cores span{flex:1;height:100%;background:#ffffff10;border-radius:2px;display:flex;align-items:flex-end;overflow:hidden}
+.mc .cores i{display:block;width:100%;background:var(--c);box-shadow:0 0 6px var(--c)}
+.mc .cores i.hot{background:var(--mc-wait)}
+.mc .hd .row{display:grid;grid-template-columns:4.6rem minmax(0,1fr);gap:0 .5rem;font-size:.6875rem;line-height:1.4;padding:.18rem 0;border-bottom:1px solid #ffffff0d}
+.mc .hd .row:last-child{border-bottom:0}
+.mc .hd .row span{color:var(--mc-dim)}
+.mc .hd .row b{font-weight:500;color:#dfe4ff;overflow-wrap:anywhere}
+.mc .hd .ev{font:500 .6875rem var(--mc-mono);color:var(--c);background:transparent;border:1px solid color-mix(in srgb,var(--c) 45%,var(--mc-edge));border-radius:4px;padding:0 .35rem;cursor:pointer}
+.mc .hd .ev:focus-visible{outline:2px solid var(--c);outline-offset:1px}
+
+/* /view/machines: compact rows drop the one-line readout when the grid is tight. */
+.mcol.mgrid[data-detail="compact"] .mc:not([aria-expanded="true"]) .nl{display:none}
+
+/* The /ops column below a desktop: the prototype's row of machines, then the fold chip row. */
+@media (max-width:1180px){
+  .mc .tg2,.mc .kv .x,.mc .nl{font-size:.6875rem}
+}
+@media (min-width:521px) and (max-width:1180px){
+  .mcol.mstack{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.45rem;align-items:stretch}
+  .mstack .mc{padding:.38rem .5rem .42rem}
+  .mstack .mc header{flex-wrap:wrap;gap:0 .45rem}
+  .mstack .mc h3{font-size:1rem;max-width:none}
+  .mstack .mc .os,.mstack .mc .nl,.mstack .mc .kv .x{display:none}
+  .mstack .mc .kv{grid-template-columns:1.7rem minmax(0,1fr) 2.2rem;gap:.08rem .35rem;margin-top:.22rem}
+  .mstack .mc[aria-expanded="true"]{grid-column:1/-1}
+  .mstack .mc[aria-expanded="true"] .os{display:block}
+  .mstack .mc[aria-expanded="true"] .nl{display:flex}
+  .mstack .mc[aria-expanded="true"] .kv{grid-template-columns:1.8rem minmax(0,1fr) 2.3rem minmax(0,10rem)}
+  .mstack .mc[aria-expanded="true"] .kv .x{display:block}
+}
+@media (min-width:521px) and (max-width:659px){.mcol.mstack{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:520px){
+  .mcol.mstack{flex-direction:row;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:.3rem;gap:.4rem;scrollbar-width:none;overscroll-behavior-x:contain;align-items:flex-start}
+  .mcol.mstack::-webkit-scrollbar{display:none}
+  .mstack .mc{flex:0 0 8.6rem;scroll-snap-align:start;padding:.32rem .5rem .38rem}
+  .mstack .mc header{flex-wrap:wrap;gap:0 .4rem}
+  .mstack .mc h3{font-size:.9375rem;max-width:none}
+  .mstack .mc .os,.mstack .mc .nl,.mstack .mc .kv .x{display:none}
+  .mstack .mc .kv{grid-template-columns:1.7rem minmax(0,1fr) 2.2rem;gap:.06rem .35rem;margin-top:.18rem}
+  .mstack .mc[aria-expanded="true"]{flex-basis:min(19.5rem,84vw)}
+  .mstack .mc[aria-expanded="true"] .os{display:block}
+  .mstack .mc[aria-expanded="true"] .nl{display:flex}
+  .mstack .mc[aria-expanded="true"] .kv{grid-template-columns:1.8rem minmax(0,1fr) 2.3rem 5.6rem}
+  .mstack .mc[aria-expanded="true"] .kv .x{display:block}
+  .mgrid .mc{padding:.38rem .5rem .4rem}
+}
+
+/* Reduced motion: no transitions at all (the pulse becomes a brief static outline). .rm mirrors the live listener in main.js. */
+@media (prefers-reduced-motion:reduce){.mc{transition:none!important}}
+.mcol.rm .mc,.rm .mcol .mc{transition:none!important}

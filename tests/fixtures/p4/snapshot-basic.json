@@ -1,0 +1,557 @@
+{
+ "last_id": 45,
+ "store_id": "5eed0000c0ffee42",
+ "hosts": {
+  "alpha": {
+   "machine_id": "alpha",
+   "last_seq": 16,
+   "stale": false,
+   "stale_since": null,
+   "offset_s": 0.0,
+   "sample_fresh": true,
+   "latest_sample": {
+    "ok": true,
+    "cores": 10,
+    "load": [
+     2.1,
+     1.8,
+     1.5
+    ],
+    "mem_total": 34359738368,
+    "mem_used": 16492674417,
+    "mem_used_pct": 48,
+    "mem_note": "from memory status level",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "coordinator",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 6.2,
+      "rss": 342884352,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4101
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "merger",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.3,
+      "rss": 344981504,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4103
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "planning",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 4.8,
+      "rss": 343932928,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4102
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      16.5,
+      23.5,
+      19.5,
+      26.5,
+      22.5,
+      18.5,
+      25.5,
+      21.5,
+      17.5,
+      24.5
+     ],
+     "cpu_pct": 21.5,
+     "net": [
+      130000,
+      45000
+     ],
+     "cpu": {
+      "model": "Example CPU 10-core",
+      "p": 5,
+      "e": 5
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "wired": 2147483648,
+      "compressed": 1073741824,
+      "cached": 3221225472
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   }
+  },
+  "bravo-1": {
+   "machine_id": "bravo",
+   "last_seq": 3,
+   "stale": false,
+   "stale_since": null,
+   "offset_s": 0.42,
+   "sample_fresh": true,
+   "latest_sample": {
+    "ok": true,
+    "cores": 16,
+    "load": [
+     3.4,
+     3.0,
+     2.6
+    ],
+    "mem_total": 68719476736,
+    "mem_used": 25426206392,
+    "mem_used_pct": 37,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "builder-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 18.4,
+      "rss": 377487360,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5201
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "builder-2",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 378535936,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5202
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "reviewer-1",
+      "state": "waiting",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.1,
+      "rss": 379584512,
+      "procs": 3,
+      "act": "wait",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5203
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "scratch-lane",
+      "state": "idle",
+      "n": 1,
+      "up": 900,
+      "cpu": 0.0,
+      "rss": 378535936,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5299
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      21.0,
+      28.0,
+      24.0,
+      31.0,
+      27.0,
+      23.0,
+      30.0,
+      26.0,
+      22.0,
+      29.0,
+      25.0,
+      21.0,
+      28.0,
+      24.0,
+      31.0,
+      27.0
+     ],
+     "cpu_pct": 26.0,
+     "net": [
+      136000,
+      48000
+     ],
+     "cpu": {
+      "model": "Example CPU 16-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   }
+  },
+  "charlie": {
+   "machine_id": "charlie",
+   "last_seq": 15,
+   "stale": false,
+   "stale_since": null,
+   "offset_s": -0.18,
+   "sample_fresh": true,
+   "latest_sample": {
+    "ok": true,
+    "cores": 12,
+    "load": [
+     4.2,
+     3.9,
+     3.1
+    ],
+    "mem_total": 34359738368,
+    "mem_used": 18897856102,
+    "mem_used_pct": 55,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "codex",
+      "label": "lane-1",
+      "state": "",
+      "n": 1,
+      "up": 3600,
+      "cpu": 12.5,
+      "rss": 412090368,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": 12,
+      "pids": [
+       6301
+      ]
+     },
+     {
+      "tool": "codex",
+      "label": "lane-2",
+      "state": "",
+      "n": 2,
+      "up": 3600,
+      "cpu": 22.0,
+      "rss": 413138944,
+      "procs": 5,
+      "act": "busy",
+      "act_basis": "inferred",
+      "quiet": 400,
+      "pids": [
+       6302,
+       6305
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      36.0,
+      43.0,
+      39.0,
+      46.0,
+      42.0,
+      38.0,
+      45.0,
+      41.0,
+      37.0,
+      44.0,
+      40.0,
+      36.0
+     ],
+     "cpu_pct": 41.0,
+     "net": [
+      132000,
+      46000
+     ],
+     "cpu": {
+      "model": "Example CPU 12-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   }
+  },
+  "delta": {
+   "machine_id": "delta",
+   "last_seq": 3,
+   "stale": false,
+   "stale_since": null,
+   "offset_s": 1.25,
+   "sample_fresh": true,
+   "latest_sample": {
+    "ok": true,
+    "cores": 8,
+    "load": [
+     0.9,
+     0.8,
+     0.7
+    ],
+    "mem_total": 17179869184,
+    "mem_used": 4982162063,
+    "mem_used_pct": 29,
+    "mem_note": "from memory status level",
+    "procs": [
+     {
+      "tool": "agy",
+      "label": "agy-reviewer",
+      "state": "",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.4,
+      "rss": 344981504,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": 600,
+      "pids": [
+       7401
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      4.5,
+      11.5,
+      7.5,
+      14.5,
+      10.5,
+      6.5,
+      13.5,
+      9.5
+     ],
+     "cpu_pct": 9.5,
+     "net": [
+      128000,
+      44000
+     ],
+     "cpu": {
+      "model": "Example CPU 8-core",
+      "p": 4,
+      "e": 4
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "wired": 2147483648,
+      "compressed": 1073741824,
+      "cached": 3221225472
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   }
+  },
+  "echo": {
+   "machine_id": "echo",
+   "last_seq": 2,
+   "stale": true,
+   "stale_since": 1796551260.0,
+   "offset_s": null,
+   "sample_fresh": false,
+   "latest_sample": {
+    "ok": true,
+    "cores": 8,
+    "load": [
+     1.0,
+     1.1,
+     1.2
+    ],
+    "mem_total": 17179869184,
+    "mem_used": 5669356831,
+    "mem_used_pct": 33,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "builder-3",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 379584512,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       8501
+      ]
+     },
+     {
+      "tool": "codex",
+      "label": "lane-4",
+      "state": "",
+      "n": 1,
+      "up": 3600,
+      "cpu": 7.0,
+      "rss": 380633088,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": 30,
+      "pids": [
+       8502
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      9.0,
+      16.0,
+      12.0,
+      19.0,
+      15.0,
+      11.0,
+      18.0,
+      14.0
+     ],
+     "cpu_pct": 14.0,
+     "net": [
+      128000,
+      44000
+     ],
+     "cpu": {
+      "model": "Example CPU 8-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   }
+  },
+  "foxtrot": {
+   "machine_id": null,
+   "last_seq": 2,
+   "stale": true,
+   "stale_since": 1796551440.0,
+   "offset_s": null,
+   "sample_fresh": false,
+   "latest_sample": null
+  }
+ }
+}

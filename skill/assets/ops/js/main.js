@@ -1,0 +1,254 @@
+// Page wiring (contract §5): feed -> store -> one rAF loop with dirty flags -> mounted regions.
+// Imports status.js, which ops_routes generates at request time, so Node tests never import this file;
+// the testable parts live in views.js, header.js, legend.js, inspector.js and accounts-slot.js.
+import { liveStatus, liveBasis, badgeParts } from './status.js';
+import { initial, reduce } from './store.js';
+import { createFeed } from './feed.js';
+import { esc, hex, withKey } from './fmt.js';
+import { load, save, keyAction, step, parseHash } from './ui-state.js';
+import { autoMode, widthTier } from './tiers.js';
+import { planFor, dirtyOf, createLoop, mountRegions, sheetHref, dprOf, DIRTY, bindVisibility, paint, PAINT_ATTRS } from './views.js';
+import * as header from './header.js';
+import * as legend from './legend.js';
+import * as inspector from './inspector.js';
+import { mountChip, mountPanel } from './accounts-slot.js';
+
+const deps = { liveStatus, liveBasis, badgeParts };
+const doc = document, root = doc.documentElement, search = location.search;
+const app = doc.getElementById('app');
+const plan = planFor(doc.body.dataset.view);
+const PULSE_MS = 5000;
+
+// ---------- stylesheets: chrome.css now; each region's sheet only once its module has loaded ----------
+// Sheets the boot script already linked are not linked again.
+const sheets = new Set();
+for (const l of doc.querySelectorAll('link[rel="stylesheet"]')) {
+  const m = /\/ops\/assets\/([a-z0-9-]+)\.css(?:\?|$)/.exec(l.getAttribute('href') || '');
+  if (m) sheets.add(m[1]);
+}
+function addSheet(name) {
+  if (sheets.has(name)) return;
+  sheets.add(name);
+  const link = doc.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = sheetHref(name, search);
+  doc.head.append(link);
+}
+addSheet('chrome');
+
+// ---------- state ----------
+let state = initial();
+const dirty = new Set(DIRTY);
+const subs = new Set();
+function dispatch(action) {
+  const next = reduce(state, action, deps);
+  if (next === state) return;
+  for (const k of dirtyOf(state, next)) dirty.add(k);
+  state = next;
+  for (const fn of subs) { try { fn(state); } catch (e) { /* a subscriber never stops the page */ } }
+  loop.request();
+}
+const subscribe = fn => { subs.add(fn); return () => subs.delete(fn); };
+const fetchJSON = path => fetch(withKey(path, search), { cache: 'no-store' })
+  .then(r => { if (!r.ok) throw Object.assign(new Error(path), { status: r.status }); return r.json(); });
+
+// ---------- UI state (dock, legend), saved in localStorage; the hash overrides ----------
+let store = null;
+try { store = window.localStorage; } catch (e) { store = null; }
+let ui = load(store, { hash: location.hash, w: innerWidth, h: innerHeight });
+// Width tier (contract §7) on <html data-tier>, for the sheets that switch layout by tier (panels.css).
+const applyTier = () => { const t = widthTier(innerWidth); if (root.dataset.tier !== t) root.dataset.tier = t; };
+applyTier();
+function applyUi() {
+  root.classList.toggle('lg-off', ui.legend === false);
+  root.dataset.dock = ui.state;
+  root.dataset.mode = ui.mode;
+}
+function setUi(patch) {
+  const next = { ...ui, ...patch };
+  if (JSON.stringify(next) === JSON.stringify(ui)) return;
+  ui = next;
+  if (store) save(store, ui);
+  applyUi();
+  dirty.add('ui');
+  loop.request();
+}
+applyUi();
+
+// ---------- reduced motion, live ----------
+const mq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+let rm = !!(mq && mq.matches);
+root.classList.toggle('rm', rm);
+if (mq) {
+  const onRm = e => { rm = !!e.matches; root.classList.toggle('rm', rm); dirty.add('ui'); dirty.add('pulses'); loop.request(); };
+  if (mq.addEventListener) mq.addEventListener('change', onRm); else if (mq.addListener) mq.addListener(onRm);
+}
+
+// ---------- selection and the inspector ----------
+let open = null;
+function openInspector(ref) {
+  open = !ref || inspector.sameRef(open, ref) ? null : ref;
+  dirty.add('ui');
+  loop.request();
+}
+const select = ref => { open = ref || null; dirty.add('ui'); loop.request(); };
+const selected = () => open;
+
+// ---------- the shared ctx (contract §5) ----------
+const shared = {
+  esc, hex, setUi, select, selected, openInspector, view: plan.view,
+  now: () => Date.now(),
+  reducedMotion: () => rm,
+  dpr: () => dprOf(window.devicePixelRatio),
+  invalidate: key => { if (DIRTY.includes(key)) dirty.add(key); loop.request(); },
+  getState: () => state, subscribe, fetchJSON, addSheet,
+  withKey: path => withKey(path, search),
+  openPanel() {
+    const here = doc.querySelector('[data-acct-panel]');
+    if (here && here.scrollIntoView) here.scrollIntoView({ block: 'nearest' });
+    else if (plan.view !== 'accounts') location.assign(withKey('/view/accounts', search));
+  },
+  accounts: { mountChip: (el, c) => mountChip(el, c || ctxFor(null)), mountPanel: (el, c) => mountPanel(el, c || ctxFor(null)) },
+};
+Object.defineProperty(shared, 'ui', { get: () => ui, enumerable: true });
+function ctxFor(region) {
+  return Object.create(shared, { opts: { value: (region && region.opts) || {}, enumerable: true },
+    region: { value: region ? region.id : null, enumerable: true } });
+}
+
+// ---------- the page frame for this view ----------
+const keep = new Set(['hdr', ...plan.regions.map(r => r.id)]);
+if (plan.legend) keep.add('legend');
+if (plan.inspector) keep.add('insp');
+if (keep.has('machines') || keep.has('pipeline')) keep.add('board');
+for (const el of [...app.children]) if (el.id && !keep.has(el.id)) el.remove();
+const board = doc.getElementById('board');
+if (board) for (const el of [...board.children]) if (el.id && !keep.has(el.id)) el.remove();
+if (plan.fit) { app.dataset.fit = plan.fit; app.classList.add('view'); root.classList.add('is-view'); }
+app.dataset.area = plan.view;
+
+const chrome = [];
+let hdr = null;
+const hdrEl = doc.getElementById('hdr');
+if (hdrEl) {
+  chrome.push(hdr = header.mount(hdrEl, Object.create(shared, {
+    strip: { value: plan.header === 'strip' }, search: { value: search }, feed: { value: plan.feed },
+    onSlot: { value: el => { if (el) chrome.push(mountChip(el, ctxFor(null))); } },
+  })));
+}
+const lgEl = doc.getElementById('legend');
+if (lgEl && plan.legend) chrome.push(legend.mount(lgEl, ctxFor(null)));
+const inspEl = doc.getElementById('insp');
+if (inspEl && plan.inspector) chrome.push(inspector.mount(inspEl, ctxFor(null)));
+
+// ---------- the single rAF loop ----------
+let regions = [];
+const pulsing = () => !rm && state.pulses.some(p => Date.now() - p.at < PULSE_MS);
+const loop = createLoop({
+  raf: f => requestAnimationFrame(f),
+  isHidden: () => doc.hidden,
+  frame() {
+    if (pulsing()) dirty.add('pulses');
+    const d = new Set(dirty);
+    dirty.clear();
+    // The header redraws every frame (clock, data age: cheap text updates); everything else only when something changed.
+    for (const c of chrome) {
+      if (c !== hdr && !d.size) continue;
+      try { c.render(state, d); } catch (e) { /* keep drawing the rest */ }
+    }
+    if (d.size) for (const r of regions) { try { r.render(state, d); } catch (e) { /* one region never stops the others */ } }
+    if (pulsing()) loop.request();
+  },
+});
+
+// ---------- sizes ----------
+const sized = new WeakMap();
+const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
+  for (const en of entries) {
+    const r = sized.get(en.target);
+    if (r) { try { r.resize(Math.round(en.contentRect.width), Math.round(en.contentRect.height)); } catch (e) { /* ignore */ } }
+  }
+  DIRTY.forEach(k => dirty.add(k));
+  loop.request();
+}) : null;
+addEventListener('resize', () => {
+  applyTier();
+  if (!ui.chosen) setUi({ mode: autoMode(innerWidth, innerHeight, ui) });
+  dirty.add('ui');
+  loop.request();
+});
+
+// ---------- keys, hash, visibility, clock ----------
+doc.addEventListener('keydown', e => {
+  const t = e.target || {};
+  const a = keyAction({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, repeat: e.repeat,
+    targetTag: t.tagName, editable: !!t.isContentEditable });
+  if (!a) return;
+  if (a === 'escape') {
+    const inInsp = inspEl && open && inspEl.contains(doc.activeElement);
+    const next = inInsp ? ui : step(ui, 'escape');
+    if (next !== ui) setUi(next);
+    else if (open) openInspector(null);
+    return;
+  }
+  e.preventDefault();
+  setUi(step(ui, a));
+});
+addEventListener('hashchange', () => {
+  const h = parseHash(location.hash);
+  const patch = {};
+  if (h.mode) { patch.mode = h.mode; patch.chosen = true; }
+  if (h.state) patch.state = h.state;
+  if (h.legend !== undefined) patch.legend = h.legend;
+  setUi(patch);
+});
+setInterval(() => loop.request(), 1000);
+
+// ---------- mount the regions, then start the feed ----------
+mountRegions(plan, {
+  el: id => doc.getElementById(id),
+  importer: name => import('./' + name + '.js'),
+  addSheet,
+  ctx: ctxFor,
+}).then(list => {
+  regions = list;
+  for (const r of regions) {
+    sized.set(r.el, r);
+    if (ro) ro.observe(r.el);
+    try { r.resize(r.el.clientWidth, r.el.clientHeight); } catch (e) { /* ignore */ }
+  }
+  DIRTY.forEach(k => dirty.add(k));
+  loop.request();
+});
+
+// ---------- CSP: no style="" in markup; data-* hints are painted through the CSSOM as nodes appear or change ----------
+paint(app);
+if (typeof MutationObserver === 'function') {
+  new MutationObserver(records => {
+    for (const r of records) {
+      if (r.type === 'attributes') paint(r.target);
+      else for (const n of r.addedNodes) if (n.nodeType === 1) paint(n);
+    }
+  }).observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: PAINT_ATTRS.slice() });
+}
+
+// ---------- ONE feed per page (F10): /events only where the stream is drawn; /view/terminal loads nothing ----------
+const feed = plan.feed ? createFeed({
+  fetch: (u, o) => fetch(u, o),
+  EventSource: window.EventSource,
+  onAction: dispatch,
+  now: () => Date.now(),
+  withKey, search,
+  setTimeout: (f, ms) => setTimeout(f, ms),
+  clearTimeout: id => clearTimeout(id),
+  events: plan.events,
+}) : null;
+if (feed) feed.start();
+// Hidden -> feed.pause() (stream closed, polling stopped; the hub caps SSE clients); visible -> resume and redraw.
+bindVisibility(doc, feed, () => { DIRTY.forEach(k => dirty.add(k)); loop.request(); });
+if (feed) {
+  // Release everything as soon as the page goes away; a page restored from the back/forward cache starts again.
+  addEventListener('pagehide', () => feed.stop());
+  addEventListener('pageshow', e => { if (e.persisted) { feed.start(); if (doc.hidden && typeof feed.pause === 'function') feed.pause(); } });
+}
+loop.request();

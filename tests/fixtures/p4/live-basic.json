@@ -1,0 +1,547 @@
+{
+ "updated": "2026-12-06T10:03:00+00:00",
+ "metrics": {
+  "taken": "2026-12-06T10:03:00+00:00",
+  "alpha": {
+   "ok": true,
+   "cores": 10,
+   "load": [
+    2.1,
+    1.8,
+    1.5
+   ],
+   "mem_total": 34359738368,
+   "mem_used": 16492674417,
+   "mem_used_pct": 48,
+   "mem_note": "from memory status level",
+   "procs": [
+    {
+     "tool": "claude",
+     "label": "coordinator",
+     "state": "busy",
+     "n": 1,
+     "up": 3600,
+     "cpu": 6.2,
+     "rss": 342884352,
+     "procs": 3,
+     "act": "busy",
+     "act_basis": "observed",
+     "quiet": null
+    },
+    {
+     "tool": "claude",
+     "label": "merger",
+     "state": "idle",
+     "n": 1,
+     "up": 3600,
+     "cpu": 0.3,
+     "rss": 344981504,
+     "procs": 3,
+     "act": "idle",
+     "act_basis": "observed",
+     "quiet": null
+    },
+    {
+     "tool": "claude",
+     "label": "planning",
+     "state": "busy",
+     "n": 1,
+     "up": 3600,
+     "cpu": 4.8,
+     "rss": 343932928,
+     "procs": 3,
+     "act": "busy",
+     "act_basis": "observed",
+     "quiet": null
+    }
+   ],
+   "sys": {
+    "cores": [
+     16.5,
+     23.5,
+     19.5,
+     26.5,
+     22.5,
+     18.5,
+     25.5,
+     21.5,
+     17.5,
+     24.5
+    ],
+    "cpu_pct": 21.5,
+    "net": [
+     130000,
+     45000
+    ],
+    "cpu": {
+     "model": "Example CPU 10-core",
+     "p": 5,
+     "e": 5
+    },
+    "gpus": [
+     {
+      "name": "Example GPU",
+      "pct": 9.0,
+      "mem": 536870912,
+      "mem_total": 8589934592
+     }
+    ],
+    "mem": {
+     "wired": 2147483648,
+     "compressed": 1073741824,
+     "cached": 3221225472
+    },
+    "swap": [
+     0,
+     2147483648
+    ],
+    "disk": [
+     214748364800,
+     1073741824000
+    ],
+    "uptime": 262800
+   }
+  },
+  "bravo": {
+   "ok": true,
+   "cores": 16,
+   "load": [
+    3.4,
+    3.0,
+    2.6
+   ],
+   "mem_total": 68719476736,
+   "mem_used": 25426206392,
+   "mem_used_pct": 37,
+   "mem_note": "total minus available",
+   "procs": [
+    {
+     "tool": "claude",
+     "label": "builder-1",
+     "state": "busy",
+     "n": 1,
+     "up": 3600,
+     "cpu": 18.4,
+     "rss": 377487360,
+     "procs": 3,
+     "act": "busy",
+     "act_basis": "observed",
+     "quiet": null
+    },
+    {
+     "tool": "claude",
+     "label": "builder-2",
+     "state": "idle",
+     "n": 1,
+     "up": 3600,
+     "cpu": 0.2,
+     "rss": 378535936,
+     "procs": 3,
+     "act": "idle",
+     "act_basis": "observed",
+     "quiet": null
+    },
+    {
+     "tool": "claude",
+     "label": "reviewer-1",
+     "state": "waiting",
+     "n": 1,
+     "up": 3600,
+     "cpu": 0.1,
+     "rss": 379584512,
+     "procs": 3,
+     "act": "wait",
+     "act_basis": "observed",
+     "quiet": null
+    },
+    {
+     "tool": "claude",
+     "label": "scratch-lane",
+     "state": "idle",
+     "n": 1,
+     "up": 900,
+     "cpu": 0.0,
+     "rss": 378535936,
+     "procs": 3,
+     "act": "idle",
+     "act_basis": "observed",
+     "quiet": null
+    }
+   ],
+   "sys": {
+    "cores": [
+     21.0,
+     28.0,
+     24.0,
+     31.0,
+     27.0,
+     23.0,
+     30.0,
+     26.0,
+     22.0,
+     29.0,
+     25.0,
+     21.0,
+     28.0,
+     24.0,
+     31.0,
+     27.0
+    ],
+    "cpu_pct": 26.0,
+    "net": [
+     136000,
+     48000
+    ],
+    "cpu": {
+     "model": "Example CPU 16-thread",
+     "mhz": 2400,
+     "max_mhz": 4800,
+     "temp": 52.0
+    },
+    "gpus": [
+     {
+      "name": "Example GPU",
+      "pct": 9.0,
+      "mem": 536870912,
+      "mem_total": 8589934592
+     }
+    ],
+    "mem": {
+     "cached": 3221225472,
+     "avail": 6442450944
+    },
+    "swap": [
+     0,
+     2147483648
+    ],
+    "disk": [
+     214748364800,
+     1073741824000
+    ],
+    "uptime": 262800
+   }
+  },
+  "charlie": {
+   "ok": true,
+   "cores": 12,
+   "load": [
+    4.2,
+    3.9,
+    3.1
+   ],
+   "mem_total": 34359738368,
+   "mem_used": 18897856102,
+   "mem_used_pct": 55,
+   "mem_note": "total minus available",
+   "procs": [
+    {
+     "tool": "codex",
+     "label": "lane-1",
+     "state": "",
+     "n": 1,
+     "up": 3600,
+     "cpu": 12.5,
+     "rss": 412090368,
+     "procs": 3,
+     "act": "busy",
+     "act_basis": "observed",
+     "quiet": 12
+    },
+    {
+     "tool": "codex",
+     "label": "lane-2",
+     "state": "",
+     "n": 2,
+     "up": 3600,
+     "cpu": 22.0,
+     "rss": 413138944,
+     "procs": 5,
+     "act": "busy",
+     "act_basis": "inferred",
+     "quiet": 400
+    }
+   ],
+   "sys": {
+    "cores": [
+     36.0,
+     43.0,
+     39.0,
+     46.0,
+     42.0,
+     38.0,
+     45.0,
+     41.0,
+     37.0,
+     44.0,
+     40.0,
+     36.0
+    ],
+    "cpu_pct": 41.0,
+    "net": [
+     132000,
+     46000
+    ],
+    "cpu": {
+     "model": "Example CPU 12-thread",
+     "mhz": 2400,
+     "max_mhz": 4800,
+     "temp": 52.0
+    },
+    "gpus": [
+     {
+      "name": "Example GPU",
+      "pct": 9.0,
+      "mem": 536870912,
+      "mem_total": 8589934592
+     }
+    ],
+    "mem": {
+     "cached": 3221225472,
+     "avail": 6442450944
+    },
+    "swap": [
+     0,
+     2147483648
+    ],
+    "disk": [
+     214748364800,
+     1073741824000
+    ],
+    "uptime": 262800
+   }
+  },
+  "delta": {
+   "ok": true,
+   "cores": 8,
+   "load": [
+    0.9,
+    0.8,
+    0.7
+   ],
+   "mem_total": 17179869184,
+   "mem_used": 4982162063,
+   "mem_used_pct": 29,
+   "mem_note": "from memory status level",
+   "procs": [
+    {
+     "tool": "agy",
+     "label": "agy-reviewer",
+     "state": "",
+     "n": 1,
+     "up": 3600,
+     "cpu": 0.4,
+     "rss": 344981504,
+     "procs": 3,
+     "act": "idle",
+     "act_basis": "observed",
+     "quiet": 600
+    }
+   ],
+   "sys": {
+    "cores": [
+     4.5,
+     11.5,
+     7.5,
+     14.5,
+     10.5,
+     6.5,
+     13.5,
+     9.5
+    ],
+    "cpu_pct": 9.5,
+    "net": [
+     128000,
+     44000
+    ],
+    "cpu": {
+     "model": "Example CPU 8-core",
+     "p": 4,
+     "e": 4
+    },
+    "gpus": [
+     {
+      "name": "Example GPU",
+      "pct": 9.0,
+      "mem": 536870912,
+      "mem_total": 8589934592
+     }
+    ],
+    "mem": {
+     "wired": 2147483648,
+     "compressed": 1073741824,
+     "cached": 3221225472
+    },
+    "swap": [
+     0,
+     2147483648
+    ],
+    "disk": [
+     214748364800,
+     1073741824000
+    ],
+    "uptime": 262800
+   }
+  },
+  "echo": {
+   "ok": false,
+   "procs": null
+  }
+ },
+ "machines": [
+  {
+   "id": "alpha",
+   "name": "Alpha",
+   "os": "macOS",
+   "role": "hub and coordination",
+   "color": "#00e5ff",
+   "host": "example-host",
+   "agents": [
+    {
+     "name": "Coordinator",
+     "kind": "coord",
+     "status": "busy",
+     "title": "Lanes and reviews",
+     "desc": "Plans the day and hands out passes."
+    },
+    {
+     "name": "Planning",
+     "kind": "plan",
+     "status": "busy",
+     "title": "Next pass briefs",
+     "desc": "Writes the briefs for lane-1 to lane-4."
+    },
+    {
+     "name": "Merger",
+     "kind": "merge",
+     "status": "idle",
+     "title": "Merge train",
+     "desc": "Fast-forwards reviewed passes."
+    },
+    {
+     "name": "Owner",
+     "kind": "human",
+     "status": "idle",
+     "title": "Final approval",
+     "desc": "Approves merges and pushes.",
+     "match": false
+    }
+   ]
+  },
+  {
+   "id": "bravo",
+   "name": "Bravo",
+   "os": "Linux",
+   "role": "builders",
+   "color": "#ff2bd6",
+   "host": "example-host",
+   "agents": [
+    {
+     "name": "builder-1",
+     "kind": "build",
+     "status": "busy",
+     "title": "Pass A1 settings",
+     "desc": "Builds pass A1."
+    },
+    {
+     "name": "builder-2",
+     "kind": "build",
+     "status": "idle",
+     "title": "Pass A2 import",
+     "desc": "Waiting for its next brief."
+    },
+    {
+     "name": "reviewer-1",
+     "kind": "verify",
+     "status": "wait",
+     "title": "Verdicts for A1",
+     "desc": "Reviews builder-1."
+    }
+   ]
+  },
+  {
+   "id": "charlie",
+   "name": "Charlie",
+   "os": "Linux",
+   "role": "codex lanes",
+   "color": "#a6ff00",
+   "host": "example-host",
+   "agents": [
+    {
+     "name": "lane-1",
+     "kind": "codex",
+     "status": "busy",
+     "title": "Pass C1 cache",
+     "desc": "Codex lane on pass C1."
+    },
+    {
+     "name": "lane-2",
+     "kind": "codex",
+     "status": "review",
+     "title": "Pass C2 search",
+     "desc": "Codex lane, pass C2 in review."
+    },
+    {
+     "name": "lane-3",
+     "kind": "codex",
+     "status": "idle",
+     "title": "Pass C3 queued",
+     "desc": "Codex lane with nothing running."
+    }
+   ]
+  },
+  {
+   "id": "delta",
+   "name": "Delta",
+   "os": "macOS",
+   "role": "first-pass review",
+   "color": "#9d7bff",
+   "host": "example-host",
+   "agents": [
+    {
+     "name": "agy-reviewer",
+     "kind": "agy",
+     "status": "idle",
+     "title": "First passes",
+     "desc": "agy first-pass reviewer."
+    },
+    {
+     "name": "reviewer-2",
+     "kind": "verify",
+     "status": "idle",
+     "title": "Verdicts for C1",
+     "desc": "Reviews lane-1."
+    }
+   ]
+  },
+  {
+   "id": "echo",
+   "name": "Echo",
+   "os": "Linux",
+   "role": "spare builder",
+   "color": "#ff5a6e",
+   "host": "example-host",
+   "agents": [
+    {
+     "name": "builder-3",
+     "kind": "build",
+     "status": "busy",
+     "title": "Pass E1 packaging",
+     "desc": "Builds pass E1."
+    },
+    {
+     "name": "lane-4",
+     "kind": "codex",
+     "status": "busy",
+     "title": "Pass E2 installer",
+     "desc": "Codex lane on pass E2."
+    }
+   ]
+  }
+ ],
+ "network": {
+  "name": "Lab switch",
+  "sub": "synthetic fixture",
+  "phrase": "the lab network"
+ },
+ "source": "Synthetic fixture records."
+}
