@@ -11,6 +11,7 @@ import platform
 import re
 import secrets
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -478,6 +479,70 @@ def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono):
     spool.save_state()
 
 
+class ClaudeRegister:
+    def __init__(self, sessions_dir, mono=time.monotonic):
+        self.sessions_dir = Path(sessions_dir)
+        self.mono = mono
+        self.unsupported = set()
+
+    def poll(self, spool, now):
+        try:
+            with os.scandir(self.sessions_dir) as entries:
+                files = sorted((entry for entry in entries
+                                if re.fullmatch(r"[0-9]{1,10}\.json", entry.name)
+                                and entry.is_file(follow_symlinks=False)), key=lambda entry: entry.name)
+        except FileNotFoundError:
+            files = []
+        current = {}
+        for entry in files:
+            try:
+                descriptor = os.open(entry.path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue
+            with os.fdopen(descriptor, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                    continue
+                raw = stream.read(65537)
+            if len(raw) > 65536:
+                continue
+            register = json.loads(raw, parse_constant=_reject_constant)
+            if (not isinstance(register, dict)
+                    or type(register.get("pid")) is not int
+                    or not isinstance(register.get("sessionId"), str)
+                    or not isinstance(register.get("status"), str)):
+                if entry.name not in self.unsupported:
+                    self.unsupported.add(entry.name)
+                    spool.emit("adapter.unsupported", {"adapter": "claude-register",
+                               "reason": "missing or mistyped field"}, now, self.mono(),
+                               adapter="claude-register", version="")
+                continue
+            data = {"harness": "claude", "pid": register["pid"],
+                    "session_id": register["sessionId"], "status": register["status"]}
+            for source, target in (("procStart", "proc_start"), ("kind", "kind"),
+                                   ("entrypoint", "entrypoint"), ("version", "version"), ("name", "name")):
+                value = register.get(source)
+                data[target] = value if isinstance(value, str) else ""
+            current["%s:%s" % (data["pid"], data["session_id"])] = data
+        previous = spool.state["claude"]
+        for key in list(previous):
+            if key not in current:
+                data = previous.pop(key)
+                spool.emit("session.end", data, now, self.mono(),
+                           adapter="claude-register", version=data["version"])
+        for key, data in current.items():
+            old = previous.get(key)
+            previous[key] = data
+            if old is None:
+                kind = "session.start"
+            elif old["status"] != data["status"] or old["name"] != data["name"]:
+                kind = "session.update"
+            else:
+                continue
+            spool.emit(kind, data, now, self.mono(), adapter="claude-register", version=data["version"])
+        spool.save_state()
+
+
 def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_key,
         start_value, clock, mono, sleep, max_loops=None, install_signals=True):
     try:
@@ -503,7 +568,9 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                        "os": "Darwin" if darwin else "Linux"}, clock(), mono())
         except Exception as exc:
             _report_error("collector", exc)
+        claude = ClaudeRegister(claude_dir, mono=mono)
         next_sample = mono()
+        next_adapter = next_sample
         next_heartbeat = next_sample + 30
         loops = 0
         while not stopped and (max_loops is None or loops < max_loops):
@@ -514,6 +581,12 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                 except Exception as exc:
                     _report_error("sampler", exc)
                 next_sample = mono() + spool.config["sample_interval"]
+            if mono() >= next_adapter:
+                try:
+                    claude.poll(spool, clock())
+                except Exception as exc:
+                    _report_error("claude-register", exc)
+                next_adapter = mono() + spool.config["adapter_interval"]
             if mono() >= next_heartbeat:
                 try:
                     spool.emit("heartbeat", {}, clock(), mono())
@@ -523,7 +596,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
             loops += 1
             if stopped or (max_loops is not None and loops >= max_loops):
                 break
-            delay = min(next_sample, next_heartbeat) - mono()
+            delay = min(next_sample, next_adapter, next_heartbeat) - mono()
             if delay > 0:
                 sleep(delay)
         return 0

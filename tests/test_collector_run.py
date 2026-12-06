@@ -64,12 +64,12 @@ class RunTests(CollectorCase):
     def test_three_loops_order_intervals_and_lock_released(self):
         probe = fake_probe([{"tool": "codex", "label": "lane-1", "pids": [101]}])
         with patch.object(signal, "signal", side_effect=AssertionError("signals disabled")):
-            self.assertEqual(self.run_loop(probe), 0)
+            self.assertEqual(self.run_loop(probe, max_loops=17), 0)
         events = self.events()
         self.assertEqual([event["kind"] for event in events],
                          ["collector.start", "host.sample", "proc.start", "host.sample", "host.sample", "heartbeat"])
         self.assertEqual([event["ts"] for event in events], [1000.0, 1000.0, 1000.0, 1015.0, 1030.0, 1030.0])
-        self.assertEqual(self.clock.sleeps, [15.0, 15.0])
+        self.assertEqual(self.clock.sleeps, [2.0] * 7 + [1.0, 1.0] + [2.0] * 7)
         self.assertEqual(events[0]["data"]["os"], "Linux")
         self.assertEqual(events[0]["data"]["version"], "1")
         self.assertRegex(events[0]["data"]["python"], r"^3\.[0-9]+$")
@@ -79,11 +79,11 @@ class RunTests(CollectorCase):
 
     def test_heartbeat_deadline_independent_of_sample_interval_and_wall_clock(self):
         self.config(sample_interval=20)
-        self.assertEqual(self.run_loop(clock=lambda: 1000.0 - self.clock.elapsed), 0)
+        self.assertEqual(self.run_loop(clock=lambda: 1000.0 - self.clock.elapsed, max_loops=16), 0)
         self.assertEqual([event["kind"] for event in self.events()],
                          ["collector.start", "host.sample", "host.sample", "heartbeat"])
         self.assertEqual([event["mono"] for event in self.events()], [50.0, 50.0, 70.0, 80.0])
-        self.assertEqual(self.clock.sleeps, [20.0, 10.0])
+        self.assertEqual(self.clock.sleeps, [2.0] * 15)
 
     def test_sampler_failure_is_sanitized_and_next_sample_runs(self):
         probe = fake_probe()
@@ -97,7 +97,7 @@ class RunTests(CollectorCase):
         probe.metrics_linux = flaky
         err = io.StringIO()
         with redirect_stderr(err):
-            self.assertEqual(self.run_loop(probe), 0)
+            self.assertEqual(self.run_loop(probe, max_loops=17), 0)
         self.assertEqual(len(attempts), 3)
         self.assertEqual([event["kind"] for event in self.events()],
                          ["collector.start", "host.sample", "host.sample", "heartbeat"])
@@ -114,7 +114,7 @@ class RunTests(CollectorCase):
         with ExitStack() as stack:
             stack.enter_context(redirect_stderr(err))
             stack.enter_context(patch.object(self.collector.Spool, "emit", flaky))
-            self.assertEqual(self.run_loop(max_loops=4), 0)
+            self.assertEqual(self.run_loop(max_loops=25), 0)
         self.assertEqual([event["kind"] for event in self.events()], ["host.sample"] * 4)
         self.assertEqual(err.getvalue(), "collector OSError\ncollector OSError\n")
         self.assertNotIn("private-sentinel", json.dumps(self.events()) + err.getvalue())
@@ -187,9 +187,9 @@ class RunTests(CollectorCase):
             code = self.collector.main(["x", "run"], {"LAB_COLLECTOR_HOME": str(self.home),
                                                      "SSH_ORIGINAL_COMMAND": "read 0"})
         self.assertEqual(code, 0)
-        self.assertEqual(seen, [101, 101, 101, 101])
+        self.assertEqual(seen, [101, 101])
         self.assertEqual([event["kind"] for event in self.events()],
-                         ["collector.start", "host.sample", "proc.start", "host.sample", "host.sample", "heartbeat"])
+                         ["collector.start", "host.sample", "proc.start"])
 
     def test_subprocess_guard_is_active(self):
         for function in (subprocess.run, subprocess.Popen):
