@@ -20,7 +20,7 @@ skill/assets/ops/js/accounts-panel.js  DOM: mountAccountsChip, mountAccountsPane
 tests/test_accounts_feed.py
 tests/js/ops-accounts-model.test.mjs
 tests/js/ops-accounts-panel.test.mjs
-tests/js/ops-accounts-cross.test.mjs     store.reduce → cards; skipped until p4/ops is merged
+tests/js/ops-accounts-cross.test.mjs     store.reduce → cards (runs in the combined tree)
 tests/fixtures/p4b/                    synthetic command outputs and bodies
 ```
 
@@ -51,12 +51,12 @@ tests/fixtures/p4b/                    synthetic command outputs and bodies
   - `chip(cards)` gives the header text (for example "Claude 42% wk") or "Accounts" when there is nothing.
   - `contexts(state)`: per session, Codex `last_input_tokens / context_window` (the newest turn) marked "≈"; a dash when `last_input_tokens` is absent. The cumulative `input_tokens` is never used (F4). Claude and agy "not available until P2".
   - **The one adapter** reads only `state.sessions` (`docs/p4-design.md` §6): records with `harness === "codex"` and a `usage` object; `usage.rate_limits.{primary,secondary}.{used_percent, window_minutes, resets_at}`, `usage.last_input_tokens`, `usage.context_window`, and `usageTs` (envelope `ts`, epoch seconds). The old `state.codex` shape, `plan_type` and `resets_in_seconds` are gone: P1 never sends them (F2), so the Codex card has no plan.
-  - `tests/js/ops-accounts-cross.test.mjs` runs P1-shaped flat envelopes (plus `id` and `ts_ingest`) through the p4/ops `store.reduce` and then `cards` / `contexts`. It skips with "store.js arrives with p4/ops" until that branch is merged.
+  - `tests/js/ops-accounts-cross.test.mjs` runs P1-shaped flat envelopes (plus `id` and `ts_ingest`) through the p4/ops `store.reduce` and then `cards` / `contexts`. The two branches now share one tree, so it always runs.
 - `accounts-panel.js` (DOM): it is self-contained (own `esc`), with no import from `p4/ops` modules, so this branch tests alone. It exports `mountAccountsChip(el, ctx)` and `mountAccountsPanel(el, ctx)`, each returning `{update(), destroy()}` (see `docs/p4-design.md` §5).
   - The panel fits 382×562 as a full-width card stack, and uses a side column at ≥ 900 px.
   - No `style=` attribute is ever rendered (the page's CSP has no `'unsafe-inline'` for styles). Meter colours and bar widths travel as `data-c` / `data-w` and are written through the CSSOM after each paint, re-checked as hex and 0-100.
   - Context row session labels are the first 8 characters followed by "…"; the full session id is never inserted into the DOM.
-  - When `enabled` is false it says "Account readings are off until the owner approves them" and still shows the passive Codex card.
+  - When `enabled` is false it says "Account readings are off on this server" and still shows the passive Codex card.
 
 ## 4. Privacy
 
