@@ -589,3 +589,23 @@ test('F7 heartbeats from history are skipped (only lastId moves)', () => {
   assert.equal(t.lastId, 3);
   for (const k of ['log', 'breaks', 'sessions', 'pulses', 'hosts', 'unknown']) assert.equal(t[k], s[k], k);
 });
+
+test('LH1b log retains only event-supplied join keys, independent of snapshot arrival', () => {
+  const input = [
+    mk(50, 'session.update', 'alpha', { harness: 'claude', pid: 42, name: 'lane-1', status: 'busy' }),
+    mk(51, 'turn.end', 'charlie', { harness: 'codex', session_id: 'synthetic-turn' }),
+    mk(52, 'gap', 'alpha', {}),
+    mk(53, 'session.update', 'alpha', { harness: 'claude', name: 'lane-1' }),
+  ];
+  const before = run(withLive(), { type: 'history', body: { events: input }, now: NOW });
+  assert.deepEqual(before.log.map(e => e.joinKey), [
+    { hostId: 'alpha', harness: 'claude', pid: 42 },
+    { hostId: 'charlie', harness: 'codex', sessionId: 'synthetic-turn' }, null, null,
+  ]);
+  assert.ok(before.log.every(e => !('agent' in e)), 'store never retains a snapshot-dependent resolved agent');
+  const after = run(before, { type: 'snapshot', body: { ...SNAP(), last_id: 53 }, seen: 53 });
+  const first = snap(withLive(), { ...SNAP(), last_id: 53 });
+  const history = run(first, { type: 'history', body: { events: input }, now: NOW });
+  assert.deepEqual(after.log, history.log);
+  assert.deepEqual(feed(first, input).log, history.log, 'live and history retain identical structured evidence');
+});

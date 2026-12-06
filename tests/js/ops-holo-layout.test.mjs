@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as holo from '../../skill/assets/ops/js/holo-layout.js';
+import { initial, reduce } from '../../skill/assets/ops/js/store.js';
 
 const NOW = 2000000;
 const agent = (name, kind = 'build', extra = {}) => ({ name, kind, status: 'idle', provenance: 'reported', procs: null, ...extra });
@@ -94,7 +95,12 @@ test('hostile ids are own keys in null-prototype lookups, duplicate node ids kee
 
 // Store log times are epoch seconds; pulse.at is receipt time in epoch ms.
 const observe = (s, id, name, ts = 1900, provenance = 'observed', at = NOW) => {
-  s.log.push({ id, host: 'alpha', kind: 'session.update', ts, ts_ingest: ts, provenance });
+  const names = [...new Set(s.machines[0].agents.map(a => a.name))];
+  const pid = names.indexOf(name) + 1;
+  s.hostMap = { 'source-1': 'alpha' };
+  s.hosts.alpha = { ...s.hosts.alpha, sample: { procs: names.map((label, i) => ({ label, pids: [i + 1] })) } };
+  s.log.push({ id, host: 'alpha', kind: 'session.update', ts, ts_ingest: ts, provenance,
+    joinKey: pid ? { hostId: 'source-1', harness: 'claude', pid } : null });
   s.pulses.push({ id, host: 'alpha', kind: 'session.update', agent: name, session: null, at });
 };
 
@@ -156,13 +162,14 @@ test('event times use hub ingestion before host time, keep newest and never synt
 test('stale clusters never emit comets and freeze idle distance at stale-since', () => {
   const s = state([agent('lane-1')]);
   observe(s, 1, 'lane-1', 1900);
-  s.hosts.alpha = { stale: true, staleSinceMs: 1950000 };
+  s.hosts.alpha = { ...s.hosts.alpha, stale: true, staleSinceMs: 1950000 };
   const first = scene(s), later = holo.layoutHolo(s, NOW + 60000);
   assert.deepEqual(first.comets, []);
   assert.equal(first.clusters[0].stale, true);
   assert.equal(first.clusters[0].staleSince, 1950000);
   assert.deepEqual(first.nodes[0].position, later.nodes[0].position);
-  assert.ok(first.nodes[0].distance < holo.layoutHolo({ ...s, hosts: {} }, NOW).nodes[0].distance);
+  assert.ok(first.nodes[0].distance < holo.layoutHolo({ ...s,
+    hosts: { alpha: { ...s.hosts.alpha, stale: false } } }, NOW).nodes[0].distance);
   observe(s, 2, 'lane-1', 1999);
   assert.equal(scene(s).nodes[0].lastObserved, 1900000, 'ignore events newer than the stale boundary');
   s.hosts.alpha.staleSinceMs = null;
@@ -190,8 +197,7 @@ test('ambiguous same-machine names do not attach an event to either node', () =>
 
 // Integration coverage: exercise the reducer's real attribution shape. The core
 // scene behaviours above were written and observed RED before implementation.
-test('store reducer output supplies a Claude comet; history and Codex remain unattributed', async () => {
-  const { initial, reduce } = await import('../../skill/assets/ops/js/store.js');
+test('store reducer output supplies Claude activity in live and history; Codex remains unattributed', () => {
   const proc = { tool: 'claude', label: 'lane-1', cpu: 10, pids: [42], count: 1 };
   const s = { ...initial(), ...state([agent('lane-1', 'build', { match: 'lane-1', procs: [proc] })]),
     hostMap: { 'source-1': 'alpha' }, hosts: { alpha: { stale: false, sample: { procs: [proc] } } } };
@@ -204,9 +210,149 @@ test('store reducer output supplies a Claude comet; history and Codex remain una
   assert.equal(model.nodes[0].lastObserved, 1999500);
   const backfill = reduce(s, { type: 'history', body: { events: [{ ...event.env, id: 1 }] }, now: NOW });
   assert.deepEqual(scene(backfill).comets, []);
-  assert.equal(scene(backfill).nodes[0].lastObserved, null);
+  assert.equal(scene(backfill).nodes[0].lastObserved, 1999500);
   const codex = reduce(s, { ...event, type: 'event', env: { ...event.env,
     kind: 'turn.end', data: { harness: 'codex' } } });
   assert.equal(codex.pulses[0].agent, null);
   assert.deepEqual(scene(codex).comets, []);
+});
+
+const reducerState = () => {
+  const procs = ['lane-1', 'lane-2'].map((label, i) => ({ label, tool: 'claude', pids: [42 + i], cpu: 10 }));
+  return { ...initial(), ...state(procs.map(p => agent(p.label, 'build', { procs: [p] }))),
+    hostMap: { 'source-1': 'alpha' }, hosts: { alpha: { stale: false, sample: { procs } } } };
+};
+const envelope = (id, pid, at = NOW) => ({ id, kind: 'session.update', host_id: 'source-1',
+  ts: at / 1000, ts_ingest: at / 1000, provenance: 'observed', data: { harness: 'claude', pid } });
+const liveEvent = (s, e, now) => reduce(s, { type: 'event', id: e.id, kind: e.kind, env: e, now });
+
+test('LH1b real reducer retains lane-1 age after lane-2 prunes its six-second-old pulse', () => {
+  let s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  s = liveEvent(s, envelope(2, 43, NOW + 6000), NOW + 6000);
+  assert.deepEqual(s.pulses.map(p => p.id), [2], 'exercise actual reducer pruning');
+  const node = holo.layoutHolo(freeze(s), NOW + 7000).nodes[0];
+  assert.equal(node.lastObserved, NOW);
+  assert.ok(node.distance > 30 && node.distance < 34, 'seven seconds stays near the core');
+});
+
+test('LH1b history resolves at layout time after snapshot arrives, without animation', () => {
+  const s = reducerState(), event = envelope(1, 42);
+  const before = reduce({ ...s, hostMap: {}, hosts: {} }, { type: 'history', body: { events: [event] }, now: NOW });
+  assert.equal(scene(before).nodes[0].lastObserved, null, 'no mapping means no join');
+  const body = { hosts: { 'source-1': { machine_id: 'alpha', latest_sample: s.hosts.alpha.sample } }, last_id: 1 };
+  const after = reduce(before, { type: 'snapshot', body });
+  const first = reduce({ ...s, hostMap: {}, hosts: {} }, { type: 'snapshot', body });
+  const other = reduce(first, { type: 'history', body: { events: [event] }, now: NOW });
+  assert.deepEqual(after.log, other.log);
+  assert.equal(scene(after).nodes[0].lastObserved, NOW);
+  assert.deepEqual(scene(after), scene(other));
+  assert.deepEqual(scene(after).comets, []);
+});
+
+test('LH1b log attribution rejects ambiguous pid joins and non-observed evidence', () => {
+  const s = reducerState();
+  s.hosts.alpha.sample.procs[1].pids.push(42);
+  const ambiguous = liveEvent(s, envelope(1, 42), NOW);
+  assert.ok(scene(ambiguous).nodes.every(n => n.lastObserved === null));
+  assert.deepEqual(scene(ambiguous).comets, []);
+  for (const provenance of ['inferred', 'reported']) {
+    const event = { ...envelope(1, 42), provenance };
+    assert.ok(scene(liveEvent(reducerState(), event, NOW)).nodes.every(n => n.lastObserved === null));
+  }
+});
+
+test('LH1b no observed activity has its own shell and explicit evidence flag', () => {
+  const s = reducerState();
+  s.machines[0].agents.push(agent('off', 'build', { status: 'off' }));
+  s.machines[0].unrecorded.push({ name: 'scratch', tool: 'codex', proc: {} });
+  const model = holo.layoutHolo(liveEvent(s, envelope(1, 42, NOW - 600000), NOW), NOW);
+  const [seen, missing, off, inferred] = model.nodes;
+  assert.equal(seen.observed, true);
+  for (const node of [missing, off, inferred]) {
+    assert.equal(node.observed, false);
+    assert.equal(node.lastObserved, null);
+    assert.ok(node.distance > seen.distance, 'missing evidence lies beyond measured idle cap');
+  }
+  assert.notEqual(missing.distance, seen.distance);
+});
+
+test('LH1b stale without a boundary preserves the preceding scene without mutating it', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  const fresh = freeze(holo.layoutHolo(s, NOW + 7000));
+  const stale = { ...s, hosts: { alpha: { ...s.hosts.alpha, stale: true, staleSinceMs: null } } };
+  const first = freeze(holo.layoutHolo(freeze(stale), NOW + 8000, fresh));
+  assert.deepEqual(first.nodes.map(n => n.position), fresh.nodes.map(n => n.position));
+  assert.deepEqual(first.comets, []);
+  const later = holo.layoutHolo(stale, NOW + 600000, first);
+  assert.deepEqual(later.nodes.map(n => n.position), fresh.nodes.map(n => n.position));
+  const recovered = holo.layoutHolo(s, NOW + 60000, later);
+  assert.ok(recovered.nodes[0].distance > fresh.nodes[0].distance);
+});
+
+test('LH1b first stale scene uses last live time or unknown age, with new nodes still honest', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  s.liveAt = NOW + 7000;
+  s.hosts.alpha.stale = true;
+  const model = holo.layoutHolo(s, NOW + 60000);
+  assert.ok(model.nodes[0].distance > 30 && model.nodes[0].distance < 34);
+  assert.deepEqual(model.nodes[0].position, holo.layoutHolo(s, NOW + 600000).nodes[0].position);
+  const prior = freeze(model);
+  const expanded = { ...s, machines: [machine('alpha', [...s.machines[0].agents, agent('new')])] };
+  assert.equal(holo.layoutHolo(expanded, NOW + 600000, prior).nodes[2].observed, false);
+  const unknown = holo.layoutHolo({ ...s, liveAt: null }, NOW + 600000);
+  assert.equal(unknown.nodes[0].distance, unknown.nodes[1].distance, 'no known age uses the unknown shell');
+});
+
+test('LH1b null event log entries do not hide valid retained evidence', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  s.log = [null, undefined, ...s.log];
+  assert.equal(scene(freeze(s)).nodes[0].lastObserved, NOW);
+});
+
+test('LH1b null pulse entries do not hide a valid live comet', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  s.pulses = [null, undefined, ...s.pulses];
+  assert.deepEqual(scene(freeze(s)).comets.map(c => c.id), [1]);
+});
+
+test('LH1b overflowing CPU totals are missing samples at the size floor', () => {
+  const nodes = scene(state([agent('missing'), agent('overflow', 'build',
+    { procs: [{ cpu: Number.MAX_VALUE }, { cpu: Number.MAX_VALUE }] })])).nodes;
+  assert.equal(nodes[1].cpu, null);
+  assert.equal(nodes[1].size, nodes[0].size);
+});
+
+test('LH1b duplicate machine records merge agent rosters without changing unique spacing', () => {
+  const s = state([agent('lane-1')]);
+  const duplicate = machine('alpha', [agent('lane-2')]);
+  duplicate.name = 'ignored';
+  duplicate.unrecorded = [{ name: 'scratch', tool: 'codex', proc: { cpu: 5 } }];
+  s.machines.push(duplicate, machine('bravo'));
+  const model = scene(freeze(s)), unique = scene({ ...s, machines: [s.machines[0], s.machines[2]] });
+  assert.deepEqual(model.clusters.map(c => c.centre), unique.clusters.map(c => c.centre));
+  assert.equal(model.clusters[0].name, 'alpha');
+  assert.deepEqual(model.nodes.map(n => n.name), ['lane-1', 'lane-2', 'scratch']);
+});
+
+test('LH1b missing host mapping cannot accidentally resolve a machine named undefined', () => {
+  const s = reducerState();
+  s.machines[0].id = 'undefined';
+  s.hostMap = {};
+  s.log = [{ id: 1, kind: 'session.update', provenance: 'observed', joinKey: { harness: 'claude', pid: 42 }, ts: 2000 }];
+  assert.equal(scene(s).nodes[0].lastObserved, null);
+});
+
+test('LH1b overflowing event milliseconds remain missing evidence', () => {
+  const s = liveEvent(reducerState(), { ...envelope(1, 42), ts: Number.MAX_VALUE, ts_ingest: Number.MAX_VALUE }, NOW);
+  const node = scene(s).nodes[0];
+  assert.equal(node.lastObserved, null);
+  assert.equal(node.observed, false);
+});
+
+test('LH1b duplicate machine rosters participate in exact event attribution', () => {
+  const s = reducerState(), event = envelope(1, 43);
+  s.machines.push(machine('alpha', [s.machines[0].agents.pop()]));
+  const model = scene(liveEvent(s, event, NOW));
+  assert.equal(model.nodes[1].lastObserved, NOW);
+  assert.deepEqual(model.comets, [], 'the unchanged reducer pulse cannot join the duplicate roster');
 });

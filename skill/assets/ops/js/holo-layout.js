@@ -1,8 +1,12 @@
 // Pure scene model from store state. Positions are world-space [x,y,z]; +y is up.
 import { hex } from './fmt.js';
 import { norm, style } from './provenance.js';
+import { matchProcs } from './match.js';
 
 const TAU = Math.PI * 2;
+// Missing evidence occupies its own shell beyond the measured idle cap (100).
+// This is not an age measurement; render as "no observed activity".
+const UNOBSERVED_DISTANCE = 118;
 const HEIGHT = Object.freeze({ plan: 88, build: 44, review: 0, merge: -44, human: -88 });
 const BAND = Object.freeze({ coord: 'plan', plan: 'plan', build: 'build', codex: 'build',
   agy: 'review', verify: 'review', review: 'review', merge: 'merge', human: 'human' });
@@ -21,7 +25,8 @@ function angle(id) {
 
 function cpuOf(procs) {
   const values = procs.map(p => p && p.cpu).filter(v => number(v) && v >= 0);
-  return values.length ? values.reduce((s, v) => s + v, 0) : null;
+  const total = values.length ? values.reduce((s, v) => s + v, 0) : null;
+  return number(total) ? total : null;
 }
 
 // Explicit ids are supported; today's store agents have names only. Tuple encoding
@@ -40,11 +45,19 @@ function nodeOf(a, cluster, inferred) {
 
 // Fresh output each time, no retained mutable cache or DOM dependency. byMachine
 // and byId have null prototypes, including for __proto__ and constructor ids.
-export function layoutHolo(state, now) {
+// Pass the preceding scene to freeze already-placed nodes when staleSince is
+// absent. First renders use liveAt as the last known clock, else unknown age.
+export function layoutHolo(state, now, previous = null) {
   const clusters = [], nodes = [], byMachine = Object.create(null), byId = Object.create(null);
-  const machines = list(state?.machines).filter(m => m && typeof m.id === 'string');
+  const merged = new Map();
+  for (const m of list(state?.machines).filter(m => m && typeof m.id === 'string')) {
+    const prior = merged.get(m.id);
+    merged.set(m.id, prior ? { ...prior, agents: prior.agents.concat(list(m.agents)),
+      unrecorded: prior.unrecorded.concat(list(m.unrecorded)) }
+      : { id: m.id, name: m.name, color: m.color, agents: list(m.agents), unrecorded: list(m.unrecorded) });
+  }
+  const machines = [...merged.values()];
   for (const m of machines) {
-    if (own(byMachine, m.id)) continue;
     const a = clusters.length * TAU / machines.length, flags = own(state?.hosts, m.id);
     const cluster = { id: m.id, name: text(m.name) || m.id, color: hex(m.color, clusters.length),
       centre: [330 * Math.sin(a), 0, -330 * Math.cos(a)], radius: 150,
@@ -59,36 +72,64 @@ export function layoutHolo(state, now) {
       }
     }
   }
-  // The log intentionally has no agent id. A live pulse is the store's existing
-  // exact join (currently Claude session events only); never parse log text or
-  // guess a Codex card from a session. Backfill has no pulses and never animates.
+  // Resolve the event's structured key against today's mapping and matched sample,
+  // exactly as pulse attribution does. Codex still has no card join. No log text
+  // is parsed, and ambiguous names or pids never supply evidence for a node.
   const byName = new Map();
   for (const node of nodes) {
     const key = JSON.stringify([node.machine, node.name]);
     byName.set(key, byName.has(key) ? null : node);
   }
-  const events = new Map(list(state?.log).map(e => [e.id, e]));
+  const events = new Map(list(state?.log).filter(e => e && typeof e === 'object').map(e => [e.id, e]));
+  const joins = new Map(), attributed = new Map();
+  for (const event of events.values()) {
+    const key = event.joinKey, host = own(state?.hostMap, key?.hostId);
+    if (event.provenance !== 'observed' || key?.harness !== 'claude' || !number(key.pid) || typeof host !== 'string'
+      || !text(event.kind).startsWith('session.') || host !== event.host || !own(byMachine, host)) continue;
+    if (!joins.has(host)) {
+      const m = machines.find(m => m.id === host), sample = own(own(state?.hosts, host), 'sample');
+      const { byAgent } = matchProcs({ agents: list(m.agents).filter(a => a && typeof a === 'object') },
+        list(sample?.procs).filter(p => p && typeof p === 'object'));
+      const pids = new Map();
+      for (const [agent, procs] of byAgent) {
+        const node = byName.get(JSON.stringify([host, agent.name]));
+        for (const pid of new Set(list(procs).flatMap(p => list(p.pids)))) {
+          pids.set(pid, pids.has(pid) ? null : node);
+        }
+      }
+      joins.set(host, pids);
+    }
+    const node = joins.get(host).get(key.pid);
+    if (!node || node.provenance === 'inferred') continue;
+    const cluster = byMachine[host], seconds = number(event.ts_ingest) ? event.ts_ingest : event.ts;
+    const ms = number(seconds) ? seconds * 1000 : null, time = number(ms) ? ms : null;
+    if (cluster.stale && cluster.staleSince !== null && time !== null && time > cluster.staleSince) continue;
+    attributed.set(event.id, node);
+    if (time !== null) node.lastObserved = Math.max(node.lastObserved ?? -Infinity, time);
+  }
   const seen = new Set(), pending = [];
   for (const pulse of list(state?.pulses)) {
+    if (!pulse || typeof pulse !== 'object') continue;
     const event = events.get(pulse.id);
     if (!event || event.provenance !== 'observed' || event.host !== pulse.host || event.kind !== pulse.kind) continue;
-    const node = byName.get(JSON.stringify([pulse.host, pulse.agent]));
-    if (!node || node.provenance === 'inferred') continue;
+    const node = attributed.get(event.id);
+    if (!node || node.name !== pulse.agent) continue;
     const cluster = byMachine[node.machine];
-    const seconds = number(event.ts_ingest) ? event.ts_ingest : event.ts;
-    const time = number(seconds) ? seconds * 1000 : null;
-    if (cluster.stale && cluster.staleSince !== null && time !== null && time > cluster.staleSince) continue;
-    if (time !== null) node.lastObserved = Math.max(node.lastObserved ?? -Infinity, time);
     if (!cluster.stale && number(now) && number(pulse.at) && now >= pulse.at && now - pulse.at < 5000 && !seen.has(pulse.id)) {
       pending.push({ id: pulse.id, node: node.id, machine: node.machine, at: pulse.at });
       seen.add(pulse.id);
     }
   }
   for (const node of nodes) {
-    const cluster = byMachine[node.machine], clock = cluster.stale ? cluster.staleSince : now;
+    const cluster = byMachine[node.machine], clock = cluster.stale ? cluster.staleSince ?? state?.liveAt : now;
     const age = number(clock) && node.lastObserved !== null ? Math.max(0, clock - node.lastObserved) : null;
-    node.distance = node.status === 'off' ? 106 : age === null ? 100
+    node.observed = node.lastObserved !== null;
+    node.distance = !node.observed ? UNOBSERVED_DISTANCE : node.status === 'off' ? 106 : age === null ? UNOBSERVED_DISTANCE
       : 18 + 82 * Math.log1p(Math.min(age, 600000) / 5000) / Math.log(121);
+    const prior = own(previous?.byId, node.id);
+    if (cluster.stale && cluster.staleSince === null && prior?.machine === node.machine && number(prior.distance)) {
+      node.distance = prior.distance;
+    }
     node.position = [cluster.centre[0] + Math.cos(node.slot) * node.distance, HEIGHT[node.stage],
       cluster.centre[2] + Math.sin(node.slot) * node.distance];
   }

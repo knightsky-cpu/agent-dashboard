@@ -188,6 +188,16 @@ function onSession(sessions, hostId, host, kind, d, agent, ts) {
   return { ...sessions, [key]: next };
 }
 
+// Retain only the event's structured join data, never a snapshot-dependent card
+// lookup. History and live events therefore keep identical evidence (F8).
+function eventJoinKey(hostId, kind, d) {
+  if (kind.startsWith('session.') && d.harness === 'claude' && fin(d.pid) !== null) {
+    return { hostId, harness: 'claude', pid: d.pid };
+  }
+  if (d.harness === 'codex' && idOk(d.session_id)) return { hostId, harness: 'codex', sessionId: d.session_id };
+  return null;
+}
+
 // env is the P1 stored envelope (plus id and ts_ingest), from SSE data or a /history item.
 function applyEvent(state, { id, kind, env }, now, animate) {
   if (!Number.isInteger(id) || id <= state.lastId || !isObj(env)) return state;
@@ -203,7 +213,7 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   }
   if (!NO_LOG.has(kind)) {
     next.log = state.log.concat({ id, ts: env.ts, ts_ingest: fin(env.ts_ingest), host, hostId, kind,
-      provenance: env.provenance, text: logText(kind, d) }).slice(-LOG_MAX);
+      provenance: env.provenance, text: logText(kind, d), joinKey: eventJoinKey(hostId, kind, d) }).slice(-LOG_MAX);
   }
   if (kind === 'gap' || kind === 'collector.reset') {
     next.breaks = state.breaks.concat({ id, host, hostId, kind, ts: env.ts, from_seq: d.from_seq ?? null, to_seq: d.to_seq ?? null }).slice(-BREAK_MAX);
