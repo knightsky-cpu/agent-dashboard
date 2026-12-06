@@ -1,0 +1,16 @@
+# Allow-list: everything is ignored unless listed below.
+# Keeps secrets (.live-key), SSH control sockets (.s/), server state (.run/),
+# live lab data (lab-network/*.json, the rendered page) and local tooling out of the repo.
+/*
+!/.gitignore
+!/README.md
+!/proposal-2026-12-06/
+.DS_Store
+*.bak*
+.live-key
+.run/
+.s/
+metrics.json
+
+# Part 2 is a security review of a private repository: keep it local.
+/proposal-2026-12-06/arcane-shell-integration.md

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Option D · mission graph variants · Lab Operations Center workshop</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+<style>
+.wrap{max-width:1440px;margin:0 auto;padding:32px max(4vw,16px) 80px}
+h1{font:700 clamp(28px,3.6vw,42px)/1.05 var(--disp);margin:0;letter-spacing:-.02em;text-shadow:0 0 18px #9d7bff55}
+.lead{color:var(--dim);max-width:940px;margin:10px 0 0}
+.lead b{color:var(--ink);font-weight:500}
+.back{font:600 14px var(--disp);color:var(--n1);text-decoration:none}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;margin-top:26px}
+@media (max-width:900px){.grid{grid-template-columns:1fr}}
+.opt{--c:var(--n4);display:flex;flex-direction:column;border:1px solid var(--c);border-radius:12px;background:linear-gradient(180deg,color-mix(in srgb,var(--c) 10%,var(--panel)),var(--panel));box-shadow:0 0 26px color-mix(in srgb,var(--c) 22%,transparent);overflow:hidden;color:inherit;text-decoration:none;transition:transform .15s}
+.opt:hover,.opt:focus-visible{transform:translateY(-2px);outline:none}
+.opt:focus-visible{box-shadow:0 0 0 2px var(--c)}
+.shot{aspect-ratio:16/10;background:#06070d;border-bottom:1px solid var(--edge);display:grid;place-items:center;color:var(--faint);font:600 13px var(--disp);letter-spacing:.1em;overflow:hidden}
+.shot img{width:100%;height:100%;object-fit:cover;object-position:top left;display:block}
+.body{padding:16px 18px 18px}
+.tag{font:700 12px var(--disp);letter-spacing:.14em;color:var(--c);text-transform:uppercase}
+.opt h2{font:700 26px/1.1 var(--disp);margin:4px 0 6px;color:var(--c);text-shadow:0 0 12px color-mix(in srgb,var(--c) 50%,transparent)}
+.opt p{margin:6px 0 0;font-size:14px;color:#c9d0f0}
+.opt dl{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:4px 12px;margin:12px 0 0;font-size:13.5px}
+.opt dt{color:var(--dim)} .opt dd{margin:0}
+.open{margin-top:14px;font:600 14px var(--disp);color:var(--c)} .open::after{content:" →"}
+table{width:100%;border-collapse:collapse;margin-top:14px;font-size:13.5px}
+th,td{border-bottom:1px solid var(--edge);padding:8px 10px;text-align:left;vertical-align:top}
+th{font:600 12px var(--disp);letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+section{margin-top:40px} h3{font:700 20px var(--disp);margin:0}
+ul{margin:8px 0 0;padding-left:18px;color:#c9d0f0;font-size:14px} li{margin:3px 0}
+.note{border:1px dashed color-mix(in srgb,var(--review) 60%,var(--edge));border-radius:10px;padding:12px 16px;margin-top:22px;color:#e9dca0;font-size:14px}
+kbd{font:600 12px var(--mono);border:1px solid var(--edge);border-radius:4px;padding:0 5px;background:#0b0f22;color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="index.html">← All layout options</a>
+  <div class="ttl" style="margin-top:14px">Proposal · 2026-12-06 · workshop round 2</div>
+  <h1>Option D + mission graph: choose a variant</h1>
+  <p class="lead"><b>You chose Option D (Pipeline Bus).</b> Each variant below is Option D with a <b>collapsible and expandable mission graph</b> added. Every Option D feature stays. The variants differ in where the graph docks, how it is laid out, its visual style and how it animates events. Each one has three states: <b>collapsed</b> (a compact live strip), <b>expanded</b> (docked) and <b>maximised</b> (full screen). Keys: <kbd>G</kbd> collapses or expands, <kbd>F</kbd> maximises, <kbd>Esc</kbd> exits. Selecting a node opens the same inspector as a stage card, and selecting a card highlights its node.</p>
+  <div class="note"><b>Illustrative sample data.</b> The graphs animate only when the shared simulator emits a hand-off, message, approval, tool call, compaction or error event, and they stay still otherwise. The same rule would apply to the real event stream. Inferred items are dashed with "≈".</div>
+
+  <section style="margin-top:26px">
+    <a class="opt" href="option-d-tree-ring.html" style="--c:var(--n3);max-width:none">
+      <div class="shot" style="aspect-ratio:21/8"><img src="shots/option-d-tree-ring.png" alt="" onerror="this.replaceWith('preview after review')"></div>
+      <div class="body"><div class="tag">Your choice · fixed bottom panel · Tree | Ring switch · <span id="trstate">in progress: build → review → iPhone Duo fit</span></div><h2>Command Tree + Signal Matrix</h2>
+        <p>Option D with one <b>fixed bottom panel</b>. A <b>Tree | Ring</b> switch on its header card swaps between the Command Tree (a wide, shorter band, laid out left to right) and the Signal Matrix (a taller, square ring with a side column). The panel resizes to suit the active graph, each mode remembers its own height, and it collapses to a live strip or goes full screen.</p>
+        <div class="open">Open the combined panel</div></div>
+    </a>
+  </section>
+  <h3 style="margin-top:34px">The four original variants (for reference)</h3>
+
+  <div class="grid">
+    <a class="opt" href="option-d-g1.html" style="--c:var(--n1)">
+      <div class="shot"><img src="shots/option-d-g1.png" alt="" onerror="this.replaceWith('preview')"></div>
+      <div class="body"><div class="tag">G1 · top drawer · radial</div><h2>Orbital Command</h2>
+        <p>The coordinators sit at the core, with five machine sectors as coloured wedges and agents on orbits by stage. Hand-offs fly as comets with fading tails along curved edges.</p>
+        <dl><dt>Best for</dt><dd>An at-a-glance "who serves whom" view above the pipeline</dd><dt>Trade-off</dt><dd>Pushes the stage columns down while expanded</dd></dl>
+        <div class="open">Open G1</div></div>
+    </a>
+    <a class="opt" href="option-d-g2.html" style="--c:var(--n3)">
+      <div class="shot"><img src="shots/option-d-g2.png" alt="" onerror="this.replaceWith('preview')"></div>
+      <div class="body"><div class="tag">G2 · right drawer · hierarchy</div><h2>Command Tree</h2>
+        <p>A top-down chain of command (owner → coordinators → builders → reviewers → merger) drawn with right-angled circuit traces like your current dashboard. Events flow segment by segment, with junction sparks.</p>
+        <dl><dt>Best for</dt><dd>Reading delegation and the approval chain exactly; familiar look</dd><dt>Trade-off</dt><dd>Covers the right-hand columns unless pinned</dd></dl>
+        <div class="open">Open G2</div></div>
+    </a>
+    <a class="opt" href="option-d-g3.html" style="--c:var(--n2)">
+      <div class="shot"><img src="shots/option-d-g3.png" alt="" onerror="this.replaceWith('preview')"></div>
+      <div class="body"><div class="tag">G3 · bottom panel · force clusters</div><h2>Constellation</h2>
+        <p>Each machine is a star cluster in a faint nebula, with the coordinators as bridging stars. The layout settles once and then stays still. Events send short particle streams and the receiving node flares.</p>
+        <dl><dt>Best for</dt><dd>Seeing which machines are talking; the most atmospheric option</dd><dt>Trade-off</dt><dd>A force layout is less exact than a tree</dd></dl>
+        <div class="open">Open G3</div></div>
+    </a>
+    <a class="opt" href="option-d-g4.html" style="--c:var(--n4)">
+      <div class="shot"><img src="shots/option-d-g4.png" alt="" onerror="this.replaceWith('preview')"></div>
+      <div class="body"><div class="tag">G4 · floating panel · chord ring</div><h2>Signal Matrix</h2>
+        <p>Agents sit on a ring in machine-coloured arcs, with relationships as chords. Events flash their chord with a travelling bead, and activity tick bars ring the inside. The panel is a draggable picture-in-picture that collapses to a pill.</p>
+        <dl><dt>Best for</dt><dd>Keeping the graph always on screen without moving the pipeline</dd><dt>Trade-off</dt><dd>Small when floating; chord diagrams take a moment to learn</dd></dl>
+        <div class="open">Open G4</div></div>
+    </a>
+  </div>
+
+  <section>
+    <h3>At a glance</h3>
+    <table>
+      <thead><tr><th></th><th>G1 Orbital Command</th><th>G2 Command Tree</th><th>G3 Constellation</th><th>G4 Signal Matrix</th></tr></thead>
+      <tbody>
+        <tr><th>Dock</th><td>Top drawer</td><td>Right drawer (can pin)</td><td>Bottom panel (resizable)</td><td>Floating, draggable</td></tr>
+        <tr><th>Collapsed</th><td>Thin strip</td><td>Edge tab</td><td>Thin strip</td><td>Corner pill</td></tr>
+        <tr><th>Layout</th><td>Radial sectors</td><td>Hierarchy</td><td>Force clusters</td><td>Chord ring</td></tr>
+        <tr><th>Event animation</th><td>Comets with tails</td><td>Current along traces</td><td>Particle streams</td><td>Chord flash with bead</td></tr>
+        <tr><th>Closest to today's look</th><td>Medium</td><td>Highest</td><td>Lowest</td><td>Medium</td></tr>
+      </tbody>
+    </table>
+    <p class="lead">You can mix these as well, for example G2's circuit traces inside G4's floating panel. Tell me which parts you like.</p>
+  </section>
+</div>
+<div class="sample-banner">Illustrative sample data · not live · mission graph variants</div>
+</body>
+</html>

@@ -1,0 +1,1002 @@
+<!doctype html>
+<!-- OPTION C · "Lanes": primary orientation LANDSCAPE, time-oriented. A horizontal time axis flows right-to-left with "now"
+     at the right edge; one lane per agent grouped into machine bands; standing links on a narrow spine right of "now".
+     Phone (390 wide) keeps the lanes but narrows them and stacks the feed and legend underneath.
+     Illustrative only: every figure and event comes from ./sample-data.js, never from a real machine. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Option C · Lanes · Lab Operations Center workshop</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./theme.css">
+<style>
+:root{--lw:340px;--rail:350px;--lh:28px;--bh:40px;--axh:28px;--hdr:60px}
+@media (min-width:1800px){:root{--lw:400px;--rail:410px;--bh:50px;--axh:32px;--hdr:76px}}
+@media (min-width:2400px){:root{--lw:470px;--rail:480px;--bh:58px;--axh:36px;--hdr:88px}}
+body{overflow-x:clip}
+.app{min-height:100vh}
+@media (min-width:900px) and (min-height:600px){
+  body{overflow:hidden}
+  .app{height:100vh;display:grid;grid-template-columns:minmax(0,1fr) var(--rail);grid-template-rows:var(--hdr) minmax(0,1fr)}
+  header{grid-column:1/-1}
+  #tl{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--edge)}
+  #scroller{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+  #rail{display:flex;flex-direction:column;min-height:0}
+  #feedWrap{flex:1;min-height:0}
+}
+
+/* ---------- header strip ---------- */
+header{display:flex;align-items:center;gap:22px;padding:0 18px 0 20px;border-bottom:1px solid var(--edge);
+  background:linear-gradient(180deg,#0a0d1cf2,#0a0d1cc0);position:relative;z-index:5}
+.ttlblk{display:flex;flex-direction:column;gap:3px;flex:0 1 auto}
+h1{margin:0;font:700 24px/1.05 var(--disp);letter-spacing:-.01em;text-shadow:0 0 18px #00e5ff55;white-space:nowrap}
+@media (min-width:1800px){h1{font-size:30px}}
+@media (min-width:2400px){h1{font-size:38px}}
+.stamp{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:12.5px}
+.live{white-space:nowrap;color:#0b0f26;background:var(--n1);font:700 11px/1 var(--disp);letter-spacing:.06em;padding:4px 8px 3px;border-radius:9px;box-shadow:0 0 12px var(--n1)}
+#clock{color:var(--ink);font-size:13px}
+.tot{display:flex;gap:8px;margin-left:auto}
+.tot div{border:1px solid var(--edge);background:#090c1bcc;padding:5px 12px 4px;border-radius:6px;min-width:5.6em;line-height:1.1}
+.tot b{display:block;font:700 22px/1.05 var(--disp);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tot span{color:var(--dim);font-size:11.5px;white-space:nowrap}
+.tot .t-busy b{color:var(--n1);text-shadow:0 0 12px #00e5ff66}.tot .t-rev b{color:var(--review)}.tot .t-wait b{color:var(--wait)}
+@media (min-width:1800px){.tot b{font-size:28px}.tot span{font-size:13px}}
+.opt{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}
+.opt .tag{font:600 12.5px/1 var(--disp);letter-spacing:.04em;color:var(--ink);border:1px solid var(--switch);background:#0b0f26;padding:5px 9px;border-radius:6px;box-shadow:0 0 14px #6d7bd033}
+.opt a{color:var(--n1);font-size:12.5px;text-decoration:none}
+.opt a:hover,.opt a:focus-visible{text-decoration:underline;outline:none}
+
+/* ---------- timeline ---------- */
+.axis{position:sticky;top:0;z-index:4;display:grid;grid-template-columns:var(--lw) minmax(0,1fr);height:var(--axh);
+  background:#0a0d1cf4;border-bottom:1px solid var(--edge)}
+.axl{display:flex;align-items:center;gap:8px;padding:0 10px 0 14px;border-right:1px solid var(--edge);font-size:12px;color:var(--dim)}
+.seg{display:inline-flex;border:1px solid var(--edge);border-radius:6px;overflow:hidden}
+.seg button{all:unset;cursor:pointer;white-space:nowrap;font:600 12px/1 var(--disp);padding:5px 9px 4px;color:var(--dim)}
+.seg button[aria-pressed="true"]{color:#0b0f26;background:var(--n1)}
+.seg button:focus-visible{outline:2px solid var(--n1);outline-offset:-2px}
+.axl .hint{margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#axc{display:block;width:100%;height:100%}
+#rows{position:relative;padding-bottom:46px}
+#tlc{position:absolute;top:0;left:var(--lw);z-index:0;display:block}
+.band,.lane{position:relative;z-index:1;display:grid;grid-template-columns:var(--lw) minmax(0,1fr);pointer-events:none}
+.lc{pointer-events:auto;position:relative;background:var(--panel);border-right:1px solid var(--edge);outline:none;cursor:pointer}
+.lc:focus-visible{outline:2px solid var(--c,var(--n1));outline-offset:-2px;z-index:3}
+.rc{position:relative;pointer-events:none}
+
+.band{--c:var(--n1);height:var(--bh)}
+.band .lc{display:flex;flex-direction:column;justify-content:center;gap:4px;padding:0 10px 0 12px;
+  background:linear-gradient(90deg,color-mix(in srgb,var(--c) 16%,var(--panel)),var(--panel) 70%);border-top:1px solid color-mix(in srgb,var(--c) 55%,transparent)}
+.band .lc:hover{background:linear-gradient(90deg,color-mix(in srgb,var(--c) 24%,var(--panel)),var(--panel) 80%)}
+.bh{display:flex;align-items:baseline;gap:8px;line-height:1}
+.chev{display:inline-block;width:0;height:0;border-left:4.5px solid transparent;border-right:4.5px solid transparent;border-top:6px solid var(--c);transition:transform .15s;transform:rotate(-90deg);align-self:center;flex:none}
+.band .lc[aria-expanded="true"] .chev{transform:none}
+.mn{flex:none;font:700 16px/1 var(--disp);color:var(--c);text-shadow:0 0 12px color-mix(in srgb,var(--c) 55%,transparent)}
+.mo{color:var(--dim);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mm{display:grid;grid-template-columns:repeat(3,auto minmax(0,1fr) 2.4em);gap:0 6px;align-items:center;font-size:10.5px;color:var(--dim)}
+.mm .bar{height:4px}
+.mm b{font:600 11.5px/1 var(--disp);color:var(--ink);text-align:right;font-variant-numeric:tabular-nums}
+.band .rc{overflow:hidden}
+.bsub{position:absolute;left:8px;top:3px;max-width:calc(100% - 16px);overflow:hidden;text-overflow:ellipsis;font-size:10.5px;color:color-mix(in srgb,var(--c) 40%,var(--dim));white-space:nowrap;
+  text-shadow:0 0 4px #000,0 0 2px #000}
+.bkey{color:var(--dim);margin-left:10px}
+@media (min-width:1800px){.mn{font-size:19px}.mo{font-size:13px}.mm{font-size:12px}.mm b{font-size:13px}.bsub{font-size:12px}}
+
+.det{position:relative;z-index:2;--c:var(--n1);background:#080b18;border-left:3px solid var(--c);border-bottom:1px solid var(--edge);
+  padding:10px 16px 12px;display:grid;grid-template-columns:minmax(220px,1.1fr) minmax(0,2fr);gap:6px 26px;cursor:default}
+.det h4{margin:0 0 5px;font:600 12px var(--disp);color:var(--dim)}
+.cores{display:flex;gap:2px;height:34px}
+.cores span{flex:1;height:100%;background:#ffffff10;border-radius:2px;display:flex;align-items:flex-end;overflow:hidden}
+.cores i{display:block;width:100%;background:var(--c);box-shadow:0 0 6px var(--c);transition:height .4s}
+.cores i.hot{background:var(--wait);box-shadow:0 0 6px var(--wait)}
+.drows{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:0 22px}
+.drow{display:grid;grid-template-columns:5.6em minmax(0,1fr);gap:0 10px;font-size:12.5px;line-height:1.45;padding:4px 0;border-bottom:1px solid #ffffff0d}
+.drow span{color:var(--dim)}.drow b{font-weight:500;color:#dfe4ff;overflow-wrap:anywhere}
+.drow .relayed{color:var(--wait)}
+
+.lane{--c:var(--n1);height:var(--lh)}
+.lane .lc{display:grid;grid-template-columns:16px minmax(0,1fr) auto 84px;align-items:center;column-gap:8px;padding:0 10px 0 14px;
+  border-bottom:1px solid #ffffff08;border-left:2px solid transparent;transition:background-color .6s,border-color .3s}
+.lane .lc:hover{background:#0d1230}
+.lane.sel .lc{background:color-mix(in srgb,var(--c) 12%,var(--panel));border-left-color:var(--c)}
+.gl{width:16px;height:16px;display:block;transition:filter .45s}
+.gl svg{display:block;width:16px;height:16px;overflow:visible}
+.lane.ping .gl{filter:drop-shadow(0 0 5px var(--c)) drop-shadow(0 0 2px var(--c));transition:filter .05s}
+.nb{display:flex;flex-direction:column;justify-content:center;line-height:1.12;overflow:hidden}
+.nm{display:flex;align-items:baseline;font:600 12.5px/1.15 var(--disp);color:#c8cff0;white-space:nowrap;overflow:hidden}
+.nm .nmt{overflow:hidden;text-overflow:ellipsis;min-width:0}.nm::before{flex:none;margin-right:.3em}.nm .stm{flex:none}
+.lane.turn .nm{color:var(--ink)}
+.sb{font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sb .kd{color:color-mix(in srgb,var(--c) 45%,var(--dim))}
+.lane .st{font-size:10.5px;padding:0 6px;line-height:15px}
+.mt{display:flex;flex-direction:column;gap:2px;font:10px/1.1 var(--mono);color:var(--dim);font-variant-numeric:tabular-nums}
+.ctx{display:grid;grid-template-columns:minmax(0,1fr) 2.6em;gap:5px;align-items:center}
+.ctx .bar{height:4px}
+.ctx .bar i{transition:width .7s cubic-bezier(.2,.8,.2,1)}
+.ctx .bar i.full{background:var(--wait);box-shadow:0 0 8px var(--wait)}
+.ctx em{font-style:normal;text-align:right;color:#c8cff0}
+.pl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tagc{position:absolute;right:8px;top:50%;transform:translateY(-50%);font:600 10px/1 var(--disp);letter-spacing:.04em;color:#0b0b0b;background:var(--ink);
+  padding:3px 6px 2px;border-radius:4px;box-shadow:0 0 12px #e8ecff88;opacity:0;transition:opacity .5s;pointer-events:none}
+.lane.cmp .tagc{opacity:1;transition:opacity .1s}
+.lane.err .lc{background:#ff3b5c38;transition:background-color .05s}
+.lane.appr .lc{border-left-color:var(--review);box-shadow:inset 3px 0 0 -1px #ffd21f55}
+.lane.pinf .lc{border:1px dashed color-mix(in srgb,var(--wait) 70%,var(--edge))}
+.lane.pinf .sb{color:var(--wait)}
+@media (min-width:1800px){.lane .lc{grid-template-columns:18px minmax(0,1fr) auto 104px}.nm{font-size:14px}.sb{font-size:11.5px}.mt{font-size:11px}.lane .st{font-size:11.5px}}
+@media (min-width:2400px){.nm{font-size:16px}.sb{font-size:13px}.mt{font-size:12.5px}.lane .lc{grid-template-columns:20px minmax(0,1fr) auto 124px}.lane .st{font-size:13px;line-height:18px}}
+
+/* ---------- right rail: feed + legend ---------- */
+#rail{background:#090c19}
+.rh{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px 8px;border-bottom:1px solid var(--edge)}
+.rh h2{margin:0;font:700 15px/1 var(--disp);color:var(--ink)}
+.rh span{color:var(--dim);font-size:11.5px}
+#feedWrap{overflow:auto;overscroll-behavior:contain}
+#feed{list-style:none;margin:0;padding:4px 0 8px;font:11px/1.4 var(--mono);font-variant-numeric:tabular-nums}
+#feed li{padding:4px 14px 4px 12px;border-left:2px solid transparent;cursor:pointer;display:grid;grid-template-columns:auto 8px minmax(0,1fr) auto;column-gap:7px;align-items:center}
+#feed li:hover{background:#0d1230;border-left-color:var(--c)}
+#feed li.fresh{background:color-mix(in srgb,var(--c) 10%,transparent);transition:background-color 1.2s}
+#feed time{color:#6f79a6}
+#feed i{width:7px;height:7px;border-radius:50%;background:var(--c);box-shadow:0 0 6px var(--c)}
+#feed .who{color:#cdd3f2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#feed .who em{font-style:normal;color:var(--dim)}
+#feed .ty{grid-column:3/5;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#feed .ty b{font-weight:500;color:color-mix(in srgb,var(--c) 70%,var(--ink));margin-right:6px}
+#feed .ty b.e{color:var(--err)}#feed .ty b.a{color:var(--review)}#feed .ty b.k{color:var(--ink)}
+.pv{font:500 9.5px/1 var(--mono);padding:2px 5px;border-radius:4px;border:1px solid var(--faint);color:var(--dim);white-space:nowrap}
+.pv.observed{border-color:#8d96bf;color:#c8cff0;background:#ffffff0a}
+.pv.inferred{border-style:dashed;border-color:color-mix(in srgb,var(--wait) 70%,var(--edge));color:var(--wait)}
+.lg{border-top:1px solid var(--edge);padding:10px 14px 46px;display:grid;gap:7px}
+.lg .legend{font-size:11.5px;gap:4px 14px}
+.lg .legend svg{vertical-align:-3px;margin-right:5px}
+.lg h3{margin:0;font:600 11.5px/1 var(--disp);color:var(--dim);letter-spacing:.02em}
+@media (min-width:1800px){#feed{font-size:12.5px}.lg .legend{font-size:12.5px}}
+
+/* ---------- inspector ---------- */
+#insp{position:fixed;z-index:20;top:var(--hdr);right:0;bottom:0;width:calc(var(--rail) + 30px);background:#0a0d1c;
+  border-left:1px solid var(--c,var(--edge));box-shadow:-30px 0 60px #000c,0 0 30px color-mix(in srgb,var(--c,#000) 18%,transparent) inset;
+  transform:translateX(102%);transition:transform .24s cubic-bezier(.2,.8,.2,1);overflow:auto;padding:14px 16px 60px;visibility:hidden}
+#insp.on{transform:none;visibility:visible}
+.ih{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:start}
+.ih svg{width:28px;height:28px;overflow:visible}
+.ih h2{margin:0;font:700 20px/1.1 var(--disp);color:var(--ink)}
+.ih .kd{color:color-mix(in srgb,var(--c) 55%,var(--dim));font-size:12.5px;margin-top:2px}
+.x{all:unset;cursor:pointer;font:600 12px var(--disp);color:var(--dim);border:1px solid var(--edge);border-radius:6px;padding:4px 8px}
+.x:hover,.x:focus-visible{color:var(--ink);border-color:var(--c);outline:none}
+.itask{margin:10px 0 2px;font-weight:600;font-size:14px;color:color-mix(in srgb,var(--c) 45%,var(--ink))}
+.isec{margin-top:12px}
+.isec h4{margin:0 0 5px;font:600 12px var(--disp);color:var(--dim)}
+.big{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center}
+.big .bar{height:10px}
+.big .bar i{transition:width .7s cubic-bezier(.2,.8,.2,1)}
+.big b{font:700 22px/1 var(--disp);font-variant-numeric:tabular-nums}
+.big small{grid-column:1/-1;color:var(--dim);font-size:12px}
+.irow{display:grid;grid-template-columns:6.4em minmax(0,1fr);gap:0 10px;font-size:12.5px;line-height:1.45;padding:4px 0;border-bottom:1px solid #ffffff0d}
+.irow span{color:var(--dim)}.irow b{font-weight:500;color:#dfe4ff;overflow-wrap:anywhere}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chip{all:unset;cursor:pointer;font:500 11.5px/1 var(--disp);padding:4px 7px;border-radius:5px;border:1px solid color-mix(in srgb,var(--cc) 55%,var(--edge));color:var(--ink);display:inline-flex;gap:5px;align-items:center}
+.chip:hover,.chip:focus-visible{background:color-mix(in srgb,var(--cc) 18%,transparent);outline:none}
+.chip.inf,.chip.infe{border-style:dashed;border-color:color-mix(in srgb,var(--wait) 70%,var(--edge))}
+.chip small{color:var(--dim);font:10px var(--mono)}
+.none{color:var(--idle);font-size:12px}
+.ievs{list-style:none;margin:0;padding:0;font:11px/1.45 var(--mono)}
+.ievs li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;padding:3px 0;border-bottom:1px solid #ffffff0a;align-items:baseline}
+.ievs time{color:#6f79a6}.ievs span{color:#cdd3f2;overflow-wrap:anywhere}.ievs span b{font-weight:500;color:var(--c)}
+.provnote{font-size:12px;color:var(--dim)}
+
+#tip{position:fixed;z-index:30;pointer-events:none;max-width:320px;background:#05070fee;border:1px solid var(--c,var(--edge));border-radius:6px;
+  padding:6px 9px;font:11px/1.45 var(--mono);color:#dfe4ff;box-shadow:0 10px 30px #000a}
+#tip b{font-family:var(--disp);font-weight:600;color:var(--c,var(--ink))}
+
+/* ---------- phone / narrow ---------- */
+@media (max-width:899px), (max-height:599px){
+  header{flex-wrap:wrap;padding:12px 14px 12px;gap:10px 14px}
+  .ttlblk{flex:1 1 60%}
+  .opt{order:2}
+  .tot{order:3;margin-left:0;flex:1 1 100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+  .tot div{min-width:0;padding:5px 8px}
+  #rail{border-top:1px solid var(--edge)}
+  #feedWrap{max-height:60vh}
+  #insp{top:auto;left:0;width:auto;max-height:78vh;transform:translateY(102%);border-left:0;border-top:1px solid var(--c,var(--edge));border-radius:12px 12px 0 0}
+}
+@media (max-width:640px){
+  :root{--lw:172px;--lh:38px;--bh:52px}
+  h1{font-size:20px;white-space:normal}
+  .tot b{font-size:18px}.tot span{font-size:10.5px}
+  .lane .lc{grid-template-columns:14px minmax(0,1fr);column-gap:7px;padding:0 6px 0 9px}
+  .gl,.gl svg{width:14px;height:14px}
+  .lane .lc .st,.lane .lc .mt{display:none}
+  .nb .stm{display:inline}
+  .tagc{right:4px}
+  .band .lc{padding:0 6px 0 8px}
+  .mm{grid-template-columns:repeat(3,auto minmax(0,1fr));gap:2px 4px;font-size:9px}
+  .mm b{display:none}
+  .mo{font-size:10.5px}
+  .bsub{font-size:9.5px;left:5px}.bkey{display:none}
+  .axl .hint{display:none}
+  #rate{display:none}
+  .sample-banner{font-size:9.5px;letter-spacing:.04em;padding:5px 10px}
+  .axl{padding:0 6px}
+  .det{grid-template-columns:minmax(0,1fr);padding:10px 10px 12px}
+}
+.stm{display:none;font-size:10px;margin-left:4px}
+.s-busy .stm{color:var(--c)}.s-review .stm{color:var(--review)}.s-wait .stm{color:var(--wait)}.s-idle .stm,.s-off .stm{color:var(--idle)}
+@media (prefers-reduced-motion:reduce){#insp{transition:none}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="ttlblk">
+      <h1 id="h1">Agents on the lab network</h1>
+      <div class="stamp"><span class="live">LIVE · SAMPLE</span><span class="mono" id="clock">--:--:--</span><span id="rate"></span></div>
+    </div>
+    <div class="tot" id="tot" aria-live="off">
+      <div><b id="tA">0</b><span>agents</span></div>
+      <div class="t-busy"><b id="tB">0</b><span>busy</span></div>
+      <div class="t-rev"><b id="tR">0</b><span>in review</span></div>
+      <div class="t-wait"><b id="tW">0 / 0</b><span>waiting / idle</span></div>
+    </div>
+    <div class="opt"><span class="tag">Option C · Lanes</span><a href="index.html">All options</a></div>
+  </header>
+
+  <main id="tl" aria-label="Agent lanes over time">
+    <div id="scroller">
+      <div class="axis">
+        <div class="axl"><span>Window</span><span class="seg" role="group" aria-label="Time window"><button type="button" data-span="120">2 m</button><button type="button" data-span="600">10 m</button></span><span class="hint">newest at the right</span></div>
+        <canvas id="axc" aria-hidden="true"></canvas>
+      </div>
+      <div id="rows"><canvas id="tlc" aria-label="Timeline of sample events per agent"></canvas></div>
+    </div>
+  </main>
+
+  <aside id="rail" aria-label="Event feed and legend">
+    <div class="rh"><h2>Event feed</h2><span>newest first · click a line to inspect</span></div>
+    <div id="feedWrap"><ol id="feed"></ol></div>
+    <div class="lg" id="legend"></div>
+  </aside>
+</div>
+
+<section id="insp" role="dialog" aria-label="Agent inspector" aria-hidden="true"></section>
+<div id="tip" hidden></div>
+<div class="sample-banner">Illustrative sample data · not live · workshop option C</div>
+
+<script src="./sample-data.js"></script>
+<script>
+(function () {
+'use strict';
+const L = window.LAB;
+L.start();
+
+/* ---------- helpers ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2, '0');
+const clk = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
+const MB = b => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(1) + ' GB' : Math.round(b / 2 ** 20) + ' MB';
+const RATE = b => b >= 2 ** 20 ? (b / 2 ** 20).toFixed(1) + ' MB/s' : b >= 1024 ? Math.round(b / 1024) + ' KB/s' : Math.round(b) + ' B/s';
+const TOK = n => n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : Math.round(n / 1e3) + ' k';
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const RM = L.reducedMotion();
+const DPR = Math.min(1.5, window.devicePixelRatio || 1);
+const AMBER = '#ffd21f', WAIT = '#ff7a2f', ERR = '#ff3b5c', IDLE = '#5d678f', INK = '#e8ecff', DIM = '#8d96bf';
+const COMM = new Set(['delegate', 'review_handoff', 'message', 'approval_wait', 'approval_done']);
+const PULSE = new Set(['tool', 'shell', 'file_edit']);
+const STCLS = {busy: 's-busy', review: 's-review', wait: 's-wait', idle: 's-idle', off: 's-off'};
+const PROV = {observed: 'observed: a hook or log event would produce it', declared: 'declared: from the launch environment',
+  reported: 'reported: from coordinator records', inferred: '≈ inferred, not in records'};
+const HARN = {claude: 'Claude Code', codex: 'Codex CLI', agy: 'agy', person: 'Person'};
+const FONT_D = '"Chakra Petch",sans-serif', FONT_M = '"JetBrains Mono","SF Mono",ui-monospace,monospace';
+const agents = L.agents, machines = L.machines;
+const mcol = id => L.color(id);
+const acol = a => mcol(a.machine);
+const stOf = id => (L.state.agents[id] || {}).status || 'idle';
+const stCol = (a, s) => s === 'busy' ? acol(a) : s === 'review' ? AMBER : s === 'wait' ? WAIT : IDLE;
+const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'; };
+
+/* Harness shapes (the same geometry in SVG and on the canvas): circle Claude, hexagon Codex, diamond agy, square person */
+const pts = (h, x, y, r) => h === 'codex' ? [0, 1, 2, 3, 4, 5].map(i => { const an = Math.PI / 3 * i + Math.PI / 6; return [x + r * Math.cos(an), y + r * Math.sin(an)]; })
+  : h === 'agy' ? [[x, y - r * 1.12], [x + r * 1.12, y], [x, y + r * 1.12], [x - r * 1.12, y]]
+  : h === 'person' ? [[x - r * .86, y - r * .86], [x + r * .86, y - r * .86], [x + r * .86, y + r * .86], [x - r * .86, y + r * .86]] : null;
+const glyphSVG = (harness, col, opts) => {
+  opts = opts || {}; const r = opts.r || 6.2, c = 8;
+  const dash = opts.inferred ? ' stroke-dasharray="2.2 1.6"' : '';
+  const stroke = opts.inferred ? WAIT : col;
+  const p = pts(harness, c, c, r);
+  const fill = 'fill="' + col + '" fill-opacity="' + (opts.solid ? 1 : .18) + '"';
+  const shape = p ? '<polygon points="' + p.map(q => q.map(v => v.toFixed(2)).join(',')).join(' ') + '" ' + fill + ' stroke="' + stroke + '" stroke-width="1.5"' + dash + '/>'
+    : '<circle cx="8" cy="8" r="' + r + '" ' + fill + ' stroke="' + stroke + '" stroke-width="1.5"' + dash + '/>';
+  return '<svg viewBox="0 0 16 16" aria-hidden="true">' + shape + '</svg>';
+};
+const shapePath = (ctx, h, x, y, r) => {
+  ctx.beginPath(); const p = pts(h, x, y, r);
+  if (!p) { ctx.arc(x, y, r, 0, Math.PI * 2); return; }
+  ctx.moveTo(p[0][0], p[0][1]); for (let i = 1; i < p.length; i++) ctx.lineTo(p[i][0], p[i][1]); ctx.closePath();
+};
+
+/* ---------- persisted UI state ---------- */
+let span = 120e3;
+const det = new Set();
+try { if (localStorage.getItem('lab-ws-c-span') === '600') span = 600e3; JSON.parse(localStorage.getItem('lab-ws-c-details') || '[]').forEach(k => det.add(k)); } catch (e) {}
+const saveUi = () => { try { localStorage.setItem('lab-ws-c-span', String(span / 1e3)); localStorage.setItem('lab-ws-c-details', JSON.stringify([...det])); } catch (e) {} };
+
+/* ---------- build rows ---------- */
+const rows = $('#rows'), tlc = $('#tlc'), axc = $('#axc'), scroller = $('#scroller');
+const laneEl = new Map(), bandEl = new Map(), detEl = new Map();
+const byMachine = id => agents.filter(a => a.machine === id);
+const html = [];
+machines.forEach(m => {
+  const ags = byMachine(m.id);
+  html.push('<div class="band" data-m="' + m.id + '" style="--c:' + m.color + '"><div class="lc" tabindex="0" role="button" aria-expanded="false" aria-label="' + esc(m.name) + ' machine: show or hide details">'
+    + '<div class="bh"><span class="chev" aria-hidden="true"></span><b class="mn">' + esc(m.name) + '</b><span class="mo">' + esc(m.os + ' · ' + (ags.length ? ags.length + (ags.length === 1 ? ' agent' : ' agents') : 'no agents') + ' · ' + m.role) + '</span></div>'
+    + '<div class="mm"><span>CPU</span><span class="bar"><i data-k="cpu"></i></span><b data-v="cpu">0</b><span>GPU</span><span class="bar"><i data-k="gpu"></i></span><b data-v="gpu">0</b><span>MEM</span><span class="bar"><i data-k="mem"></i></span><b data-v="mem">0</b></div>'
+    + '</div><div class="rc"><span class="bsub mono"><span data-sub></span><span class="bkey">cpu ━  gpu ┅  mem ─</span></span></div></div>'
+    + '<div class="det" data-m="' + m.id + '" style="--c:' + m.color + '" hidden></div>');
+  ags.forEach(a => {
+    const inf = a.provenance === 'inferred';
+    html.push('<div class="lane' + (inf ? ' pinf' : '') + '" data-a="' + a.id + '" style="--c:' + acol(a) + '"><div class="lc" tabindex="0" role="button" aria-expanded="false" aria-label="' + esc(a.name + ', ' + L.KIND[a.kind] + ', open inspector') + '">'
+      + '<span class="gl">' + glyphSVG(a.harness, acol(a), {inferred: inf}) + '</span>'
+      + '<span class="nb"><span class="nm' + (inf ? ' inf' : '') + '"><span class="nmt">' + esc(a.name) + '</span><span class="stm" data-stm></span></span><span class="sb">' + (inf ? '≈ inferred, not in records' : '<span class="kd">' + esc(L.KIND[a.kind]) + '</span> · ' + esc(a.title)) + '</span></span>'
+      + '<span class="st" data-st></span>'
+      + '<span class="mt"><span class="ctx"><span class="bar" title="Context window used"><i data-ctx></i></span><em data-ctxv></em></span><span class="pl" data-pl></span></span>'
+      + '<span class="tagc">compacted</span>'
+      + '</div><div class="rc"></div></div>');
+  });
+});
+rows.insertAdjacentHTML('beforeend', html.join(''));
+rows.querySelectorAll('.lane').forEach(el => laneEl.set(el.dataset.a, el));
+rows.querySelectorAll('.band').forEach(el => bandEl.set(el.dataset.m, el));
+rows.querySelectorAll('.det').forEach(el => detEl.set(el.dataset.m, el));
+$('#h1').textContent = agents.length + ' agents on the lab network';
+
+/* ---------- legend ---------- */
+const lgSvg = inner => '<svg width="22" height="12" viewBox="0 0 22 12" aria-hidden="true">' + inner + '</svg>';
+$('#legend').innerHTML =
+  '<h3>Status</h3><div class="legend"><span><i style="background:var(--n1);box-shadow:0 0 8px var(--n1)"></i>busy, colour of its machine</span><span><i style="background:var(--review)"></i>in review</span><span><i style="background:var(--wait)"></i>waiting</span><span><i style="background:var(--idle)"></i>idle</span></div>'
+  + '<h3>Harness</h3><div class="legend"><span>' + glyphSVG('claude', '#e8ecff').replace('<svg', '<svg width="13" height="13"') + 'Claude</span><span>' + glyphSVG('codex', '#e8ecff').replace('<svg', '<svg width="13" height="13"') + 'Codex</span><span>' + glyphSVG('agy', '#e8ecff').replace('<svg', '<svg width="13" height="13"') + 'agy</span><span>' + glyphSVG('person', '#e8ecff').replace('<svg', '<svg width="13" height="13"') + 'person</span></div>'
+  + '<h3>Provenance</h3><div class="legend"><span><span class="line-obs"></span>solid: observed</span><span>' + lgSvg('<rect x="2" y="2" width="18" height="8" rx="2" fill="none" stroke="#8d96bf"/>') + 'outlined: declared or reported</span><span><span class="line-inf"></span>dashed ≈: inferred, not in records</span></div>'
+  + '<h3>On a lane</h3><div class="legend">'
+  + '<span>' + lgSvg('<rect x="1" y="2" width="20" height="8" fill="#00e5ff" fill-opacity=".14"/><line x1="1" y1="2" x2="21" y2="2" stroke="#00e5ff" stroke-opacity=".4"/>') + 'turn</span>'
+  + '<span>' + lgSvg('<line x1="7" y1="3" x2="7" y2="9" stroke="#00e5ff" stroke-width="1.5"/><line x1="15" y1="1.5" x2="15" y2="10.5" stroke="#00e5ff" stroke-width="2"/><circle cx="15" cy="1.8" r="1.6" fill="#00e5ff"/>') + 'tool, shell</span>'
+  + '<span>' + lgSvg('<rect x="8" y="3.5" width="5" height="5" fill="#00e5ff"/>') + 'file edit</span>'
+  + '<span>' + lgSvg('<path d="M11 1.5 L16 6 L11 10.5 L6 6Z" fill="none" stroke="#a6ff00" stroke-dasharray="2 1.4"/>') + '≈ test run</span>'
+  + '<span>' + lgSvg('<line x1="11" y1="1" x2="11" y2="11" stroke="#e8ecff"/><path d="M8.5 1 L13.5 1 L11 4Z" fill="#e8ecff"/>') + 'compaction</span>'
+  + '<span>' + lgSvg('<rect x="9.5" y="1" width="3" height="10" fill="#ff3b5c"/>') + 'error / retry</span>'
+  + '<span>' + lgSvg('<rect x="1" y="2" width="20" height="8" fill="#ffd21f" fill-opacity=".2" stroke="#ffd21f" stroke-width=".8"/>') + 'awaiting approval</span>'
+  + '<span>' + lgSvg('<path d="M14 1 C8 1 8 11 14 11" fill="none" stroke="#ff2bd6" stroke-width="1.4"/><circle cx="12" cy="4" r="2.2" fill="#fff"/>') + 'a packet = one real message or hand-off event</span>'
+  + '</div>';
+
+/* ---------- event store (display copy; the shared data is never mutated) ---------- */
+const EV = [];                 // {e, t}
+const turns = [], openTurn = new Map();
+const appr = [], openAppr = new Map();
+const lastT = new Map();
+const MAXAGE = 11 * 60e3;
+let firstT = Infinity;
+const packets = [], pulses = [], flashes = [], edgeHi = [], chordHi = new Map();
+const edgeOf = e => (e.edge && L.edges.find(x => x.id === e.edge)) || L.edges.find(x => x.from === e.agent && x.to === e.to) || L.edges.find(x => x.from === e.to && x.to === e.agent) || null;
+
+function ingest(e, t, live) {
+  if (e.type === 'tick') return;
+  EV.push({e, t}); if (t < firstT) firstT = t;
+  if (e.agent) lastT.set(e.agent, t);
+  if (e.type === 'turn_start') {
+    if (openTurn.has(e.agent)) turns.push({a: e.agent, t0: openTurn.get(e.agent), t1: t});
+    openTurn.set(e.agent, t);
+  } else if (e.type === 'turn_end') {
+    let t0 = openTurn.get(e.agent);
+    if (t0 == null) { const m = /· (\d+) s/.exec(e.detail || ''); if (m) t0 = t - (+m[1]) * 1000; }
+    if (t0 != null) turns.push({a: e.agent, t0, t1: t});
+    openTurn.delete(e.agent);
+  } else if (e.type === 'approval_wait') {
+    if (!openAppr.has(e.agent)) { const s = {a: e.agent, to: e.to || null, t0: t, t1: null, done: false}; appr.push(s); openAppr.set(e.agent, s); }
+  } else if (e.type === 'approval_done') {
+    openAppr.forEach((s, k) => { if ((s.a === e.agent && !s.to) || (e.to && s.a === e.to)) { s.t1 = t; s.done = true; openAppr.delete(k); } });
+  }
+  if (live) effects(e, t);
+  queueFeed(e, t, live);
+  if (live) { const sel = insp.id; if (sel && (e.agent === sel || e.to === sel)) inspDirty = true; laneDirty.add(e.agent); if (e.to) laneDirty.add(e.to); }
+}
+
+function effects(e, t) {
+  const now = performance.now();
+  const lane = laneEl.get(e.agent);
+  if (COMM.has(e.type) && e.to && laneEl.has(e.to)) {
+    // only observed events travel as packets; anything else just highlights its chord (none occur in this sample)
+    const still = RM || e.provenance !== 'observed';
+    const ed = edgeOf(e);
+    const col = e.type.startsWith('approval') ? AMBER : mcol(e.machine);
+    if (still) {
+      chordHi.set(e, now + 1400); if (ed) edgeHi.push({id: ed.id, t0: now, dur: 1400});
+      setTimeout(kick, 1450);
+    } else {
+      const g1 = geom.lanes.get(e.agent), g2 = geom.lanes.get(e.to);
+      const dy = g1 && g2 ? Math.abs(g2.c - g1.c) : 200;
+      packets.push({e, t, col, t0: now, dur: 800 + Math.min(800, dy * 1.3)});
+      if (packets.length > 200) packets.splice(0, packets.length - 200);
+      if (ed) edgeHi.push({id: ed.id, t0: now, dur: 1600});
+    }
+  }
+  if (PULSE.has(e.type)) {
+    if (!RM) pulses.push({a: e.agent, t, col: mcol(e.machine), t0: now, dur: 650});
+    if (lane) { lane.classList.add('ping'); setTimeout(() => lane.classList.remove('ping'), 420); }
+  }
+  if (e.type === 'error' || e.type === 'retry') {
+    if (!RM) flashes.push({a: e.agent, t0: now, dur: 750});
+    if (lane) { lane.classList.add('err'); setTimeout(() => lane.classList.remove('err'), 380); }
+  }
+  if (e.type === 'compaction' && lane) {
+    lane.classList.add('cmp'); clearTimeout(lane._cmp); lane._cmp = setTimeout(() => lane.classList.remove('cmp'), 2600);
+  }
+  kick();
+}
+
+/* ---------- geometry ---------- */
+const geom = {lanes: new Map(), bands: new Map(), dets: [], W: 0, H: 0, nowX: 0, spine: 72, lw: 0, fz: 1};
+function fitLanes() {
+  const shell = matchMedia('(min-width:900px) and (min-height:600px)').matches;
+  if (!shell) { document.documentElement.style.removeProperty('--lh'); return; }
+  const bh = bandEl.values().next().value.offsetHeight || 44;
+  const axh = $('.axis').offsetHeight || 28;
+  const n = laneEl.size, avail = scroller.clientHeight - axh - machines.length * bh - 42; // 42: keep the last lane above the sample banner
+  const big = innerWidth >= 2400 ? 64 : innerWidth >= 1800 ? 50 : 40;
+  document.documentElement.style.setProperty('--lh', clamp(Math.floor(avail / n), 25, big) + 'px');
+}
+function measure() {
+  const first = rows.querySelector('.lc');
+  geom.lw = first ? first.offsetWidth : 0;
+  geom.W = Math.max(60, rows.clientWidth - geom.lw);
+  geom.H = rows.offsetHeight;
+  geom.fz = innerWidth >= 2400 ? 1.3 : innerWidth >= 1800 ? 1.15 : 1;
+  geom.spine = geom.W < 420 ? 40 : geom.W > 1400 ? 96 : 76;
+  geom.nowX = geom.W - geom.spine;
+  geom.lanes.clear(); geom.bands.clear(); geom.dets = [];
+  laneEl.forEach((el, id) => { const y = el.offsetTop, h = el.offsetHeight; geom.lanes.set(id, {y, h, c: y + h / 2}); });
+  bandEl.forEach((el, id) => { geom.bands.set(id, {y: el.offsetTop, h: el.offsetHeight}); });
+  detEl.forEach(el => { if (!el.hidden) geom.dets.push([el.offsetTop, el.offsetTop + el.offsetHeight]); });
+  tlc.style.left = geom.lw + 'px';
+  tlc.style.width = geom.W + 'px'; tlc.style.height = geom.H + 'px';
+  tlc.width = Math.round(geom.W * DPR); tlc.height = Math.round(geom.H * DPR);
+  const ah = axc.parentElement.offsetHeight;
+  axc.width = Math.round(geom.W * DPR); axc.height = Math.round(ah * DPR);
+}
+
+/* ---------- drawing ---------- */
+const ctx = tlc.getContext('2d'), actx = axc.getContext('2d');
+let viewNow = Date.now(), lastTickT = Date.now(), glideUntil = 0, raf = 0, lastTs = 0;
+const fz = n => (n * geom.fz).toFixed(1) + 'px ';
+const X = t => geom.nowX * (1 - (viewNow - t) / span);
+const glowCache = new Map();
+const glow = col => {
+  if (glowCache.has(col)) return glowCache.get(col);
+  const c = document.createElement('canvas'); c.width = c.height = 48; const g = c.getContext('2d');
+  const r = g.createRadialGradient(24, 24, 0, 24, 24, 24);
+  r.addColorStop(0, hexA(col, .95)); r.addColorStop(.25, hexA(col, .45)); r.addColorStop(1, hexA(col, 0));
+  g.fillStyle = r; g.fillRect(0, 0, 48, 48); glowCache.set(col, c); return c;
+};
+let hatch = null;
+const getHatch = () => {
+  if (hatch) return hatch;
+  const c = document.createElement('canvas'); c.width = c.height = 7; const g = c.getContext('2d');
+  g.strokeStyle = hexA(AMBER, .32); g.lineWidth = 1; g.beginPath(); g.moveTo(-1, 8); g.lineTo(8, -1); g.stroke();
+  hatch = ctx.createPattern(c, 'repeat'); return hatch;
+};
+const chordB = (y1, y2) => Math.min(44, 6 + Math.abs(y2 - y1) * .07);
+const bez = (p0, p1, p2, p3, u) => { const v = 1 - u; return v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u * p3; };
+const spineArc = (y1, y2) => { const b = Math.min(geom.spine - 12, 10 + Math.abs(y2 - y1) * .085); return b; };
+let hits = [];
+
+function draw(ts) {
+  const W = geom.W, H = geom.H, nx = geom.nowX;
+  if (!W || !H) return;
+  const c = ctx; c.setTransform(DPR, 0, 0, DPR, 0, 0); c.clearRect(0, 0, W, H);
+  hits = [];
+  const tMin = viewNow - span - 2000;
+  const small = W < 420;
+
+  // leading-edge wash and time grid
+  const lg = c.createLinearGradient(nx - 90, 0, nx, 0); lg.addColorStop(0, 'rgba(0,229,255,0)'); lg.addColorStop(1, 'rgba(0,229,255,.045)');
+  c.fillStyle = lg; c.fillRect(nx - 90, 0, 90, H);
+  c.fillStyle = 'rgba(109,123,208,.05)'; c.fillRect(nx, 0, W - nx, H);
+  const step = span <= 120e3 ? 15e3 : 60e3;
+  c.lineWidth = 1;
+  for (let t = Math.floor(viewNow / step) * step; t > tMin; t -= step) {
+    const x = Math.round(X(t)) + .5; if (x > nx) continue;
+    c.strokeStyle = (t % (step * 2) === 0) ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.03)';
+    c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke();
+  }
+
+  // machine bands: tint + CPU/GPU/memory sparklines aligned to the time axis (1 sample a second)
+  geom.bands.forEach((g, id) => {
+    const col = mcol(id), s = L.state.machines[id];
+    c.fillStyle = hexA(col, .05); c.fillRect(0, g.y, W, g.h);
+    c.fillStyle = hexA(col, .55); c.fillRect(0, g.y, W, 1);
+    const top = g.y + (small ? 17 : 18), bot = g.y + g.h - 4, hh = bot - top;
+    const trace = (arr, mode) => {
+      const n = arr.length; if (!n) return;
+      c.beginPath();
+      for (let i = 0; i < n; i++) { const x = X(lastTickT - (n - 1 - i) * 1000), y = bot - arr[i] / 100 * hh; if (i) c.lineTo(Math.min(x, nx), y); else c.moveTo(Math.max(-2, x), y); }
+      if (mode === 'cpu') {
+        c.strokeStyle = hexA(col, .9); c.lineWidth = 1.4; c.stroke();
+        c.lineTo(Math.min(X(lastTickT), nx), bot); c.lineTo(Math.max(-2, X(lastTickT - (n - 1) * 1000)), bot); c.closePath();
+        const gr = c.createLinearGradient(0, top, 0, bot); gr.addColorStop(0, hexA(col, .28)); gr.addColorStop(1, hexA(col, .02));
+        c.fillStyle = gr; c.fill();
+      } else if (mode === 'gpu') { c.setLineDash([3, 2]); c.strokeStyle = hexA(col, .75); c.lineWidth = 1; c.stroke(); c.setLineDash([]); }
+      else { c.strokeStyle = 'rgba(232,236,255,.45)'; c.lineWidth = 1; c.stroke(); }
+    };
+    trace(s.hist.mem, 'mem'); trace(s.hist.gpu, 'gpu'); trace(s.hist.cpu, 'cpu');
+    if (!small) {
+      c.font = '600 ' + fz(10) + FONT_D; c.textAlign = 'right'; c.fillStyle = hexA(col, .95);
+      c.fillText('cpu ' + Math.round(s.cpu) + '%', nx - 6, g.y + 13);
+    }
+  });
+
+  // lanes: separators, status edge, turn spans, approval spans, quiet stretches
+  const lanes = geom.lanes;
+  c.fillStyle = 'rgba(255,255,255,.035)';
+  lanes.forEach(g => c.fillRect(0, g.y + g.h - 1, W, 1));
+  const spanRect = (a, t0, t1, fill, edge) => {
+    const g = lanes.get(a); if (!g) return null;
+    const x0 = Math.max(-2, X(t0)), x1 = Math.min(nx, X(t1)); if (x1 < 0 || x1 <= x0) return null;
+    const y = g.y + 4, h = g.h - 8;
+    c.fillStyle = fill; c.fillRect(x0, y, x1 - x0, h);
+    if (edge) { c.fillStyle = edge; c.fillRect(x0, y, x1 - x0, 1); }
+    return {x0, x1, y, h};
+  };
+  turns.forEach(s => { if (s.t1 > tMin) { const col = mcol(L.agent(s.a).machine); spanRect(s.a, s.t0, s.t1, hexA(col, .1), hexA(col, .32)); } });
+  openTurn.forEach((t0, a) => { const col = mcol(L.agent(a).machine); spanRect(a, t0, viewNow, hexA(col, .16), hexA(col, .6)); });
+  appr.forEach(s => {
+    const t1 = s.t1 == null ? viewNow : s.t1; if (t1 < tMin) return;
+    const r = spanRect(s.a, s.t0, t1, hexA(AMBER, .12), null); if (!r) return;
+    c.fillStyle = getHatch(); c.fillRect(r.x0, r.y, r.x1 - r.x0, r.h);
+    c.fillStyle = hexA(AMBER, .85); c.fillRect(r.x0, r.y, r.x1 - r.x0, 1); c.fillRect(r.x0, r.y + r.h - 1, r.x1 - r.x0, 1);
+    c.fillRect(r.x0, r.y, 2, r.h);
+    if (s.t1 != null) {
+      if (s.done) c.fillRect(r.x1 - 2, r.y, 2, r.h);
+      else { c.setLineDash([2, 2]); c.strokeStyle = AMBER; c.beginPath(); c.moveTo(r.x1 - .5, r.y); c.lineTo(r.x1 - .5, r.y + r.h); c.stroke(); c.setLineDash([]); }
+    } else if (r.x1 - r.x0 > 110 && r.h >= 14) {
+      c.font = '600 ' + fz(10) + FONT_D; c.textAlign = 'left'; c.fillStyle = AMBER;
+      c.fillText(s.to ? 'awaiting ' + (L.agent(s.to) || {}).name + "'s approval" : 'awaiting approval', r.x0 + 6, r.y + r.h / 2 + 3.5);
+    }
+    hits.push({x0: r.x0, x1: r.x1, y0: r.y, y1: r.y + r.h, col: AMBER, html: '<b>' + esc(L.agent(s.a).name) + '</b><br>' + (s.t1 == null ? 'awaiting approval since ' + clk(s.t0) : s.done ? 'approved after ' + Math.round((s.t1 - s.t0) / 1000) + ' s' : 'wait ended, no approval event seen')});
+  });
+  agents.forEach(a => {
+    const g = lanes.get(a.id); if (!g) return;
+    if (a.provenance === 'inferred') {
+      c.font = '500 ' + fz(10) + FONT_M; c.textAlign = 'right'; c.fillStyle = hexA(WAIT, .85);
+      c.fillText(small ? '≈ inferred' : '≈ inferred, not in records · no observed events', nx - 10, g.c + 3.5); return;
+    }
+    if (stOf(a.id) !== 'busy') return;
+    const lt = lastT.get(a.id); const age = viewNow - (lt || firstT);
+    if (age < 40e3) return;
+    const x0 = Math.max(0, X(lt || firstT) + 6);
+    c.setLineDash([1, 4]); c.strokeStyle = 'rgba(141,150,191,.45)'; c.beginPath(); c.moveTo(x0, g.c + .5); c.lineTo(nx - (small ? 8 : 70), g.c + .5); c.stroke(); c.setLineDash([]);
+    if (!small) { c.font = '500 ' + fz(9.5) + FONT_M; c.textAlign = 'right'; c.fillStyle = 'rgba(141,150,191,.8)'; c.fillText('quiet ' + Math.round(age / 1000) + ' s', nx - 10, g.c + 3.5); }
+  });
+
+  // event glyphs
+  for (let i = 0; i < EV.length; i++) {
+    const {e, t} = EV[i];
+    if (t < tMin) continue;
+    const g = lanes.get(e.agent); if (!g) continue;
+    const x = X(t); if (x < -6 || x > nx + 2) continue;
+    const col = mcol(e.machine), cy = g.c, hh = Math.max(8, g.h - 10);
+    let hit = true;
+    switch (e.type) {
+      case 'tool':
+        c.fillStyle = hexA(col, .9); c.fillRect(x - .75, cy - hh * .28, 1.5, hh * .56);
+        if (e.dur) { c.fillStyle = hexA(col, .35); c.fillRect(x, cy - .5, Math.max(0, X(t + e.dur) - x), 1); }
+        break;
+      case 'shell':
+        c.fillStyle = col; c.fillRect(x - 1, cy - hh * .42, 2, hh * .84);
+        c.beginPath(); c.arc(x, cy - hh * .42, 1.8, 0, 7); c.fill();
+        if (e.dur) { c.fillStyle = hexA(col, .4); c.fillRect(x, cy + hh * .42 - 1, Math.max(0, Math.min(nx, X(t + e.dur)) - x), 1); }
+        break;
+      case 'file_edit':
+        c.fillStyle = col; c.fillRect(x - 2.5, cy - 2.5, 5, 5);
+        c.fillStyle = 'rgba(11,11,11,.6)'; c.fillRect(x - 1, cy - 1, 2, 2);
+        break;
+      case 'test': {
+        const okc = e.ok ? col : ERR, r = Math.min(5, hh * .4);
+        c.setLineDash([2, 1.5]); c.strokeStyle = okc; c.lineWidth = 1.2; shapePath(c, 'agy', x, cy, r * .9); c.stroke(); c.setLineDash([]);
+        if (e.dur) { c.setLineDash([2, 3]); c.strokeStyle = hexA(okc, .5); c.beginPath(); c.moveTo(x + r, cy + .5); c.lineTo(Math.min(nx, X(t + e.dur)), cy + .5); c.stroke(); c.setLineDash([]); }
+        if (g.h >= 22) { c.font = '600 ' + fz(9) + FONT_M; c.textAlign = 'left'; c.fillStyle = okc; c.fillText('≈' + (e.ok ? '✓' : '✗'), x + r + 2, cy - 3); }
+        break;
+      }
+      case 'compaction': {
+        const inf = e.provenance === 'inferred';
+        c.strokeStyle = inf ? WAIT : INK; c.lineWidth = 1; if (inf) c.setLineDash([2, 2]);
+        c.beginPath(); c.moveTo(x + .5, g.y + 2); c.lineTo(x + .5, g.y + g.h - 2); c.stroke(); c.setLineDash([]);
+        c.fillStyle = inf ? WAIT : INK; c.beginPath(); c.moveTo(x - 3, g.y + 2); c.lineTo(x + 4, g.y + 2); c.lineTo(x + .5, g.y + 6); c.fill();
+        const m = /(\d+)% → (\d+)%/.exec(e.detail || '');
+        if (m && g.h >= 22 && !small) { c.font = '500 ' + fz(9) + FONT_M; c.textAlign = 'left'; c.fillStyle = 'rgba(232,236,255,.85)'; c.fillText((inf ? '≈ ' : '') + 'ctx ' + m[1] + '→' + m[2], x + 4, g.y + g.h - 4); }
+        break;
+      }
+      case 'error':
+        c.drawImage(glow(ERR), x - 8, cy - 8, 16, 16);
+        c.fillStyle = ERR; c.fillRect(x - 1.5, cy - hh * .45, 3, hh * .9);
+        break;
+      case 'retry':
+        c.strokeStyle = ERR; c.lineWidth = 1.4; c.beginPath(); c.arc(x, cy, 3.4, -.4, 4.6); c.stroke();
+        c.fillStyle = ERR; c.beginPath(); c.moveTo(x + 3.6, cy - 4.2); c.lineTo(x + 4.6, cy - .6); c.lineTo(x + 1.4, cy - 1.6); c.fill();
+        break;
+      case 'approval_wait':
+        if (!e.to) { c.fillStyle = AMBER; c.beginPath(); c.moveTo(x, cy - 4); c.lineTo(x + 4, cy + 3); c.lineTo(x - 4, cy + 3); c.fill(); } else hit = false;
+        break;
+      case 'approval_done':
+        if (!e.to) { c.strokeStyle = AMBER; c.lineWidth = 1.6; c.beginPath(); c.moveTo(x - 3, cy); c.lineTo(x - 1, cy + 2.5); c.lineTo(x + 3.5, cy - 3); c.stroke(); } else hit = false;
+        break;
+      case 'turn_start': case 'turn_end':
+        c.fillStyle = hexA(col, .55); c.fillRect(x - .5, g.y + 4, 1, g.h - 8);
+        break;
+      case 'process_start': case 'process_exit':
+        c.strokeStyle = col; c.lineWidth = 1; c.beginPath(); c.arc(x, cy, 3, 0, 7); c.stroke();
+        break;
+      default: hit = false;
+    }
+    if (hit) hits.push({x, y: cy, r: 6, e, t});
+  }
+
+  // chords: one per message / delegation / hand-off / approval, drawn at the moment it happened
+  const nowP = performance.now();
+  for (let i = 0; i < EV.length; i++) {
+    const {e, t} = EV[i];
+    if (!e.to || !COMM.has(e.type) || t < tMin) continue;
+    const g1 = lanes.get(e.agent), g2 = lanes.get(e.to); if (!g1 || !g2) continue;
+    const x = X(t); if (x < -50 || x > nx + 2) continue;
+    const col = e.type.startsWith('approval') ? AMBER : mcol(e.machine);
+    const age = viewNow - t;
+    let fresh = RM ? ((chordHi.get(e) || 0) > nowP ? 1 : 0) : Math.max(0, 1 - age / 2600);
+    const y1 = g1.c, y2 = g2.c, b = chordB(y1, y2);
+    c.strokeStyle = hexA(col, .28 + .62 * fresh); c.lineWidth = 1 + 1.1 * fresh;
+    c.beginPath(); c.moveTo(x, y1); c.bezierCurveTo(x - b, y1, x - b, y2, x, y2); c.stroke();
+    c.fillStyle = hexA(col, .55 + .45 * fresh);
+    c.beginPath(); c.arc(x, y1, 2, 0, 7); c.fill();
+    c.beginPath(); c.moveTo(x + 1, y2); c.lineTo(x - 5, y2 - 3); c.lineTo(x - 5, y2 + 3); c.fill();
+    hits.push({x, y: y1, r: 6, e, t}); hits.push({x, y: y2, r: 6, e, t});
+  }
+
+  // the "now" edge, lane heads (harness shape, status colour) and the standing-links spine
+  c.fillStyle = 'rgba(232,236,255,.22)'; c.fillRect(nx, 0, 1, H);
+  const hiNow = new Map();
+  for (let i = edgeHi.length - 1; i >= 0; i--) { const h = edgeHi[i], k = (nowP - h.t0) / h.dur; if (k >= 1 && !RM) continue; hiNow.set(h.id, Math.max(hiNow.get(h.id) || 0, RM ? 1 : 1 - k)); }
+  L.edges.forEach(ed => {
+    const g1 = lanes.get(ed.from), g2 = lanes.get(ed.to); if (!g1 || !g2) return;
+    const inf = ed.provenance === 'inferred';
+    const a = L.agent(ed.from);
+    const col = inf ? WAIT : ed.type === 'review' ? AMBER : ed.type === 'approve' ? AMBER : ed.type === 'merge' ? INK : acol(a);
+    const hk = hiNow.get(ed.id) || 0;
+    const b = spineArc(g1.c, g2.c), x0 = nx + 7;
+    c.strokeStyle = hexA(col, inf ? .85 : .2 + .75 * hk); c.lineWidth = inf ? 1.2 : .8 + 1.4 * hk;
+    if (inf) c.setLineDash([4, 3]);
+    c.beginPath(); c.moveTo(x0, g1.c); c.bezierCurveTo(x0 + b, g1.c, x0 + b, g2.c, x0, g2.c); c.stroke(); c.setLineDash([]);
+    if (inf) {
+      const ax = x0 + b * .75, ay = (g1.c + g2.c) / 2;
+      c.fillStyle = '#0b0b0b'; c.fillRect(ax - 6, ay - 7, 12, 13);
+      c.font = '700 ' + fz(12) + FONT_D; c.textAlign = 'center'; c.fillStyle = WAIT; c.fillText('≈', ax, ay + 4);
+      hits.push({x: ax, y: ay, r: 9, col: WAIT, html: '<b>≈ inferred link</b><br>' + esc(L.agent(ed.from).name) + ' → ' + esc(L.agent(ed.to).name) + '<br>inferred, not in records'});
+    }
+  });
+  agents.forEach(a => {
+    const g = lanes.get(a.id); if (!g) return;
+    const s = stOf(a.id), col = stCol(a, s), r = clamp(g.h * .19, 3.6, 7);
+    shapePath(c, a.harness, nx + 1, g.c, r);
+    if (a.provenance === 'inferred') { c.setLineDash([2, 2]); c.strokeStyle = WAIT; c.lineWidth = 1.2; c.stroke(); c.setLineDash([]); }
+    else if (s === 'idle' || s === 'off') { c.fillStyle = '#0b0b0b'; c.fill(); c.strokeStyle = hexA(acol(a), .55); c.lineWidth = 1.2; c.stroke(); }
+    else { c.drawImage(glow(col), nx + 1 - r * 2.2, g.c - r * 2.2, r * 4.4, r * 4.4); c.fillStyle = col; c.fill(); }
+  });
+
+  // sample start marker (history before the page opened is not part of the sample)
+  const xs = X(firstT - 1500);
+  if (isFinite(xs) && xs > 30) {
+    c.setLineDash([2, 4]); c.strokeStyle = 'rgba(141,150,191,.25)'; c.beginPath(); c.moveTo(xs + .5, 0); c.lineTo(xs + .5, H); c.stroke(); c.setLineDash([]);
+  }
+
+  // pulses (tool, shell, file edit), red flashes (error, retry)
+  for (let i = pulses.length - 1; i >= 0; i--) {
+    const p = pulses[i], k = (nowP - p.t0) / p.dur; if (k >= 1) { pulses.splice(i, 1); continue; }
+    const g = lanes.get(p.a); if (!g) continue;
+    const x = Math.min(nx, X(p.t)), r = 3 + k * 13;
+    c.strokeStyle = hexA(p.col, .85 * (1 - k)); c.lineWidth = 1.5; c.beginPath(); c.arc(x, g.c, r, 0, 7); c.stroke();
+    c.globalAlpha = 1 - k; c.drawImage(glow(p.col), nx + 1 - 11, g.c - 11, 22, 22); c.globalAlpha = 1;
+  }
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i], k = (nowP - f.t0) / f.dur; if (k >= 1) { flashes.splice(i, 1); continue; }
+    const g = lanes.get(f.a); if (!g) continue;
+    const gr = c.createLinearGradient(0, 0, nx, 0); gr.addColorStop(0, hexA(ERR, 0)); gr.addColorStop(1, hexA(ERR, .38 * (1 - k)));
+    c.fillStyle = gr; c.fillRect(0, g.y, nx, g.h);
+  }
+
+  // packets: exist only while the event is in flight
+  for (let i = packets.length - 1; i >= 0; i--) {
+    const p = packets[i], k = (nowP - p.t0) / p.dur;
+    const g1 = lanes.get(p.e.agent), g2 = lanes.get(p.e.to);
+    if (k >= 1 || !g1 || !g2) { if (g2 && k >= 1) pulses.push({a: p.e.to, t: p.t, col: p.col, t0: nowP, dur: 450}); packets.splice(i, 1); continue; }
+    const x = X(p.t), y1 = g1.c, y2 = g2.c, b = chordB(y1, y2);
+    const u = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    for (let j = 6; j >= 1; j--) {
+      const uu = Math.max(0, u - j * .028);
+      const px = bez(x, x - b, x - b, x, uu), py = bez(y1, y1, y2, y2, uu);
+      c.fillStyle = hexA(p.col, .5 * (1 - j / 7)); c.beginPath(); c.arc(px, py, 2.2 - j * .22, 0, 7); c.fill();
+    }
+    const px = bez(x, x - b, x - b, x, u), py = bez(y1, y1, y2, y2, u);
+    c.drawImage(glow(p.col), px - 12, py - 12, 24, 24);
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(px, py, 2.1, 0, 7); c.fill();
+  }
+
+  drawAxis();
+}
+
+function drawAxis() {
+  const W = geom.W, nx = geom.nowX, h = axc.height / DPR, a = actx;
+  a.setTransform(DPR, 0, 0, DPR, 0, 0); a.clearRect(0, 0, W, h);
+  const xs0 = isFinite(X(firstT - 1500)) && X(firstT - 1500) > 110 ? X(firstT - 1500) : -1e9;
+  const lab = span <= 120e3 ? 30e3 : 120e3, step = span <= 120e3 ? 15e3 : 60e3;
+  a.font = '500 ' + fz(10.5) + FONT_M; a.textAlign = 'center';
+  for (let t = Math.floor(viewNow / step) * step; t > viewNow - span - step; t -= step) {
+    const x = X(t); if (x > nx - 64 || x < 30) continue;
+    const major = t % lab === 0;
+    a.fillStyle = major ? 'rgba(141,150,191,.9)' : 'rgba(58,66,104,1)';
+    a.fillRect(Math.round(x), h - (major ? 7 : 4), 1, major ? 7 : 4);
+    if (major && W > 300 && !(x > xs0 - 100 && x < xs0 + 40)) { const d = new Date(t); a.fillText(pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()), x, h - 11); }
+  }
+  const xs = X(firstT - 1500);
+  if (isFinite(xs) && xs > 110) { a.font = '500 ' + fz(10) + FONT_M; a.textAlign = 'right'; a.fillStyle = 'rgba(141,150,191,.7)'; a.fillRect(Math.round(xs), 0, 1, h); a.fillText('sample starts', xs - 5, h - 11); }
+  a.fillStyle = INK; a.fillRect(nx, 0, 1, h);
+  a.font = '700 ' + fz(11) + FONT_D; a.textAlign = 'right'; a.fillStyle = '#00e5ff'; a.fillText('now', nx - 5, h - 11);
+  a.textAlign = 'left'; a.fillStyle = DIM; a.font = '600 ' + fz(10.5) + FONT_D; a.fillText(geom.spine > 50 ? 'links' : '', nx + 8, h - 11);
+}
+
+/* ---------- one animation loop: runs only while something moves, idles otherwise ---------- */
+function animating(ts) { return packets.length || pulses.length || flashes.length || (!RM && edgeHi.length) || ts < glideUntil; }
+function frame(ts) {
+  raf = 0;
+  if (document.hidden) { lastTs = 0; return; }
+  const dt = lastTs ? Math.min(ts - lastTs, 100) : 16; lastTs = ts;
+  const real = Date.now();
+  if (RM || real - viewNow > 4000) viewNow = real; else viewNow += (real - viewNow) * (1 - Math.exp(-dt / 140));
+  for (let i = edgeHi.length - 1; i >= 0; i--) if (ts - edgeHi[i].t0 > edgeHi[i].dur) edgeHi.splice(i, 1);
+  if (RM) chordHi.forEach((until, k) => { if (until < ts) chordHi.delete(k); });
+  draw(ts);
+  if (animating(ts)) raf = requestAnimationFrame(frame); else lastTs = 0;
+}
+function kick() { if (!raf && !document.hidden) raf = requestAnimationFrame(frame); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { glideUntil = performance.now() + 500; kick(); } });
+
+/* ---------- DOM updates (batched, once a second plus touched lanes) ---------- */
+const laneDirty = new Set();
+const setTxt = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
+function updLane(id) {
+  const el = laneEl.get(id); if (!el) return;
+  const a = L.agent(id), s = L.state.agents[id], st = s.status;
+  const cls = STCLS[st] || 's-idle';
+  if (el._st !== cls) { if (el._st) el.classList.remove(el._st); el.classList.add(cls); el._st = cls; }
+  setTxt(el.querySelector('[data-st]'), L.STATUS[st] || st);
+  setTxt(el.querySelector('[data-stm]'), '● ' + (L.STATUS[st] || st));
+  const ci = el.querySelector('[data-ctx]'), w = Math.round(s.ctx) + '%';
+  if (ci.style.width !== w) { ci.style.width = w; ci.classList.toggle('full', s.ctx >= 80); }
+  setTxt(el.querySelector('[data-ctxv]'), Math.round(s.ctx) + '%');
+  setTxt(el.querySelector('[data-pl]'), a.harness === 'person' ? 'no process' : 'cpu ' + Math.round(s.cpu) + '% · ' + MB(s.rss));
+  el.classList.toggle('turn', openTurn.has(id));
+  el.classList.toggle('appr', openAppr.has(id));
+  el.querySelector('.lc').setAttribute('aria-label', a.name + ', ' + L.KIND[a.kind] + ', ' + (L.STATUS[st] || st) + ', context ' + Math.round(s.ctx) + '%, open inspector');
+}
+function updBand(id) {
+  const el = bandEl.get(id), m = L.machine(id), s = L.state.machines[id];
+  ['cpu', 'gpu', 'mem'].forEach(k => { const i = el.querySelector('[data-k="' + k + '"]'); i.style.width = clamp(s[k], 1, 100).toFixed(1) + '%'; i.classList.toggle('hot', s[k] >= 90); setTxt(el.querySelector('[data-v="' + k + '"]'), Math.round(s[k]) + '%'); });
+  setTxt(el.querySelector('[data-sub]'), 'load ' + (s.cpu * m.cores / 100).toFixed(1) + ' · ' + m.gpu + ' · ' + (s.mem * m.memGB / 100).toFixed(1) + ' of ' + m.memGB.toFixed(1) + ' GB    ');
+  if (det.has(id)) renderDet(id);
+}
+const drow = (k, v, cls) => '<div class="drow"><span>' + esc(k) + '</span><b' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(v) + '</b></div>';
+function renderDet(id) {
+  const el = detEl.get(id), m = L.machine(id), s = L.state.machines[id];
+  if (!el._built) {
+    el.innerHTML = '<div><h4 data-ch></h4><div class="cores">' + s.cores.map(() => '<span><i></i></span>').join('') + '</div></div><div class="drows" data-rows></div>';
+    el._built = true;
+  }
+  setTxt(el.querySelector('[data-ch]'), s.cores.length + ' cores now · ' + Math.round(s.cpu) + '% average');
+  el.querySelectorAll('.cores i').forEach((i, k) => { const p = s.cores[k] || 0; i.style.height = clamp(p, 2, 100).toFixed(0) + '%'; i.classList.toggle('hot', p >= 90); });
+  el.querySelector('[data-rows]').innerHTML = drow('CPU', m.hw + ' · ' + m.cores + ' threads' + (s.temp != null ? ' · ' + Math.round(s.temp) + '\u00a0°C' : ''))
+    + drow('GPU', m.gpu + ' · ' + Math.round(s.gpu) + '% busy')
+    + drow('Memory', (s.mem * m.memGB / 100).toFixed(1) + ' of ' + m.memGB.toFixed(1) + ' GB (' + Math.round(s.mem) + '%)')
+    + drow('Network', 'in ' + RATE(s.net[0]) + ' · out ' + RATE(s.net[1]))
+    + drow('Tailscale', (s.tailnet === 'relayed' ? 'relayed (DERP)' : 'direct') + ' · ' + s.rtt + ' ms RTT', s.tailnet === 'relayed' ? 'relayed' : '')
+    + drow('Role', m.os + ' · ' + m.role);
+}
+function updTotals() {
+  const st = Object.values(L.state.agents).map(s => s.status);
+  setTxt($('#tA'), String(agents.length));
+  setTxt($('#tB'), String(st.filter(s => s === 'busy').length));
+  setTxt($('#tR'), String(st.filter(s => s === 'review').length));
+  setTxt($('#tW'), st.filter(s => s === 'wait').length + ' / ' + st.filter(s => s === 'idle' || s === 'off').length);
+  const n = EV.filter(x => x.t > Date.now() - 60e3).length;
+  setTxt($('#rate'), n + ' events in the last minute');
+}
+
+/* ---------- feed ---------- */
+const feed = $('#feed'), fq = []; let feedTimer = 0;
+const tyCls = ty => ty === 'error' || ty === 'retry' ? 'e' : ty.startsWith('approval') ? 'a' : ty === 'compaction' ? 'k' : '';
+const pvTag = e => e.type === 'test' ? '<span class="pv inferred">≈ test run</span>' : e.provenance === 'inferred' ? '<span class="pv inferred">≈ inferred</span>' : '<span class="pv ' + esc(e.provenance) + '">' + esc(e.provenance) + '</span>';
+const feedLi = (e, t, fresh) => {
+  const a = L.agent(e.agent) || {name: e.agent}, to = e.to ? L.agent(e.to) : null;
+  return '<li data-a="' + esc(e.agent) + '" style="--c:' + mcol(e.machine) + '"' + (fresh ? ' class="fresh"' : '') + '><time>' + clk(t) + '</time><i></i><span class="who">' + esc(a.name) + (to ? ' <em>→ ' + esc(to.name) + '</em>' : '') + '</span>' + pvTag(e)
+    + '<span class="ty"><b class="' + tyCls(e.type) + '">' + esc(L.EVENT_TYPES[e.type] || e.type) + '</b>' + esc(e.detail || '') + '</span></li>';
+};
+function queueFeed(e, t, live) { fq.push([e, t, live]); if (!feedTimer) feedTimer = setTimeout(flushFeed, live ? 220 : 0); }
+function flushFeed() {
+  feedTimer = 0; if (!fq.length) return;
+  const items = fq.splice(0).reverse();
+  feed.insertAdjacentHTML('afterbegin', items.map(([e, t, live]) => feedLi(e, t, live)).join(''));
+  while (feed.children.length > 140) feed.lastElementChild.remove();
+  const fresh = feed.querySelectorAll('li.fresh'); setTimeout(() => fresh.forEach(li => li.classList.remove('fresh')), 60);
+}
+feed.addEventListener('click', ev => { const li = ev.target.closest('li[data-a]'); if (li && laneEl.has(li.dataset.a)) openInsp(li.dataset.a, true); });
+
+/* ---------- inspector ---------- */
+const inspEl = $('#insp');
+const insp = {id: null};
+let inspDirty = false;
+function chip(id, note, infEdge) {
+  const a = L.agent(id); if (!a) return '';
+  const inf = a.provenance === 'inferred';
+  return '<button type="button" class="chip' + (inf ? ' inf' : infEdge ? ' infe' : '') + '" data-go="' + a.id + '" style="--cc:' + acol(a) + '">' + glyphSVG(a.harness, acol(a), {inferred: inf}).replace('<svg', '<svg width="11" height="11"') + esc(a.name) + (note ? ' <small>' + esc(note) + '</small>' : '') + '</button>';
+}
+function openInsp(id, scroll) {
+  if (insp.id === id) { closeInsp(); return; }
+  if (insp.id) { const p = laneEl.get(insp.id); p.classList.remove('sel'); p.querySelector('.lc').setAttribute('aria-expanded', 'false'); }
+  insp.id = id;
+  const lane = laneEl.get(id); lane.classList.add('sel'); lane.querySelector('.lc').setAttribute('aria-expanded', 'true');
+  if (scroll) lane.scrollIntoView({block: 'nearest'});
+  const a = L.agent(id), m = L.machine(a.machine), inf = a.provenance === 'inferred';
+  inspEl.style.setProperty('--c', acol(a));
+  const kids = agents.filter(x => x.parent === id);
+  const outE = L.edges.filter(e => e.from === id && e.type !== 'delegate'), inE = L.edges.filter(e => e.to === id && e.type !== 'delegate');
+  const edgeNote = e => e.provenance === 'inferred' ? '≈ inferred' : e.type;
+  inspEl.innerHTML = '<div class="ih">' + glyphSVG(a.harness, acol(a), {inferred: inf, solid: false}) + '<div><h2' + (inf ? ' class="inf"' : '') + '>' + esc(a.name) + '</h2><div class="kd">' + esc(L.KIND[a.kind]) + '</div></div><button type="button" class="x" data-close aria-label="Close inspector">Esc ✕</button></div>'
+    + '<div class="itask">' + esc(a.title) + '</div>'
+    + '<div class="isec"><span data-ist></span></div>'
+    + '<div class="isec"><h4>Context window</h4><div class="big"><span class="bar"><i data-ictx></i></span><b data-ictxv></b><small data-itok></small></div></div>'
+    + '<div class="isec"><div class="irow"><span>Machine</span><b style="color:' + m.color + '">' + esc(m.name) + ' <span style="color:var(--dim)">· ' + esc(m.os) + '</span></b></div>'
+    + '<div class="irow"><span>Harness</span><b>' + esc(HARN[a.harness] || a.harness) + '</b></div>'
+    + '<div class="irow"><span>Model</span><b class="mono">' + esc(a.model || 'none') + '</b></div>'
+    + '<div class="irow"><span>Worktree</span><b class="mono">' + esc(a.worktree || 'none') + '</b></div>'
+    + '<div class="irow"><span>Process</span><b class="mono" data-iproc></b></div>'
+    + '<div class="irow"><span>Provenance</span><b' + (inf ? ' style="color:var(--wait)"' : '') + '>' + esc(PROV[a.provenance] || a.provenance) + '</b></div></div>'
+    + '<div class="isec"><h4>Parent</h4><div class="chips">' + (a.parent ? chip(a.parent, 'delegates to it') : '<span class="none">none</span>') + '</div></div>'
+    + '<div class="isec"><h4>Children</h4><div class="chips">' + (kids.length ? kids.map(k => chip(k.id)).join('') : '<span class="none">none</span>') + '</div></div>'
+    + ((outE.length || inE.length) ? '<div class="isec"><h4>Hand-offs</h4><div class="chips">' + outE.map(e => chip(e.to, '→ ' + edgeNote(e), e.provenance === 'inferred')).join('') + inE.map(e => chip(e.from, '← ' + edgeNote(e), e.provenance === 'inferred')).join('') + '</div></div>' : '')
+    + (inf ? '<p class="provnote inf">inferred, not in records: this agent and its link were guessed from a running process, so they are drawn dashed.</p>' : '')
+    + '<div class="isec"><h4>Last 8 events</h4><ol class="ievs" data-iev></ol></div>';
+  inspEl.classList.add('on'); inspEl.setAttribute('aria-hidden', 'false');
+  updInsp();
+}
+function closeInsp() {
+  if (!insp.id) return;
+  const p = laneEl.get(insp.id); p.classList.remove('sel'); p.querySelector('.lc').setAttribute('aria-expanded', 'false');
+  insp.id = null; inspEl.classList.remove('on'); inspEl.setAttribute('aria-hidden', 'true');
+}
+function updInsp() {
+  inspDirty = false; const id = insp.id; if (!id) return;
+  const a = L.agent(id), s = L.state.agents[id];
+  const st = s.status;
+  const q = k => inspEl.querySelector(k);
+  q('[data-ist]').className = STCLS[st]; q('[data-ist]').innerHTML = '<span class="st">' + esc(L.STATUS[st] || st) + '</span>' + (openAppr.has(id) ? ' <span style="color:var(--review);font-size:12px">awaiting approval since ' + clk(openAppr.get(id).t0) + '</span>' : '') + (openTurn.has(id) ? ' <span style="color:var(--dim);font-size:12px">in a turn since ' + clk(openTurn.get(id)) + '</span>' : '');
+  const ci = q('[data-ictx]'); ci.style.width = Math.round(s.ctx) + '%'; ci.classList.toggle('hot', s.ctx >= 80);
+  q('[data-ictxv]').textContent = Math.round(s.ctx) + '%';
+  q('[data-itok]').textContent = TOK(s.tokens) + ' tokens this session' + (laneEl.get(id).classList.contains('cmp') ? ' · compacted just now' : '');
+  q('[data-iproc]').textContent = a.harness === 'person' ? 'no process' : 'cpu ' + Math.round(s.cpu) + '% · ' + MB(s.rss) + ' · ' + s.procs + ' processes';
+  const evs = []; for (let i = EV.length - 1; i >= 0 && evs.length < 8; i--) { const x = EV[i]; if (x.e.agent === id || x.e.to === id) evs.push(x); }
+  q('[data-iev]').innerHTML = evs.length ? evs.map(({e, t}) => '<li><time>' + clk(t) + '</time><span><b>' + esc(L.EVENT_TYPES[e.type] || e.type) + '</b> ' + (e.to ? (e.agent === id ? '→ ' + esc(L.agent(e.to).name) + ' · ' : '← ' + esc(L.agent(e.agent).name) + ' · ') : '') + esc(e.detail || '') + '</span>' + pvTag(e) + '</li>').join('') : '<li><span class="none">' + (a.provenance === 'inferred' ? 'no observed events: inferred, not in records' : 'no events in this sample yet') + '</span></li>';
+}
+inspEl.addEventListener('click', ev => {
+  if (ev.target.closest('[data-close]')) { const id = insp.id; closeInsp(); const l = laneEl.get(id); if (l) l.querySelector('.lc').focus(); return; }
+  const g = ev.target.closest('[data-go]'); if (g) openInsp(g.dataset.go, true);
+});
+
+/* ---------- machine details toggle ---------- */
+function setDet(id, on) {
+  const el = detEl.get(id), b = bandEl.get(id).querySelector('.lc');
+  if (on) det.add(id); else det.delete(id);
+  el.hidden = !on; b.setAttribute('aria-expanded', String(on));
+  if (on) renderDet(id);
+  saveUi(); relayout();
+}
+
+/* ---------- input ---------- */
+rows.addEventListener('click', ev => {
+  const lc = ev.target.closest('.lc'); if (!lc) return;
+  const lane = lc.parentElement;
+  if (lane.dataset.a) openInsp(lane.dataset.a);
+  else if (lane.dataset.m) setDet(lane.dataset.m, !det.has(lane.dataset.m));
+});
+rows.addEventListener('keydown', ev => {
+  const lc = ev.target.closest('.lc'); if (!lc) return;
+  if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); lc.click(); }
+  else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault(); const all = [...rows.querySelectorAll('.lc')], i = all.indexOf(lc);
+    const n = all[i + (ev.key === 'ArrowDown' ? 1 : -1)]; if (n) n.focus();
+  }
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && insp.id) { const id = insp.id; closeInsp(); const l = laneEl.get(id); if (l && inspEl.contains(document.activeElement)) l.querySelector('.lc').focus(); }
+});
+const laneAtY = y => { for (const [id, g] of geom.lanes) if (y >= g.y && y < g.y + g.h) return {a: id}; for (const [id, g] of geom.bands) if (y >= g.y && y < g.y + g.h) return {m: id}; return null; };
+tlc.addEventListener('click', ev => { const h = laneAtY(ev.offsetY); if (!h) return; if (h.a) openInsp(h.a); else setDet(h.m, !det.has(h.m)); });
+const tip = $('#tip');
+tlc.addEventListener('mousemove', ev => {
+  const x = ev.offsetX, y = ev.offsetY; let best = null, bd = 1e9;
+  for (const h of hits) {
+    if (h.x0 != null) { if (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1 && !best) { best = h; bd = 50; } continue; }
+    const d = Math.hypot(h.x - x, h.y - y); if (d <= h.r + 2 && d < bd) { best = h; bd = d; }
+  }
+  tlc.style.cursor = laneAtY(y) ? 'pointer' : 'default';
+  if (!best) { tip.hidden = true; return; }
+  let col, body;
+  if (best.e) {
+    const e = best.e, a = L.agent(e.agent), to = e.to ? L.agent(e.to) : null;
+    col = e.type.startsWith('approval') ? AMBER : e.type === 'error' || e.type === 'retry' ? ERR : mcol(e.machine);
+    body = '<b>' + esc(L.EVENT_TYPES[e.type] || e.type) + '</b> · ' + clk(best.t) + '<br>' + esc(a.name) + (to ? ' → ' + esc(to.name) : '') + '<br>' + esc(e.detail || '') + '<br>' + (e.type === 'test' ? '≈ test run (inferred from the command)' : e.provenance === 'inferred' ? '≈ inferred' : esc(e.provenance));
+  } else { col = best.col; body = best.html; }
+  tip.style.setProperty('--c', col); tip.innerHTML = body; tip.hidden = false;
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  tip.style.left = clamp(ev.clientX + 14, 4, innerWidth - tw - 6) + 'px'; tip.style.top = clamp(ev.clientY + 14, 4, innerHeight - th - 6) + 'px';
+});
+tlc.addEventListener('mouseleave', () => { tip.hidden = true; });
+document.querySelectorAll('.seg button').forEach(b => {
+  b.setAttribute('aria-pressed', String(+b.dataset.span * 1e3 === span));
+  b.addEventListener('click', () => {
+    span = +b.dataset.span * 1e3; saveUi();
+    document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    viewNow = Date.now(); draw(performance.now());
+  });
+});
+
+/* ---------- layout ---------- */
+let relayoutQ = 0;
+function relayout() { if (relayoutQ) return; relayoutQ = requestAnimationFrame(() => { relayoutQ = 0; fitLanes(); measure(); viewNow = RM ? Date.now() : viewNow; draw(performance.now()); }); }
+new ResizeObserver(relayout).observe(scroller);
+new ResizeObserver(relayout).observe(rows);
+addEventListener('resize', relayout);
+
+/* ---------- boot: back-fill the sample log, then subscribe ---------- */
+// The simulator pre-fills its log in one instant; for a readable lane picture the back-filled events are spread over the
+// 100 s before the page opened (display only, the shared data is untouched). Live events keep their own times.
+const boot = Date.now(), pre = L.log.slice();
+pre.forEach((e, i) => ingest(e, boot - (pre.length - i) * 4000, false));
+flushFeed();
+agents.forEach(a => updLane(a.id));
+machines.forEach(m => updBand(m.id));
+det.forEach(id => { if (detEl.has(id)) { detEl.get(id).hidden = false; bandEl.get(id).querySelector('.lc').setAttribute('aria-expanded', 'true'); renderDet(id); } });
+updTotals();
+setTxt($('#clock'), clk(Date.now()));
+
+L.on(e => {
+  if (e.type === 'tick') {
+    lastTickT = e.t;
+    // approval spans whose wait ended without an approval event: close them, drawn with a dashed end
+    openAppr.forEach((s, k) => { const who = s.to || s.a; if (stOf(who) !== 'wait') { s.t1 = e.t; openAppr.delete(k); laneDirty.add(s.a); } });
+    // trim old display events
+    const cut = Date.now() - MAXAGE;
+    let n = 0; while (n < EV.length && EV[n].t < cut) n++; if (n) EV.splice(0, n);
+    for (let i = turns.length - 1; i >= 0; i--) if (turns[i].t1 < cut) turns.splice(i, 1);
+    for (let i = appr.length - 1; i >= 0; i--) if (appr[i].t1 != null && appr[i].t1 < cut) appr.splice(i, 1);
+    agents.forEach(a => updLane(a.id)); laneDirty.clear();
+    machines.forEach(m => updBand(m.id));
+    updTotals(); setTxt($('#clock'), clk(e.t));
+    if (insp.id) updInsp();
+    if (!RM) glideUntil = performance.now() + 420;
+    kick();
+    return;
+  }
+  ingest(e, e.t, true);
+  laneDirty.forEach(updLane); laneDirty.clear();
+  if (inspDirty) updInsp();
+});
+
+fitLanes(); measure(); draw(performance.now());
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(relayout);
+})();
+</script>
+</body>
+</html>
