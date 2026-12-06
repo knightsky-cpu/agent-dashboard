@@ -1,6 +1,6 @@
 # P1 lane A · pass C4b: review fixes for C4
 
-For: the Codex builder of lane A. Branch `p1/c4-codex-rollout`, worktree `.worktrees/lane-a`, base `c7a7c2d` (C4 rebased onto C3b). AGENTS.md and `docs/briefs/p1-lane-a.md` apply. Files you may change: `skill/scripts/collector.py`, `tests/test_collector_codex.py`, `tests/test_collector_c4.py`, `tests/test_collector_claude.py`.
+For: the Codex builder of lane A. Branch `p1/c4-codex-rollout`, worktree `.worktrees/lane-a`, base `c7a7c2d` (C4 rebased onto C3b). AGENTS.md and `docs/briefs/p1-lane-a.md` apply. Files you may change: `skill/scripts/collector.py`, `tests/test_collector_codex.py`, `tests/test_collector_c4.py`, `tests/test_collector_claude.py`, and in `tests/test_collector_spool.py` only the oversized-line test at about lines 268-280 (amended after the first C4b run stopped correctly on it): it currently makes the line too long through a 262144-character `source.version`, which item 2 now caps. Keep that test's purpose: make the line oversized through another input that stays oversized after the cap, and keep its assertions that `emit` raises `ValueError` and leaves state unchanged.
 
 The independent review of the lane A stack found C3b's fixes correct and one blocker plus three smaller problems, all in C4's Codex rollout adapter. For each: the six questions (AGENTS.md §3), one regression test seen failing for that behaviour's reason, then the fix. Use fakes and a temp home under `.tmp/lane-a` only.
 
