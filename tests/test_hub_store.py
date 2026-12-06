@@ -83,6 +83,26 @@ class StoreTests(unittest.TestCase):
         self.open_store()
         self.assertTrue((self.temp / "state" / "hub.sqlite").is_file())
 
+    def test_store_identity_is_persistent_and_unique_to_database(self):
+        store = self.open_store()
+        identity = store.snapshot(100.0, 3).get("store_id")
+        self.assertIsInstance(identity, str, "snapshot needs a persistent store identity")
+        self.assertRegex(identity, r"^[0-9a-f]{16}$")
+        self.assertEqual(store.db.execute("SELECT value FROM meta WHERE key='store_id'").fetchone()[0],
+                         identity)
+        reopened = self.open_store(self.temp / "state" / "hub.sqlite")
+        self.assertEqual(reopened.snapshot(100.0, 3)["store_id"], identity)
+        separate = self.open_store(self.temp / "separate" / "hub.sqlite")
+        self.assertNotEqual(separate.snapshot(100.0, 3)["store_id"], identity)
+
+    def test_token_usage_preserves_only_integer_last_input_tokens(self):
+        store = self.open_store()
+        for seq, value in enumerate((123, True, "123", 1.5), 1):
+            self.ingest(store, [self.event(seq, "token.usage", {"last_input_tokens": value})],
+                        self.header(last=seq), since=seq - 1)
+        self.assertEqual([body["data"] for body in self.bodies(store)],
+                         [{"last_input_tokens": 123}, {}, {}, {}])
+
     def test_open_secures_preexisting_database_with_world_readable_mode(self):
         path = self.temp / "state" / "hub.sqlite"
         store = self.open_store(path)
@@ -464,7 +484,7 @@ class StoreTests(unittest.TestCase):
                     self.assertFalse(reader.is_alive())
                 self.assertTrue(completed_before_release, "reply validation held the store lock")
                 self.assertEqual(errors, [])
-                self.assertEqual(reads, [{"last_id": 0, "hosts": {}}])
+                self.assertEqual(reads, [{"last_id": 0, "store_id": store.store_id(), "hosts": {}}])
                 self.assertEqual(len(self.bodies(store)), 1)
 
     def test_record_error_stores_short_kind_without_marking_host_ok(self):
@@ -532,10 +552,11 @@ class StoreTests(unittest.TestCase):
 
     def test_snapshot_empty_shape_and_never_successful_host_creation_time(self):
         store = self.open_store()
-        self.assertEqual(store.snapshot(100.0, 3), {"last_id": 0, "hosts": {}})
+        self.assertEqual(store.snapshot(100.0, 3),
+                         {"last_id": 0, "store_id": store.store_id(), "hosts": {}})
         store.record_error("alpha", "timeout", 100.0)
         store.record_error("alpha", "timeout", 110.0)
-        self.assertEqual(store.snapshot(120.0, 3), {"last_id": 0, "hosts": {
+        self.assertEqual(store.snapshot(120.0, 3), {"last_id": 0, "store_id": store.store_id(), "hosts": {
             "alpha": {"last_seq": 0, "stale": True, "stale_since": 100.0,
                       "offset_s": None, "sample_fresh": False, "latest_sample": None}}})
 
@@ -695,7 +716,8 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             self.ingest(store, [self.event(), self.event(2)], self.header(last=2))
         self.assertEqual(self.bodies(store), [])
-        self.assertEqual(store.snapshot(100.0, 3), {"last_id": 0, "hosts": {}})
+        self.assertEqual(store.snapshot(100.0, 3),
+                         {"last_id": 0, "store_id": store.store_id(), "hosts": {}})
 
     def test_sqlite_integer_overflow_rejects_one_line_and_next_pull_is_unaffected(self):
         for index, timestamp in enumerate((10 ** 20, 2 ** 63, -(2 ** 63) - 1)):
@@ -807,6 +829,7 @@ class StoreTests(unittest.TestCase):
                        "def f(x: int | str) -> int: pass\n", "x: int | str = 1\n"):
             self.assertTrue(issues(source))
         paths = list((ROOT / "skill" / "scripts").glob("hub_*.py"))
+        paths.append(ROOT / "skill" / "scripts" / "live.py")
         paths += list((ROOT / "tests").glob("test_hub_*.py"))
         for path in paths:
             with self.subTest(file=path.name):

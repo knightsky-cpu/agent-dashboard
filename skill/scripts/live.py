@@ -27,15 +27,82 @@ import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build import render  # noqa: E402
 from snapshot import collect  # noqa: E402
 from chat import read_feed  # noqa: E402
+import hub_store  # noqa: E402
+from hub_pull import Puller, select_machines, ssh_runner  # noqa: E402
 
-STATE = {"payload": b"{}", "page": b"", "key": None, "phone": None, "hosts": set(), "chat": None}
+STATE = {"payload": b"{}", "page": b"", "key": None, "phone": None, "hosts": set(), "chat": None,
+         "hub": None}
 LOCK = threading.Lock()
 EVERY = [15.0]
+SSE_POLL = 0.5
+SSE_PING = 15.0
+SSE_LOCK = threading.Lock()
+SSE_CLIENTS = 0
+
+
+def start_hub(folder, runner, thread_factory):
+    machines = json.loads((Path(folder) / "dashboard.json").read_text())["machines"]
+    selected, skipped = select_machines(machines)
+    for item in skipped:
+        if item["kind"] != "disabled":
+            print("collector skipped:", item["kind"], flush=True)
+    if not selected:
+        return None
+    store = hub_store.Store(Path(folder) / ".state" / "hub.sqlite")
+    try:
+        puller = Puller(store, selected, runner)
+        thread_factory(target=puller.run, args=(threading.Event(),), daemon=True).start()
+    except Exception:
+        store.db.close()
+        raise
+    return store, puller
+
+
+def initialize_hub(folder):
+    """Keep startup failure local; the existing dashboard remains available."""
+    STATE["hub"] = None
+    try:
+        STATE["hub"] = start_hub(folder, ssh_runner, threading.Thread)
+    except Exception as exc:
+        print("hub failed:", type(exc).__name__, flush=True)
+
+
+def _hub_json(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode("utf-8")
+
+
+def sse_stream(store, since, write, stopped, sleep, poll=SSE_POLL, ping=SSE_PING):
+    """Stream detached store reads; timing and transport are supplied by the caller."""
+    write(b"retry: 3000\n\n")
+    elapsed = 0.0
+    while not stopped():
+        minimum, maximum = store.id_range()
+        if maximum - since > 10000 or since < minimum - 1 or since > maximum:
+            write(("id: %d\nevent: reset\ndata: " % maximum).encode("ascii") +
+                  _hub_json({"store_id": store.store_id()}) + b"\n\n")
+            return
+        for event in store.events_since(since, 1000):
+            if stopped():
+                return
+            write(("id: %d\nevent: %s\ndata: " % (event["id"], event["kind"])).encode("ascii") +
+                  _hub_json(event) + b"\n\n")
+            since = event["id"]
+        if stopped():
+            return
+        if elapsed >= ping:
+            write(b": ping\n\n")
+            elapsed = 0.0
+            if stopped():
+                return
+        sleep(poll)
+        elapsed += poll
 
 
 def refresh(folder):
@@ -122,6 +189,9 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(given.encode(), key.encode()):
                 self.send_error(404)
                 return
+        if path in ("/events", "/history", "/snapshot"):
+            self.hub_GET(path, query)
+            return
         body = kind = None
         with LOCK:
             if path in ("/", "/index.html"):
@@ -150,6 +220,75 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def hub_GET(self, path, query):
+        hub = STATE["hub"]
+        if hub is None:
+            self.send_error(404)
+            return
+        store, puller = hub
+        try:
+            params = parse_qs(query, keep_blank_values=True)
+            since = max(0, int(params["since"][-1])) if "since" in params else None
+            limit = max(1, min(1000, int(params.get("limit", ["1000"])[-1])))
+            last_event = self.headers.get("Last-Event-ID")
+            last_event = max(0, int(last_event)) if last_event is not None else None
+        except ValueError:
+            self.send_error(400)
+            return
+        if path == "/events":
+            cursor = last_event if last_event is not None else since
+            if cursor is None:
+                cursor = store.id_range()[1]
+            self.hub_events(store, cursor)
+            return
+        if path == "/history":
+            since = 0 if since is None else since
+            # SQLite ids are signed 64-bit. Larger client cursors have no results.
+            events = store.events_since(since, limit) if since < 2 ** 63 else []
+            body = _hub_json({"events": events, "next": events[-1]["id"] if events else since})
+        else:
+            result = store.snapshot(time.time(), puller.interval)
+            mappings = {machine["host_id"]: machine["id"] for machine in puller.machines}
+            for host_id, host in result["hosts"].items():
+                host["machine_id"] = mappings.get(host_id)
+            body = _hub_json(result)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def hub_events(self, store, since):
+        global SSE_CLIENTS
+        with SSE_LOCK:
+            if SSE_CLIENTS >= 8:
+                full = True
+            else:
+                full = False
+                SSE_CLIENTS += 1
+        if full:
+            self.send_error(503)
+            return
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            def write(frame):
+                self.wfile.write(frame)
+                self.wfile.flush()
+            sse_stream(store, since, write, lambda: False, time.sleep)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+            pass
+        finally:
+            with SSE_LOCK:
+                SSE_CLIENTS -= 1
 
     def log_message(self, *args):
         pass
@@ -188,6 +327,7 @@ def main():
             STATE["hosts"].add(f"{ts}:{port}")
             STATE["phone"] = f"http://{ts}:{port}/?k={STATE['key']}"
             ip = ip or ts
+    initialize_hub(folder)
     refresh(folder)
     threading.Thread(target=loop, args=(folder, args.every), daemon=True).start()
     server = QuietServer(("0.0.0.0" if args.lan else "127.0.0.1", port), Handler)

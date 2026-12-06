@@ -3,6 +3,7 @@ import json
 import math
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import threading
 
@@ -156,7 +157,8 @@ def _data(kind, data):
     else:  # token.usage: optional fields survive only with their documented types.
         result = {}
         fields = {"harness": codex, "session_id": string, "total_tokens": _integer,
-                  "input_tokens": _integer, "output_tokens": _integer, "context_window": _integer}
+                  "input_tokens": _integer, "output_tokens": _integer, "context_window": _integer,
+                  "last_input_tokens": _integer}
         for key, check in fields.items():
             if key in data and check(data[key]):
                 result[key] = data[key]
@@ -217,6 +219,7 @@ class Store:
                     latest_sample_seq INTEGER, latest_sample_ts REAL,
                     rollup_wm_60 REAL, rollup_wm_900 REAL
                 );
+                CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, host_id TEXT, epoch TEXT,
                     host_seq INTEGER, kind TEXT, ts_host REAL, ts_ingest REAL,
@@ -227,6 +230,12 @@ class Store:
                     load1 REAL, n INTEGER, PRIMARY KEY(host_id, res, bucket)
                 );
             """)
+            self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('store_id', ?)",
+                            (secrets.token_hex(8),))
+
+    def store_id(self):
+        with self.lock:
+            return self.db.execute("SELECT value FROM meta WHERE key='store_id'").fetchone()[0]
 
     def _ensure_host(self, host_id, now):
         self.db.execute("INSERT OR IGNORE INTO hosts (host_id, stale_since) VALUES (?, ?)",
@@ -361,6 +370,13 @@ class Store:
                 offset_s = ?, offsets_json = ? WHERE host_id = ?""",
                 (now, median, _json(offsets), host_id))
 
+    def last_seq(self, host_id):
+        """Read only the requested host's pull cursor."""
+        with self.lock:
+            row = self.db.execute("SELECT last_seq FROM hosts WHERE host_id = ?",
+                                  (host_id,)).fetchone()
+            return row[0] if row is not None else 0
+
     def snapshot(self, now, interval):
         with self.lock:
             hosts = {}
@@ -378,7 +394,7 @@ class Store:
                     "latest_sample": json.loads(row["latest_sample"])
                     if row["latest_sample"] is not None else None}
             maximum = self.db.execute("SELECT MAX(id) FROM events").fetchone()[0] or 0
-            return {"last_id": maximum, "hosts": hosts}
+            return {"last_id": maximum, "store_id": self.store_id(), "hosts": hosts}
 
     def events_since(self, since, limit):
         with self.lock:

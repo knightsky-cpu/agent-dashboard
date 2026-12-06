@@ -2,7 +2,10 @@
 import contextlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import selectors
+import signal
 import subprocess
 import sys
 import tempfile
@@ -107,16 +110,98 @@ class PullTests(unittest.TestCase):
         self.assertEqual([item["host_id"] for item in selected], ["alpha", "beta"])
         self.assertEqual(skipped, [{"id": "lane-2", "kind": "duplicate host_id"}])
 
+    def test_select_machines_refuses_option_like_alias(self):
+        selected, skipped = self.module.select_machines([
+            {"id": "alpha", "collector": {"enabled": True, "ssh": "-alpha"}}])
+        self.assertEqual(selected, [])
+        self.assertEqual(skipped, [{"id": "alpha", "kind": "bad alias"}])
+
+    def test_split_reply_is_lazy_and_discards_only_capped_tail(self):
+        data = b'header\nfirst\n\nlast'
+        self.assertTrue(hasattr(self.module, "reply_lines"), "H3 needs a lazy reply splitter")
+        lines = self.module.reply_lines(data, capped=True)
+        self.assertIs(iter(lines), lines)
+        self.assertEqual(list(lines), [b'header', b'first', b''])
+        self.assertEqual(list(self.module.reply_lines(data, capped=False)),
+                         [b'header', b'first', b'', b'last'])
+        self.assertEqual(list(self.module.reply_lines(b'header\r\n', False)), [b'header\r'])
+        self.assertEqual(list(self.module.reply_lines(b'', False)), [])
+        self.assertEqual(list(self.module.reply_lines(b'partial', True)), [])
+
+    def test_capped_reply_without_cursor_progress_uses_normal_interval(self):
+        store = self.store()
+        puller = self.module.Puller(store, [self.target()],
+            lambda argv, timeout: (-9, self.reply([], self.header(last=3)) + b'partial', True),
+            clock=lambda: 100.0)
+        self.assertFalse(puller.pull_once(self.target(), 100.0))
+        self.assertEqual(self.host(store)["last_seq"], 0)
+        self.assertEqual(self.host(store)["last_ok"], 100.0)
+
+    def test_pull_reads_only_one_cursor_without_decoding_snapshot(self):
+        store = self.store()
+        with mock.patch.object(store, "snapshot", side_effect=AssertionError("full snapshot")):
+            puller = self.module.Puller(store, [self.target()],
+                lambda argv, timeout: (0, self.reply(), False), clock=lambda: 100.0)
+            self.assertFalse(puller.pull_once(self.target(), 100.0))
+        self.assertIsNotNone(self.host(store), "snapshot decoding prevented the pull")
+        self.assertEqual(self.host(store)["last_seq"], 1)
+
+    def test_run_wakes_when_worker_finishes_with_repull_due(self):
+        store = self.store()
+        entered, release, caught_up = threading.Event(), threading.Event(), threading.Event()
+        sleeping = threading.Event()
+        stop = threading.Event()
+        calls = []
+
+        def runner(argv, timeout):
+            calls.append(int(argv[-2]))
+            if len(calls) == 1:
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("synthetic runner not released")
+                return 0, self.reply([self.event()], self.header(last=2)), False
+            caught_up.set()
+            return 0, self.reply([self.event(2)], self.header(last=2)), False
+
+        puller = self.module.Puller(store, [self.target()], runner, interval=30)
+        real_wait = puller.wake.wait
+        def wait_for_notification(delay):
+            sleeping.set()
+            return real_wait(30)
+        self.stack.enter_context(mock.patch.object(puller.wake, "wait",
+                                                  side_effect=wait_for_notification))
+        thread = threading.Thread(target=puller.run, args=(stop,), daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            self.assertTrue(sleeping.wait(2))
+            release.set()
+            self.assertTrue(caught_up.wait(1), "run slept through the immediate re-pull")
+            self.assertEqual(calls, [0, 1])
+        finally:
+            release.set()
+            stop.set()
+            puller.wake.set()
+            thread.join(timeout=2)
+            self.finish(puller)
+            self.assertFalse(thread.is_alive())
+
     def test_ssh_runner_with_only_synthetic_python_children(self):
         children = []
+        descendant_pipes = []
         real_popen = subprocess.Popen
 
         def spawn(*args, **kwargs):
             self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
             self.assertIs(kwargs["stdout"], subprocess.PIPE)
             self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
+            self.assertTrue(kwargs.get("start_new_session"), "runner must own its process group")
             child = real_popen(*args, **kwargs)
             children.append(child)
+            if "os.fork" in args[0][-1]:
+                pipe = os.dup(child.stdout.fileno())
+                descendant_pipes.append(pipe)
+                self.addCleanup(os.close, pipe)
             return child
 
         with mock.patch.object(self.module.subprocess, "Popen", side_effect=spawn):
@@ -137,6 +222,31 @@ class PullTests(unittest.TestCase):
         self.assertEqual(len(children), 4)
         self.assertTrue(all(child.poll() is not None for child in children))
         self.assertTrue(all(child.stdout.closed for child in children))
+        # Descendants hold stdout after the leader exits. EOF proves group cleanup.
+        for capped in (False, True):
+            with self.subTest(descendant_capped=capped):
+                code = ("import os,time\nchild=os.fork()\nif child:\n"
+                        " os.write(1, b'x'*4096)\n os._exit(0)\ntime.sleep(5)\n")
+                with mock.patch.object(self.module.subprocess, "Popen", side_effect=spawn):
+                    with mock.patch.object(self.module.os, "killpg", wraps=os.killpg) as killpg:
+                        if capped:
+                            result = self.module.ssh_runner([sys.executable, "-I", "-c", code],
+                                                            timeout=2, max_bytes=1024)
+                            self.assertTrue(result[2])
+                        else:
+                            with self.assertRaises(TimeoutError):
+                                self.module.ssh_runner([sys.executable, "-I", "-c", code],
+                                                       timeout=0.2)
+                        killpg.assert_any_call(children[-1].pid, signal.SIGKILL)
+                with selectors.DefaultSelector() as selector:
+                    pipe = descendant_pipes[-1]
+                    selector.register(pipe, selectors.EVENT_READ)
+                    for _ in range(3):
+                        self.assertTrue(selector.select(1), "descendant still holds stdout")
+                        if not os.read(pipe, 65536):
+                            break
+                    else:
+                        self.fail("descendant pipe never reached EOF")
 
     def test_pull_once_success_uses_exact_argv_cursor_then_marks_ok(self):
         store = self.store()
@@ -344,7 +454,11 @@ class PullTests(unittest.TestCase):
             clock[0] = (599.0, 600.0, 1200.0, 1200.0)[len(waits) - 1]
             return len(waits) == 4
 
-        stop = mock.Mock(wait=mock.Mock(side_effect=wait))
+        stop = threading.Event()
+        def wake_wait(delay):
+            if wait(delay):
+                stop.set()
+        self.stack.enter_context(mock.patch.object(puller.wake, "wait", side_effect=wake_wait))
         with mock.patch.object(puller, "tick", return_value=0.5) as tick:
             with mock.patch.object(store, "rollup", side_effect=lambda now: calls.append(("rollup", now))):
                 with mock.patch.object(store, "prune", side_effect=lambda now: calls.append(("prune", now))):
@@ -364,7 +478,11 @@ class PullTests(unittest.TestCase):
             clock[0] += 600
             return len(waits) == 4
 
-        stop = mock.Mock(wait=mock.Mock(side_effect=wait))
+        stop = threading.Event()
+        def wake_wait(delay):
+            if wait(delay):
+                stop.set()
+        self.stack.enter_context(mock.patch.object(puller.wake, "wait", side_effect=wake_wait))
         with mock.patch.object(puller, "tick", side_effect=[ValueError(), 0.5, 0.5, 0.5]) as tick:
             with mock.patch.object(store, "rollup", side_effect=[RuntimeError(), None, None]) as rollup:
                 with mock.patch.object(store, "prune", side_effect=[RuntimeError(), None]) as prune:
@@ -372,7 +490,7 @@ class PullTests(unittest.TestCase):
         self.assertEqual(tick.call_count, 4)
         self.assertEqual(rollup.call_count, 3)
         self.assertEqual(prune.call_count, 2)
-        self.assertEqual(waits, [3, 0.5, 0.5, 0.5])
+        self.assertEqual(waits, [0.5, 0.5, 0.5, 0.5])
 
 
 if __name__ == "__main__":

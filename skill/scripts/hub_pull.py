@@ -3,6 +3,7 @@ import json
 import os
 import re
 import selectors
+import signal
 import subprocess
 import threading
 import time
@@ -10,7 +11,7 @@ import time
 from hub_store import BadHeader, HOST_PATTERN, _parse_int, _reject_constant
 
 
-ALIAS_PATTERN = r"[A-Za-z0-9._-]{1,64}"
+ALIAS_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 MAX_REPLY_BYTES = 64 * 1024 * 1024
 
 
@@ -41,10 +42,10 @@ def select_machines(machines):
 
 
 def ssh_runner(argv, timeout=20, max_bytes=MAX_REPLY_BYTES):
-    """Read a bounded pipe, killing and reaping only the child we start."""
+    """Read a bounded pipe; the child and its descendants share our owned group."""
     deadline = time.monotonic() + timeout
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL)
+                               stderr=subprocess.DEVNULL, start_new_session=True)
     data = bytearray()
     try:
         with selectors.DefaultSelector() as selector:
@@ -58,7 +59,7 @@ def ssh_runner(argv, timeout=20, max_bytes=MAX_REPLY_BYTES):
                     break
                 data.extend(chunk)
                 if len(data) > max_bytes:
-                    process.kill()
+                    os.killpg(process.pid, signal.SIGKILL)
                     return process.wait(timeout=20), bytes(data), True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -68,10 +69,26 @@ def ssh_runner(argv, timeout=20, max_bytes=MAX_REPLY_BYTES):
         except subprocess.TimeoutExpired:
             raise TimeoutError("pull timed out") from None
     finally:
-        if process.poll() is None:
-            process.kill()
+        # The leader can exit while a descendant still holds stdout open.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         process.wait(timeout=20)
         process.stdout.close()
+
+
+def reply_lines(data, capped):
+    """Yield one line at a time without copying the reply into a list."""
+    start = 0
+    while start < len(data):
+        end = data.find(b"\n", start)
+        if end < 0:
+            if not capped:
+                yield data[start:]
+            return
+        yield data[start:end]
+        start = end + 1
 
 
 class Puller:
@@ -83,13 +100,13 @@ class Puller:
         self.clock = time.time if clock is None else clock
         self.last_housekeeping = self.clock()
         self.lock = threading.Lock()
+        self.wake = threading.Event()
         self.states = {m["host_id"]: {"failures": 0, "next_due": 0.0, "in_flight": False}
                        for m in self.machines}
 
     def _read(self, machine, now):
         host_id = machine["host_id"]
-        host = self.store.snapshot(now, self.interval)["hosts"].get(host_id)
-        since = host["last_seq"] if host is not None else 0
+        since = self.store.last_seq(host_id)
         argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
                 "-o", "ControlMaster=no", "-o", "ControlPath=none",
                 "-o", "IdentitiesOnly=yes", "--", machine["ssh"], "read", str(since), "5000"]
@@ -99,28 +116,26 @@ class Puller:
             self.store.record_error(host_id, "timeout", self.clock())
             return False, False
         completed = self.clock()
-        if capped:
-            # The runner killed the child: its return code is immaterial.
-            lines = data.split(b"\n")[:-1]
-        elif code != 0:
+        # A capped reply came from a killed group; its return code is immaterial.
+        if not capped and code != 0:
             kind = {3: "not initialized", 2: "refused"}.get(code, "exit " + str(code))
             self.store.record_error(host_id, kind, completed)
             return False, False
-        else:
-            lines = data.splitlines()
+        lines = reply_lines(data, capped)
         try:
-            if not lines or len(lines[0]) > 262144:
+            first = next(lines)
+            if len(first) > 262144:
                 raise ValueError("invalid header line")
-            header = json.loads(lines[0], parse_constant=_reject_constant, parse_int=_parse_int)
+            header = json.loads(first, parse_constant=_reject_constant, parse_int=_parse_int)
         except Exception:
             self.store.record_error(host_id, "bad header", completed)
             return False, False
         try:
-            _, _, repull = self.store.ingest(host_id, header, lines[1:], since, completed)
+            _, _, repull = self.store.ingest(host_id, header, lines, since, completed)
         except BadHeader:
             return False, False
         self.store.mark_ok(host_id, completed, now, completed, header["now"])
-        return True, bool(capped or repull)
+        return True, bool(repull or (capped and self.store.last_seq(host_id) > since))
 
     def pull_once(self, machine, now):
         """Return immediate re-pull status; failures are retained for scheduling."""
@@ -153,6 +168,8 @@ class Puller:
                 state = self.states[machine["host_id"]]
                 state["next_due"] = completed + (0 if repull else self._delay(state["failures"]))
                 state["in_flight"] = False
+            if repull:
+                self.wake.set()
 
     def tick(self, now):
         threads = []
@@ -179,7 +196,8 @@ class Puller:
         return max(0.5, min(due) - now if due else self.interval)
 
     def run(self, stop):
-        while True:
+        while not stop.is_set():
+            self.wake.clear()
             now = self.clock()
             try:
                 delay = self.tick(now)
@@ -192,5 +210,5 @@ class Puller:
                     self.store.prune(now)
                 except Exception:
                     pass
-            if stop.wait(delay):
-                return
+            # Check stop at least twice a second, but wake immediately for backlog.
+            self.wake.wait(min(0.5, delay))
