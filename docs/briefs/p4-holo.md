@@ -1,0 +1,39 @@
+# P4 · Holo Space: the 3D live agent graph that replaces the Tree (owner decision, 2026-12-06)
+
+For: the Codex builder of lane H. `AGENTS.md` applies; `docs/briefs/p4-lane-p.md` (lane rules and verification) and the LP5 to LP8b briefs (layout, honesty, security, keyboard and scroll-lock rules) apply to every pass here. Each pass's own section names its branch, base and files.
+
+## The decision
+
+The owner ran a design workshop for the Graph tab, found the Tree "kind of sucks on the Duo", and chose **Holo Space (3D)**, the owner's own idea: "a high dimensional plot graph that's manipulatable: I can rotate it in all directions, zoom into clusters (the machines and the agent processes on them), with trails between the agent processes showing the live activity." Art direction: "very futuristic sci-fi". Owner's scope answer: **Holo Space replaces the Tree everywhere** (the Graph tab `/view/graph` and the `/ops` graph dock); the switch becomes **Holo | Ring**; the Ring is unchanged; the Tree code is retired once Holo Space is live.
+
+The approved prototype is `.tmp/lane-h/reference/option-5-holo-space.html` in your worktree (with `sample-data.js`, `sample-scale.js` and `theme.css` beside it; the lead copies them in). It is the visual and interaction reference, not code to paste: it runs on sample data, inline scripts and inline styles, none of which production allows.
+
+## What carries over from the prototype
+
+- **Scene.** Each machine is a translucent holographic cluster in its machine colour with a camera-facing name label; each agent is a luminous node inside its machine's cluster; a holographic grid floor, depth fog and an optional starfield; HUD framing in the approved palette (corner brackets, a camera readout such as `CAM θ 036° · φ +25° · R 1120`, a small axis key).
+- **Meaning of position (shown in the axis key).** Machines spread around the scene in a fixed order (the order the store lists them). Inside a cluster: vertical axis = stage from the agent's role or kind (plan/coordination at the top, then build and Codex lanes, review and first pass, merge, person approval at the bottom); distance from the cluster core grows with time since the agent's last observed event (capped); node size = CPU from the process sample (a floor size when there is no sample); glow = status (busy bright and breathing, waiting orange, idle dim, not running a dark wireframe point that is still visible and labelled when focused).
+- **Interaction.** One-finger drag or mouse drag orbits in all directions with inertia; pinch or wheel zooms; two-finger drag or right-drag pans; double-tap a cluster, or tap its chip in the machine bar under the scene, flies the camera smoothly into that machine and shows its agents' names; tapping a node opens the agent's card (the existing pop-out on the focused views and narrow `/ops`, the inspector on wide `/ops`, as LP7 set up); a Reset view button; on-screen orbit and zoom buttons (44 × 44 px); keyboard: arrows orbit, + and − zoom, 0 shows all machines, 1 to 9 fly to a machine, Enter opens the focused node. The agent list for the focused machine sits under the scene, so every name is reachable without the canvas (screen readers and folded phones).
+- **Live activity, honestly.** Today's data has no links between agents. Each **observed** event for an agent launches a light comet from its machine's core to its node, leaving a fading trail; inferred items never trigger it. An optional "event order" mode draws a fading ribbon from each event's agent to the next event's agent, labelled "event order, not a message between agents". Agent-to-agent trails along real links appear only when the data carries them (P2); until then the switch for them is absent, not faked. A stale machine's cluster goes cold (desaturated, no motion) and says "stale since HH:MM". Inferred agents are dashed orange rings with "≈".
+- **Motion.** A slow auto-rotate when idle that stops on touch; all motion off under `prefers-reduced-motion` (no comets or auto-rotate; a static highlight instead). Cap at 60 fps, render only when something changed or is animating, and stop the loop when the page is hidden or the view is not shown. 50 agents must stay smooth on a phone.
+
+## Production rules that differ from the prototype
+
+- Production modules only, under `skill/assets/ops/js/` (ES modules like the others), styles in `skill/assets/ops/*.css`. No inline script, no `style=` attribute (CSSOM writes are fine), the nonce CSP untouched, every data value through `esc()`, colours through `hex()`. No library, no network call, no new storage key (the view choice uses the existing UI-state record, replacing `tree` with `holo`; a stored `tree` reads as `holo`).
+- Data comes from the store as it is today (machines with agents and their process samples, unrecorded processes as inferred agents, host stale flags, the event log); where a field the prototype used does not exist, show it as absent ("no sample"), never invented.
+- LP5's layout rule holds: in the page view the scene's height derives from its width (about 1:1 on phones, 16:10 when wide), the page fits the width and scrolls vertically, and nothing is sized from the viewport height. LP8's expanded view (Max/F) shows Holo Space full screen, with the same transient state and scroll lock.
+
+## Passes
+
+### LH1 · the scene model and camera math (pure, no DOM)
+Branch `p4/holo`, worktree `.worktrees/lane-h`, base `main` at the commit the lead names. Files (new only): `skill/assets/ops/js/holo-math.js`, `skill/assets/ops/js/holo-layout.js`, `tests/js/ops-holo-math.test.mjs`, `tests/js/ops-holo-layout.test.mjs`.
+- `holo-math.js`: small vector and matrix helpers, perspective projection of a 3D point to screen (with depth for sorting), an orbit camera (azimuth, elevation clamped short of the poles, radius clamped, pan offset), inertia decay, eased fly-to between camera states, and a hit test that returns the nearest node under a screen point within a radius, front-most first.
+- `holo-layout.js`: a pure function from the store's state (plus `now`) to a scene model: machine clusters (id, name, colour, centre, radius, stale, stale-since), agent nodes (id, machine, name, stage band, position, size from CPU, status, provenance, last observed event time), stable positions (an agent keeps its slot when others come and go; ids with null-prototype lookups as `ring-layout.js` does), and the comet list for observed events only. Inferred and stale rules as above.
+- Tests (RED first): projection and orbit maths; clamping; inertia; fly-to easing end state; hit-test ordering; stage bands from kinds (unknown kinds land in the build band); idle distance growth and cap; CPU size floor; stable slots under roster change; observed-only comets; stale clusters produce no comets; inferred marked; hostile ids (`__proto__`, `constructor`) are ordinary keys.
+
+### LH2 · the renderer and interaction (after LP8b is merged; the lead rebases lane H)
+Files: new `skill/assets/ops/js/holo-view.js`, `skill/assets/ops/holo.css`, their tests, and `docs/p4-design.md`. The view mounts like `ring-view.js` and draws on a canvas, with the machine bar, the camera controls and the agent list as real DOM below or over it. Everything in "What carries over" except the wiring into the dock.
+
+### LH3 · wiring and retiring the Tree
+Files: `dock.js`, `views.js`, `main.js` (keys), `ui-state.js` (the `tree` to `holo` migration only), `index.html` only if a stylesheet must be listed, the help text, their tests, and removing `tree-view.js`, `tree-layout.js` and their tests. The switch reads Holo | Ring everywhere; T becomes H for Holo (T kept as an alias); `/ops` and `/view/graph` both work in every dock state, including LP8's expanded view.
+
+Report each pass to `.tmp/lane-h/report-<pass>.md`. Verification as in `docs/briefs/p4-lane-p.md`. The lead checks LH2 and LH3 visually at 382×562, 704×786, 786×669 and 1440×900, against the prototype.
