@@ -147,7 +147,7 @@ func SessionCookie(r *http.Request) (string, error) {
 	result := ""
 	for _, header := range r.Header.Values("Cookie") {
 		for _, part := range strings.Split(header, ";") {
-			part = strings.TrimSpace(part)
+			part = strings.Trim(part, " \t")
 			if part == "" {
 				return "", errors.New("invalid cookie")
 			}

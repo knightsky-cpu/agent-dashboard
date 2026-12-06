@@ -97,7 +97,10 @@ func (t *Table) recordLocked(kind audit.Kind, item Session, route audit.Route, r
 }
 
 func (t *Table) finish(ended *[]string) {
-	callbacks := append([]func(string){}, t.callbacks...)
+	var callbacks []func(string)
+	if len(*ended) > 0 {
+		callbacks = append(callbacks, t.callbacks...)
+	}
 	t.mu.Unlock()
 	for _, id := range *ended {
 		for _, callback := range callbacks {
@@ -313,7 +316,8 @@ func (t *Table) dropTicketLocked(value string) {
 
 // MintTicket fails closed at four live, unconsumed tickets per session. Existing
 // tickets stay valid; consumption or expiry frees capacity. The sweep also
-// reclaims expired tickets when their timer callbacks have not run yet.
+// reclaims expired tickets when their timer callbacks have not run yet. Ticket
+// traffic is not client input and does not refresh the session idle deadline.
 func (t *Table) MintTicket(id string) (string, error) {
 	t.mu.Lock()
 	var ended []string
@@ -347,14 +351,13 @@ func (t *Table) MintTicket(id string) (string, error) {
 			t.dropTicketLocked(value)
 		}
 	})
-	item.LastUsed = now
-	t.armLocked(item)
 	t.recordLocked(audit.TicketMinted, item.Session, audit.TicketRoute, audit.NoReason)
 	return value, nil
 }
 
 // UseTicket burns a known ticket on its first presentation, even with a wrong
 // session ID. It cannot be replayed or transferred to a different session.
+// Consuming a ticket does not refresh idle time; only Touch records client input.
 func (t *Table) UseTicket(id, value string) bool {
 	t.mu.Lock()
 	var ended []string
@@ -369,8 +372,6 @@ func (t *Table) UseTicket(id, value string) bool {
 	if grant.sessionID != id || !now.Before(grant.expires) || item == nil {
 		return false
 	}
-	item.LastUsed = now
-	t.armLocked(item)
 	t.recordLocked(audit.TicketUsed, item.Session, audit.TicketRoute, audit.NoReason)
 	return true
 }
