@@ -108,6 +108,7 @@ h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing
 .pr.none{color:var(--idle)}
 .ag.unrec{border-style:dashed;border-color:color-mix(in srgb,var(--wait) 60%,var(--edge))}
 .s-check .st{color:var(--wait)}
+.inf .st{border-style:dashed}
 .ul{margin:6px 0 0;padding-left:16px;font-size:12px;color:#c9d0f0;line-height:1.45}
 .ag.unrec:not(.sel) .ul li:nth-child(n+4){display:none}
 .live{color:#0b0f26;background:var(--n1);font-weight:700;padding:1px 8px;border-radius:9px;margin-right:4px;box-shadow:0 0 12px var(--n1)}
@@ -182,6 +183,7 @@ h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing
     <span><i style="background:var(--idle)"></i>idle</span>
     <span><i style="background:transparent;border:1px solid var(--idle)"></i>not running</span>
     <span><span class="k">&#9679;</span> Claude &nbsp;<span class="k">&#11042;</span> Codex &nbsp;<span class="k">&#9670;</span> agy</span>
+    <span><span class="k">≈</span> inferred, not measured (dashed)</span>
     <span id="src"></span>
   </div>
   <section class="chat" id="chat" hidden>
@@ -275,6 +277,7 @@ const matchProcs = (m, procs) => {
 // The badge on the live page comes from the machine, not the records: working now, idle, waiting
 // for an answer, or not running. The records' status stays only where nothing can be measured
 // (snapshots, cards with match:false, or a running process that reports no activity).
+// @pure:status begin
 const liveStatus = (a, ps, hasProcs) => {
   if (!LIVE || !hasProcs || ps === null) return a.status;
   if (!ps.length) return a.kind === 'codex' ? 'idle' : 'off';
@@ -284,6 +287,29 @@ const liveStatus = (a, ps, hasProcs) => {
   if (acts.includes('wait')) return 'wait';
   return a.status === 'wait' ? 'wait' : 'idle';
 };
+
+const liveBasis = (a, ps, hasProcs) => {
+  if (!LIVE || !hasProcs || ps === null) return {basis: 'reported', reason: null};
+  if (!ps.length) return a.kind === 'codex'
+    ? {basis: 'inferred', reason: 'A Codex lane with no running process is assumed idle.'}
+    : {basis: 'observed', reason: null};
+  const acts = ps.map(p => p.act).filter(Boolean);
+  if (!acts.length) return a.kind === 'codex'
+    ? {basis: 'inferred', reason: 'A Codex process with no session log is assumed to be active.'}
+    : {basis: 'reported', reason: null};
+  if (acts.includes('busy')) return ps.filter(p => p.act === 'busy').every(p => p.act_basis === 'inferred')
+    ? {basis: 'inferred', reason: "Busy is guessed from CPU use; the agent's own log was quiet."}
+    : {basis: 'observed', reason: null};
+  if (acts.includes('wait')) return {basis: 'observed', reason: null};
+  return {basis: a.status === 'wait' ? 'reported' : 'observed', reason: null};
+};
+
+const badgeParts = (label, b) => b.basis === 'inferred'
+  ? {cls: ' inf', text: '≈ ' + label, title: 'Inferred, not measured: ' + b.reason}
+  : {cls: '', text: label, title: null};
+
+const actLabel = (p, ACT) => (ACT[p.act] || p.act) + (p.act_basis === 'inferred' ? ' ≈ guessed from CPU use' : '');
+// @pure:status end
 
 const ago = s => s < 60 ? s + ' s ago' : dur(s) + ' ago';
 
@@ -305,7 +331,7 @@ const procDetail = (ps, hasProcs) => {
     '<div class="row"><span>Tool</span><b>' + esc(p.tool) + (p.n > 1 ? ' (' + p.n + ' processes)' : '') + '</b>'
     + '<span>Session</span><b>' + esc(p.label) + '</b>'
     + (p.state ? '<span>State</span><b>' + esc(p.state) + '</b>' : '')
-    + (p.act ? '<span>Activity</span><b>' + esc(ACT[p.act] || p.act) + (p.quiet != null ? ', last active ' + esc(ago(p.quiet)) : '') + '</b>' : '')
+    + (p.act ? '<span>Activity</span><b>' + esc(actLabel(p, ACT)) + (p.quiet != null ? ', last active ' + esc(ago(p.quiet)) : '') + '</b>' : '')
     + '<span>Running</span><b>' + esc(dur(p.up || 0)) + '</b>'
     + '<span>CPU now</span><b>' + esc((p.cpu || 0).toFixed(1)) + '%</b>'
     + '<span>Memory</span><b>' + esc(MB(p.rss || 0)) + '</b>'
@@ -315,8 +341,9 @@ const procDetail = (ps, hasProcs) => {
 const card = (m, a, ps, hasProcs) => {
   const key = m.id + '|' + a.name;
   const s = a._s || a.status;
-  return '<div class="ag s-' + esc(s) + (open.has(key) ? ' sel' : '') + '" tabindex="0" role="button" aria-expanded="' + open.has(key) + '" data-key="' + esc(key) + '" data-k="' + esc(a.kind) + '" data-s="' + esc(s) + '">'
-    + '<div class="ah"><span class="nm">' + esc(a.name) + '</span><span class="st">' + esc(STATUS[s] || s) + '</span></div>'
+  const bp = badgeParts(STATUS[s] || s, a._b || {basis: 'reported', reason: null});
+  return '<div class="ag s-' + esc(s) + bp.cls + (open.has(key) ? ' sel' : '') + '" tabindex="0" role="button" aria-expanded="' + open.has(key) + '" data-key="' + esc(key) + '" data-k="' + esc(a.kind) + '" data-s="' + esc(s) + '">'
+    + '<div class="ah"><span class="nm">' + esc(a.name) + '</span><span class="st"' + (bp.title ? ' title="' + esc(bp.title) + '"' : '') + '>' + esc(bp.text) + '</span></div>'
     + '<div class="kd">' + esc(a.kindLabel || KIND[a.kind] || a.kind) + '</div>'
     + '<div class="tt">' + esc(a.title) + '</div>'
     + '<p class="ds">' + esc(a.desc) + '</p>' + (ps === null ? '' : procLine(ps, hasProcs) + procDetail(ps, hasProcs)) + '<div class="more" aria-hidden="true"></div></div>';
@@ -347,7 +374,11 @@ const renderAll = () => {
     const hasProcs = Array.isArray(x.procs);
     const r = matchProcs(m, hasProcs ? x.procs : []);
     MATCH[m.id] = {byAgent: r.byAgent, rest: r.rest, hasProcs};
-    m.agents.forEach(a => { a._s = liveStatus(a, r.byAgent.has(a) ? r.byAgent.get(a) : [], hasProcs); });
+    m.agents.forEach(a => {
+      const ps = r.byAgent.has(a) ? r.byAgent.get(a) : [];
+      a._s = liveStatus(a, ps, hasProcs);
+      a._b = liveBasis(a, ps, hasProcs);
+    });
   });
   const all = D.machines.flatMap(m => m.agents);
   const count = s => all.filter(a => a._s === s).length;
