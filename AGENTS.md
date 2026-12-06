@@ -106,6 +106,7 @@ Next pass (proposal only): <...>
 - **Portability:**
   - The server moves to a Linux machine later. Never remove or break Linux code paths, and never make tests depend on running on macOS.
   - Never change ports, bind addresses, URL routes or host checks; anything that affects where the server runs or how clients reach it is a stop.
+  - **One exception (owner, 2026-12-06):** P1 pass H3 may add exactly three GET routes to `live.py`: `/events`, `/history` and `/snapshot`, as specified in `docs/p1-design.md` §7. All three sit behind the existing Host and `?k=` checks. Existing routes, ports, binds and checks stay frozen.
 
 ## 8. Privacy: this repository is public
 

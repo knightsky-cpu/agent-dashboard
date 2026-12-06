@@ -8,6 +8,7 @@
 !/skill/
 !/tests/
 !/docs/
+!/terminal/
 !/proposal-2026-12-06/
 .DS_Store
 *.bak*
