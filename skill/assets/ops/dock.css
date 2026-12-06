@@ -182,7 +182,7 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live,html.rm .nd{transition:none
 @media (max-width:1180px){
   .rg-tip,.rg-side h4 span,.sgr .n,.sgr .r,.dk-cts,.dk-last,.dk-note{font-size:.6875rem}
   .tr-in{min-width:76rem}
-  html.dk-max .insp{max-height:72vh;max-height:72dvh}
+  html.dk-max .insp{max-height:min(72vh,calc(100vh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)));max-height:min(72dvh,calc(100dvh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)))}
   .dock{padding-bottom:env(safe-area-inset-bottom,0px);left:max(.75rem,env(safe-area-inset-left,0px));right:max(.75rem,env(safe-area-inset-right,0px))}
   .dock[data-state="max"]{left:0;right:0;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
   .dock.fill{left:auto;right:auto;padding-bottom:0}

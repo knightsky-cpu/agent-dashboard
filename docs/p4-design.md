@@ -135,11 +135,20 @@ Actions: `{type:'live', body, now}`, `{type:'snapshot', body, now, seen}`, `{typ
 These four plans set `scroll: true`; `main.js` adds `.scroll-view` to the app and `.is-scroll-view` to the document root. The legacy `data-fit="<area>"` markers and height calculations in `tiers.viewLayout` remain for compatibility with existing helper callers. The focused machine mount leaves its column count to the CSS auto-fill grid and keeps normal card detail at every height; it does not call `viewLayout`. Focused pipeline arrangement uses only width tiers, with no activity height allocation or `--ah` write. The static terminal page keeps its viewport frame. `/ops` keeps its existing layout. A same-origin link to another `/view/<area>` is a plain `<a href>` built with `fmt.withKey` (§3), which the app turns into a tab switch.
 
 LP7 removes the unused `--ah` write from `/ops` too. On views without a dock, F is ignored and
-an initial or changed `#state=max` is normalised to expanded, so one Escape can clear role focus.
+an initial or changed `#state=max` (including `#graph=max`) is normalised to the previous saved dock state,
+so one Escape can clear role focus and a later save preserves the `/ops` dock preference.
 
 The focused graph's page view stays expanded in the scrolling document; a collapsed state is treated as expanded. Its drawing height derives from available width (`max(20rem, width × 0.65)`), never viewport height. `views.graphFrame` supplies the geometry through CSSOM custom properties. The tree retains an intrinsic drawing width of at least 76rem, enlarged for its current model's column content, and scales the whole drawing to the region width. `dock.treeFrame` starts from the current region width each time, using `layoutTree` to account for minimum chip widths and gaps; it grows and shrinks on resize and roster changes without feeding back `.tr-in.scrollWidth`. Ring draws within the available width with its roster and legends below, in natural page flow.
 
 **LP8 focused graph expansion:** the visible Max button has a minimum 44×44 target. It and F open a screen-filling view inside all four safe areas. The same button changes to Restore with `aria-pressed="true"`; it and Escape return to the page. Tree/Ring buttons and T/R remain available. Escape closes the inspector first, then restores the graph. Expansion uses the existing transient `max` state: saving stores its previous page state, and opening/reloading the focused graph starts in page view even with an initial max hash. There is no new storage or UI-state module change. This explicit expansion is the graph's only viewport-height exception. It shares LP7's scroll lock with the inspector and restores the original page position after the last layer closes, including on dock unmount. The header behind the overlay is inert; the inspector remains usable above it.
+
+LP8b captures the graph's opening scroll position before any fixed-layout state or class write, for
+button, F and changed max-hash entry. Rejecting an initial graph max uses the stored previous dock
+state internally (collapsed still draws as the expanded page), preserving the owner's `/ops` preference.
+Switching away from focused content inside the expanded graph moves focus to the visible mode switch;
+switching back restores the still-mounted content target, so Tree arrow-key panning continues after T.
+A removed target falls back to the selected mode button. Inspector sheets keep LP7's safe-area-aware
+height cap inside max too, including both viewport-unit fallbacks.
 
 Expanded Tree keeps an unscaled drawing at least 76rem wide and 20rem tall, with max boxes at least 100×48 CSS px at a 16px root. Its model can grow the drawing in either direction; touch swipes, trackpad scrolling and left/right arrow keys pan inside its own scroll container, never the page. Page Tree and `/ops` do not opt into these minimum boxes. Expanded Ring uses the pre-LP5 max sizing and label thresholds: port/name labels when the stage is at least 560×480 CSS px at a 16px root, port numbers only below that threshold, with names available through busy chips and node inspection. Busy/waiting lists, Reading the ring and Machine arcs follow below; the expanded Ring scrolls vertically inside its frame. `/ops` retains its existing graph dock sizing, maximisation, G and Escape order. Rendered fit and readability are checked by the lead at 382×562, 669×786, 786×669 and 1440×900 against the owner's reference screenshots; source, canvas and geometry tests are not visual evidence.
 
@@ -204,6 +213,10 @@ dock is restored. Modifier, repeat and editable shortcut exclusions remain. Rend
 network, CSP, route or event-attribution change is involved. Contrast arithmetic, source layout guards,
 state persistence and synthetic DOM interactions are automated evidence; rendered phone layout remains
 the lead's visual check under the LP6 brief.
+
+LP8b suppresses page shortcuts while the pipeline pop-out or an inspector sheet is open. Escape keeps
+the one-layer close order and Tab keeps its existing behavior. Side inspectors and closed or unmounted
+modal details do not suppress page shortcuts; resizing across the sheet boundary updates this behavior.
 
 **LP7 card opening and scrolling:** role cards use the same pop-out as ports at every width on
 `/view/pipeline`, and on `/ops` at 1180 px and below. Above 1180 px, `/ops` role cards keep the

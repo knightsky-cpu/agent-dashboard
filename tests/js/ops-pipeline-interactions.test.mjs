@@ -305,12 +305,54 @@ function pageKeys(x) {
   x.ctx.openInspector = ref => { open = ref; };
   const inspEl = x.doc.createElement('section'); x.doc.body.append(inspEl);
   vm.runInNewContext(source.slice(start, end), {
-    doc: x.doc, plan: { view: 'ops' }, keyAction, step, inspEl,
+    doc: x.doc, plan: { view: x.ctx.view }, keyAction, step, inspEl,
     get ui() { return x.ctx.ui; }, get open() { return open; },
     setUi: patch => x.ctx.setUi(patch), openInspector: x.ctx.openInspector,
   });
   return inspEl;
 }
+
+for (const view of ['ops', 'pipeline']) test(`LP8b: page shortcuts leave an open ${view} pop-out and its focus alone`, () => {
+  const x = setup(view); pageKeys(x);
+  fire(x.el.querySelector('[data-port]'), 'click');
+  const before = JSON.stringify(x.ctx.ui), focus = x.doc.activeElement;
+  for (const key of ['f', 't', 'r', 'g', 'l', 'F', 'T', 'R', 'G', 'L', '0', '1', '9']) {
+    fire(focus, 'keydown', { key }); x.render();
+    assert.equal(JSON.stringify(x.ctx.ui), before, key + ' must not change page state');
+    assert.equal(x.doc.activeElement, focus);
+    assert.equal(x.el.querySelector('.pl-popover').hidden, false);
+  }
+  const tab = fire(focus, 'keydown', { key: 'Tab' });
+  assert.equal(tab.defaultPrevented, true, 'existing pop-out Tab loop remains');
+  fire(x.doc.activeElement, 'keydown', { key: 'Escape' });
+  assert.equal(x.el.querySelector('.pl-popover').hidden, true);
+  fire(x.doc.activeElement, 'keydown', { key: 'l' });
+  assert.equal(x.ctx.ui.legend, false, 'closed dialog no longer blocks page keys');
+  x.handle.destroy();
+});
+
+test('LP8b: inspector sheets block page shortcuts while side inspectors and closed sheets allow them', () => {
+  const x = setup('ops'), el = pageKeys(x), win = x.doc.defaultView;
+  const handle = inspector(el, x.ctx);
+  x.ctx.openInspector({ type: 'machine', id: 'alpha', kbd: true }); handle.render(x.s);
+  const before = JSON.stringify(x.ctx.ui), focus = x.doc.activeElement;
+  for (const key of ['f', 't', 'r', 'g', 'l', '0', '1', '9']) {
+    fire(focus, 'keydown', { key });
+    assert.equal(JSON.stringify(x.ctx.ui), before, key + ' must not change page state');
+    assert.equal(x.doc.activeElement, focus);
+  }
+  fire(focus, 'keydown', { key: 'Escape' }); handle.render(x.s);
+  assert.equal(el.hidden, true, 'Escape still closes the inspector first');
+  fire(x.doc.body, 'keydown', { key: 'l' }); assert.equal(x.ctx.ui.legend, false);
+  x.ctx.openInspector({ type: 'machine', id: 'alpha' }); handle.render(x.s);
+  win.innerWidth = 1181; fire(x.doc, 'resize');
+  fire(x.doc.body, 'keydown', { key: 'r' }); assert.equal(x.ctx.ui.mode, 'ring', 'side inspector permits shortcuts');
+  win.innerWidth = 1180; fire(x.doc, 'resize');
+  fire(x.doc.body, 'keydown', { key: 't' }); assert.equal(x.ctx.ui.mode, 'ring', 'sheet boundary resumes after resize');
+  handle.destroy();
+  fire(x.doc.body, 'keydown', { key: 't' }); assert.equal(x.ctx.ui.mode, 'tree', 'unmount releases modal boundary');
+  x.handle.destroy();
+});
 
 test('LP6c: ops Escape restores max before clearing a remembered role', () => {
   for (const prior of ['expanded', 'collapsed']) {
@@ -771,6 +813,30 @@ test('LP7: CSS puts scrolling inside the bounded card with safe-area clearance a
   assert.match(chrome, /\.evl li>span:only-child\{grid-column:1\/-1/);
 });
 
+test('LP8b: winning expanded inspector sheet height clears both safe areas even on a short phone', () => {
+  // Source/cascade arithmetic only. Browser scrolling and WebKit remain lead-owned checks.
+  const rules = [...(css('chrome') + '\n' + css('dock')).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, selector]) => ['.insp', 'html.dk-max .insp'].includes(selector.trim()));
+  for (const dynamic of [false, true]) for (const height of [320, 382, 562]) for (const rem of [16, 20]) {
+    let winner = '', specificity = -1;
+    for (const [, selector, block] of rules) {
+      const score = selector.trim() === 'html.dk-max .insp' ? 2 : 1;
+      for (const [, value] of block.matchAll(/(?:^|;)\s*max-height:([^;]+)/g)) {
+        if (!dynamic && value.includes('dvh')) continue;
+        if (score >= specificity) { winner = value; specificity = score; }
+      }
+    }
+    const numeric = winner.replace(/env\(safe-area-inset-top,0px\)/g, '44')
+      .replace(/env\(safe-area-inset-bottom,0px\)/g, '34')
+      .replace(/([\d.]+)(?:dvh|vh)/g, (_, n) => Number(n) * height / 100)
+      .replace(/([\d.]+)rem/g, (_, n) => Number(n) * rem);
+    const cap = vm.runInNewContext(numeric, { min: Math.min, calc: n => n });
+    const bottom = 4.5 * rem + 34, top = height - bottom - cap;
+    assert.ok(top >= 44 + rem, `top ${top}px intrudes into safe area with ${winner}`);
+    assert.ok(cap > 0 && cap <= .72 * height);
+  }
+});
+
 test('LP7: layout never writes the unused --ah property on either surface', () => {
   for (const view of ['pipeline', 'ops']) {
     const x = setup(view); x.handle.resize(830, 600);
@@ -838,7 +904,7 @@ function graphSetup(view = 'graph', initialHash = '', stored = null) {
   const keys = source.indexOf("doc.addEventListener('keydown',"), hashEnd = source.indexOf('setInterval(', keys);
   const sandbox = { load, save, parseHash, keyAction, step, store: storage, location: { hash: initialHash },
     innerWidth: 669, innerHeight: 786, root, plan: { view }, widthTier: () => 'narrow', dirty: new Set(),
-    loop: { request() {} }, doc: { addEventListener: (k, fn) => { handlers[k] = fn; } },
+    loop: { request() {} }, doc: { addEventListener: (k, fn) => { handlers[k] = fn; }, querySelectorAll: s => doc.querySelectorAll(s) },
     addEventListener: (k, fn) => { handlers[k] = fn; }, open: null,
     openInspector(ref) { sandbox.open = ref; } };
   const api = vm.runInNewContext(source.slice(start, end) + source.slice(keys, hashEnd) + '\n({get:()=>ui,setUi})', sandbox);
@@ -874,6 +940,33 @@ test('LP8: focused Max button opens/restores with labels, inert header and exact
   x.handle.destroy();
 });
 
+for (const [width, height] of [[382, 562], [1440, 900]]) for (const entry of ['button', 'f', '#state=max', '#graph=max']) {
+  test(`LP8b: ${entry} captures scroll before graph becomes fixed at ${width}x${height}`, () => {
+    const x = graphSetup();
+    x.win.innerWidth = width; x.win.innerHeight = height;
+    let y = 300;
+    Object.defineProperty(x.win, 'scrollY', {
+      get() {
+        // Layout after removing the graph from document flow clamps the page offset.
+        if (x.el.dataset.state === 'max' || x.root.classList.contains('dk-max')) y = 0;
+        return y;
+      },
+      set(value) { y = value; },
+    });
+    x.win.scrollX = 3;
+    if (entry === 'button') { fire(x.el.querySelector('.dk-max'), 'click'); x.render(); }
+    else if (entry === 'f') x.key('f');
+    else { x.sandbox.location.hash = entry; x.handlers.hashchange(); x.render(); }
+    assert.equal(x.el.dataset.state, 'max');
+    assert.equal(x.root.style.getPropertyValue('--card-scroll-top'), '-300px');
+    assert.equal(x.win.scrollY, 0, 'fixed layout really clamps the fake page');
+    x.key('Escape');
+    assert.equal(x.win.scrollY, 300);
+    assert.equal(x.win.scrollX, 3);
+    x.handle.destroy();
+  });
+}
+
 test('LP8: F/T/R and inspector-first Escape work inside focused expansion; destroy releases the lock', () => {
   const x = graphSetup();
   x.key('f'); assert.equal(x.el.dataset.state, 'max');
@@ -907,6 +1000,24 @@ test('LP8: graph max is transient across storage, reload and an initial max hash
     x.handle.destroy();
   }
 });
+
+for (const view of ['graph', 'pipeline', 'machines', 'accounts', 'terminal']) {
+  test(`LP8b: rejected incoming max on ${view} preserves the saved collapsed preference`, () => {
+    for (const alias of ['#state=max', '#graph=max']) for (const when of ['load', 'hashchange']) {
+      if (view === 'graph' && when === 'hashchange') continue; // graph can explicitly expand this visit
+      // A collapsed state may have an older expanded prev from an earlier max/restore cycle.
+      const stored = JSON.stringify({ ...defaults(), state: 'collapsed', prev: 'expanded' });
+      const x = graphSetup(view, when === 'load' ? alias : '', stored);
+      if (when === 'hashchange') { x.sandbox.location.hash = alias; x.handlers.hashchange(); x.render(); }
+      assert.equal(x.api.get().state, 'collapsed', alias + ' on ' + when);
+      x.api.setUi({ legend: false });
+      assert.equal(JSON.parse(x.storage.value).state, 'collapsed', 'later saves retain the ops preference');
+      const reopened = graphSetup('ops', '', x.storage.value);
+      assert.equal(reopened.el.dataset.state, 'collapsed');
+      reopened.handle.destroy(); x.handle.destroy();
+    }
+  });
+}
 
 test('LP8 preservation: ops Max, G and Escape retain their state transitions without the focused lock', () => {
   const x = graphSetup('ops');
@@ -947,6 +1058,41 @@ test('LP8: expanded Tree is a keyboard and touch scroll container with an unscal
   st = 'expanded';
   assert.equal(!!fire(wrap, 'keydown', { key: 'ArrowRight' }).defaultPrevented, false, 'page mode is unchanged');
   handle.destroy();
+});
+
+test('LP8b: expanded Tree keeps dock focus through Ring and restores arrow panning on T', () => {
+  const x = graphSetup();
+  x.doc.hidden = false;
+  for (const cv of x.el.querySelectorAll('canvas')) cv.getContext = () => null;
+  for (const view of x.el.querySelectorAll('.dk-view')) {
+    let hidden = view.hidden;
+    Object.defineProperty(view, 'hidden', {
+      get: () => hidden,
+      set(value) {
+        hidden = value;
+        // Native focus cannot stay in a subtree that becomes display:none.
+        if (value && view.contains(x.doc.activeElement)) x.doc.body.focus();
+      },
+    });
+  }
+  x.key('t'); x.key('f');
+  const wrap = x.el.querySelector('.tr');
+  assert.equal(wrap.getAttribute('tabindex'), '0');
+  wrap.scrollLeft = 0; wrap.scrollTo = o => { wrap.scrollLeft = o.left; };
+  wrap.focus();
+  x.key('r');
+  assert.ok(x.el.contains(x.doc.activeElement), 'focus must stay in the dock when the Tree is hidden');
+  assert.equal(x.doc.activeElement.closest('.dk-view')?.hidden, undefined, 'focus moves to a visible switch');
+  x.key('t');
+  assert.equal(x.doc.activeElement, wrap, 'restored Tree retains its keyboard pan target');
+  fire(x.doc.activeElement, 'keydown', { key: 'ArrowRight' });
+  assert.equal(wrap.scrollLeft, 100);
+  fire(x.doc.activeElement, 'keydown', { key: 'ArrowLeft' });
+  assert.equal(wrap.scrollLeft, 0);
+  // A removed target cannot be restored; the selected mode button is the fallback.
+  x.key('r'); wrap.remove(); x.key('t');
+  assert.equal(x.doc.activeElement, x.el.querySelector('[data-mode="tree"]'));
+  x.handle.destroy();
 });
 
 test('LP8: expanded graph CSS fills safe areas with internal scrolling and a 44px Max target', () => {

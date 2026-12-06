@@ -238,7 +238,7 @@ test('LP8: F maximises graph and ops, while dock-less views ignore it', () => {
   for (const view of ['graph', 'ops', 'pipeline', 'machines', 'accounts', 'terminal']) {
     let handler, changed = 0, prevented = 0;
     vm.runInNewContext(source.slice(start, end), {
-      doc: { addEventListener: (_, fn) => { handler = fn; } }, plan: { view },
+      doc: { addEventListener: (_, fn) => { handler = fn; }, querySelectorAll: () => [] }, plan: { view },
       keyAction: () => 'max', step: () => ({ state: 'max' }), ui: { state: 'expanded' },
       setUi: () => changed++,
     });

@@ -268,6 +268,7 @@ export function mount(el, ctx) {
 
   let model = graphModel({}), last = null, fx = [], seen = 0, size = null, applied = '', dragH = 0, drag = null, swipe = null;
   let inerted = [], blinkT = 0, stillT = 0, hdrH = -1, unlock = null;
+  const modeFocus = new Map();
   const timers = new Set();
   const later = (fn, ms) => { const t = win.setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
   const ui = () => ctx.ui || {};
@@ -303,14 +304,19 @@ export function mount(el, ctx) {
   function applyUi() {
     const st = state(), md = mode(), key = st + '|' + md + '|' + fill;
     if (key === applied) return false;
-    const was = applied.split('|')[0], hadFocus = el.contains(doc.activeElement) ? doc.activeElement : null, swFocus = R.sw.contains(doc.activeElement);
+    const [was, wasMode] = applied.split('|');
+    const hadFocus = el.contains(doc.activeElement) ? doc.activeElement : null, swFocus = R.sw.contains(doc.activeElement);
+    const switching = fill && was === 'max' && st === 'max' && md !== wasMode;
+    const contentFocus = switching && R.views[wasMode].contains(hadFocus);
+    if (contentFocus) modeFocus.set(wasMode, hadFocus);
+    // Capture the page offset before fixed positioning can shrink the document and clamp it.
+    // Share LP7's lock with the inspector: closing one layer must not unlock the other.
+    if (fill && st === 'max' && !unlock) unlock = lockCardScroll(doc);
     if ((st === 'max') !== (was === 'max')) { el.classList.add('nt'); later(() => el.classList.remove('nt'), 60); }
     applied = key;
     el.dataset.state = st; el.dataset.mode = md;
     html.classList.toggle('dk-max', st === 'max');
-    // Share LP7's lock with the inspector: closing one layer must not unlock the other.
-    if (fill && st === 'max' && !unlock) unlock = lockCardScroll(doc);
-    else if (st !== 'max' && unlock) { unlock(); unlock = null; }
+    if (st !== 'max' && unlock) { unlock(); unlock = null; }
     setInert(st === 'max');
     radios.forEach(b => { const on = b.dataset.mode === md; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
     R.views.tree.hidden = md !== 'tree'; R.views.ring.hidden = md !== 'ring';
@@ -325,7 +331,9 @@ export function mount(el, ctx) {
     R.max.setAttribute('aria-label', st === 'max' ? 'Restore the mission graph' : 'Maximise the mission graph');
     el.setAttribute('aria-label', 'Mission graph, ' + (md === 'tree' ? 'command tree' : 'signal ring') + ', ' + (st === 'max' ? 'maximised' : st));
     // focus never falls back to the page body
-    if (swFocus) { const r = radios.find(b => b.dataset.mode === md); if (r) r.focus({ preventScroll: true }); }
+    const restoreFocus = switching && (swFocus || contentFocus) ? modeFocus.get(md) : null;
+    if (restoreFocus && R.views[md].contains(restoreFocus)) restoreFocus.focus({ preventScroll: true });
+    else if (swFocus || contentFocus) { const r = radios.find(b => b.dataset.mode === md); if (r) r.focus({ preventScroll: true }); }
     else if (hadFocus && was === 'max' && st !== 'max') R.max.focus({ preventScroll: true });
     else if (hadFocus && st === 'collapsed' && !R.hd.contains(hadFocus)) R.col.focus({ preventScroll: true });
     else if (st === 'max' && !hadFocus) { el.setAttribute('tabindex', '-1'); el.focus({ preventScroll: true }); }

@@ -58,10 +58,10 @@ try { store = window.localStorage; } catch (e) { store = null; }
 let ui = load(store, { hash: location.hash, w: innerWidth, h: innerHeight });
 // Only /ops and graph have a maximisable dock. A hidden max would consume Escape before role focus.
 function pageUi(value) {
-  return plan.view !== 'ops' && plan.view !== 'graph' && value.state === 'max' ? { ...value, state: 'expanded' } : value;
+  return plan.view !== 'ops' && plan.view !== 'graph' && value.state === 'max' ? { ...value, state: value.prev } : value;
 }
 // Expansion is user-chosen for this visit, even when a reopened URL still has a max hash.
-if (plan.view === 'graph' && ui.state === 'max') ui = { ...ui, state: 'expanded' };
+if (plan.view === 'graph' && ui.state === 'max') ui = { ...ui, state: ui.prev };
 ui = pageUi(ui);
 // Width tier (contract §7) on <html data-tier>, for the sheets that switch layout by tier (panels.css).
 const applyTier = () => { const t = widthTier(innerWidth); if (root.dataset.tier !== t) root.dataset.tier = t; };
@@ -219,6 +219,12 @@ doc.addEventListener('keydown', e => {
     if (next !== ui) setUi(next);
     return;
   }
+  // Modal details own the keyboard; page shortcuts must not move or hide their focus.
+  const modal = [...doc.querySelectorAll('[aria-modal="true"]')].some(el => {
+    for (let node = el; node; node = node.parentElement) if (node.hidden) return false;
+    return true;
+  });
+  if (modal) return;
   e.preventDefault();
   setUi(step(ui, a));
 });
@@ -227,6 +233,8 @@ addEventListener('hashchange', () => {
   const patch = {};
   if (h.mode) { patch.mode = h.mode; patch.chosen = true; }
   if (h.state) patch.state = h.state;
+  // Match load(): a rejected max hash must retain this page's current saved preference.
+  if (h.state === 'max' && plan.view !== 'ops' && plan.view !== 'graph' && ui.state !== 'max') patch.prev = ui.state;
   if (h.legend !== undefined) patch.legend = h.legend;
   setUi(patch);
 });

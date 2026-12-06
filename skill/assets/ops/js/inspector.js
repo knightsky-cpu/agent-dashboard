@@ -198,6 +198,7 @@ export function mount(el, ctx) {
   let unlock = null;
   const syncLock = () => {
     const sheet = !el.hidden && win.innerWidth <= 1180;
+    el.setAttribute('aria-modal', String(sheet));
     if (sheet && !unlock) unlock = lockCardScroll(doc);
     else if (!sheet && unlock) { unlock(); unlock = null; }
   };
@@ -230,6 +231,7 @@ export function mount(el, ctx) {
     resize() {},
     destroy() {
       if (unlock) { unlock(); unlock = null; }
+      el.removeAttribute('aria-modal');
       win.removeEventListener('resize', syncLock);
       el.removeEventListener('click', onClick); el.innerHTML = ''; el.hidden = true;
     },
