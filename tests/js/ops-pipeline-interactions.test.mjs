@@ -7,11 +7,15 @@ import { mount as pipeline } from '../../skill/assets/ops/js/pipeline.js';
 import { mount as panels } from '../../skill/assets/ops/js/panels.js';
 import { mount as inspector } from '../../skill/assets/ops/js/inspector.js';
 import { defaults, load, save, keyAction, step, parseHash } from '../../skill/assets/ops/js/ui-state.js';
+import { mount as dock, graphModel } from '../../skill/assets/ops/js/dock.js';
+import * as treeView from '../../skill/assets/ops/js/tree-view.js';
+import { mount as ring } from '../../skill/assets/ops/js/ring-view.js';
+import { layoutTree } from '../../skill/assets/ops/js/tree-layout.js';
 
 class Element {
   constructor(tag, doc) {
     this.tagName = tag.toUpperCase(); this.ownerDocument = doc; this.children = []; this.attrs = {}; this.dataset = {};
-    this.handlers = {}; this.captureHandlers = {}; this.hidden = false; this.clientWidth = 0; this.clientHeight = 0; this._text = '';
+    this.handlers = {}; this.captureHandlers = {}; this.hidden = false; this.inert = false; this.clientWidth = 0; this.clientHeight = 0; this._text = '';
     this.style = { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; }, getPropertyValue(k) { return this[k] || ''; } };
     this.classList = { contains: c => this.className.split(/\s+/).includes(c),
       add: c => { if (!this.classList.contains(c)) this.className += ' ' + c; },
@@ -25,6 +29,10 @@ class Element {
     if (k === 'hidden') this.hidden = true;
   }
   getAttribute(k) { return this.attrs[k] ?? null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  get parentElement() { return this.parentNode; }
+  get offsetWidth() { return this.clientWidth; }
+  get offsetHeight() { return this.clientHeight; }
   append(...xs) { for (const x of xs) { x.parentNode = this; this.children.push(x); } }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(x => x !== this); this.parentNode = null; }
   contains(x) { return this === x || this.children.some(c => c.contains(x)); }
@@ -776,7 +784,7 @@ test('LP7: dock-less views reject F and incoming max hashes so one Escape clears
   const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
   const start = source.indexOf('let ui = load('), end = source.indexOf('// ---------- reduced motion', start);
   const keys = source.indexOf("doc.addEventListener('keydown',"), hashEnd = source.indexOf('setInterval(', keys);
-  for (const view of ['pipeline', 'machines', 'accounts', 'graph']) for (const initialHash of ['', '#state=max']) {
+  for (const view of ['pipeline', 'machines', 'accounts']) for (const initialHash of ['', '#state=max']) {
     const x = setup(view), handlers = {};
     const sandbox = {
       load, save, parseHash, keyAction, step, store: x.storage,
@@ -798,4 +806,214 @@ test('LP7: dock-less views reject F and incoming max hashes so one Escape clears
     if (view === 'pipeline') assert.equal(x.ctx.ui.role, null);
     x.handle.destroy();
   }
+});
+
+test('LP8: every port and role pop-out open starts at the top, including reopening the same card', () => {
+  const x = setup(), dialog = x.el.querySelector('.pl-pop-card');
+  for (const selector of ['[data-port]', '.ag']) for (const target of x.el.querySelectorAll(selector)) {
+    dialog.scrollTop = 217; dialog.scrollLeft = 9;
+    fire(target, 'click');
+    assert.equal(dialog.scrollTop, 0, 'new open starts at top');
+    assert.equal(dialog.scrollLeft, 0, 'new open starts at left');
+    dialog.scrollTop = 93;
+    x.handle.render(x.s, new Set(['ui']));
+    assert.equal(dialog.scrollTop, 93, 'ordinary live redraw preserves reading position');
+    fire(x.el.querySelector('.pl-pop-card [data-close]'), 'click');
+    dialog.scrollTop = 171;
+    fire(target, 'click');
+    assert.equal(dialog.scrollTop, 0, 'reopening same details also resets');
+  }
+  x.handle.destroy();
+});
+
+// Run the actual page state/key/hash functions with the same DOM context as the dock.
+function graphSetup(view = 'graph', initialHash = '', stored = null) {
+  const { doc, el } = dom(), win = doc.defaultView, root = doc.documentElement;
+  doc.hidden = true; win.innerHeight = 786;
+  const header = doc.createElement('header'), insp = doc.createElement('aside'); insp.id = 'insp';
+  doc.body.append(header, insp); header.focus();
+  const storage = { value: stored, getItem() { return this.value; }, setItem(k, v) { this.value = v; } };
+  const handlers = {}, source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
+  const start = source.indexOf('let ui = load('), end = source.indexOf('// ---------- reduced motion', start);
+  const keys = source.indexOf("doc.addEventListener('keydown',"), hashEnd = source.indexOf('setInterval(', keys);
+  const sandbox = { load, save, parseHash, keyAction, step, store: storage, location: { hash: initialHash },
+    innerWidth: 669, innerHeight: 786, root, plan: { view }, widthTier: () => 'narrow', dirty: new Set(),
+    loop: { request() {} }, doc: { addEventListener: (k, fn) => { handlers[k] = fn; } },
+    addEventListener: (k, fn) => { handlers[k] = fn; }, open: null,
+    openInspector(ref) { sandbox.open = ref; } };
+  const api = vm.runInNewContext(source.slice(start, end) + source.slice(keys, hashEnd) + '\n({get:()=>ui,setUi})', sandbox);
+  const handle = dock(el, { view, get ui() { return api.get(); }, setUi: api.setUi });
+  const render = () => handle.render(state(), new Set(['ui'])); render();
+  const key = (key, extra = {}) => { const e = { key, target: doc.activeElement, preventDefault() { this.defaultPrevented = true; }, ...extra };
+    handlers.keydown(e); render(); return e; };
+  return { doc, el, win, root, header, insp, handle, storage, sandbox, api, handlers, render, key };
+}
+
+test('LP8: focused Max button opens/restores with labels, inert header and exact scroll restore', () => {
+  const x = graphSetup(), max = x.el.querySelector('.dk-max');
+  assert.equal(max.hidden, false); assert.equal(max.getAttribute('aria-pressed'), 'false');
+  assert.match(max.getAttribute('aria-label'), /Maximise/);
+  x.win.scrollX = 2; x.win.scrollY = 487;
+  fire(max, 'click'); x.render();
+  assert.equal(x.el.dataset.state, 'max'); assert.equal(max.getAttribute('aria-pressed'), 'true');
+  assert.match(max.getAttribute('aria-label'), /Restore/);
+  assert.equal(x.header.inert, true); assert.equal(x.insp.inert, false);
+  assert.equal(x.root.classList.contains('card-open'), true);
+  assert.equal(x.root.style.getPropertyValue('--card-scroll-top'), '-487px');
+  x.win.scrollX = x.win.scrollY = 0;
+  for (const mode of ['ring', 'tree']) {
+    fire(x.el.querySelector('[data-mode="' + mode + '"]'), 'click'); x.render();
+    assert.equal(x.el.dataset.mode, mode); assert.equal(x.el.dataset.state, 'max');
+    assert.equal(x.root.style.getPropertyValue('--card-scroll-top'), '-487px');
+  }
+  fire(max, 'click'); x.render();
+  assert.equal(x.el.dataset.state, 'expanded'); assert.equal(x.header.inert, false);
+  assert.equal(x.root.classList.contains('card-open'), false);
+  assert.equal(x.win.scrollY, 487); assert.equal(x.win.scrollX, 2);
+  assert.equal(x.doc.activeElement, max);
+  x.handle.destroy();
+});
+
+test('LP8: F/T/R and inspector-first Escape work inside focused expansion; destroy releases the lock', () => {
+  const x = graphSetup();
+  x.key('f'); assert.equal(x.el.dataset.state, 'max');
+  x.key('r'); assert.equal(x.el.dataset.mode, 'ring');
+  x.key('t'); assert.equal(x.el.dataset.mode, 'tree');
+  // Exercise the same lock the actual inspector sheet takes above the graph.
+  const ins = sheetInspector({ doc: x.doc, s: state() });
+  x.sandbox.open = { type: 'machine', id: 'alpha' };
+  x.key('Escape'); assert.equal(x.sandbox.open, null);
+  assert.equal(x.el.dataset.state, 'max', 'first Escape only closes inspector');
+  ins.select(null); assert.equal(x.root.classList.contains('card-open'), true, 'graph still holds lock');
+  x.key('Escape'); assert.equal(x.el.dataset.state, 'expanded');
+  assert.equal(x.root.classList.contains('card-open'), false); assert.equal(x.win.scrollY, 375);
+  x.key('f'); x.win.scrollY = 0; x.handle.destroy();
+  assert.equal(x.root.classList.contains('card-open'), false); assert.equal(x.header.inert, false);
+  assert.equal(x.win.scrollY, 375); ins.handle.destroy();
+});
+
+test('LP8: graph max is transient across storage, reload and an initial max hash; shortcuts keep exclusions', () => {
+  for (const hash of ['', '#state=max']) {
+    const x = graphSetup('graph', hash);
+    assert.equal(x.el.dataset.state, 'expanded', 'always starts as a page');
+    for (const extra of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { repeat: true },
+      { target: { tagName: 'INPUT' } }, { target: { isContentEditable: true } }]) {
+      x.key('f', extra); assert.equal(x.el.dataset.state, 'expanded');
+    }
+    x.key('f'); assert.equal(x.el.dataset.state, 'max');
+    assert.equal(JSON.parse(x.storage.value).state, 'expanded', 'save stores previous page state');
+    const reopened = graphSetup('graph', hash, x.storage.value);
+    assert.equal(reopened.el.dataset.state, 'expanded'); reopened.handle.destroy();
+    x.handle.destroy();
+  }
+});
+
+test('LP8 preservation: ops Max, G and Escape retain their state transitions without the focused lock', () => {
+  const x = graphSetup('ops');
+  x.key('g'); assert.equal(x.el.dataset.state, 'collapsed');
+  x.key('f'); assert.equal(x.el.dataset.state, 'max');
+  assert.equal(x.root.classList.contains('card-open'), false);
+  x.key('Escape'); assert.equal(x.el.dataset.state, 'collapsed');
+  x.key('g'); assert.equal(x.el.dataset.state, 'expanded');
+  x.key('f'); x.key('f'); assert.equal(x.el.dataset.state, 'expanded');
+  x.handle.destroy();
+});
+
+test('LP8: expanded Tree keeps readable boxes and contains all columns and rows without scaling', () => {
+  assert.equal(typeof treeView.expandedTreeFrame, 'function');
+  for (const rem of [16, 20]) for (const width of [320, 382, 669, 786, 1440]) for (const count of [0, 5, 40]) {
+    const model = { machines: [{ id: 'alpha' }, { id: 'bravo' }], edges: [], agents: Array.from({ length: count }, (_, i) => ({
+      id: 'lane-' + i, kind: 'build', machine: 'alpha' })) };
+    const f = treeView.expandedTreeFrame(model, width, 220, rem, true);
+    const g = layoutTree(model, f.width, f.height, rem / 16, { big: true, touch: true, pan: true });
+    assert.ok(f.width >= 76 * rem && f.height >= 20 * rem);
+    assert.ok(g.contentW <= f.width + .01);
+    assert.ok(g.cw >= 100 * rem / 16 && g.ch >= 48 * rem / 16, 'boxes retain readable max dimensions');
+    for (const n of Object.values(g.N)) assert.ok(n.l >= 0 && n.r <= f.width && n.t >= 0 && n.b <= f.height);
+  }
+});
+
+test('LP8: expanded Tree is a keyboard and touch scroll container with an unscaled canvas', () => {
+  const { doc, el } = dom();
+  doc.defaultView.innerWidth = 382; doc.defaultView.innerHeight = 562;
+  let st = 'max';
+  const ctx = { fill: true, active: () => false, dockState: () => st };
+  const handle = treeView.mount(el, ctx), wrap = el.querySelector('.tr');
+  assert.equal(wrap.getAttribute('tabindex'), '0');
+  wrap.scrollLeft = 0;
+  wrap.scrollTo = o => { wrap.scrollLeft = o.left; };
+  fire(wrap, 'keydown', { key: 'ArrowRight' }); assert.ok(wrap.scrollLeft > 0);
+  fire(wrap, 'keydown', { key: 'ArrowLeft' }); assert.equal(wrap.scrollLeft, 0);
+  st = 'expanded';
+  assert.equal(!!fire(wrap, 'keydown', { key: 'ArrowRight' }).defaultPrevented, false, 'page mode is unchanged');
+  handle.destroy();
+});
+
+test('LP8: expanded graph CSS fills safe areas with internal scrolling and a 44px Max target', () => {
+  const d = css('dock'), expanded = '.app.scroll-view>#dock.dock.fill[data-state="max"]';
+  const rule = suffix => { const marker = expanded + suffix + '{', start = d.indexOf(marker); assert.ok(start >= 0, marker); return d.slice(start + marker.length, d.indexOf('}', start)); };
+  assert.match(rule(''), /position:fixed/); assert.match(rule(''), /inset:0/);
+  for (const side of ['top', 'right', 'bottom', 'left']) assert.match(rule(''), new RegExp('safe-area-inset-' + side));
+  assert.match(rule(' .tr'), /overflow:auto/); assert.match(rule(' .tr'), /touch-action:pan-x pan-y/);
+  assert.match(rule(' .tr'), /overscroll-behavior:contain/);
+  assert.match(rule(' .tr-in'), /transform:none/);
+  assert.match(rule(' .dk-view[data-v="ring"]'), /overflow-y:auto/);
+  assert.match(d, /\.dock\.fill \.dk-max\{[^}]*min-width:44px;min-height:44px/);
+  assert.match(css('chrome'), /html\.is-scroll-view\.dk-max\.card-open body\{[^}]*overflow:hidden/);
+});
+
+test('LP8: expanded Ring draws port/name labels at historical max widths, folded ports only, details below', () => {
+  for (const [width, height, labelled] of [[382, 440, false], [669, 690, true], [704, 690, true], [786, 570, true], [1440, 800, true]]) {
+    const { doc, el } = dom(), drawn = [];
+    doc.defaultView.innerWidth = width;
+    el.clientWidth = width; el.clientHeight = height;
+    const model = graphModel(state());
+    const handle = ring(el, { fill: true, graph: () => model, dockState: () => 'max', active: () => true,
+      selId: () => null, fx: () => [], now: () => 1000000 });
+    const canvas = new Proxy({ measureText: t => ({ width: t.length * 6 }), fillText: t => drawn.push(t) },
+      { get: (target, k) => target[k] ?? (() => {}) });
+    for (const cv of el.querySelectorAll('canvas')) cv.getContext = () => canvas;
+    handle.render(state(), new Set(['ui']));
+    assert.equal(drawn.some(t => t.includes('lane-1')), labelled, 'radial names at ' + width);
+    if (!labelled) assert.ok(drawn.includes('01'), 'folded ring keeps port numbers');
+    assert.match(el.textContent, /Busy.*Reading the ring.*Machine arcs/);
+    assert.ok(el.querySelectorAll('.rg-n').every(n => n.getAttribute('aria-label').includes('Port')));
+    const sq = parseFloat(el.querySelector('.rg').style.getPropertyValue('--sq'));
+    assert.ok(sq <= width && sq <= height);
+    handle.destroy();
+  }
+});
+
+test('LP8 coverage: mounted Tree paints the larger scrollable canvas and restores page sizing on exit', () => {
+  const { doc, el } = dom(), model = graphModel(state());
+  doc.defaultView.innerWidth = 382;
+  let st = 'max';
+  const handle = treeView.mount(el, { fill: true, active: () => true, dockState: () => st,
+    graph: () => model, selId: () => null, fx: () => [] });
+  const wrap = el.querySelector('.tr'), inner = el.querySelector('.tr-in');
+  wrap.clientWidth = inner.clientWidth = 358; wrap.clientHeight = inner.clientHeight = 440;
+  const canvas = new Proxy({ measureText: t => ({ width: t.length * 6 }) }, { get: (target, k) => target[k] ?? (() => {}) });
+  for (const cv of el.querySelectorAll('canvas')) cv.getContext = () => canvas;
+  handle.render(state(), new Set(['ui']));
+  const base = el.querySelector('.tr-base');
+  assert.ok(base.width >= 1216); assert.ok(parseFloat(inner.style.width) >= 1216);
+  assert.ok(el.querySelectorAll('.nd').every(n => parseFloat(n.style.width) >= 100 && parseFloat(n.style.height) === 48));
+  assert.equal(wrap.getAttribute('tabindex'), '0');
+  st = 'expanded'; handle.render(state(), new Set(['ui']));
+  assert.equal(inner.style.width, ''); assert.equal(inner.style.height, '');
+  assert.equal(wrap.getAttribute('tabindex'), null);
+  assert.equal(base.width, 358, 'page canvas returns to its CSS dimensions');
+  handle.destroy();
+});
+
+test('LP8 coverage: expanded Tree grows for stacked outer columns without changing page/ops layout options', () => {
+  const model = { machines: [{ id: 'alpha' }, { id: 'bravo' }], edges: [],
+    agents: ['coord', 'merge', 'human'].flatMap(kind => Array.from({ length: 12 }, (_, i) => ({
+      id: kind + '-' + i, kind, machine: 'alpha' }))) };
+  const before = JSON.stringify(model), frame = treeView.expandedTreeFrame(model, 382, 200, 16, true);
+  assert.equal(JSON.stringify(model), before, 'frame computation leaves its input untouched');
+  const laid = layoutTree(model, frame.width, frame.height, 1, { big: true, touch: true, pan: true });
+  for (const box of Object.values(laid.N)) assert.ok(box.t >= 0 && box.b <= frame.height);
+  assert.ok(frame.height > 320, 'large vertical stacks have an internal scroll range');
+  assert.deepEqual(treeView.treeOpts(382, 'max'), { big: true, touch: true }, 'ops never requests the pan minimum');
 });

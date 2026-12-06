@@ -137,7 +137,11 @@ These four plans set `scroll: true`; `main.js` adds `.scroll-view` to the app an
 LP7 removes the unused `--ah` write from `/ops` too. On views without a dock, F is ignored and
 an initial or changed `#state=max` is normalised to expanded, so one Escape can clear role focus.
 
-The focused graph stays expanded in the scrolling document. Max is hidden and F is ignored there; an incoming `max` or `collapsed` state is treated as expanded, with no inert header or focus transfer. Tree, Ring, legend and inspector keys remain available. Its drawing height derives from available width (`max(20rem, width × 0.65)`), never viewport height. `views.graphFrame` supplies the geometry through CSSOM custom properties. The tree retains an intrinsic drawing width of at least 76rem, enlarged for its current model's column content, and scales the whole drawing to the region width. `dock.treeFrame` starts from the current region width each time, using `layoutTree` to account for minimum chip widths and gaps; it grows and shrinks on resize and roster changes without feeding back `.tr-in.scrollWidth`. Ring draws within the available width with its roster and legends below, in natural page flow. `/ops` retains its existing graph dock sizing and maximisation. Rendered fit and readability are checked by the lead; source and geometry tests are not visual evidence.
+The focused graph's page view stays expanded in the scrolling document; a collapsed state is treated as expanded. Its drawing height derives from available width (`max(20rem, width × 0.65)`), never viewport height. `views.graphFrame` supplies the geometry through CSSOM custom properties. The tree retains an intrinsic drawing width of at least 76rem, enlarged for its current model's column content, and scales the whole drawing to the region width. `dock.treeFrame` starts from the current region width each time, using `layoutTree` to account for minimum chip widths and gaps; it grows and shrinks on resize and roster changes without feeding back `.tr-in.scrollWidth`. Ring draws within the available width with its roster and legends below, in natural page flow.
+
+**LP8 focused graph expansion:** the visible Max button has a minimum 44×44 target. It and F open a screen-filling view inside all four safe areas. The same button changes to Restore with `aria-pressed="true"`; it and Escape return to the page. Tree/Ring buttons and T/R remain available. Escape closes the inspector first, then restores the graph. Expansion uses the existing transient `max` state: saving stores its previous page state, and opening/reloading the focused graph starts in page view even with an initial max hash. There is no new storage or UI-state module change. This explicit expansion is the graph's only viewport-height exception. It shares LP7's scroll lock with the inspector and restores the original page position after the last layer closes, including on dock unmount. The header behind the overlay is inert; the inspector remains usable above it.
+
+Expanded Tree keeps an unscaled drawing at least 76rem wide and 20rem tall, with max boxes at least 100×48 CSS px at a 16px root. Its model can grow the drawing in either direction; touch swipes, trackpad scrolling and left/right arrow keys pan inside its own scroll container, never the page. Page Tree and `/ops` do not opt into these minimum boxes. Expanded Ring uses the pre-LP5 max sizing and label thresholds: port/name labels when the stage is at least 560×480 CSS px at a 16px root, port numbers only below that threshold, with names available through busy chips and node inspection. Busy/waiting lists, Reading the ring and Machine arcs follow below; the expanded Ring scrolls vertically inside its frame. `/ops` retains its existing graph dock sizing, maximisation, G and Escape order. Rendered fit and readability are checked by the lead at 382×562, 669×786, 786×669 and 1440×900 against the owner's reference screenshots; source, canvas and geometry tests are not visual evidence.
 
 | View | Shows | Feed |
 |---|---|---|
@@ -214,13 +218,16 @@ inspector sheets use the same bottom clearance and fit within the available view
 wraps, and the empty event row spans the list so "No recent events" stays complete.
 Both scroll containers contain overscroll. While a pop-out or inspector sheet is open, `.card-open`
 on `html` locks the page and fixes the body at its saved offset, blocking backdrop scrolling too.
-This is the sole LP5 document-overflow exception. Overlapping cards share the opening position;
+LP8 also uses this lock for focused graph expansion, the other explicit LP5 document-overflow exception. Overlapping layers share the opening position;
 button, backdrop, Escape, roster removal and unmount release the pop-out lock, while closing,
 roster removal, unmount or resizing to the side inspector release the sheet lock. The last release
 restores the original page position and normal scrolling. Stale inferred ports override the
 theme's important border colour with a dimmed orange dashed border. Automated DOM and CSS tests
 cover these contracts; the lead checks rendered scrolling and bottom-bar clearance at 382×562,
 669×786, 786×669, 951×669 and 1440×900.
+
+LP8 resets the reused pipeline pop-out to its top-left on every open, including a different
+agent and reopening the same card. Ordinary live redraws preserve the current reading position.
 
 ## 8. Provenance rules on screen (investigation §7.3)
 

@@ -327,6 +327,7 @@ export function mount(el, ctx) {
     if (!popId) return;
     if (!unlock) unlock = lockCardScroll(doc);
     R.popover.hidden = false;
+    R.dialog.scrollTop = 0; R.dialog.scrollLeft = 0;
     R.dialog.querySelector('[data-close]').focus({ preventScroll: true });
   }
 

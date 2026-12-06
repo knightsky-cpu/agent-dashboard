@@ -1,5 +1,5 @@
 // The mission graph dock (contract §5, §6, §8), ported from the Option D prototype's GRAPH controller.
-// One panel, two views (Tree | Ring), three states on /ops. /view/graph stays expanded in page flow.
+// One panel, two views (Tree | Ring), three states on /ops. /view/graph has page flow and transient max.
 // P1 honesty: no edges, nothing travels, no approval holds, so the counters are busy and waiting only; the live dot
 // and every pulse come from observed events only (the store makes pulses for nothing else); stale hosts never pulse.
 // The helpers above mount() are pure and unit tested; mount() (DOM) is covered by the headless checks.
@@ -12,6 +12,7 @@ import { machineOf, hostOf, graphFrame } from './views.js';
 import { layoutTree } from './tree-layout.js';
 import * as treeView from './tree-view.js';
 import * as ringView from './ring-view.js';
+import { lockCardScroll } from './inspector.js';
 
 export const PULSE_LIFE = 1100; // ms an observed pulse ring animates
 export const STILL_LIFE = 1300; // ms a reduced-motion still highlight stays
@@ -122,10 +123,10 @@ export function treeFrame(model, width, rem, opts) {
   }
 }
 
-// The scrolling focused graph has neither a collapsed strip nor a maximised overlay.
+// The focused graph has no collapsed strip; max is an explicit, transient overlay.
 export function effState(ui, fill) {
   const s = ui && STATES.includes(ui.state) ? ui.state : 'expanded';
-  return fill ? 'expanded' : s;
+  return fill && s === 'collapsed' ? 'expanded' : s;
 }
 
 // o: {ui, fill, vw, vh, rem, headerH, footH, bodyW}. total: the dock's height in px (null: CSS sizes it);
@@ -246,7 +247,7 @@ export function mount(el, ctx) {
     + '<button class="dk-btn dk-max" type="button" aria-pressed="false"><span class="ic mx" aria-hidden="true">⤢</span><span class="t">Max</span><kbd>F</kbd></button>'
     + '<button class="dk-btn dk-col" type="button" aria-expanded="true" aria-controls="dkBody"><span class="ic" aria-hidden="true">▾</span><span class="t">Hide</span><kbd>G</kbd></button>'
     + '</div></div>'
-    + '<p id="dkDesc" class="vh">' + DESC + (fill ? '' : 'G collapse, F maximise, ')
+    + '<p id="dkDesc" class="vh">' + DESC + (fill ? 'F maximise, ' : 'G collapse, F maximise, ')
     + 'L shows or hides the legends, Escape back.</p>'
     + '<div class="dk-body" id="dkBody"><p class="dk-note" role="status" hidden></p>'
     + '<div class="dk-view" data-v="tree"></div><div class="dk-view" data-v="ring" hidden></div></div>'
@@ -254,7 +255,7 @@ export function mount(el, ctx) {
     + '<span class="dk-key" data-for="tree" role="note" aria-label="Tree view key">' + treeView.KEY_TREE + '</span>'
     + '<span class="dk-key" data-for="ring" role="note" aria-label="Ring view key">' + FOOT_RING + '</span>'
     + '<button type="button" class="lgb dk-lgc" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend<kbd aria-hidden="true">L</kbd></span></button>'
-    + '<span class="dk-keys" aria-hidden="true"><kbd>T</kbd>tree <kbd>R</kbd>ring ' + (fill ? '' : '<kbd>G</kbd>hide <kbd>F</kbd>max ')
+    + '<span class="dk-keys" aria-hidden="true"><kbd>T</kbd>tree <kbd>R</kbd>ring ' + (fill ? '<kbd>F</kbd>max ' : '<kbd>G</kbd>hide <kbd>F</kbd>max ')
     + '<kbd>L</kbd>legend <kbd>Esc</kbd>back</span>'
     + '</div>';
   const q = s => el.querySelector(s);
@@ -263,10 +264,10 @@ export function mount(el, ctx) {
     body: q('.dk-body'), note: q('.dk-note'), ft: q('.dk-ft'), lgc: q('.dk-lgc'),
     views: { tree: q('.dk-view[data-v="tree"]'), ring: q('.dk-view[data-v="ring"]') } };
   const radios = [...R.sw.querySelectorAll('[role="radio"]')];
-  if (fill) { R.max.hidden = true; R.col.hidden = true; R.grip.hidden = true; R.edge.hidden = true; }
+  if (fill) { R.col.hidden = true; R.grip.hidden = true; R.edge.hidden = true; }
 
   let model = graphModel({}), last = null, fx = [], seen = 0, size = null, applied = '', dragH = 0, drag = null, swipe = null;
-  let inerted = [], blinkT = 0, stillT = 0, hdrH = -1;
+  let inerted = [], blinkT = 0, stillT = 0, hdrH = -1, unlock = null;
   const timers = new Set();
   const later = (fn, ms) => { const t = win.setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
   const ui = () => ctx.ui || {};
@@ -307,6 +308,9 @@ export function mount(el, ctx) {
     applied = key;
     el.dataset.state = st; el.dataset.mode = md;
     html.classList.toggle('dk-max', st === 'max');
+    // Share LP7's lock with the inspector: closing one layer must not unlock the other.
+    if (fill && st === 'max' && !unlock) unlock = lockCardScroll(doc);
+    else if (st !== 'max' && unlock) { unlock(); unlock = null; }
     setInert(st === 'max');
     radios.forEach(b => { const on = b.dataset.mode === md; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
     R.views.tree.hidden = md !== 'tree'; R.views.ring.hidden = md !== 'ring';
@@ -398,7 +402,7 @@ export function mount(el, ctx) {
     const r = t.closest('[role="radio"]');
     if (r && R.sw.contains(r)) { setUi(step(ui(), r.dataset.mode)); return; }
     if (t.closest('.dk-col')) { setUi(step(ui(), 'dock')); return; }
-    if (!fill && t.closest('.dk-max')) { setUi(step(ui(), 'max')); return; }
+    if (t.closest('.dk-max')) { setUi(step(ui(), 'max')); return; }
     if (t.closest('.dk-lgc')) { setUi({ legend: true }); }
   };
   const onSwKey = e => {
@@ -478,6 +482,7 @@ export function mount(el, ctx) {
       timers.clear();
       if (ro) ro.disconnect();
       setInert(false);
+      if (unlock) { unlock(); unlock = null; }
       html.classList.remove('dk-max');
       el.removeEventListener('click', onClick);
       R.sw.removeEventListener('keydown', onSwKey);

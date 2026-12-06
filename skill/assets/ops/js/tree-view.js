@@ -37,6 +37,23 @@ export function columnTags(cols, cw, gx, measure) {
 
 export const treeOpts = (vw, state) => ({ big: state === 'max', touch: vw < SUB_W });
 
+// The focused overlay keeps the pre-LP5 76rem drawing floor and full-size max boxes.
+// Dense rows and stacked coordinators grow the drawing, which scrolls inside the overlay.
+export function expandedTreeFrame(model, width, height, rem, touch) {
+  const u = Number.isFinite(rem) && rem > 0 ? rem / 16 : 1;
+  let w = Math.max(1216 * u, Number.isFinite(width) ? width : 0);
+  let h = Math.max(320 * u, Number.isFinite(height) ? height : 0);
+  for (;;) {
+    const g = layoutTree(model, w, h, u, { big: true, touch, pan: true });
+    const nw = Math.max(w, Math.ceil(g.contentW - .001));
+    const boxes = Object.values(g.N);
+    const fitsY = g.ch >= 48 * u && boxes.every(n => n.t >= 0 && n.b <= h);
+    if (nw === w && fitsY) return { width: w, height: h };
+    w = nw;
+    if (!fitsY) h = Math.ceil(h * 1.25);
+  }
+}
+
 const rgb = h => { const s = hex(h).slice(1), f = s.length === 3 ? s.replace(/./g, c => c + c) : s; return [0, 2, 4].map(i => parseInt(f.slice(i, i + 2), 16)); };
 const mix = (a, b, f) => { const A = rgb(a), B = rgb(b); return 'rgb(' + A.map((v, i) => Math.round(v * f + B[i] * (1 - f))).join(',') + ')'; };
 
@@ -49,6 +66,12 @@ export function mount(el, ctx) {
   const nodesEl = el.querySelector('.tr-nodes');
   let G = null, model = null, chipSig = '', layoutSig = '', baseSig = '', fxDrawn = false, hov = null, sel = null, dpr = 1;
   const refs = new Map();
+  const expanded = () => ctx.fill && ctx.dockState() === 'max';
+  const scrollTarget = () => {
+    if (expanded()) wrap.setAttribute('tabindex', '0');
+    else if (ctx.fill) wrap.removeAttribute('tabindex');
+  };
+  scrollTarget();
 
   const fonts = () => {
     const cs = win.getComputedStyle(el);
@@ -69,15 +92,20 @@ export function mount(el, ctx) {
   }
 
   function layout() {
-    const W = inner.clientWidth, H = inner.clientHeight;
     const u = (parseFloat(win.getComputedStyle(doc.documentElement).fontSize) || 16) / 16;
     const o = treeOpts(win.innerWidth, ctx.dockState());
-    const sig = [W, H, u, o.big, o.touch, chipSig].join('|');
+    const pan = expanded();
+    scrollTarget();
+    const f = pan ? expandedTreeFrame(model.tree, wrap.clientWidth, wrap.clientHeight, u * 16, o.touch) : null;
+    // Page view and /ops retain their original CSS geometry.
+    if (ctx.fill) { inner.style.width = f ? f.width + 'px' : ''; inner.style.height = f ? f.height + 'px' : ''; }
+    const W = f ? f.width : inner.clientWidth, H = f ? f.height : inner.clientHeight;
+    const sig = [W, H, u, o.big, o.touch, pan, chipSig].join('|');
     if (sig === layoutSig) return false;
     layoutSig = sig;
     dpr = Math.min(DPR_MAX, ctx.dpr ? ctx.dpr() : win.devicePixelRatio || 1);
     for (const cv of [cvB, cvF]) { const w = Math.round(W * dpr), h = Math.round(H * dpr); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } }
-    G = W && H ? layoutTree(model.tree, W, H, u, o) : null;
+    G = W && H ? layoutTree(model.tree, W, H, u, pan ? { ...o, pan: true } : o) : null;
     if (!G) return true;
     G.tf = o.touch ? 11 / 8 : 1;
     nodesEl.classList.toggle('compact', G.fonts.compact);
@@ -256,6 +284,14 @@ export function mount(el, ctx) {
   const onOut = e => { const id = idOf(e); if (id && !(e.relatedTarget && e.target.contains(e.relatedTarget)) && doc.activeElement !== e.target.closest('.nd')) setHov(null); };
   const onFocus = e => { const id = idOf(e); if (id) setHov(id); };
   const onBlur = () => setHov(null);
+  const onPanKey = e => {
+    if (!expanded() || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    const direction = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!direction) return;
+    e.preventDefault();
+    wrap.scrollTo({ left: Math.max(0, wrap.scrollLeft + direction * 100), behavior: 'instant' });
+  };
+  wrap.addEventListener('keydown', onPanKey);
   nodesEl.addEventListener('click', onClick);
   nodesEl.addEventListener('pointerover', onOver);
   nodesEl.addEventListener('pointerout', onOut);
@@ -266,6 +302,7 @@ export function mount(el, ctx) {
     render,
     resize() { layoutSig = ''; },
     destroy() {
+      wrap.removeEventListener('keydown', onPanKey);
       nodesEl.removeEventListener('click', onClick);
       nodesEl.removeEventListener('pointerover', onOver);
       nodesEl.removeEventListener('pointerout', onOut);

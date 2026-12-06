@@ -234,7 +234,7 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live,html.rm .nd{transition:none
 .dk-key i.k-inf{border-color:#ff7a2f;border-top-style:dashed}
 .sgr .blk u.inf{outline:1px dashed #ff7a2f;outline-offset:1px}
 
-/* LP5: the focused graph stays in document flow, including its max state. Its drawing height is
+/* LP5: the focused graph's page view stays in document flow. Its drawing height is
    derived from width by main.js; the full tree scales down, and the ring roster follows below. */
 .app.scroll-view>#dock.dock.fill{position:relative;inset:auto;height:auto!important;overflow:visible}
 .app.scroll-view .dk-body{flex:none;overflow:visible}
@@ -246,3 +246,15 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live,html.rm .nd{transition:none
 .app.scroll-view .rg{height:auto!important;grid-template-columns:minmax(0,1fr)}
 .app.scroll-view .rg-side{overflow:visible;border-left:0;border-top:1px solid #1c2340;
   grid-template-columns:repeat(auto-fill,minmax(min(15.5rem,100%),1fr))}
+
+/* LP8: user-chosen expansion is the focused graph's only viewport-sized frame.
+   Its children scroll internally; the page geometry above resumes unchanged on exit. */
+.dock.fill .dk-max{box-sizing:border-box;min-width:44px;min-height:44px;justify-content:center}
+.app.scroll-view>#dock.dock.fill[data-state="max"]{position:fixed;inset:0;height:auto!important;overflow:hidden;
+  box-sizing:border-box;border:0;border-radius:0;box-shadow:none;
+  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+.app.scroll-view>#dock.dock.fill[data-state="max"] .dk-body{flex:1 1 auto;min-height:0;overflow:hidden}
+.app.scroll-view>#dock.dock.fill[data-state="max"] .dk-view{height:100%;min-height:0;overflow:hidden}
+.app.scroll-view>#dock.dock.fill[data-state="max"] .tr{height:100%;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y}
+.app.scroll-view>#dock.dock.fill[data-state="max"] .tr-in{min-width:76rem;min-height:20rem;transform:none}
+.app.scroll-view>#dock.dock.fill[data-state="max"] .dk-view[data-v="ring"]{height:100%;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}

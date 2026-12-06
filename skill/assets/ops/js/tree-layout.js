@@ -103,7 +103,8 @@ export function layoutTree(model, W, H, u, opts) {
   const gx = Math.max(6 * u, Math.min(16 * u, W * 0.011));
   const gp = { g1: 20 * u, gs: 20 * u + LW, gx, gr: gx + 6 * u, gm: 24 * u, ga: 22 * u };
   const sumG = () => gp.g1 + gp.gs + (nb3 - 1) * gp.gx + gp.gr + (n4 - 1) * gp.gx + gp.gx + (n5 - 1) * gp.gx + gp.gm + gp.ga;
-  const maxCw = (big ? 200 : 160) * u, minCw = 24 * u;
+  // Only the focused max view opts into panning instead of compressing its boxes.
+  const maxCw = (big ? 200 : 160) * u, minCw = (o.pan ? 100 : 24) * u;
   let cw = (W - 2 * P - sumG()) / nCols;
   if (cw > maxCw) { // capped chips: the gaps (not the label column) take the slack
     const k = 1 + (cw - maxCw) * nCols / sumG();

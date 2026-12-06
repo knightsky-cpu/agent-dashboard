@@ -232,10 +232,10 @@ test('LP5b F3 coverage: model frames fit current columns at both root font sizes
   }
 });
 
-test('LP5b F4: F leaves the focused graph UI and focus alone; ops still maximises', () => {
+test('LP8: F maximises graph and ops, while dock-less views ignore it', () => {
   const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
   const start = source.indexOf("doc.addEventListener('keydown',"), end = source.indexOf("addEventListener('hashchange'", start);
-  for (const view of ['graph', 'ops']) {
+  for (const view of ['graph', 'ops', 'pipeline', 'machines', 'accounts', 'terminal']) {
     let handler, changed = 0, prevented = 0;
     vm.runInNewContext(source.slice(start, end), {
       doc: { addEventListener: (_, fn) => { handler = fn; } }, plan: { view },
@@ -243,7 +243,8 @@ test('LP5b F4: F leaves the focused graph UI and focus alone; ops still maximise
       setUi: () => changed++,
     });
     handler({ key: 'f', preventDefault: () => prevented++ });
-    assert.equal(changed, view === 'graph' ? 0 : 1, view);
-    assert.equal(prevented, view === 'graph' ? 0 : 1, view);
+    const enabled = view === 'graph' || view === 'ops';
+    assert.equal(changed, enabled ? 1 : 0, view);
+    assert.equal(prevented, enabled ? 1 : 0, view);
   }
 });
