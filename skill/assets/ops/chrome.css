@@ -164,19 +164,22 @@ html.lg-off #lgTg{position:relative;transform:none}
   .insp .x{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
 }
 
-/* ---------- focused views: exactly the viewport, no page scroll, internal scrolling only ---------- */
-html.is-view,html.is-view body{height:100%;overflow:hidden}
+/* ---------- focused views: terminal keeps its static viewport frame ---------- */
+html.is-view:not(.is-scroll-view),html.is-view:not(.is-scroll-view) body{height:100%;overflow:hidden}
 html.is-view body{padding:0}
 .app.view{position:fixed;inset:0;height:100vh;height:100dvh;width:100vw;width:100dvw;overflow:hidden;
   display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:12px;padding:12px}
-.app.view>*{min-height:0}
-.app.view>.region,.app.view>.board,.app.view>.board>.region{overflow:hidden}
-.app.view .board{grid-template-columns:minmax(0,1fr);height:100%}
-.app.view[data-fit="pipeline"]{grid-template-rows:auto minmax(0,3fr) minmax(4.5rem,1fr)}
-.app.view[data-fit="graph"]>#dock{position:relative;height:100%}
-.app.view[data-fit="terminal"]>#area,.app.view[data-fit="accounts"]>#area{overflow:auto}
-@media (max-width:519.98px){.app.view{gap:8px;padding:8px}}
-@media (min-width:1800px){.app.view{gap:16px;padding:16px}}
+.app.view:not(.scroll-view)>*{min-height:0}
+.app.view[data-fit="terminal"]>#area{overflow:auto}
+/* LP5: one scrolling document, natural region heights and no horizontal page scroller.
+   overflow-x:clip leaves overflow-y:visible intact (hidden would compute it to auto). */
+html.is-scroll-view,html.is-scroll-view body{height:auto;overflow-x:clip;overflow-y:visible}
+.app.view.scroll-view{position:relative;inset:auto;height:auto;width:100%;overflow:visible;
+  grid-template-rows:none;gap:12px;padding:12px;overflow-wrap:anywhere}
+.app.view.scroll-view>.region,.app.view.scroll-view>.board,.app.view.scroll-view>.board>.region{overflow:visible}
+.app.view.scroll-view .board{grid-template-columns:minmax(0,1fr);height:auto}
+@media (max-width:519.98px){.app.view,.app.view.scroll-view{gap:8px;padding:8px}}
+@media (min-width:1800px){.app.view,.app.view.scroll-view{gap:16px;padding:16px}}
 /* the one-line status strip */
 .hdr-strip{display:flex;align-items:center;gap:.6rem;height:36px;white-space:nowrap;overflow:hidden;border-bottom:1px solid var(--edge);padding:0 0 .2rem}
 .hdr-strip .strip-t{font:700 .8125rem/1 var(--disp);letter-spacing:.1em;text-transform:uppercase;color:var(--ink)}

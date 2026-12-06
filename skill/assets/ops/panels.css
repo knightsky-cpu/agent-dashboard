@@ -122,11 +122,11 @@ html[data-tier="wall"] .side .lr.brk .dd{color:var(--review,#ffd21f)}
   html:not([data-tier="wall"]) .side .lr .ty{display:none}
 }
 
-/* ---------- compact: the pipeline view's log-only strip fills its region and scrolls inside ---------- */
-.side-wrap:has(>.side.compact){height:100%;min-height:0}
-.side.compact{display:flex;flex-direction:column;height:100%;min-height:0}
-.side.compact .pn-log{flex:1 1 auto;min-height:0}
-.side.compact .log{flex:1 1 auto;height:auto;min-height:3rem}
+/* ---------- compact: natural-height pipeline log with a bounded long-history scroller ---------- */
+.side-wrap:has(>.side.compact){height:auto}
+.side.compact{display:flex;flex-direction:column;height:auto}
+.side.compact .pn-log{flex:none}
+.side.compact .log{flex:none;height:auto;min-height:0;max-height:60vh;max-height:60dvh}
 html .side.compact{display:flex}
 
 @media (prefers-reduced-motion:reduce){.side .lr.nw{animation:none}}

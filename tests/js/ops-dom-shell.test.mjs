@@ -46,7 +46,7 @@ test('planFor: ops mounts every region with the full header', () => {
   assert.equal(p.inspector, true);
 });
 
-test('planFor: each focused view mounts only its area, fits the viewport and has a strip header', () => {
+test('planFor: each focused view mounts only its area, keeps its legacy marker and has a strip header', () => {
   const want = {
     machines: [['machines', 'machines']],
     pipeline: [['pipeline', 'pipeline'], ['panels', 'panels']],

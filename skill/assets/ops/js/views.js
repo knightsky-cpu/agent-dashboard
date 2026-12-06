@@ -12,7 +12,8 @@ export const dprOf = r => (Number.isFinite(r) && r > 0 ? Math.min(DPR_CAP, r) : 
 const R = (id, module, opts, css = module) => Object.freeze({ id, module, css, opts: opts ? Object.freeze(opts) : null });
 
 // header: 'full' on /ops; a one-line status strip in the focused views (no navigation).
-// fit: the area name the view root carries as data-fit (null on /ops, which may scroll).
+// fit: the legacy area marker (only terminal still uses the viewport frame).
+// scroll: data views fit their width and grow with their content; /ops and terminal keep their own frames.
 // feed: whether the page starts the (one) data feed; events: whether that feed opens /events (F10: the hub
 // caps SSE clients, so only views that draw the stream hold one). A feed with events:false backfills
 // history on the snapshot cycle for passive accounts usage; /view/terminal starts no feed at all.
@@ -36,7 +37,18 @@ export function planFor(view) {
   const v = typeof view === 'string' && PLANS[view] ? view : 'ops';
   const p = PLANS[v];
   return Object.freeze({ view: v, header: p.header, fit: p.fit, legend: p.legend, inspector: p.inspector,
-    feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
+    scroll: v !== 'ops' && v !== 'terminal', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
+}
+
+// Focused graph geometry uses the region width, never viewport height. Keep the tree's intrinsic
+// columns (including large rosters) and scale the complete drawing to the available width.
+export function graphFrame(width, contentWidth, rem) {
+  const positive = (v, fallback) => Number.isFinite(v) && v > 0 ? v : fallback;
+  const w = positive(width, 320), r = positive(rem, 16);
+  const height = Math.max(20 * r, w * .65);
+  const treeWidth = Math.max(w, 76 * r, positive(contentWidth, 0));
+  const scale = w / treeWidth;
+  return { height, treeWidth, treeHeight: height / scale, scale };
 }
 
 // Which dirty keys a state change touches. Slices are compared by reference (the store never mutates).

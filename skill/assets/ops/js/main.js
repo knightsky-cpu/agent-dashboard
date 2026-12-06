@@ -7,7 +7,7 @@ import { createFeed } from './feed.js';
 import { esc, hex, withKey } from './fmt.js';
 import { load, save, keyAction, step, parseHash } from './ui-state.js';
 import { autoMode, widthTier } from './tiers.js';
-import { planFor, dirtyOf, createLoop, mountRegions, sheetHref, dprOf, DIRTY, bindVisibility, paint, PAINT_ATTRS } from './views.js';
+import { planFor, dirtyOf, createLoop, mountRegions, sheetHref, dprOf, DIRTY, bindVisibility, paint, PAINT_ATTRS, graphFrame } from './views.js';
 import * as header from './header.js';
 import * as legend from './legend.js';
 import * as inspector from './inspector.js';
@@ -125,6 +125,8 @@ for (const el of [...app.children]) if (el.id && !keep.has(el.id)) el.remove();
 const board = doc.getElementById('board');
 if (board) for (const el of [...board.children]) if (el.id && !keep.has(el.id)) el.remove();
 if (plan.fit) { app.dataset.fit = plan.fit; app.classList.add('view'); root.classList.add('is-view'); }
+root.classList.toggle('is-scroll-view', plan.scroll);
+app.classList.toggle('scroll-view', plan.scroll);
 app.dataset.area = plan.view;
 
 const chrome = [];
@@ -156,17 +158,37 @@ const loop = createLoop({
       if (c !== hdr && !d.size) continue;
       try { c.render(state, d); } catch (e) { /* keep drawing the rest */ }
     }
-    if (d.size) for (const r of regions) { try { r.render(state, d); } catch (e) { /* one region never stops the others */ } }
+    if (d.size) for (const r of regions) {
+      try {
+        r.render(state, d);
+        if (fitGraph(r)) r.resize(r.el.clientWidth, r.el.clientHeight);
+      } catch (e) { /* one region never stops the others */ }
+    }
     if (pulsing()) loop.request();
   },
 });
 
 // ---------- sizes ----------
+function fitGraph(r) {
+  if (plan.view !== 'graph' || r.region.id !== 'dock') return false;
+  const tree = r.el.querySelector('.tr-in');
+  const rem = parseFloat(getComputedStyle(root).fontSize) || 16;
+  const f = graphFrame(r.el.clientWidth, tree ? tree.scrollWidth : 0, rem);
+  const st = r.el.style;
+  const values = { '--graph-height': f.height + 'px', '--tree-width': f.treeWidth + 'px', '--tree-height': f.treeHeight + 'px' };
+  let changed = false;
+  for (const [k, value] of Object.entries(values)) {
+    if (st.getPropertyValue(k) !== value) { st.setProperty(k, value); changed = true; }
+  }
+  const scale = String(f.scale);
+  if (st.getPropertyValue('--tree-scale') !== scale) { st.setProperty('--tree-scale', scale); changed = true; }
+  return changed;
+}
 const sized = new WeakMap();
 const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
   for (const en of entries) {
     const r = sized.get(en.target);
-    if (r) { try { r.resize(Math.round(en.contentRect.width), Math.round(en.contentRect.height)); } catch (e) { /* ignore */ } }
+    if (r) { try { fitGraph(r); r.resize(Math.round(en.contentRect.width), Math.round(en.contentRect.height)); } catch (e) { /* ignore */ } }
   }
   DIRTY.forEach(k => dirty.add(k));
   loop.request();
@@ -215,6 +237,7 @@ mountRegions(plan, {
   for (const r of regions) {
     sized.set(r.el, r);
     if (ro) ro.observe(r.el);
+    fitGraph(r);
     try { r.resize(r.el.clientWidth, r.el.clientHeight); } catch (e) { /* ignore */ }
   }
   DIRTY.forEach(k => dirty.add(k));

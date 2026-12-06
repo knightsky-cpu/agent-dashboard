@@ -5,7 +5,7 @@
    P1      no traces, chords or beads: only observed events pulse; inferred is dashed orange with ≈. Nothing loops: every transition runs once. */
 :root{--dk-foot:2.5rem;--dk-ease:cubic-bezier(.3,.7,.2,1)}
 .dock .vh{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;margin:-1px}
-html.dk-max,html.dk-max body{overflow:hidden}
+html.dk-max:not(.is-scroll-view),html.dk-max:not(.is-scroll-view) body{overflow:hidden}
 html.dk-max .insp{max-height:calc(100vh - 8rem)}
 
 .dock{position:fixed;z-index:50;left:max(.875rem,env(safe-area-inset-left,0px));right:max(.875rem,env(safe-area-inset-right,0px));bottom:0;height:12rem;
@@ -20,7 +20,7 @@ html.dk-max .insp{max-height:calc(100vh - 8rem)}
 .dock:not([data-state="expanded"]) .dk-grip,.dock:not([data-state="expanded"]) .dk-edge{display:none}
 /* /view/graph: the dock is the view */
 .dock.fill,.app>.region.dock.fill{position:relative;left:auto;right:auto;bottom:auto;height:100%;border-bottom:1px solid #2b3670;border-radius:10px;box-shadow:inset 0 2px 0 #00e5ff2e;transition:none}
-.app.view>#dock.dock.fill[data-state="max"]{position:fixed;inset:0;height:auto;border:0;border-radius:0}
+.app.view:not(.scroll-view)>#dock.dock.fill[data-state="max"]{position:fixed;inset:0;height:auto;border:0;border-radius:0}
 .dock.fill .dk-grip,.dock.fill .dk-edge,.dock.fill .dk-col{display:none}
 
 /* header card: drag handle, live dot, title, Tree | Ring switch, counters, last event, maximise and collapse */
@@ -233,3 +233,16 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live,html.rm .nd{transition:none
 .dk-key i.k-arc{border-color:#00e5ff;border-top-width:3px}
 .dk-key i.k-inf{border-color:#ff7a2f;border-top-style:dashed}
 .sgr .blk u.inf{outline:1px dashed #ff7a2f;outline-offset:1px}
+
+/* LP5: the focused graph stays in document flow, including its max state. Its drawing height is
+   derived from width by main.js; the full tree scales down, and the ring roster follows below. */
+.app.scroll-view>#dock.dock.fill{position:relative;inset:auto;height:auto!important;overflow:visible}
+.app.scroll-view .dk-body{flex:none;overflow:visible}
+.app.scroll-view .dk-view{height:var(--graph-height,20rem);overflow:visible}
+.app.scroll-view .tr{overflow:clip}
+.app.scroll-view .tr-in{min-width:0;min-height:0;width:var(--tree-width,76rem);height:var(--tree-height,20rem);
+  transform:scale(var(--tree-scale));transform-origin:top left}
+.app.scroll-view .dk-view[data-v="ring"]{height:auto;min-height:var(--graph-height,20rem)}
+.app.scroll-view .rg{height:auto!important;grid-template-columns:minmax(0,1fr)}
+.app.scroll-view .rg-side{overflow:visible;border-left:0;border-top:1px solid #1c2340;
+  grid-template-columns:repeat(auto-fill,minmax(min(15.5rem,100%),1fr))}

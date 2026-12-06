@@ -128,14 +128,18 @@ Actions: `{type:'live', body, now}`, `{type:'snapshot', body, now, seen}`, `{typ
 | `wide` | 1180 ≤ w < 1800 | desktop |
 | `wall` | w ≥ 1800 | side panels move right; ≥ 2300 root font 20px |
 
-`/ops` is the full Option D page (it may scroll on small screens). Each `/view/<area>` has **no top navigation of its own**, fits the viewport with **no page scroll** at 382×562, 669×786, 951×669 and desktop, and scrolls only inside its own lists. A same-origin link to another `/view/<area>` is a plain `<a href>` built with `fmt.withKey` (§3), which the app turns into a tab switch. Every view root carries `data-fit="<area>"`.
+`/ops` is the full Option D page (it may scroll on small screens). Each `/view/<area>` has **no top navigation of its own**. Under the LP5 owner decision, machines, pipeline, graph and accounts **fit the available width and scroll vertically as a page at every size and orientation**, from 320 px wide up. Machine cards and role lists take their natural height; pipeline reading order is Agent Activity, role cards, then Run log. The Run log grows naturally with a maximum of 60% of the viewport height and may scroll internally. Accounts uses natural-height cards. No focused data region is allocated a share of viewport height.
+
+These four plans set `scroll: true`; `main.js` adds `.scroll-view` to the app and `.is-scroll-view` to the document root. The legacy `data-fit="<area>"` markers and height calculations in `tiers.viewLayout` remain for compatibility with existing region callers, but no longer constrain data-view page or list heights. The static terminal page keeps its viewport frame. `/ops` keeps its existing layout. A same-origin link to another `/view/<area>` is a plain `<a href>` built with `fmt.withKey` (§3), which the app turns into a tab switch.
+
+The focused graph stays in the scrolling document, including its `max` state; keyboard state transitions remain intact. Its drawing height derives from available width (`max(20rem, width × 0.65)`), never viewport height. `views.graphFrame` supplies the geometry through CSSOM custom properties. The tree retains an intrinsic drawing width of at least 76rem, enlarged for its measured column content, and scales the whole drawing to the region width. Ring draws within the available width with its roster and legends below, in natural page flow. `/ops` retains its existing graph dock sizing and maximisation. Rendered fit and readability are checked by the lead; source and geometry tests are not visual evidence.
 
 | View | Shows | Feed |
 |---|---|---|
 | `/ops` | everything | `/live.json` + `/snapshot` + events |
 | machines | machine blocks with bars and details | `/live.json` + `/snapshot` + events |
 | pipeline | Agent Activity column and the role columns (Plan, Build, Review, Merge, Human approval), labelled as roles, not live stages | `/live.json` + `/snapshot` + events |
-| graph | the mission graph, Tree \| Ring, filling the view | `/live.json` + `/snapshot` + events |
+| graph | the mission graph, Tree \| Ring, sized from width in the scrolling page | `/live.json` + `/snapshot` + events |
 | terminal | a static link to the terminal origin (§5), permanently | none |
 | accounts | the P4b panel when installed, else an empty state | `/live.json` + `/snapshot` + bounded `/history` every 15 s (+ `/accounts.json` from P4b); no `/events` |
 
@@ -147,9 +151,11 @@ groups beneath the name; expanded cards retain their detailed readings. From 521
 cards wrap in an auto-fit grid with a 7.5rem minimum (capped at the available width); five compact cards
 fit one row at about 669 px with the default font size. At 1180 px and below, the non-focused Agent
 Activity bus sizes to its content, with a 2.75rem canvas rail in strip layouts; focused-view sizing and
-the desktop layout keep their existing rules. The lead checks the rendered results at 382×562, 669×786,
+the desktop layout kept their existing rules in LP4 (focused sizing is superseded by LP5 above). The lead checks the rendered results at 382×562, 669×786,
 390×844, 1440×900 and 2560×1440. The disabled accounts panel says "Account readings are off on this server";
 account approval was granted before LP4.
+
+**LP5 visual verification (lead-owned exception):** 382×562 and 562×382 folded; 669×786, 786×669 and 951×669 unfolded; 1440×900 desktop. Check page scrolling, natural-height regions, wrapped columns, no horizontal scrolling, and both Tree and Ring. Builders run source regressions in `ops-responsive.test.mjs` and the full required suites, without starting a browser or server.
 
 ## 8. Provenance rules on screen (investigation §7.3)
 

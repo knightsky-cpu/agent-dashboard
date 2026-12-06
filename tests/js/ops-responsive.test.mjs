@@ -1,7 +1,8 @@
-// LP4 source contracts only; rendered layout is checked by the lead.
+// LP4/LP5 source contracts and sizing arithmetic; rendered layout is checked by the lead.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import * as views from '../../skill/assets/ops/js/views.js';
 
 const sheet = name => readFileSync(new URL('../../skill/assets/ops/' + name + '.css', import.meta.url), 'utf8');
 
@@ -19,7 +20,7 @@ function media(css, query) {
   return css.slice(open + 1, end - 1);
 }
 function rule(css, selector) {
-  const hit = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  const hit = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .find(([, selectors]) => selectors.trim() === selector);
   assert.ok(hit, 'selector exists: ' + selector);
   return hit[2];
@@ -65,7 +66,7 @@ test('LP4: intermediate machine rows auto-fit any count and retain five compact 
   assert.equal(Math.floor((available + gap) / (min + gap)), 5);
 });
 
-test('LP4: non-focused activity uses content height through 1180px; focused and desktop sizing remain', () => {
+test('LP4: non-focused activity uses content height through 1180px; desktop sizing remains', () => {
   const css = sheet('pipeline');
   const compact = media(css, '(max-width:1180px)');
   assert.match(rule(compact, '.pl:not(.fit)[data-mode="band"],.pl:not(.fit)[data-mode="stack"]'), /grid-template-rows:auto auto/);
@@ -74,6 +75,89 @@ test('LP4: non-focused activity uses content height through 1180px; focused and 
   assert.match(rail, /flex:none/);
   assert.match(rail, /height:2\.75rem/);
   assert.match(rule(css, '.pl[data-mode="band"],.pl[data-mode="stack"]'), /grid-template-rows:var\(--ah,6rem\) minmax\(0,1fr\)/);
-  assert.match(rule(css, '.pl.fit'), /height:100%/);
   assert.match(rule(css, '.pl:not(.fit)[data-mode="columns"] .pl-rail'), /min-height:calc\(var\(--np,8\)/);
+});
+
+test('LP5: only the four data views opt into page scrolling; terminal and ops keep their plans', () => {
+  for (const view of ['machines', 'pipeline', 'graph', 'accounts']) assert.equal(views.planFor(view).scroll, true, view);
+  for (const view of ['ops', 'terminal']) assert.equal(views.planFor(view).scroll, false, view);
+  const main = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
+  assert.match(main, /root\.classList\.toggle\('is-scroll-view', plan\.scroll\)/);
+  assert.match(main, /app\.classList\.toggle\('scroll-view', plan\.scroll\)/);
+});
+
+test('LP5: focused pages fit the containing width and let the document grow vertically', () => {
+  const css = sheet('chrome');
+  const page = rule(css, 'html.is-scroll-view,html.is-scroll-view body');
+  assert.match(page, /height:auto/);
+  assert.match(page, /overflow-x:clip/);
+  assert.match(page, /overflow-y:visible/);
+  const app = rule(css, '.app.view.scroll-view');
+  assert.match(app, /position:relative/);
+  assert.match(app, /width:100%/);
+  assert.match(app, /height:auto/);
+  assert.match(app, /grid-template-rows:none/);
+  assert.match(rule(css, '.app.view.scroll-view .board'), /height:auto/);
+  for (const name of ['chrome', 'dock']) {
+    for (const [, selectors, declarations] of sheet(name).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!/(?:^|,)\s*html[^,]*?(?:\s+body)?\s*(?:,|$)/.test(selectors)) continue;
+      if (/overflow(?:-y)?:\s*hidden/.test(declarations)) {
+        assert.ok(selectors.split(',').every(s => s.includes(':not(.is-scroll-view)')), selectors);
+      }
+    }
+  }
+});
+
+test('LP5: machines and role lists take natural height without internal vertical scrollers', () => {
+  const machines = rule(sheet('machines'), '.mcol.mgrid');
+  assert.match(machines, /height:auto/);
+  assert.match(machines, /overflow:visible/);
+  assert.doesNotMatch(machines, /(?:max-)?height:100%|overflow(?:-y)?:auto/);
+  const css = sheet('pipeline');
+  for (const selector of ['.pl.fit', '.pl.fit[data-mode="columns"]']) {
+    assert.match(rule(css, selector), /grid-template-(?:rows|columns):(?:auto auto|minmax\(0,1fr\))/);
+  }
+  assert.match(rule(css, '.pl.fit'), /height:auto;overflow:visible/);
+  assert.match(rule(css, '.pl.fit .pl-rail'), /height:2\.75rem/);
+  assert.match(rule(css, '.pl.fit[data-mode="columns"] .pl-cols'), /repeat\(auto-fit,minmax\(min\(12rem,100%\),1fr\)\)/);
+  for (const [, selectors, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (selectors.includes('.fit')) assert.doesNotMatch(declarations, /overflow(?:-y)?:\s*(?:auto|scroll)|height:100%|var\(--ah/);
+  }
+});
+
+test('LP5: the pipeline log grows naturally up to its allowed 60vh cap', () => {
+  const css = sheet('panels');
+  for (const selector of ['.side-wrap:has(>.side.compact)', '.side.compact']) {
+    assert.match(rule(css, selector), /height:auto/);
+  }
+  const log = rule(css, '.side.compact .log');
+  assert.match(log, /height:auto/);
+  assert.match(log, /max-height:60vh;max-height:60dvh/);
+  assert.doesNotMatch(log, /flex:1/);
+});
+
+test('LP5: graph frames derive from width, including a scaled tree that fits all its columns', () => {
+  assert.equal(typeof views.graphFrame, 'function');
+  for (const width of [320, 382, 562, 669, 786, 951, 1440]) {
+    for (const contentWidth of [0, 1216, 2400]) {
+      const f = views.graphFrame(width, contentWidth, 16);
+      assert.ok(f.height >= 320 && f.height >= width * .65);
+      assert.ok(Math.abs(f.treeWidth * f.scale - width) < .001);
+      assert.ok(Math.abs(f.treeHeight * f.scale - f.height) < .001);
+      assert.ok(f.treeWidth >= contentWidth);
+    }
+  }
+  for (const width of [0, undefined, NaN, Infinity, -1]) {
+    for (const n of Object.values(views.graphFrame(width, NaN, NaN))) assert.ok(Number.isFinite(n) && n > 0);
+  }
+  const css = sheet('dock');
+  assert.match(rule(css, '.app.scroll-view .tr-in'), /transform:scale\(var\(--tree-scale\)\)/);
+  assert.match(rule(css, '.app.scroll-view .tr'), /overflow:clip/);
+  assert.match(rule(css, '.app.scroll-view .dk-view[data-v="ring"]'), /height:auto/);
+  assert.match(rule(css, '.app.scroll-view .rg-side'), /overflow:visible/);
+  assert.match(rule(css, '.app.scroll-view .rg'), /height:auto!important/);
+  const main = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
+  assert.match(main, /graphFrame\(/);
+  assert.match(main, /tree\.scrollWidth/);
+  assert.match(main, /setProperty\('--tree-scale'/);
 });
