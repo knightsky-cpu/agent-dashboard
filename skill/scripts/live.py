@@ -155,6 +155,14 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class QuietServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError)):
+            return
+        print(f"request failed: {type(exc).__name__}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("folder")
@@ -182,7 +190,7 @@ def main():
             ip = ip or ts
     refresh(folder)
     threading.Thread(target=loop, args=(folder, args.every), daemon=True).start()
-    server = ThreadingHTTPServer(("0.0.0.0" if args.lan else "127.0.0.1", port), Handler)
+    server = QuietServer(("0.0.0.0" if args.lan else "127.0.0.1", port), Handler)
     if args.lan:
         print(f"live dashboard every {args.every:g}s on the local network{'' if ip else ' (no network address found)'}; "
               f"on this computer open http://127.0.0.1:{port}/?k=... (key in {folder.name}/.live-key) and use Open on phone", flush=True)
