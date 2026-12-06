@@ -111,7 +111,7 @@ test('LP5: focused pages fit the containing width and let the document grow vert
     for (const [, selectors, declarations] of sheet(name).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       if (!/(?:^|,)\s*html[^,]*?(?:\s+body)?\s*(?:,|$)/.test(selectors)) continue;
       if (/overflow(?:-y)?:\s*hidden/.test(declarations)) {
-        assert.ok(selectors.split(',').every(s => s.includes(':not(.is-scroll-view)')), selectors);
+        assert.ok(selectors.split(',').every(s => s.includes(':not(.is-scroll-view)') || s.includes('.card-open')), selectors);
       }
     }
   }

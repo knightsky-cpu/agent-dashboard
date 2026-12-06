@@ -5,13 +5,14 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { mount as pipeline } from '../../skill/assets/ops/js/pipeline.js';
 import { mount as panels } from '../../skill/assets/ops/js/panels.js';
-import { defaults, load, save, keyAction, step } from '../../skill/assets/ops/js/ui-state.js';
+import { mount as inspector } from '../../skill/assets/ops/js/inspector.js';
+import { defaults, load, save, keyAction, step, parseHash } from '../../skill/assets/ops/js/ui-state.js';
 
 class Element {
   constructor(tag, doc) {
     this.tagName = tag.toUpperCase(); this.ownerDocument = doc; this.children = []; this.attrs = {}; this.dataset = {};
     this.handlers = {}; this.captureHandlers = {}; this.hidden = false; this.clientWidth = 0; this.clientHeight = 0; this._text = '';
-    this.style = { setProperty(k, v) { this[k] = v; } };
+    this.style = { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; }, getPropertyValue(k) { return this[k] || ''; } };
     this.classList = { contains: c => this.className.split(/\s+/).includes(c),
       add: c => { if (!this.classList.contains(c)) this.className += ' ' + c; },
       remove: c => { this.className = this.className.split(/\s+/).filter(x => x !== c).join(' '); },
@@ -74,7 +75,7 @@ function dom() {
   doc.createElement = tag => new Element(tag, doc);
   doc.documentElement = doc.createElement('html'); doc.append(doc.documentElement);
   doc.body = doc.createElement('body'); doc.documentElement.append(doc.body);
-  doc.defaultView = { innerWidth: 669, setTimeout, clearTimeout, getComputedStyle: () => ({ fontSize: '16px', getPropertyValue: () => '' }) };
+  doc.defaultView = { scrollX: 0, scrollY: 375, scrollTo(o) { this.scrollX = o.left; this.scrollY = o.top; }, addEventListener: (...args) => doc.addEventListener(...args), removeEventListener: (...args) => doc.removeEventListener(...args), innerWidth: 669, setTimeout, clearTimeout, getComputedStyle: () => ({ fontSize: '16px', getPropertyValue: () => '' }) };
   const el = doc.createElement('div'); doc.body.append(el);
   return { doc, el };
 }
@@ -550,14 +551,15 @@ function portStyle(port) {
     return '#' + a.map((v, i) => Math.round(v * Number(mix[2]) / 100 + b[i] * (1 - Number(mix[2]) / 100)).toString(16).padStart(2, '0')).join('');
   };
   const result = {}, priority = {};
-  for (const [, selector, body] of p.matchAll(/(?:^|\n)(\.pl-port[^{}]*)\{([^{}]*)\}/g)) {
+  for (const [, selector, body] of (css('theme') + '\n' + p).matchAll(/(?:^|\n)(\.(?:pl-port|prov-inferred)[^{}]*)\{([^{}]*)\}/g)) {
     const excluded = [...selector.matchAll(/:not\(([^)]+)\)/g)].some(([, s]) => port.matches(s));
     if (excluded || !port.matches(selector.replace(/:not\([^)]+\)/g, ''))) continue;
     const specificity = [...selector.matchAll(/\.[\w-]+/g)].length;
     for (const declaration of body.split(';')) {
       const [key, value] = declaration.split(':');
-      if (!key || !value || (priority[key] ?? -1) > specificity) continue;
-      priority[key] = specificity; result[key] = resolve(value.trim());
+      const rank = specificity + (value?.includes('!important') ? 1000 : 0);
+      if (!key || !value || (priority[key] ?? -1) > rank) continue;
+      priority[key] = rank; result[key] = resolve(value.replace('!important', '').trim());
     }
   }
   result.background = resolve(vars['--card-bg']);
@@ -626,4 +628,174 @@ test('LP6b: machine ids matching inherited object names retain joined geometry',
   x.handle.render(x.s, new Set(['machines']));
   assertJoined(x);
   x.handle.destroy();
+});
+
+
+for (const view of ['pipeline', 'ops']) for (const width of [320, 382, 669, 1180, 1181, 1440]) {
+  test(`LP7: role activation on ${view} at ${width}px chooses the right details and returns focus`, () => {
+    const x = setup(view); x.doc.defaultView.innerWidth = width;
+    let selected = null; x.ctx.openInspector = ref => { selected = ref; };
+    for (const c of x.el.querySelectorAll('.ag')) for (const key of [null, 'Enter', ' ']) {
+      c.focus(); fire(c, key ? 'keydown' : 'click', key ? { key } : {});
+      const pop = x.el.querySelector('.pl-popover'), dialog = x.el.querySelector('.pl-pop-card');
+      if (view === 'ops' && width > 1180) {
+        assert.equal(pop.hidden, true); assert.equal(selected.name, c.dataset.id.split('|').at(-1));
+        assert.equal(selected.type, c.classList.contains('prov-inferred') ? 'unrecorded' : 'agent');
+      } else {
+        assert.equal(pop.hidden, false, 'role card opens port pop-out');
+        assert.match(dialog.textContent, new RegExp(c.dataset.id.split('|').at(-1)));
+        if (c.classList.contains('prov-inferred')) assert.match(dialog.textContent, /≈.*not in records/);
+        assert.equal(x.el.querySelectorAll('.pl-pop-card').length, 1);
+        fire(dialog.querySelector('[data-close]'), 'click');
+        assert.equal(pop.hidden, true); assert.equal(x.doc.activeElement === c, true, 'focus returns to opening card');
+      }
+    }
+    x.handle.destroy();
+  });
+}
+
+test('LP7: role focus returns to its replacement card even with Activity collapsed', () => {
+  const x = setup(); x.ctx.setUi({ activityCollapsed: true }); x.render();
+  const card = x.el.querySelector('.ag'); fire(card, 'click');
+  x.s.machines[0].agents[1].title = 'Changed synthetic plan';
+  x.handle.render(x.s, new Set(['agents']));
+  const replacement = x.el.querySelectorAll('.ag').find(c => c.dataset.id === card.dataset.id);
+  assert.equal(replacement !== card, true, 'role markup was replaced');
+  fire(x.doc.body, 'keydown', { key: 'Escape' });
+  assert.equal(x.doc.activeElement === replacement, true, 'focus returns to current role card');
+  x.handle.destroy();
+});
+
+for (const opener of ['[data-port]', '.ag']) for (const how of ['button', 'backdrop', 'escape', 'roster', 'unmount']) {
+  test(`LP7: ${opener} pop-out scroll lock releases on ${how} and restores the page`, () => {
+    const x = setup(), win = x.doc.defaultView, root = x.doc.documentElement;
+    win.scrollX = 3; win.scrollY = 487;
+    const target = x.el.querySelector(opener); fire(target, 'click');
+    assert.equal(root.classList.contains('card-open'), true);
+    assert.equal(root.style.getPropertyValue('--card-scroll-top'), '-487px');
+    // A second activation must not acquire a second lock.
+    fire(target, 'click');
+    win.scrollX = 0; win.scrollY = 0;
+    if (how === 'button') fire(x.el.querySelector('.pl-pop-card [data-close]'), 'click');
+    if (how === 'backdrop') fire(x.el.querySelector('.pl-popover'), 'click');
+    if (how === 'escape') fire(x.doc.body, 'keydown', { key: 'Escape' });
+    if (how === 'roster') { x.s.machines = []; x.handle.render(x.s, new Set(['machines'])); }
+    if (how === 'unmount') x.handle.destroy();
+    assert.equal(root.classList.contains('card-open'), false);
+    assert.equal(root.style.getPropertyValue('--card-scroll-top'), '');
+    assert.equal(win.scrollY, 487); assert.equal(win.scrollX, 3);
+    if (how !== 'unmount') x.handle.destroy();
+  });
+}
+
+function sheetInspector(x) {
+  const el = x.doc.createElement('section'); x.doc.body.append(el);
+  let ref = { type: 'machine', id: 'alpha' };
+  const handle = inspector(el, { selected: () => ref, openInspector(r) { ref = r; } });
+  const render = () => {
+    // Supply the global used by the base inspector too, so RED fails on behavior rather than setup.
+    const previous = globalThis.document;
+    globalThis.document = x.doc;
+    try { handle.render(x.s); }
+    finally { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; }
+  };
+  render();
+  return { el, handle, render, select(r) { ref = r; render(); } };
+}
+for (const how of ['button', 'escape', 'roster', 'unmount', 'resize']) {
+  test(`LP7: inspector sheet releases page lock on ${how}`, () => {
+    const x = setup(), win = x.doc.defaultView, root = x.doc.documentElement;
+    const y = win.scrollY, ins = sheetInspector(x);
+    assert.equal(root.classList.contains('card-open'), true);
+    win.scrollY = 0;
+    if (how === 'button') { fire(ins.el.querySelector('[data-close]'), 'click'); ins.render(); }
+    if (how === 'escape') { ins.select(null); } // page Escape calls openInspector(null).
+    if (how === 'roster') { x.s.machines = []; ins.render(); }
+    if (how === 'unmount') ins.handle.destroy();
+    if (how === 'resize') { win.innerWidth = 1181; fire(x.doc, 'resize'); }
+    assert.equal(root.classList.contains('card-open'), false);
+    assert.equal(win.scrollY, y);
+    ins.handle.destroy(); x.handle.destroy();
+  });
+}
+
+test('LP7: overlapping sheet and pop-out keep one page position until both close', () => {
+  const x = setup(), root = x.doc.documentElement, win = x.doc.defaultView;
+  const y = win.scrollY, ins = sheetInspector(x);
+  fire(x.el.querySelector('[data-port]'), 'click');
+  win.scrollY = 0;
+  fire(x.doc.body, 'keydown', { key: 'Escape' });
+  assert.equal(root.classList.contains('card-open'), true);
+  ins.select(null);
+  assert.equal(root.classList.contains('card-open'), false); assert.equal(win.scrollY, y);
+  ins.handle.destroy(); x.handle.destroy();
+});
+
+test('LP7: side inspector stays unlocked and becomes a locked sheet on resize', () => {
+  const x = setup('ops'), root = x.doc.documentElement, win = x.doc.defaultView;
+  win.innerWidth = 1440; const ins = sheetInspector(x);
+  assert.equal(root.classList.contains('card-open'), false);
+  win.innerWidth = 1180; fire(x.doc, 'resize');
+  assert.equal(root.classList.contains('card-open'), true);
+  ins.handle.destroy(); assert.equal(root.classList.contains('card-open'), false);
+  x.handle.destroy();
+});
+
+test('LP7: CSS puts scrolling inside the bounded card with safe-area clearance and wrapped events', () => {
+  const p = css('pipeline'), chrome = css('chrome');
+  const card = p.match(/\.pl \.pl-pop-card\{([^}]+)\}/)[1];
+  assert.match(card, /overflow-y:auto/); assert.match(card, /overscroll-behavior:contain/);
+  assert.match(card, /max-height:calc\(100dvh - /); assert.match(card, /safe-area-inset-bottom/);
+  assert.match(card, /box-sizing:border-box/);
+  assert.doesNotMatch(card, /margin:auto|max-height:none/);
+  const overlay = p.match(/\.pl-popover\{([^}]+)\}/)[1];
+  assert.match(overlay, /safe-area-inset-bottom/); assert.match(overlay, /box-sizing:border-box/);
+  assert.match(chrome, /html\.card-open[^{}]*\{[^}]*overflow:hidden/);
+  assert.match(chrome, /html\.card-open body\{[^}]*position:fixed[^}]*top:var\(--card-scroll-top/);
+  const insp = chrome.match(/\.insp\{([^}]+)\}/)[1];
+  assert.match(insp, /overscroll-behavior:contain/);
+  const sheet = [...chrome.matchAll(/\.insp\{([^}]+)\}/g)].at(-1)[1];
+  assert.match(sheet, /bottom:calc\([^;]*safe-area-inset-bottom/);
+  assert.match(sheet, /box-sizing:border-box/);
+  const spans = chrome.match(/\.evl li span\{([^}]+)\}/)[1];
+  assert.match(spans, /white-space:normal/); assert.match(spans, /overflow-wrap:anywhere/);
+  assert.doesNotMatch(spans, /ellipsis|overflow:hidden/);
+  assert.match(chrome, /\.evl li>span:only-child\{grid-column:1\/-1/);
+});
+
+test('LP7: layout never writes the unused --ah property on either surface', () => {
+  for (const view of ['pipeline', 'ops']) {
+    const x = setup(view); x.handle.resize(830, 600);
+    assert.equal(x.el.querySelector('.pl').style.getPropertyValue('--ah'), '');
+    x.handle.destroy();
+  }
+});
+
+
+test('LP7: dock-less views reject F and incoming max hashes so one Escape clears the role', () => {
+  const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
+  const start = source.indexOf('let ui = load('), end = source.indexOf('// ---------- reduced motion', start);
+  const keys = source.indexOf("doc.addEventListener('keydown',"), hashEnd = source.indexOf('setInterval(', keys);
+  for (const view of ['pipeline', 'machines', 'accounts', 'graph']) for (const initialHash of ['', '#state=max']) {
+    const x = setup(view), handlers = {};
+    const sandbox = {
+      load, save, parseHash, keyAction, step, store: x.storage,
+      location: { hash: initialHash }, innerWidth: 669, innerHeight: 786, root: x.doc.documentElement,
+      plan: { view }, widthTier: () => 'narrow', dirty: new Set(), loop: { request() {} },
+      doc: { addEventListener: (k, fn) => { handlers[k] = fn; } },
+      addEventListener: (k, fn) => { handlers[k] = fn; }, open: null,
+    };
+    const api = vm.runInNewContext(source.slice(start, end) + source.slice(keys, hashEnd) + '\n({get:()=>ui,setUi})', sandbox);
+    assert.notEqual(api.get().state, 'max', 'initial hash must not hide a max state');
+    api.setUi({ role: 'build' });
+    handlers.keydown({ key: 'f', preventDefault() {} });
+    assert.notEqual(api.get().state, 'max', 'F has no dock to maximise');
+    sandbox.location.hash = '#state=max'; handlers.hashchange();
+    assert.notEqual(api.get().state, 'max', 'hashchange has no dock to maximise');
+    // Use pipeline's actual capture listener with the page state, not its unrelated stored UI.
+    x.ctx.setUi(api.get());
+    fire(x.doc.body, 'keydown', { key: 'Escape' });
+    if (view === 'pipeline') assert.equal(x.ctx.ui.role, null);
+    x.handle.destroy();
+  }
 });

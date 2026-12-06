@@ -134,6 +134,9 @@ Actions: `{type:'live', body, now}`, `{type:'snapshot', body, now, seen}`, `{typ
 
 These four plans set `scroll: true`; `main.js` adds `.scroll-view` to the app and `.is-scroll-view` to the document root. The legacy `data-fit="<area>"` markers and height calculations in `tiers.viewLayout` remain for compatibility with existing helper callers. The focused machine mount leaves its column count to the CSS auto-fill grid and keeps normal card detail at every height; it does not call `viewLayout`. Focused pipeline arrangement uses only width tiers, with no activity height allocation or `--ah` write. The static terminal page keeps its viewport frame. `/ops` keeps its existing layout. A same-origin link to another `/view/<area>` is a plain `<a href>` built with `fmt.withKey` (§3), which the app turns into a tab switch.
 
+LP7 removes the unused `--ah` write from `/ops` too. On views without a dock, F is ignored and
+an initial or changed `#state=max` is normalised to expanded, so one Escape can clear role focus.
+
 The focused graph stays expanded in the scrolling document. Max is hidden and F is ignored there; an incoming `max` or `collapsed` state is treated as expanded, with no inert header or focus transfer. Tree, Ring, legend and inspector keys remain available. Its drawing height derives from available width (`max(20rem, width × 0.65)`), never viewport height. `views.graphFrame` supplies the geometry through CSSOM custom properties. The tree retains an intrinsic drawing width of at least 76rem, enlarged for its current model's column content, and scales the whole drawing to the region width. `dock.treeFrame` starts from the current region width each time, using `layoutTree` to account for minimum chip widths and gaps; it grows and shrinks on resize and roster changes without feeding back `.tr-in.scrollWidth`. Ring draws within the available width with its roster and legends below, in natural page flow. `/ops` retains its existing graph dock sizing and maximisation. Rendered fit and readability are checked by the lead; source and geometry tests are not visual evidence.
 
 | View | Shows | Feed |
@@ -197,6 +200,27 @@ dock is restored. Modifier, repeat and editable shortcut exclusions remain. Rend
 network, CSP, route or event-attribution change is involved. Contrast arithmetic, source layout guards,
 state persistence and synthetic DOM interactions are automated evidence; rendered phone layout remains
 the lead's visual check under the LP6 brief.
+
+**LP7 card opening and scrolling:** role cards use the same pop-out as ports at every width on
+`/view/pipeline`, and on `/ops` at 1180 px and below. Above 1180 px, `/ops` role cards keep the
+shared side inspector and cross-region selection. Click, Enter and Space open the same details,
+including inferred entries. Closing returns focus to the originating role card or port, including
+its replacement after a render; a removed agent falls back to the Activity toggle. Collapsed
+Activity does not close a role card's pop-out.
+
+The pop-out starts at the top safe area plus 1rem and scrolls inside its bounded card. Its bottom
+clearance is the bottom safe area plus 4.5rem for the floating tab bar and margin. The remaining
+inspector sheets use the same bottom clearance and fit within the available viewport. Event text
+wraps, and the empty event row spans the list so "No recent events" stays complete.
+Both scroll containers contain overscroll. While a pop-out or inspector sheet is open, `.card-open`
+on `html` locks the page and fixes the body at its saved offset, blocking backdrop scrolling too.
+This is the sole LP5 document-overflow exception. Overlapping cards share the opening position;
+button, backdrop, Escape, roster removal and unmount release the pop-out lock, while closing,
+roster removal, unmount or resizing to the side inspector release the sheet lock. The last release
+restores the original page position and normal scrolling. Stale inferred ports override the
+theme's important border colour with a dimmed orange dashed border. Automated DOM and CSS tests
+cover these contracts; the lead checks rendered scrolling and bottom-bar clearance at 382×562,
+669×786, 786×669, 951×669 and 1440×900.
 
 ## 8. Provenance rules on screen (investigation §7.3)
 

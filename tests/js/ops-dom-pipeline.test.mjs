@@ -267,7 +267,7 @@ test('LP5b F5: focused pipeline arrangement depends only on width, with no heigh
   }
 });
 
-test('LP5b F5: focused pipeline layout never reads height or writes --ah; ops retains its dimensions', () => {
+test('LP5b F5 / LP7: focused layout never reads height; neither surface writes unused --ah', () => {
   const start = source.indexOf('function layout()'), end = source.indexOf('/* ---- canvas:', start);
   const code = source.slice(start, end) + '\nlayout()';
   for (const view of ['pipeline', 'ops']) {
@@ -276,7 +276,7 @@ test('LP5b F5: focused pipeline layout never reads height or writes --ah; ops re
     const root = { dataset: {}, classList: { toggle() {} }, style: { setProperty: (k, v) => props.set(k, v) } };
     vm.runInNewContext(code, { ctx: { view }, win, size: { w: 669, h: 786 }, el: {}, root, arrangement, ROLES });
     assert.equal(root.dataset.mode, 'band');
-    assert.equal(props.has('--ah'), view === 'ops');
+    assert.equal(props.has('--ah'), false);
     assert.equal(props.has('--aw'), view === 'ops');
     assert.ok(props.has('--rw'));
   }

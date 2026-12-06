@@ -56,6 +56,11 @@ const fetchJSON = path => fetch(withKey(path, search), { cache: 'no-store' })
 let store = null;
 try { store = window.localStorage; } catch (e) { store = null; }
 let ui = load(store, { hash: location.hash, w: innerWidth, h: innerHeight });
+// Only /ops has a maximisable dock. A hidden max would consume Escape before role focus.
+function pageUi(value) {
+  return plan.view !== 'ops' && value.state === 'max' ? { ...value, state: 'expanded' } : value;
+}
+ui = pageUi(ui);
 // Width tier (contract §7) on <html data-tier>, for the sheets that switch layout by tier (panels.css).
 const applyTier = () => { const t = widthTier(innerWidth); if (root.dataset.tier !== t) root.dataset.tier = t; };
 applyTier();
@@ -65,7 +70,7 @@ function applyUi() {
   root.dataset.mode = ui.mode;
 }
 function setUi(patch) {
-  const next = { ...ui, ...patch };
+  const next = pageUi({ ...ui, ...patch });
   if (JSON.stringify(next) === JSON.stringify(ui)) return;
   ui = next;
   if (store) save(store, ui);
@@ -205,7 +210,7 @@ doc.addEventListener('keydown', e => {
   const t = e.target || {};
   const a = keyAction({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, repeat: e.repeat,
     targetTag: t.tagName, editable: !!t.isContentEditable });
-  if (!a || (plan.view === 'graph' && a === 'max')) return;
+  if (!a || (plan.view !== 'ops' && a === 'max')) return;
   if (a === 'escape') {
     if (open) { openInspector(null); return; }
     const next = step(ui, 'escape');

@@ -9,7 +9,7 @@ import { ROLES, viewLayout, widthTier } from './tiers.js';
 import { rate as rateOf, emptyText } from './derive.js';
 import { INFERRED } from './provenance.js';
 import { machineOf, hostOf } from './views.js';
-import { inspectorHTML } from './inspector.js';
+import { inspectorHTML, lockCardScroll } from './inspector.js';
 import { keyAction } from './ui-state.js';
 
 export const TITLE = 'Agent Activity';
@@ -267,14 +267,17 @@ export function mount(el, ctx) {
 
   let model = buildModel({}), last = null, seen = 0, size = { w: 0, h: 0 }, A = null, G = null, drawSig = '', mlHtml = '';
   const joins = new Map(), timers = new Set(), pulsedAt = new Map();
-  let popId = null, returnPort = null, portsHTML = '';
+  let popId = null, returnTarget = null, returnKind = null, unlock = null, portsHTML = '';
   const ui = () => (typeof ctx.ui === 'function' ? ctx.ui() : ctx.ui) || {};
   const setUi = patch => { if (ctx.setUi) ctx.setUi(patch); };
   const later = (fn, ms) => { const t = win.setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); };
 
-  // Opens (or, for the open card, closes) the inspector. A card pulsed in the last few seconds carries its source event id.
+  // Focused/narrow role cards share the port pop-out. Wide /ops keeps inspector selection.
+  // A card pulsed in the last few seconds carries its source event id in the inspector.
   // The inspector shows the "context: P2" hint; cards never show a context gauge in P1.
-  function pick(id, kbd) {
+  function pick(target, kbd) {
+    const id = target.dataset.id;
+    if (ctx.view === 'pipeline' || win.innerWidth <= 1180) { openCard(target, id, 'role'); return; }
     const c = model.ports.find(x => x.id === id);
     if (!c) return;
     const p = pulsedAt.get(id), now = ctx.now ? ctx.now() : Date.now();
@@ -289,11 +292,15 @@ export function mount(el, ctx) {
     popId = null;
     R.popover.hidden = true;
     R.dialog.innerHTML = '';
-    const port = [...R.ports.querySelectorAll('[data-port]')].find(p => p.dataset.port === id);
-    const target = port || returnPort;
-    if (target && root.contains(target) && !ui().activityCollapsed) target.focus({ preventScroll: true });
+    if (unlock) { unlock(); unlock = null; }
+    const targets = returnKind === 'role' ? root.querySelectorAll('.ag') : R.ports.querySelectorAll('[data-port]');
+    const current = [...targets].find(p => (returnKind === 'role' ? p.dataset.id : p.dataset.port) === id);
+    const target = current || returnTarget;
+    const visible = returnKind === 'role' ? current && (!ui().role || current.closest('[data-role]').dataset.role === ui().role)
+      : !ui().activityCollapsed;
+    if (target && root.contains(target) && visible) target.focus({ preventScroll: true });
     else R.toggle.focus({ preventScroll: true });
-    returnPort = null;
+    returnTarget = null; returnKind = null;
   }
 
   function renderPopover(state) {
@@ -312,11 +319,13 @@ export function mount(el, ctx) {
     R.dialog.style.setProperty('--c', hex(c.color));
   }
 
-  function openPort(port) {
-    popId = port.dataset.port;
-    returnPort = port;
+  function openCard(target, id, kind) {
+    popId = id;
+    returnTarget = target;
+    returnKind = kind;
     renderPopover(last);
     if (!popId) return;
+    if (!unlock) unlock = lockCardScroll(doc);
     R.popover.hidden = false;
     R.dialog.querySelector('[data-close]').focus({ preventScroll: true });
   }
@@ -331,17 +340,17 @@ export function mount(el, ctx) {
     if (e.target === R.popover || (R.dialog.contains(e.target) && e.target.closest('[data-close]'))) { closePopover(); return; }
     if (R.dialog.contains(e.target)) return;
     const port = e.target.closest('[data-port]');
-    if (port && root.contains(port)) { openPort(port); return; }
+    if (port && root.contains(port)) { openCard(port, port.dataset.port, 'port'); return; }
     const role = e.target.closest('[data-role-focus]');
     if (role) { setUi({ role: role.dataset.roleFocus }); return; }
     if (e.target.closest('[data-all-roles]')) { clearRole(); return; }
     if (e.target.closest('[data-activity-toggle]')) { setUi({ activityCollapsed: !ui().activityCollapsed }); return; }
     if (e.target.closest('.pl-lgc')) { if (ctx.setUi) ctx.setUi({ legend: true }); return; }
     const a = e.target.closest('.ag');
-    if (a && root.contains(a)) pick(a.dataset.id, false);
+    if (a && root.contains(a)) pick(a, false);
   };
   const onKey = e => {
-    if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('ag')) { e.preventDefault(); pick(e.target.dataset.id, true); }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('ag')) { e.preventDefault(); pick(e.target, true); }
   };
   // Capture Escape before the page's dock/inspector handler. A popover consumes only its own keys.
   const onDocKey = e => {
@@ -376,7 +385,6 @@ export function mount(el, ctx) {
     root.classList.toggle('fit', fit);
     if (!fit) {
       root.style.setProperty('--aw', Math.max(96, Math.round(A.activityW)) + 'px');
-      root.style.setProperty('--ah', Math.max(96, Math.round(A.activityH)) + 'px');
     }
     root.style.setProperty('--rw', ROLES.map(r => r.weight + 'fr').join(' '));
   }
@@ -533,7 +541,7 @@ export function mount(el, ctx) {
     R.toggle.setAttribute('aria-expanded', String(!collapsed));
     R.toggle.setAttribute('aria-label', (collapsed ? 'Show' : 'Hide') + ' Agent Activity');
     R.toggle.textContent = collapsed ? 'Show' : 'Hide';
-    if (collapsed && popId) closePopover();
+    if (collapsed && popId && returnKind === 'port') closePopover();
     const ph = model.ports.map(c => '<button type="button" class="pl-port' + (c.inferred ? ' prov-inferred' : '') + (c.stale ? ' stale' : '')
       + '" data-c="' + hex(c.color) + '" data-port="' + esc(c.id) + '" aria-haspopup="dialog" aria-label="'
       + esc('Port ' + c.pn + ': ' + c.name + ' on ' + c.machineName + (c.inferred ? ', ≈ inferred, not in records' : '') + (c.stale ? ', ' + c.staleText : ''))
@@ -589,6 +597,7 @@ export function mount(el, ctx) {
       if (last) render(last, new Set(['ui']));
     },
     destroy() {
+      closePopover();
       for (const t of timers) win.clearTimeout(t);
       timers.clear();
       if (ro) ro.disconnect();

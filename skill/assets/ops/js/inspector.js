@@ -161,12 +161,47 @@ export function inspectorHTML(state, ref, deps) {
   return null;
 }
 
+// Shared by the sheet and pipeline pop-out. Keep the original page position until the
+// last card closes, including when a pop-out is above an already open inspector.
+const scrollLocks = new WeakMap();
+export function lockCardScroll(doc) {
+  const root = doc.documentElement, win = doc.defaultView;
+  let lock = scrollLocks.get(doc);
+  if (!lock) {
+    lock = { x: win.scrollX || 0, y: win.scrollY || 0, count: 0 };
+    scrollLocks.set(doc, lock);
+    root.style.setProperty('--card-scroll-top', -lock.y + 'px');
+    root.style.setProperty('--card-scroll-left', -lock.x + 'px');
+    root.classList.add('card-open');
+  }
+  lock.count++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--lock.count) return;
+    root.classList.remove('card-open');
+    root.style.removeProperty('--card-scroll-top');
+    root.style.removeProperty('--card-scroll-left');
+    scrollLocks.delete(doc);
+    win.scrollTo({ left: lock.x, top: lock.y, behavior: 'instant' });
+  };
+}
+
 // DOM: el is #insp (role dialog). ctx.selected() is the open ref; ctx.openInspector(null) closes it.
 export function mount(el, ctx) {
+  const doc = el.ownerDocument, win = doc.defaultView;
   el.setAttribute('role', 'dialog');
   el.setAttribute('tabindex', '-1');
   el.hidden = true;
   let shown = null;
+  let unlock = null;
+  const syncLock = () => {
+    const sheet = !el.hidden && win.innerWidth <= 1180;
+    if (sheet && !unlock) unlock = lockCardScroll(doc);
+    else if (!sheet && unlock) { unlock(); unlock = null; }
+  };
+  win.addEventListener('resize', syncLock);
   const onClick = ev => { if (ev.target.closest('[data-close]')) ctx.openInspector(null); };
   el.addEventListener('click', onClick);
   return {
@@ -176,10 +211,11 @@ export function mount(el, ctx) {
       if (html == null) {
         if (!el.hidden) { el.hidden = true; el.innerHTML = ''; }
         shown = null;
+        syncLock();
         return;
       }
       if (html !== shown) {
-        const hadFocus = el.contains(document.activeElement);
+        const hadFocus = el.contains(doc.activeElement);
         el.innerHTML = html;
         shown = html;
         if (hadFocus) el.focus({ preventScroll: true });
@@ -189,8 +225,13 @@ export function mount(el, ctx) {
         el.setAttribute('aria-label', 'Inspector: ' + (ref.name || ref.id));
         if (ref.kbd) { const b = el.querySelector('[data-close]'); if (b) b.focus({ preventScroll: true }); }
       }
+      syncLock();
     },
     resize() {},
-    destroy() { el.removeEventListener('click', onClick); el.innerHTML = ''; },
+    destroy() {
+      if (unlock) { unlock(); unlock = null; }
+      win.removeEventListener('resize', syncLock);
+      el.removeEventListener('click', onClick); el.innerHTML = ''; el.hidden = true;
+    },
   };
 }

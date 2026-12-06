@@ -129,7 +129,7 @@ html.lg-off #lgTg{position:relative;transform:none}
 }
 
 /* ---------- inspector ---------- */
-.insp{--c:var(--n1);position:fixed;z-index:60;top:5.4rem;right:1rem;width:24rem;max-height:calc(100vh - 9rem - var(--dock-h));overflow:auto;
+.insp{--c:var(--n1);position:fixed;z-index:60;top:5.4rem;right:1rem;width:24rem;max-height:calc(100vh - 9rem - var(--dock-h));overflow:auto;overscroll-behavior:contain;
   background:#0a0d1c;border:1px solid var(--c);border-radius:10px;padding:.7rem .85rem .8rem;
   box-shadow:0 24px 70px #000e,0 0 26px color-mix(in srgb,var(--c) 30%,transparent)}
 .insp:focus{outline:none}
@@ -152,17 +152,23 @@ html.lg-off #lgTg{position:relative;transform:none}
 .insp .inf-t{color:var(--wait)}
 .evl{list-style:none;margin:0;padding:0;font:400 .6875rem/1.5 var(--mono)}
 .evl li{display:grid;grid-template-columns:4.1rem 7rem minmax(0,1fr);gap:.4rem;padding:.12rem 0;border-bottom:1px solid #ffffff08}
-.evl li span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.evl li span{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.evl li>span:only-child{grid-column:1/-1}
 .evl time{color:#6f78a3}
 .evl .dd{color:#b6bddc}
 .pvb{display:inline-block;font-size:.6875rem;padding:.05rem .45rem;border-radius:4px;border:1px solid var(--c)}
 .pvb.dsh{border:1px dashed var(--wait);color:var(--wait)}
 .pvb.decl{border-color:color-mix(in srgb,var(--c) 45%,var(--edge))}
 @media (max-width:1180px){
-  .insp{left:env(safe-area-inset-left,0px);right:env(safe-area-inset-right,0px);bottom:0;top:auto;width:auto;max-height:72vh;max-height:72dvh;
-    border-radius:12px 12px 0 0;border-bottom:0;padding-bottom:calc(1rem + env(safe-area-inset-bottom,0px))}
+  .insp{left:env(safe-area-inset-left,0px);right:env(safe-area-inset-right,0px);bottom:calc(4.5rem + env(safe-area-inset-bottom,0px));top:auto;width:auto;box-sizing:border-box;max-height:min(72vh,calc(100vh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)));max-height:min(72dvh,calc(100dvh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)));
+    border-radius:12px;padding-bottom:1rem;touch-action:pan-y}
   .insp .x{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
 }
+
+/* LP7: the only document overflow lock; absent when the last card closes.
+   A fixed body also prevents backdrop swipes on WebKit, preserving the page offset. */
+html.card-open,html.is-scroll-view.card-open{overflow:hidden;overscroll-behavior:none}
+html.card-open body{position:fixed;top:var(--card-scroll-top,0px);left:var(--card-scroll-left,0px);width:100%;overflow:hidden}
 
 /* ---------- focused views: terminal keeps its static viewport frame ---------- */
 html.is-view:not(.is-scroll-view),html.is-view:not(.is-scroll-view) body{height:100%;overflow:hidden}
