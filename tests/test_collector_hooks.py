@@ -3,6 +3,11 @@ import importlib.util
 import io
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+import subprocess
+import sys
+import threading
+import time
 from unittest.mock import patch
 
 from tests.test_collector_spool import CollectorCase
@@ -264,6 +269,9 @@ class HooksTests(CollectorCase):
         with patch.object(self.collector.os, "rename", side_effect=racing_rename):
             with patch.object(self.collector.os, "unlink", side_effect=racing_unlink):
                 adapter.poll(writer, 1000)
+                self.assertEqual(len(self.events()), 2)
+                self.assertEqual(list(self.inbox.glob(".draining-*")), [])
+                self.assertTrue(self.path.exists())
                 adapter.poll(writer, 1121)
         self.assertEqual(injected, [True])
         self.assertEqual(len(self.events()), 3)
@@ -326,8 +334,11 @@ class HooksTests(CollectorCase):
             if not raced:
                 raced.append(True)
                 adapter.poll(writer, 1000)
-                self.assertFalse(self.path.exists())
-                self.assertEqual(len(list(self.inbox.glob(".draining-*"))), 1)
+                # A writer's lock now prevents even the first read. Retirement
+                # waits until the next poll, after that writer has committed.
+                self.assertTrue(self.path.exists())
+                self.assertEqual(self.events(), [])
+                self.assertEqual(list(self.inbox.glob(".draining-*")), [])
             return original(descriptor, raw)
 
         payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
@@ -359,6 +370,7 @@ class HooksTests(CollectorCase):
         with patch.object(self.collector.os, "rename", side_effect=append_at_rename):
             with patch.object(writer, "emit", side_effect=fail_second):
                 adapter.poll(writer, 1000)
+        self.assertEqual(calls, [True, True])
         self.assertFalse(self.path.exists())
         self.assertEqual(len(list(self.inbox.glob(".draining-*"))), 1)
         writer.close()
@@ -366,6 +378,180 @@ class HooksTests(CollectorCase):
         self.adapter().poll(writer, 1001)
         self.assertEqual(len(self.events()), 2)
         self.assertEqual(list(self.inbox.glob(".draining-*")), [])
+
+    def test_trailing_partial_bytes_after_rename_are_not_deleted(self):
+        raw = self.line()
+        self.path.write_bytes(raw)
+        writer, adapter = self.spool(), self.adapter()
+        rename = os.rename
+
+        def append_partial(source, target, **kwargs):
+            with self.path.open("ab") as stream:
+                stream.write(raw[:-1])
+            return rename(source, target, **kwargs)
+
+        with patch.object(self.collector.os, "rename", side_effect=append_partial):
+            adapter.poll(writer, 1000)
+        private = list(self.inbox.glob(".draining-*"))
+        self.assertEqual(len(private), 1)
+        self.assertEqual(private[0].read_bytes(), raw + raw[:-1])
+        self.assertEqual(len(self.events()), 1)
+        writer.close()
+        writer = self.spool()
+        with private[0].open("ab") as stream:
+            stream.write(b"\n")
+        adapter.poll(writer, 1001)
+        self.assertEqual(len(self.events()), 2)
+        self.assertFalse(private[0].exists())
+
+    def test_crash_after_rename_uses_private_checkpoint_without_replay(self):
+        class Crash(BaseException):
+            pass
+
+        self.path.write_bytes(self.line())
+        writer, adapter = self.spool(), self.adapter()
+        rename, save = os.rename, writer.save_state
+        crashed = []
+
+        def crash_after_rename(source, target, **kwargs):
+            rename(source, target, **kwargs)
+            crashed.append(True)
+            raise Crash()
+
+        def save_before_crash_only():
+            if not crashed:
+                save()
+
+        with patch.object(self.collector.os, "rename", side_effect=crash_after_rename):
+            with patch.object(writer, "save_state", side_effect=save_before_crash_only):
+                with self.assertRaises(Crash):
+                    adapter.poll(writer, 1000)
+        self.assertEqual(len(self.events()), 1)
+        self.assertEqual(len(list(self.inbox.glob(".draining-*"))), 1)
+        writer.close()
+        writer = self.spool()
+        self.adapter().poll(writer, 1001)
+        self.assertEqual(len(self.events()), 1)
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_session_must_match_canonical_and_draining_file_names(self):
+        raw = json.loads(self.line())
+        raw["data"]["session_id"] = "session-other"
+        self.path.write_bytes(json.dumps(raw).encode() + b"\n")
+        (self.inbox / ".draining-0123456789abcdef-claude-session-1.jsonl").write_bytes(
+            json.dumps(raw).encode() + b"\n")
+        self.adapter().poll(self.spool(), 1000)
+        self.assertEqual([event["kind"] for event in self.events()], ["adapter.unsupported"] * 2)
+
+    def test_short_write_rollback_then_valid_event_before_and_after_rename(self):
+        hook = self.hook_module()
+        writer, adapter = self.spool(), self.adapter()
+        raw = self.line()
+        write, truncate, rename = os.write, os.ftruncate, os.rename
+        for after_rename in (False, True):
+            with self.subTest(after_rename=after_rename):
+                self.path.write_bytes(raw)
+                paused, release = threading.Event(), threading.Event()
+                rollback_sizes = []
+                results = []
+                payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+
+                def run_hook():
+                    results.append(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}))
+
+                thread = threading.Thread(target=run_hook)
+
+                def short_write(descriptor, content):
+                    if threading.current_thread() is thread:
+                        return write(descriptor, content[:13])
+                    return write(descriptor, content)
+
+                def paused_rollback(descriptor, size):
+                    if threading.current_thread() is thread:
+                        rollback_sizes.append(size)
+                        paused.set()
+                        if not release.wait(5):
+                            raise RuntimeError("synthetic rollback wait expired")
+                        truncate(descriptor, size)
+                        # A valid next commit reuses the rolled-back offset, on
+                        # either the canonical or the renamed inode.
+                        write(descriptor, raw.replace(b"use-1", b"use-3"))
+                        return
+                    return truncate(descriptor, size)
+
+                def start_writer():
+                    thread.start()
+                    self.assertTrue(paused.wait(5))
+
+                def race_rename(source, target, **kwargs):
+                    start_writer()
+                    return rename(source, target, **kwargs)
+
+                before = len(self.events())
+                with patch.object(hook.os, "write", side_effect=short_write):
+                    with patch.object(hook.os, "ftruncate", side_effect=paused_rollback):
+                        try:
+                            if after_rename:
+                                with patch.object(self.collector.os, "rename", side_effect=race_rename):
+                                    adapter.poll(writer, 1000)
+                                self.assertEqual(len(self.events()), before + 1)
+                            else:
+                                start_writer()
+                                adapter.poll(writer, 1000)
+                                self.assertEqual(len(self.events()), before)
+                        finally:
+                            release.set()
+                            if thread.ident is not None:
+                                thread.join(5)
+                            self.assertFalse(thread.is_alive())
+                self.assertEqual(rollback_sizes, [len(raw)])
+                self.assertEqual(results, [0])
+                adapter.poll(writer, 1001)
+                delivered = self.events()[before:]
+                self.assertEqual([event["kind"] for event in delivered], ["tool.start"] * 2)
+                self.assertEqual([event["data"]["tool_use_id"] for event in delivered], ["use-1", "use-3"])
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_real_parallel_hooks_deliver_exactly_once_during_frequent_retirement(self):
+        writer, adapter = self.spool(), self.adapter()
+        expected = {}
+        started = time.monotonic()
+
+        def run_hook(session, identifier):
+            payload = json.dumps(dict(hook_event_name="PreToolUse", session_id=session,
+                                      tool_name="Read", tool_use_id=identifier)).encode()
+            result = subprocess.run([sys.executable, "-I", str(ROOT / "skill/scripts/lab_hook.py")],
+                                    input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    env={"LAB_COLLECTOR_HOME": str(self.home), "HOME": str(self.home)}, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+
+        for concurrency in (2, 5, 50):
+            for sessions in (1, 4):
+                with self.subTest(concurrency=concurrency, sessions=sessions):
+                    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                        futures = []
+                        for index in range(200):
+                            identifier = "use-%s-%s-%s" % (concurrency, sessions, index)
+                            session = "session-%s" % (index % sessions)
+                            expected[identifier] = session
+                            futures.append(pool.submit(run_hook, session, identifier))
+                        while not all(future.done() for future in futures):
+                            self.assertLess(time.monotonic() - started, 100)
+                            adapter.poll(writer, 1000)
+                            time.sleep(0.002)
+                        for future in futures:
+                            future.result(timeout=10)
+                    adapter.poll(writer, 1001)
+                    events = self.events()
+                    self.assertEqual(len(events), len(expected))
+                    self.assertTrue(all(event["kind"] == "tool.start" for event in events))
+                    self.assertEqual({event["data"]["tool_use_id"]: event["data"]["session_id"]
+                                      for event in events}, expected)
+                    for event in events:
+                        identifier = event["data"]["tool_use_id"]
+                        self.assertEqual(event["data"], dict(harness="claude", session_id=expected[identifier],
+                                         hook_pid=os.getpid(), tool_name="Read", tool_use_id=identifier))
+                    self.assertEqual(list(self.inbox.iterdir()), [])
 
     def test_offset_is_checkpointed_before_emit_and_rolled_back_after_failed_append(self):
         raw = self.line()

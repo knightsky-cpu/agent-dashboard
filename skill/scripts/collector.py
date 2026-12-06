@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 import fcntl
 import importlib.util
+import ipaddress
 import json
 import math
 import os
@@ -55,13 +56,31 @@ for _kind, _key in (("tool.end", "duration_ms"), ("approval.wait", "tool_name"),
     DATA_KEYS[_kind].add(_key)
 
 
+def _address_free(value):
+    if not value.strip() or value != value.strip():
+        return False
+    for part in value.split(" "):
+        # Check both forms: stripping a port from ::1 would hide the address.
+        for candidate in (part.removesuffix("."), re.sub(r":\d+$", "", part).removesuffix(".")):
+            if (re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", candidate)
+                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", candidate)
+                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", candidate)):
+                return False
+            try:
+                ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            return False
+    return True
+
+
 def _hook_check(value, form):
     patterns = {"id": r"[A-Za-z0-9._:-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
                 "recipient": r"[A-Za-z0-9._:-]{1,64}(?: \[[A-Fa-f0-9]{4,16}\])?",
                 "error": r"[A-Za-z0-9_-]{1,64}"}
     if form in patterns:
         return (isinstance(value, str) and re.fullmatch(patterns[form], value) is not None
-                and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", value.split(" [", 1)[0]) is None)
+                and _address_free(value))
     if form == "bool":
         return type(value) is bool
     if form == "pid":
@@ -180,6 +199,7 @@ def _validate_state(state):
 
 
 def _valid_hook_state(name, entry):
+    # quiet_since is retained for compatibility with saved K1 state.
     return (_hook_source_name(name) is not None
             and isinstance(entry, dict) and set(entry) == {"offset", "dev", "ino", "size", "mtime_ns", "quiet_since"}
             and all(type(entry[key]) is int and entry[key] >= 0
@@ -764,15 +784,29 @@ class ClaudeHooks:
         self.inbox = Path(inbox)
         self.mono = mono
 
-    def _drain(self, spool, stream, size, source, state, now):
-        stream.seek(state["offset"])
-        while stream.tell() < size:
+    def _drain(self, spool, descriptor, size, source, state, now):
+        while state["offset"] < size:
             before = state["offset"]
-            raw = stream.readline(4097)
-            oversized = len(raw) > 4096
-            if oversized:
-                while raw and not raw.endswith(b"\n"):
-                    raw = stream.readline(4097)
+            # One committed line per lock. Nothing buffered survives the unlock;
+            # spool persistence must not hold up hooks on this inbox inode.
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            try:
+                end = min(size, os.fstat(descriptor).st_size)
+                offset, length, raw = before, 0, b""
+                while offset < end:
+                    raw = os.pread(descriptor, min(4097, end - offset), offset)
+                    if not raw:
+                        break
+                    newline = raw.find(b"\n")
+                    if newline >= 0:
+                        raw = raw[:newline + 1]
+                    offset += len(raw)
+                    length += len(raw)
+                    if newline >= 0:
+                        break
+                oversized = length > 4096
+            finally:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
             if not raw.endswith(b"\n"):
                 break
             kind, data, timestamp = "adapter.unsupported", None, now
@@ -794,7 +828,7 @@ class ClaudeHooks:
                     data = None
             if data is None:
                 data = {"adapter": "claude-hook", "reason": reason}
-            state["offset"] = stream.tell()
+            state["offset"] = offset
             try:
                 spool.emit(kind, data, timestamp, self.mono(), adapter="claude-hook")
             except Exception:
@@ -831,8 +865,7 @@ class ClaudeHooks:
                             tracked[name] = state
                         elif (info.st_size, info.st_mtime_ns) != (state["size"], state["mtime_ns"]):
                             state.update(size=info.st_size, mtime_ns=info.st_mtime_ns, quiet_since=now)
-                        stream = stack.enter_context(os.fdopen(descriptor, "rb", closefd=False))
-                        self._drain(spool, stream, info.st_size, source, state, now)
+                        self._drain(spool, descriptor, info.st_size, source, state, now)
                         if state["offset"] != info.st_size:
                             continue
                         if name == source:
@@ -853,11 +886,11 @@ class ClaudeHooks:
                             seen.discard(name)
                             name = private
                             seen.add(name)
-                        # A writer already holding the file may finish after rename.
-                        # Defer deletion until that writer releases its nonblocking lock.
-                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        # Drain anything a writer committed around the rename, then
+                        # lock again for the size check and deletion as one step.
                         latest = os.fstat(descriptor)
-                        self._drain(spool, stream, latest.st_size, source, state, now)
+                        self._drain(spool, descriptor, latest.st_size, source, state, now)
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         if state["offset"] == os.fstat(descriptor).st_size:
                             os.unlink(name, dir_fd=directory)
                             seen.discard(name)

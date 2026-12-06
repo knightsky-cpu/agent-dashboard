@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Silent, metadata-only observer. Installation is a separate owner action."""
 import fcntl
+import ipaddress
 import json
 import math
 import os
@@ -12,11 +13,31 @@ import time
 MAX_INPUT_BYTES = 1048576
 MAX_LINE_BYTES = 4096
 MAX_FILE_BYTES = 1048576
+APPEND_ATTEMPTS = 201
+RETRY_SLEEP = 0.0005
+
+
+def _address_free(value):
+    if not value.strip() or value != value.strip():
+        return False
+    for part in value.split(" "):
+        # Check both forms: stripping a port from ::1 would hide the address.
+        for candidate in (part.removesuffix("."), re.sub(r":\d+$", "", part).removesuffix(".")):
+            if (re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", candidate)
+                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", candidate)
+                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", candidate)):
+                return False
+            try:
+                ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            return False
+    return True
 
 
 def _text(value, pattern):
     return (isinstance(value, str) and re.fullmatch(pattern, value) is not None
-            and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", value.split(" [", 1)[0]) is None)
+            and _address_free(value))
 
 
 def _id(value):
@@ -73,7 +94,7 @@ def _metadata(payload, environ):
         optional["teammate_name"] = _name
     elif kind == "turn.stop":
         data["ok"] = name == "Stop"
-        optional["error_type"] = lambda value: isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) is not None
+        optional["error_type"] = lambda value: _text(value, r"[A-Za-z0-9_-]{1,64}")
     elif kind == "compaction":
         checks["trigger"] = lambda value: value in ("manual", "auto")
         optional = {}
@@ -110,10 +131,16 @@ def _append(home, session, raw):
             if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
                 return
             name = "claude-%s.jsonl" % session
-            # Retry only when retirement moved the file opened by this hook.
-            for _ in range(3):
-                descriptor = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT |
-                                     os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=inbox)
+            # At most 200 half-ms sleeps (100 ms requested wait), for contention
+            # and retirement races alike. Never wait on a blocking flock.
+            for attempt in range(APPEND_ATTEMPTS):
+                if attempt:
+                    time.sleep(RETRY_SLEEP)
+                try:
+                    descriptor = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT |
+                                         os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=inbox)
+                except FileNotFoundError:
+                    continue
                 try:
                     info = os.fstat(descriptor)
                     if not stat.S_ISREG(info.st_mode):
@@ -122,12 +149,6 @@ def _append(home, session, raw):
                         # Keep a rollback from truncating another hook's append.
                         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
-                        try:
-                            current = os.stat(name, dir_fd=inbox, follow_symlinks=False)
-                        except FileNotFoundError:
-                            continue
-                        if (current.st_dev, current.st_ino) == (info.st_dev, info.st_ino):
-                            return
                         continue
                     try:
                         current = os.stat(name, dir_fd=inbox, follow_symlinks=False)

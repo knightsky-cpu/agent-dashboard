@@ -1,4 +1,5 @@
 """Private SQLite storage for validated collector envelopes (Python 3.9)."""
+import ipaddress
 import json
 import math
 from pathlib import Path
@@ -107,13 +108,31 @@ def _check_data_keys(value):
             _check_data_keys(item)
 
 
+def _address_free(value):
+    if not value.strip() or value != value.strip():
+        return False
+    for part in value.split(" "):
+        # Check both forms: stripping a port from ::1 would hide the address.
+        for candidate in (part.removesuffix("."), re.sub(r":\d+$", "", part).removesuffix(".")):
+            if (re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", candidate)
+                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", candidate)
+                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", candidate)):
+                return False
+            try:
+                ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            return False
+    return True
+
+
 def _hook_check(value, form):
     patterns = {"id": r"[A-Za-z0-9._:-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
                 "recipient": r"[A-Za-z0-9._:-]{1,64}(?: \[[A-Fa-f0-9]{4,16}\])?",
                 "error": r"[A-Za-z0-9_-]{1,64}"}
     if form in patterns:
         return (isinstance(value, str) and re.fullmatch(patterns[form], value) is not None
-                and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}", value.split(" [", 1)[0]) is None)
+                and _address_free(value))
     if form == "bool":
         return type(value) is bool
     if form == "pid":

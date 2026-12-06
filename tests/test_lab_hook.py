@@ -18,7 +18,11 @@ CONTENT = {key: "private-%s-marker" % key for key in (
     "prompt", "tool_input", "tool_response", "error", "message", "last_assistant_message",
     "compact_summary", "custom_instructions", "task_subject", "task_description", "content",
     "cwd", "transcript_path", "path", "command")}
-HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invalid", "999.999.999.999")
+HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invalid", "999.999.999.999",
+                    "192.0.2.1:8080", "2001:db8::1", "::1", "::ffff:192.0.2.1",
+                    "aa:bb:cc:dd:ee:ff", "host 192.0.2.1", "192.0.2.1.", "   ",
+                    " alpha", "alpha ", "192.0.2.1:8080 [abcd]", "2001:db8::1 [abcd]",
+                    "host 2001:db8::1", "aa-bb-cc-dd-ee-ff")
 CASES = [
     ("PreToolUse", "tool.start", {"tool_name": "Read", "tool_use_id": "use-1"}),
     ("PostToolUse", "tool.end", {"tool_name": "Read", "tool_use_id": "use-1", "ok": True}),
@@ -217,6 +221,67 @@ class HookTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before)
         self.call(good)
         self.assertEqual(len(self.lines()), 2)
+
+    def test_busy_sibling_lock_is_retried_instead_of_dropping_event(self):
+        flock = self.hook.fcntl.flock
+        attempts = []
+
+        def busy(descriptor, operation):
+            attempts.append(operation)
+            if len(attempts) <= 50:
+                raise BlockingIOError("synthetic sibling writer")
+            return flock(descriptor, operation)
+
+        with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+            self.call(dict(hook_event_name="Stop", session_id="session-1"))
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(len(attempts), 51)
+
+    def test_persistent_contention_has_a_small_bounded_wait(self):
+        with patch.object(self.hook.fcntl, "flock", side_effect=BlockingIOError):
+            with patch.object(self.hook.time, "sleep") as sleep:
+                started = time.monotonic()
+                self.call(dict(hook_event_name="Stop", session_id="session-1"))
+        self.assertEqual(self.lines(), [])
+        self.assertGreater(sleep.call_count, 1)
+        self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 0.101)
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_open_enoent_during_retirement_is_retried(self):
+        original = os.open
+        attempts = []
+
+        def open_race(name, *args, **kwargs):
+            if name == "claude-session-1.jsonl":
+                attempts.append(True)
+                if len(attempts) == 1:
+                    raise FileNotFoundError("synthetic rename race")
+            return original(name, *args, **kwargs)
+
+        with patch.object(self.hook.os, "open", side_effect=open_race):
+            self.call(dict(hook_event_name="Stop", session_id="session-1"))
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_rollback_refreshes_size_under_lock_preserving_sibling_commit(self):
+        good = dict(hook_event_name="Stop", session_id="session-1")
+        self.call(good)
+        path = self.home / "inbox/claude-session-1.jsonl"
+        sibling = path.read_bytes()
+        flock, write = self.hook.fcntl.flock, os.write
+        committed = []
+
+        def sibling_before_lock(descriptor, operation):
+            with path.open("ab", buffering=0) as stream:
+                stream.write(sibling)
+            committed.append(True)
+            return flock(descriptor, operation)
+
+        with patch.object(self.hook.fcntl, "flock", side_effect=sibling_before_lock):
+            with patch.object(self.hook.os, "write", side_effect=lambda fd, raw: write(fd, raw[:13])):
+                self.call(good)
+        self.assertEqual(committed, [True])
+        self.assertEqual(path.read_bytes(), sibling * 2)
 
     def test_existing_inbox_permissions_and_ownership_are_never_changed(self):
         self.home.mkdir()
