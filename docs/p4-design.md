@@ -249,3 +249,78 @@ Observed: solid. Reported (and declared): outlined. Inferred: dashed, orange, wi
 ## 9. Privacy
 
 Fixtures use machines `alpha`, `bravo`, `charlie`, `delta`, `echo` (host_ids include `bravo-1` and an unmapped `foxtrot`) and labels like `lane-1`. No real hosts, users, paths, emails or usage figures anywhere. The machine `host` field is never rendered; the SSH alias never reaches the browser.
+
+
+## 10. Holo Space renderer (LH2; dock integration remains LH3)
+
+The owner decision in `docs/briefs/p4-holo.md` supersedes D11 for the Graph tab and
+ops graph dock: Holo Space will replace Tree everywhere; Ring stays. LH2 supplies
+`holo-view.js` and `holo.css` and registers those two resources in the boot lists.
+It does **not** change the mounted Tree/Ring switch, shortcuts, persisted mode or
+retire Tree; those are LH3. The renderer uses only the existing store and shared
+inspector renderer/scroll lock, with no library, network call or new storage key.
+
+`mount(el, ctx)` returns `render`, `resize` and `destroy` like Ring. Camera, focused
+machine, stable slots and historical scene evidence are transient per-document
+WeakMap state, so remounts, view switches, expansion and hidden pages always chain
+the previous scene. Store identity changes or a rewound event id clear historical
+evidence. Removed agents leave the current scene. The stale boundary wins over
+carried evidence newer than that boundary, even if the node becomes unobserved;
+carried evidence otherwise remains historical and is not re-resolved against a
+changed process roster. Without a stale boundary, distance freezes only when the
+old and new observed flags agree, so new evidence cannot remain on the unknown shell.
+
+Each machine is a free-floating cloud around a small core spark, with a facing
+name label, above a faint shared floor grid. There are no machine rings, halos,
+lattices, stage decks or floor circles. Stage height comes from role/kind, explicitly
+labelled as a role rather than a live stage. Age distance remains logarithmic from
+18 to 100 units and caps at ten minutes; the distinct 118-unit outer shell means
+no observed activity. CPU has a nonzero missing-sample floor and is labelled
+"no sample" when absent. Stable angular slots retain the approved fifty-agent
+capacity; re-quantising beyond 64 in one band remains outside that scene contract.
+
+A common solid-footprint scale per machine/stage fits CPU sizes into actual
+world-space gaps; perspective applies another common scale if the gaps are
+foreshortened. Relative CPU sizes within each band stay intact, measured positions
+never move to solve overlaps, and no pixel-radius floor can undo that separation.
+At crowded or edge-on angles solid points can become very small; names stay in the
+DOM list and focused labels. Soft busy glow can overlap. Machine centre spacing
+increases with the machine count so twelve outer shells plus maximum node sizes
+remain apart. Drawn footprints, rather than broad touch targets, are separated;
+canvas picking still chooses the front-most node within its touch radius.
+
+Drag orbits with inertia; pinch/wheel zooms; right drag or two fingers pan. An
+unfocused wheel scrolls the page; focus/touch engages scene zoom. Double-tapping a
+cloud or choosing its machine chip flies the camera in and filters the real DOM
+agent list. Reset view and 0 return to all machines. Camera controls are native
+44-pixel-minimum buttons. With the scene focused, arrows orbit, plus/minus zoom,
+1–9 choose machines and Enter opens the focused or first agent. Every agent name
+is independently reachable by Tab without using the canvas.
+
+Each newly observed, attributed live event gets a core-to-node comet, deduplicated
+by event id and expiring against its original timestamp. Backfill alone never
+animates; inferred and stale nodes never emit trails. Optional event-order ribbons
+say "event order, not a message between agents". There is no links switch or fake
+agent relationship. Stale labels say "stale since HH:MM", or "time unknown" when
+the boundary is absent. Stale nodes have no breathing glow. Reduced motion disables
+comets, flights, inertia, auto-rotation and animation loops; observed events get a
+static highlight cleared by one expiry timer. Idle auto-rotation stops on interaction
+and can be toggled with a button. Draws and pointer bursts share a 60-fps cap;
+stationary scenes draw only on change. Page visibility, intersection visibility,
+the active-view predicate and unmount stop the loop.
+
+On the focused view and ops at 1180 pixels or below, nodes open a top-aligned
+pop-out using the existing inspector details. Wide ops delegates to its inspector.
+The pop-out contains overscroll, clears top/bottom safe areas and the floating
+bottom bar, traps Tab, owns page shortcuts and closes by button, backdrop or
+Escape. Every open starts at the top; live details refresh preserves reading
+position. All closes, roster removal, view deactivation and unmount release the shared scroll lock
+and restore focus to the opener or a surviving fallback. Ordinary page geometry
+is square below 520 pixels and 16:10 above, based only on width. Lists and controls
+follow in natural flow; inside the existing expanded dock frame the host scrolls
+vertically with the same scene state. Expansion and its lock remain dock-owned.
+
+Node synthetic DOM, camera/canvas, footprint, lifecycle, CSS and security checks
+are automated evidence only. The lead owns visual comparison with the rings-removed
+prototype at 382×562, 704×786, 786×669 and 1440×900, plus actual phone smoothness
+and WebKit acceptance. No browser or server is started by the builder.

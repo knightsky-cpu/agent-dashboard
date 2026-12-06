@@ -1,0 +1,44 @@
+/* Holo Space owns its width-derived scene and natural-height reading flow. */
+.hv{width:100%;min-width:0;color:#e8ecff;font:14px/1.45 var(--text,system-ui)}
+.hv *{box-sizing:border-box}
+.hv-scene{position:relative;width:100%;aspect-ratio:1 / 1;overflow:clip;touch-action:none;user-select:none;cursor:grab;border:1px solid #23306a;border-radius:4px;background:radial-gradient(ellipse at 50% 55%,#0d1430,#06081a 60%,#030409);box-shadow:inset 0 0 60px #000,0 0 24px #00e5ff14}
+@media(min-width:520px){.hv-scene{aspect-ratio:16 / 10}}
+.hv-scene:active{cursor:grabbing}
+.hv-scene canvas{display:block;position:absolute;inset:0;width:100%;height:100%}
+.hv-br{position:absolute;width:22px;height:22px;pointer-events:none;border:2px solid #00e5ff;filter:drop-shadow(0 0 5px #00e5ff);opacity:.8}
+.hv-tl{top:6px;left:6px;border-right:0;border-bottom:0}.hv-tr{top:6px;right:6px;border-left:0;border-bottom:0}
+.hv-bl{bottom:6px;left:6px;border-right:0;border-top:0}.hv-brt{bottom:6px;right:6px;border-left:0;border-top:0}
+.hv-camera,.hv-focus{position:absolute;pointer-events:none;left:14px;right:14px;width:fit-content;max-width:calc(100% - 28px);padding:2px 6px;background:#05070fe6;border-left:2px solid #00e5ff;color:#c9d0f0;font:12px/1.35 var(--mono,monospace);overflow-wrap:anywhere}
+.hv-camera{top:12px}.hv-focus{top:48px}
+.hv-controls{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.hv button{font:inherit;color:#e8ecff;background:#0b0f26;border:1px solid #2b3670;border-radius:4px;cursor:pointer;min-width:44px;min-height:44px;padding:8px 10px;max-width:100%;overflow-wrap:anywhere;text-align:left}
+.hv button:hover{border-color:#00e5ff}.hv button[aria-pressed="true"]{border-color:#00e5ff;background:#123243}
+.hv button:disabled{opacity:.65;cursor:default}
+.hv button:focus-visible,.hv-scene:focus-visible{outline:2px solid #00e5ff;outline-offset:2px}
+.hv-caption,.hv-key{color:#c9d0f0;font-size:13px;overflow-wrap:anywhere}
+.hv-machines{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:6px;margin:8px 0}
+.hv-machines button{border-left:3px solid var(--c,#c9d0f0)}
+.hv-machines b,.hv-machines span,.hv-node b,.hv-node span{display:block;overflow-wrap:anywhere;white-space:normal}
+.hv-machines span,.hv-node span{color:#c9d0f0;font-size:13px}
+.hv-agents{display:grid;gap:6px;min-width:0}.hv-agents h3,.hv-key h3{margin:12px 0 4px;font:600 14px var(--disp,system-ui)}
+.hv-node{width:100%}.hv-node.hv-inferred{border:1px dashed #ff9a5c}.hv-node.hv-stale{border-color:#58627e;background:#0a0d20}
+.hv-node.hv-inferred.hv-stale{border-color:#aa795d}
+.hv-key{border-top:1px solid #23306a;margin-top:12px;padding:0 4px 12px}
+.hv-pop[hidden]{display:none}
+.hv-pop{position:fixed;inset:0;z-index:120;display:flex;justify-content:center;align-items:flex-start;padding:calc(env(safe-area-inset-top,0px) + 1rem) max(8px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 4.5rem) max(8px,env(safe-area-inset-left,0px))}
+.hv-backdrop{position:absolute;inset:0;background:#000b;touch-action:none;overscroll-behavior:contain}
+.hv-dialog{position:relative;width:min(620px,100%);min-width:0;max-height:100%;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;border:1px solid #46658a;border-radius:4px;background:#0b0f20;padding:16px;color:#e8ecff}
+.hv-details .ih{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.hv-details h2{font-size:18px;overflow-wrap:anywhere;flex:1}.hv-details .sh{width:24px;height:24px;flex:none}
+.hv-details .row{display:grid;grid-template-columns:minmax(5rem,.7fr) minmax(0,1.5fr);gap:10px;margin:8px 0}
+.hv-details .row>*{min-width:0;overflow-wrap:anywhere}.hv-details .row>span,.hv-details .gl,.hv-details .pvt{color:#c9d0f0}
+.hv-details .evl{list-style:none;margin:8px 0;padding:0;font-size:13px;line-height:1.45}
+.hv-details .evl li{grid-template-columns:minmax(0,1fr)}
+.hv-details .evl li,.hv-details .evl span{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.hv-details .evl time{color:#c9d0f0}.hv-details .pvb{font-size:13px}
+
+/* The host keeps lists reachable inside the dock and LP8's transient full-screen
+   frame. In the ordinary focused page it takes natural height, never a share of
+   viewport height. These rules only affect an actually mounted Holo view. */
+.dk-view.hv-host{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
+.app.scroll-view .dk-view.hv-host{height:auto;min-height:0;overflow:visible}
+.app.scroll-view>#dock.dock.fill[data-state="max"] .dk-view.hv-host{height:100%;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}

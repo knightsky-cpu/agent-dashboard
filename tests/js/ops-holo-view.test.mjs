@@ -1,0 +1,450 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { layoutHolo } from '../../skill/assets/ops/js/holo-layout.js';
+import { camera, project } from '../../skill/assets/ops/js/holo-math.js';
+const holo = await import('../../skill/assets/ops/js/holo-view.js').catch(e => {
+  if (e.code === 'ERR_MODULE_NOT_FOUND' && /holo-view/.test(e.message)) return {};
+  throw e;
+});
+class Element {
+  constructor(tag, doc) {
+    this.tagName = tag.toUpperCase(); this.ownerDocument = doc; this.children = []; this.attrs = {}; this.dataset = {};
+    this.handlers = {}; this.captureHandlers = {}; this.hidden = false; this.inert = false; this.clientWidth = 0; this.clientHeight = 0; this._text = '';
+    this.style = { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; }, getPropertyValue(k) { return this[k] || ''; } };
+    this.classList = { contains: c => this.className.split(/\s+/).includes(c),
+      add: c => { if (!this.classList.contains(c)) this.className += ' ' + c; },
+      remove: c => { this.className = this.className.split(/\s+/).filter(x => x !== c).join(' '); },
+      toggle: (c, yes) => { if (yes) this.classList.add(c); else this.classList.remove(c); } };
+  }
+  set className(v) { this.attrs.class = v; } get className() { return this.attrs.class || ''; }
+  setAttribute(k, v) {
+    v = String(v).replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    this.attrs[k] = String(v);
+    if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+    if (k === 'hidden') this.hidden = true;
+  }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  get parentElement() { return this.parentNode; }
+  get offsetWidth() { return this.clientWidth; }
+  get offsetHeight() { return this.clientHeight; }
+  append(...xs) { for (const x of xs) { x.parentNode = this; this.children.push(x); } }
+  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(x => x !== this); this.parentNode = null; }
+  contains(x) { return this === x || this.children.some(c => c.contains(x)); }
+  matches(sel) {
+    if (sel.includes(',')) return sel.split(',').some(s => this.matches(s.trim()));
+    const attrs = [...sel.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
+    if (!attrs.every(([, k, v]) => this.getAttribute(k) !== null && (v === undefined || this.getAttribute(k) === v))) return false;
+    const plain = sel.replace(/\[[^\]]+\]/g, '');
+    const tag = plain.match(/^[\w-]+/);
+    if (tag && tag[0].toUpperCase() !== this.tagName) return false;
+    return [...plain.matchAll(/\.([\w-]+)/g)].every(([, c]) => this.classList.contains(c));
+  }
+  closest(sel) { return this.matches(sel) ? this : this.parentNode?.closest(sel) || null; }
+  querySelectorAll(sel) {
+    const parts = sel.trim().split(/\s+/), end = parts.pop(), out = [];
+    const visit = n => { for (const c of n.children) {
+      if (c.matches(end) && (!parts.length || c.parentNode?.closest(parts.join(' ')))) out.push(c);
+      visit(c);
+    } };
+    visit(this); return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  set innerHTML(html) {
+    for (const c of this.children) c.parentNode = null;
+    this.children = []; this._html = html; this._text = '';
+    const stack = [this];
+    for (const m of html.matchAll(/<\/?[^>]+>|[^<]+/g)) {
+      const token = m[0];
+      if (token.startsWith('</')) { if (stack.length > 1) stack.pop(); }
+      else if (token.startsWith('<')) {
+        const tag = token.match(/^<([\w-]+)/)?.[1]; if (!tag) continue;
+        const el = new Element(tag, this.ownerDocument);
+        for (const a of token.matchAll(/\s([\w-]+)(?:="([^"]*)")?/g)) el.setAttribute(a[1], a[2] ?? '');
+        stack.at(-1).append(el);
+        if (!/\/>$/.test(token) && !['input', 'br', 'hr'].includes(tag)) stack.push(el);
+      } else stack.at(-1)._text += token;
+    }
+  }
+  getBoundingClientRect() { return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight }; }
+  setPointerCapture() {}
+  releasePointerCapture() {}
+  get innerHTML() { return this._html || ''; }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+  addEventListener(k, fn, capture = false) { ((capture ? this.captureHandlers : this.handlers)[k] ||= new Set()).add(fn); }
+  removeEventListener(k, fn, capture = false) { (capture ? this.captureHandlers : this.handlers)[k]?.delete(fn); }
+  focus() { this.ownerDocument.activeElement = this; }
+}
+function dom() {
+  const doc = new Element('document', null); doc.ownerDocument = doc;
+  doc.createElement = tag => new Element(tag, doc);
+  doc.documentElement = doc.createElement('html'); doc.append(doc.documentElement);
+  doc.body = doc.createElement('body'); doc.documentElement.append(doc.body);
+  doc.defaultView = { scrollX: 0, scrollY: 375, scrollTo(o) { this.scrollX = o.left; this.scrollY = o.top; }, addEventListener: (...args) => doc.addEventListener(...args), removeEventListener: (...args) => doc.removeEventListener(...args), innerWidth: 669, setTimeout, clearTimeout, getComputedStyle: () => ({ fontSize: '16px', getPropertyValue: () => '' }) };
+  const el = doc.createElement('div'); doc.body.append(el);
+  return { doc, el };
+}
+function fire(target, type, extra = {}) {
+  const e = { target, type, key: '', preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra };
+  const path = [];
+  for (let n = target; n; n = n.parentNode) path.push(n);
+  for (const n of path.slice().reverse()) {
+    for (const fn of n.captureHandlers[type] || []) fn(e);
+    if (e.stopped) return e;
+  }
+  for (const n of path) {
+    for (const fn of n.handlers[type] || []) fn(e);
+    if (e.stopped) break;
+  }
+  return e;
+}
+const NOW = 2000000;
+const state = () => ({ machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff',
+  agents: [{ id: 'one', name: 'lane-001', kind: 'build', status: 'busy', provenance: 'reported', procs: [] },
+    { id: 'two', name: 'lane-002', kind: 'review', status: 'off', provenance: 'reported', procs: [] }],
+  unrecorded: [{ name: 'scratch', tool: 'codex', proc: { cpu: 4 } }] }], hosts: {}, hostMap: {}, log: [], pulses: [], lastId: 0 });
+function setup({ view = 'graph', width = 382, reduced = false } = {}) {
+  assert.equal(typeof holo.mount, 'function', 'Holo renderer mount is available');
+  const x = dom(), { doc, el } = x, win = doc.defaultView;
+  let now = NOW, shown = true, rm = reduced, next = 0, perf = 0;
+  const queue = new Map(), draws = [], observers = [];
+  win.innerWidth = width; win.devicePixelRatio = 3;
+  win.requestAnimationFrame = fn => { queue.set(++next, fn); return next; };
+  win.cancelAnimationFrame = id => queue.delete(id);
+  win.performance = { now: () => perf };
+  win.ResizeObserver = class { constructor(fn) { this.fn = fn; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } };
+  win.IntersectionObserver = class { constructor(fn) { this.fn = fn; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } };
+  const paint = new Proxy({}, { get(o, k) { return k in o ? o[k] : (...args) => draws.push({ op: k, args, fill: o.fillStyle, stroke: o.strokeStyle, alpha: o.globalAlpha, width: o.lineWidth }); } });
+  const create = doc.createElement;
+  doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.getContext = () => paint; return e; };
+  // innerHTML in the synthetic DOM constructs directly, so expose canvas context on its prototype too.
+  Element.prototype.getContext = () => paint;
+  const picked = [];
+  const ctx = { view, active: () => shown, reducedMotion: () => rm, now: () => now,
+    openInspector: ref => picked.push(ref), selected: () => null, dockState: () => 'expanded' };
+  let handle = holo.mount(el, ctx), s = state();
+  const size = () => { const scene = el.querySelector('.hv-scene'); scene.clientWidth = width; scene.clientHeight = width < 520 ? width : width * 10 / 16; };
+  size();
+  const render = () => handle.render(s, new Set(['machines', 'agents', 'hosts', 'log', 'pulses', 'ui']));
+  const tick = (dt = 20) => { now += dt; perf += dt; const fns = [...queue.values()]; queue.clear(); for (const fn of fns) fn(perf); };
+  const remount = () => { handle.destroy(); handle = holo.mount(el, ctx); size(); render(); };
+  render();
+  return { ...x, win, ctx, draws, queue, observers, picked, render, tick, remount,
+    get handle() { return handle; }, get s() { return s; }, set s(v) { s = v; },
+    set shown(v) { shown = v; }, set rm(v) { rm = v; }, set now(v) { now = v; },
+    q: sel => el.querySelector(sel) };
+}
+const click = (x, selector) => { const b = x.q(selector); assert.ok(b, selector); fire(b, 'click', { detail: 1 }); };
+const readout = x => x.q('.hv-camera').textContent;
+const seenEvent = (s, id = 1, pid = 42, at = NOW) => {
+  const a = s.machines[0].agents[0];
+  a.procs = [{ label: a.name, tool: 'claude', pids: [pid], cpu: 4 }];
+  s.hosts.alpha = { sample: { procs: a.procs } }; s.hostMap = { 'source-1': 'alpha' };
+  s.log.push({ id, host: 'alpha', kind: 'session.update', ts_ingest: at / 1000,
+    provenance: 'observed', joinKey: { harness: 'claude', hostId: 'source-1', pid } });
+  s.pulses.push({ id, host: 'alpha', agent: a.name, kind: 'session.update', at }); s.lastId = id;
+};
+
+test('Holo mount exposes width-derived canvas, real machine controls and all accessible agent names', () => {
+  const x = setup();
+  assert.equal(x.q('canvas').width, 573, 'DPR capped at 1.5');
+  assert.equal(x.q('canvas').height, 573);
+  assert.equal(x.el.querySelectorAll('[data-machine]').length, 1);
+  assert.equal(x.el.querySelectorAll('[data-node]').length, 3);
+  assert.match(x.q('.hv-agents').textContent, /lane-001/);
+  assert.match(x.q('.hv-agents').textContent, /≈.*scratch/);
+  assert.match(x.q('.hv-agents').textContent, /no sample/);
+  assert.match(x.q('.hv-agents').textContent, /no observed activity/);
+  assert.match(x.q('.hv-key').textContent, /role.*not a live stage/);
+  assert.equal(x.el.querySelectorAll('[data-links]').length, 0);
+  x.handle.destroy();
+});
+
+test('camera buttons and keyboard orbit, zoom, reset and fly to a machine without changing the page UI', () => {
+  const x = setup({ reduced: true }), stage = x.q('.hv-scene'), before = readout(x);
+  fire(stage, 'keydown', { key: 'ArrowRight' }); assert.notEqual(readout(x), before);
+  fire(stage, 'keydown', { key: '+' }); assert.match(readout(x), /R 896/);
+  fire(stage, 'keydown', { key: '1' }); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'true');
+  assert.match(x.q('.hv-agents').getAttribute('aria-label'), /Alpha/);
+  fire(stage, 'keydown', { key: '0' }); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false');
+  click(x, '[data-action="reset"]'); assert.equal(readout(x), before);
+  for (const key of ['ArrowLeft', 'ArrowUp', 'ArrowDown', '-', '=']) fire(stage, 'keydown', { key });
+  const keep = readout(x); fire(stage, 'keydown', { key: '+', ctrlKey: true }); assert.equal(readout(x), keep);
+  x.handle.destroy();
+});
+
+test('mouse orbit has inertia, right drag pans, wheel is engaged and pointer cancellation never opens a card', () => {
+  const x = setup(), cv = x.q('canvas'), before = readout(x);
+  const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 90, clientY: 90 };
+  fire(cv, 'pointerdown', point); fire(cv, 'pointermove', { ...point, clientX: 120, clientY: 110 });
+  fire(cv, 'pointerup', { ...point, clientX: 120, clientY: 110 });
+  const moved = readout(x); assert.notEqual(moved, before); x.tick(); assert.notEqual(readout(x), moved);
+  fire(cv, 'pointerdown', { ...point, button: 2 }); fire(cv, 'pointermove', { ...point, clientX: 150 });
+  fire(cv, 'pointercancel', point); assert.equal(x.picked.length, 0);
+  const panned = x.draws.filter(d => d.op === 'arc').at(-1)?.args;
+  assert.ok(panned);
+  x.doc.activeElement = x.doc.body;
+  assert.equal(fire(x.q('.hv-scene'), 'wheel', { deltaY: 100 }).defaultPrevented, undefined);
+  cv.focus(); const beforeWheel = readout(x);
+  assert.equal(fire(x.q('.hv-scene'), 'wheel', { deltaY: 100, deltaMode: 0 }).defaultPrevented, true);
+  assert.notEqual(readout(x), beforeWheel);
+  x.handle.destroy();
+});
+
+test('two-finger gestures zoom and pan without generating a node tap', () => {
+  const x = setup({ reduced: true }), cv = x.q('canvas'), before = readout(x);
+  const p = { pointerType: 'touch', button: 0, clientY: 100 };
+  fire(cv, 'pointerdown', { ...p, pointerId: 1, clientX: 90 });
+  fire(cv, 'pointerdown', { ...p, pointerId: 2, clientX: 190 });
+  fire(cv, 'pointermove', { ...p, pointerId: 2, clientX: 260, clientY: 130 });
+  assert.notEqual(readout(x), before);
+  fire(cv, 'pointerup', { ...p, pointerId: 2, clientX: 260 });
+  fire(cv, 'pointerup', { ...p, pointerId: 1, clientX: 90 });
+  assert.equal(x.q('.hv-pop').hidden, true);
+  x.handle.destroy();
+});
+
+test('previous scene and historical evidence survive remount, hidden page, inactive view and expansion', () => {
+  const x = setup({ reduced: true }); seenEvent(x.s); x.render();
+  const expected = layoutHolo(x.s, NOW), first = expected.byId.one.slot;
+  x.s.log = []; x.s.pulses = [];
+  x.s.machines[0].agents.push({ id: 'three', name: 'lane-003', kind: 'build', provenance: 'reported' });
+  x.remount();
+  assert.doesNotMatch(x.q('[data-node="one"]').textContent, /no observed activity/);
+  const position = x.draws.filter(d => d.op === 'arc').at(-1);
+  assert.ok(position); assert.equal(layoutHolo(x.s, NOW, expected).byId.one.slot, first);
+  x.doc.hidden = true; fire(x.doc, 'visibilitychange'); assert.equal(x.queue.size, 0);
+  x.shown = false; x.render(); assert.equal(x.queue.size, 0);
+  x.doc.hidden = false; x.shown = true; x.ctx.dockState = () => 'max'; x.render();
+  assert.doesNotMatch(x.q('[data-node="one"]').textContent, /no observed activity/);
+  x.handle.destroy();
+});
+
+test('observed comets fade, deduplicate and stop for stale or inferred evidence; reduced motion uses still highlights', () => {
+  const x = setup({ reduced: true }); seenEvent(x.s); x.render();
+  assert.ok(x.draws.some(d => d.op === 'arc' && d.stroke === '#e8ecff'), 'static observed highlight');
+  assert.equal(x.queue.size, 0, 'reduced motion never loops');
+  const n = x.draws.length; x.tick(2000); assert.equal(x.draws.length, n);
+  x.s.log[0].provenance = 'inferred'; x.s.pulses[0].id = 2; x.render();
+  x.s.hosts.alpha.stale = true; x.s.hosts.alpha.staleSinceMs = NOW;
+  x.render(); assert.match(x.q('.hv-machines').textContent, /stale since \d\d:\d\d/);
+  assert.equal(x.queue.size, 0);
+  x.handle.destroy();
+});
+
+for (const how of ['button', 'backdrop', 'escape', 'roster', 'destroy']) test(`pop-out closes on ${how}, restores scroll and focus`, () => {
+  const x = setup({ reduced: true }), row = x.q('[data-node="one"]'), y = x.win.scrollY;
+  row.focus(); fire(row, 'click', { detail: 0 });
+  const pop = x.q('.hv-pop'), dialog = x.q('.hv-dialog');
+  assert.equal(pop.hidden, false); assert.equal(dialog.getAttribute('aria-modal'), 'true');
+  assert.equal(x.doc.documentElement.classList.contains('card-open'), true);
+  dialog.scrollTop = 200;
+  click(x, '[data-close]'); fire(row, 'click'); assert.equal(dialog.scrollTop, 0);
+  assert.equal(fire(dialog, 'keydown', { key: 'f' }).stopped, true, 'no page shortcuts behind modal');
+  if (how === 'button') click(x, '[data-close]');
+  if (how === 'backdrop') click(x, '.hv-backdrop');
+  if (how === 'escape') fire(dialog, 'keydown', { key: 'Escape' });
+  if (how === 'roster') { x.s.machines[0].agents = []; x.render(); }
+  if (how === 'destroy') x.handle.destroy();
+  assert.equal(x.doc.documentElement.classList.contains('card-open'), false);
+  assert.equal(x.win.scrollY, y);
+  if (how !== 'roster' && how !== 'destroy') assert.equal(x.doc.activeElement, row);
+  if (how !== 'destroy') x.handle.destroy();
+});
+
+test('wide ops delegates recorded and inferred selections to the existing inspector', () => {
+  const x = setup({ view: 'ops', width: 1440, reduced: true });
+  click(x, '[data-node="one"]');
+  assert.deepEqual(x.picked[0], { type: 'agent', machine: 'alpha', name: 'lane-001' });
+  const inferred = x.el.querySelectorAll('[data-node]').at(-1); fire(inferred, 'click', { detail: 0 });
+  assert.equal(x.picked[1].type, 'unrecorded'); assert.equal(x.picked[1].kbd, true);
+  assert.equal(x.q('.hv-pop').hidden, true); x.handle.destroy();
+});
+
+test('animation stops offscreen, hidden, inactive, reduced-motion and destroyed; stationary view schedules no frames', () => {
+  const x = setup(); assert.equal(x.queue.size, 1);
+  const io = x.observers.find(o => o instanceof x.win.IntersectionObserver);
+  io.fn([{ isIntersecting: false }]); assert.equal(x.queue.size, 0);
+  io.fn([{ isIntersecting: true }]); assert.equal(x.queue.size, 1);
+  x.doc.hidden = true; fire(x.doc, 'visibilitychange'); assert.equal(x.queue.size, 0);
+  x.doc.hidden = false; fire(x.doc, 'visibilitychange'); assert.equal(x.queue.size, 1);
+  x.shown = false; x.tick(); assert.equal(x.queue.size, 0);
+  x.shown = true; x.render(); x.rm = true; x.render(); assert.equal(x.queue.size, 0);
+  x.rm = false; x.s.machines[0].agents.forEach(a => a.status = 'off'); x.render();
+  click(x, '[data-action="auto"]'); x.tick(20); assert.equal(x.queue.size, 0);
+  x.handle.destroy(); assert.equal(x.queue.size, 0); assert.ok(x.observers.every(o => o.disconnected));
+});
+
+test('hostile names, ids and colours are escaped; private fields are never read and optional event order is honest', () => {
+  const x = setup({ reduced: true });
+  x.s.machines[0].name = '<img src=x>'; x.s.machines[0].color = 'url(x)';
+  x.s.machines[0].agents[0].name = '<script>x</script>'; x.s.machines[0].agents[0].id = '__proto__';
+  Object.defineProperty(x.s.machines[0], 'host', { get() { throw Error('private field'); } });
+  Object.defineProperty(x.s, 'collector', { get() { throw Error('private field'); } });
+  x.render(); assert.match(x.q('.hv-agents').innerHTML, /&lt;script&gt;/);
+  assert.equal(x.el.querySelectorAll('img').length, 0); assert.equal(x.el.querySelectorAll('script').length, 0);
+  assert.doesNotMatch(x.el.innerHTML, /style=/);
+  click(x, '[data-action="order"]'); assert.match(x.q('.hv-caption').textContent, /event order, not a message between agents/);
+  x.handle.destroy();
+});
+
+test('CSS keeps the width-derived scrolling layout, targets and safe-area-aware modal within scope', () => {
+  let css = ''; try { css = readFileSync(new URL('../../skill/assets/ops/holo.css', import.meta.url), 'utf8'); } catch {}
+  assert.match(css, /aspect-ratio:\s*1\s*\/\s*1/);
+  assert.match(css, /aspect-ratio:\s*16\s*\/\s*10/);
+  assert.match(css, /min-height:\s*44px/); assert.match(css, /min-width:\s*44px/);
+  assert.match(css, /overscroll-behavior:\s*contain/); assert.match(css, /safe-area-inset-bottom/);
+  assert.doesNotMatch(css, /(?:^|\})\s*(?:html|body)[^{]*\{/);
+  const shell = readFileSync(new URL('../../skill/assets/ops/index.html', import.meta.url), 'utf8');
+  assert.match(shell, /data-modules="[^"]*\bholo-view\b/); assert.match(shell, /data-css="[^"]*\bholo\b/);
+});
+
+test('pointer bursts cannot render more than sixty animation frames per second', () => {
+  const x = setup(), cv = x.q('canvas');
+  const count = () => x.draws.filter(d => d.op === 'clearRect').length;
+  const before = count();
+  fire(cv, 'pointerdown', { pointerId: 1, button: 0, clientX: 30, clientY: 30 });
+  for (let i = 1; i <= 20; i++) fire(cv, 'pointermove', { pointerId: 1, clientX: 30 + i, clientY: 30 });
+  assert.equal(count(), before, 'same-time input only dirties the drawing');
+  x.tick(17); assert.equal(count(), before + 1);
+  x.tick(1); assert.equal(count(), before + 1, 'sub-frame callbacks do not redraw');
+  x.handle.destroy();
+});
+
+test('fifty near-core nodes keep disjoint projected solid footprints at phone and desktop widths', () => {
+  assert.equal(typeof holo.projectNodes, 'function');
+  const s = state();
+  s.machines[0].unrecorded = [];
+  s.machines[0].agents = Array.from({ length: 50 }, (_, i) => ({ id: `crowd-${i}`, name: `lane-${String(i).padStart(3, '0')}`,
+    kind: 'build', provenance: 'reported', status: 'busy', procs: [{ cpu: 400 }] }));
+  const previous = layoutHolo(s, NOW);
+  for (const n of previous.nodes) { n.lastObserved = NOW; n.observed = true; }
+  const scene = layoutHolo(s, NOW, previous);
+  for (const width of [382, 704, 786, 1440]) {
+    const points = holo.projectNodes(scene, camera({ radius: 430, pan: scene.clusters[0].centre }), { width, height: width * 10 / 16 });
+    assert.equal(points.length, 50);
+    for (let i = 0; i < points.length; i++) for (let j = i + 1; j < points.length; j++) {
+      const a = points[i], b = points[j];
+      assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > a.radius + b.radius);
+    }
+  }
+});
+
+test('actual canvas positions retain resident slots after a colliding arrival and remount', () => {
+  const x = setup({ reduced: true });
+  x.s.machines[0].unrecorded = [];
+  const first = layoutHolo(x.s, NOW), resident = first.byId.one;
+  let newcomer;
+  for (let i = 0; i < 10000 && !newcomer; i++) {
+    const id = `!arrival-${i}`, probe = layoutHolo({ ...x.s, machines: [{ ...x.s.machines[0], agents: [{ ...x.s.machines[0].agents[0], id, name: 'lane-new' }] }] }, NOW);
+    if (probe.nodes[0].slot === resident.slot) newcomer = probe.nodes[0];
+  }
+  assert.ok(newcomer, 'synthetic collision was found');
+  x.render();
+  x.s.machines[0].agents.push({ id: newcomer.id, name: newcomer.name, kind: 'build', provenance: 'reported' });
+  const expected = project(resident.position, camera(), { width: 382, height: 382 });
+  const unchained = project(layoutHolo(x.s, NOW).byId.one.position, camera(), { width: 382, height: 382 });
+  assert.notEqual(expected.x, unchained.x, 'this roster actually detects a missing previous scene');
+  x.draws.length = 0; x.remount();
+  assert.ok(x.draws.some(d => d.op === 'arc' && Math.abs(d.args[0] - expected.x) < 1e-9 && Math.abs(d.args[1] - expected.y) < 1e-9), 'resident is drawn at its retained slot');
+  x.handle.destroy();
+});
+
+test('real drawing emits one fading comet per observed event, with no history replay, inferred comet or stale trail', () => {
+  const x = setup();
+  const trails = () => x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5);
+  seenEvent(x.s); x.render(); x.draws.length = 0; x.tick(20);
+  assert.equal(trails().length, 14);
+  x.draws.length = 0; x.render(); x.tick(20); assert.equal(trails().length, 14, 'same pulse does not duplicate a comet');
+  x.draws.length = 0; x.tick(2400); assert.equal(trails().length, 0, 'trail expires against the original event time');
+  x.s.pulses = []; x.render(); x.draws.length = 0; x.tick(20); assert.equal(trails().length, 0, 'history alone is not animated');
+  seenEvent(x.s, 2, 42, NOW + 2460); x.s.log.at(-1).provenance = 'inferred'; x.render();
+  x.draws.length = 0; x.tick(20); assert.equal(trails().length, 0);
+  seenEvent(x.s, 3, 42, NOW + 2480); x.render(); x.draws.length = 0; x.tick(20); assert.equal(trails().length, 14);
+  x.s.hosts.alpha.stale = true; x.render(); x.draws.length = 0; x.tick(20); assert.equal(trails().length, 0, 'becoming stale cancels an in-flight comet');
+  x.handle.destroy();
+});
+
+test('event-order mode draws only between two observed live agents, with its explicit non-message caption', () => {
+  const x = setup(); click(x, '[data-action="order"]');
+  seenEvent(x.s); x.render(); x.draws.length = 0; x.tick(20);
+  assert.equal(x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5).length, 0, 'first event has no predecessor');
+  const p = { label: 'lane-002', tool: 'claude', pids: [43], cpu: 4 };
+  x.s.machines[0].agents[1].procs = [p]; x.s.hosts.alpha.sample.procs.push(p);
+  x.s.log.push({ id: 2, host: 'alpha', kind: 'session.update', ts_ingest: NOW / 1000,
+    provenance: 'observed', joinKey: { harness: 'claude', hostId: 'source-1', pid: 43 } });
+  x.s.pulses.push({ id: 2, host: 'alpha', agent: 'lane-002', kind: 'session.update', at: NOW + 20 });
+  x.s.lastId = 2; x.render(); x.draws.length = 0; x.tick(20);
+  assert.equal(x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5).length, 14);
+  assert.match(x.q('.hv-caption').textContent, /event order, not a message between agents/);
+  x.handle.destroy();
+});
+
+test('canvas tap and Enter open an agent; a double-tapped empty cluster core flies in', () => {
+  const x = setup({ reduced: true }), cv = x.q('canvas');
+  const scene = layoutHolo(x.s, NOW), point = project(scene.byId.one.position, camera(), { width: 382, height: 382 });
+  const tap = (p, id = 1) => {
+    const e = { pointerId: id, pointerType: 'touch', button: 0, clientX: p.x, clientY: p.y };
+    fire(cv, 'pointerdown', e); fire(cv, 'pointerup', e);
+  };
+  tap(point); assert.equal(x.q('.hv-pop').hidden, false); click(x, '[data-close]');
+  fire(x.q('.hv-scene'), 'keydown', { key: 'Enter' }); assert.equal(x.q('.hv-pop').hidden, false); click(x, '[data-close]');
+  x.tick(400);
+  const core = project(scene.clusters[0].centre, camera(), { width: 382, height: 382 });
+  tap(core); tap(core); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'true');
+  assert.match(readout(x), /R 430/); x.handle.destroy();
+});
+
+test('a store reset discards historical scene evidence and allows new event ids', () => {
+  const x = setup({ reduced: true }); seenEvent(x.s, 10); x.s.storeId = 'synthetic-store-a'; x.render();
+  x.s = state(); x.s.storeId = 'synthetic-store-b'; x.render();
+  assert.match(x.q('[data-node="one"]').textContent, /no observed activity/);
+  seenEvent(x.s, 1); x.render();
+  assert.doesNotMatch(x.q('[data-node="one"]').textContent, /no observed activity/);
+  x.handle.destroy();
+});
+
+test('mount owns a scrolling host; focused page stays natural height and expanded view scrolls internally', () => {
+  const x = setup({ reduced: true });
+  assert.equal(x.el.classList.contains('hv-host'), true);
+  const css = readFileSync(new URL('../../skill/assets/ops/holo.css', import.meta.url), 'utf8');
+  assert.match(css, /\.app\.scroll-view \.dk-view\.hv-host\{[^}]*height:auto[^}]*overflow:visible/);
+  assert.match(css, /\[data-state="max"\] \.dk-view\.hv-host\{[^}]*overflow-y:auto/);
+  x.handle.destroy(); assert.equal(x.el.classList.contains('hv-host'), false);
+});
+
+test('shared inspector event markup gets readable wrapping rules inside the Holo card', () => {
+  const x = setup({ reduced: true }); click(x, '[data-node="one"]');
+  assert.ok(x.q('.hv-details').querySelector('.evl'), 'use the actual shared event-list class');
+  const css = readFileSync(new URL('../../skill/assets/ops/holo.css', import.meta.url), 'utf8');
+  assert.match(css, /\.hv-details \.evl\{[^}]*font-size:13px/);
+  assert.match(css, /\.hv-details \.evl li\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+  x.handle.destroy();
+});
+
+
+test('camera readout does not announce every animation frame', () => {
+  const x = setup({ reduced: true });
+  assert.equal(x.q('.hv-camera').getAttribute('aria-live'), 'off');
+  x.handle.destroy();
+});
+
+test('not-running nodes are dark wireframes and stale inferred nodes retain a cold orange dash', () => {
+  const x = setup({ reduced: true });
+  assert.ok(x.draws.some(d => d.op === 'stroke' && d.stroke === '#5d678f'), 'off wireframe is dark rather than a bright machine colour');
+  x.draws.length = 0; x.s.hosts.alpha = { stale: true }; x.render();
+  assert.ok(x.draws.some(d => d.op === 'stroke' && d.stroke === '#aa795d'), 'stale inferred outline remains orange');
+  assert.ok(x.draws.some(d => d.op === 'setLineDash' && d.args[0].join() === '3,3'));
+  x.handle.destroy();
+});
+
+for (const reduced of [false, true]) test(`inactive view releases its modal scroll lock (reduced motion ${reduced})`, () => {
+  const x = setup({ reduced }); click(x, '[data-node="one"]');
+  x.shown = false;
+  if (reduced) x.render(); else x.tick(20);
+  assert.equal(x.q('.hv-pop').hidden, true, 'a hidden view cannot keep a modal open');
+  assert.equal(x.doc.documentElement.classList.contains('card-open'), false);
+  assert.equal(x.queue.size, 0); x.handle.destroy();
+});

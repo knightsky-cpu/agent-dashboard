@@ -468,3 +468,61 @@ test('LH1c collision slots survive roster additions and removals with the previo
   }
   assert.deepEqual(holo.layoutHolo(nextState, NOW + 32, next), next);
 });
+
+// LH2: a freeze cannot turn newly measured evidence into the missing-data shell.
+test('LH2 stale without a boundary repositions a newly observed resident by measured age', () => {
+  const base = reducerState(), prior = freeze(scene(base));
+  const s = liveEvent(base, envelope(1, 42), NOW);
+  s.liveAt = NOW + 7000; s.hosts.alpha.stale = true;
+  const next = holo.layoutHolo(freeze(s), NOW + 9000, prior);
+  assert.equal(next.nodes[0].observed, true);
+  assert.ok(next.nodes[0].distance > 30 && next.nodes[0].distance < 34);
+  assert.equal(next.nodes[1].distance, prior.nodes[1].distance);
+});
+
+test('LH2 stale boundary overrides carry-forward; historical evidence does not rejoin a changed roster', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42), NOW), prior = freeze(scene(s));
+  const changed = { ...s, log: [], pulses: [] };
+  changed.machines = [machine('alpha', [agent('lane-1', 'build', { procs: [] })])];
+  assert.equal(holo.layoutHolo(changed, NOW + 10, prior).nodes[0].lastObserved, NOW);
+  for (const boundary of [NOW - 1, NOW, NOW + 1]) {
+    const stale = { ...changed, hosts: { alpha: { stale: true, staleSinceMs: boundary } } };
+    const node = holo.layoutHolo(stale, NOW + 100, prior).nodes[0];
+    assert.equal(node.lastObserved, boundary < NOW ? null : NOW);
+    assert.equal(node.observed, boundary >= NOW);
+  }
+});
+
+test('LH2 fifty near-core CPU footprints are separated in world units without changing measured age', () => {
+  const roster = Array.from({ length: 50 }, (_, i) => agent(`lane-${String(i).padStart(3, '0')}`, 'build', {
+    id: `crowd-${i}`, procs: [{ label: `lane-${String(i).padStart(3, '0')}`, tool: 'claude', cpu: i % 2 ? 400 : 0, pids: [i + 10] }],
+  }));
+  const s = { ...state(roster), hostMap: { 'source-1': 'alpha' }, hosts: { alpha: { sample: { procs: roster.flatMap(a => a.procs) } } } };
+  for (let i = 0; i < 50; i++) s.log.push({ id: i, host: 'alpha', kind: 'session.update', ts_ingest: NOW / 1000,
+    provenance: 'observed', joinKey: { hostId: 'source-1', harness: 'claude', pid: i + 10 } });
+  const model = freeze(scene(s));
+  for (const a of model.nodes) {
+    assert.equal(a.distance, 18);
+    assert.ok(a.radius > 0 && a.radius <= a.size);
+    for (const b of model.nodes) if (a.id !== b.id) {
+      const gap = Math.hypot(...a.position.map((v, i) => v - b.position[i]));
+      assert.ok(gap > a.radius + b.radius, `solid footprints overlap: ${a.id}, ${b.id}`);
+    }
+  }
+  const scale = model.nodes[0].radius / model.nodes[0].size;
+  for (const n of model.nodes) assert.ok(Math.abs(n.radius / n.size - scale) < 1e-12, 'CPU ratios retained within the band');
+  const next = holo.layoutHolo(s, NOW + 16, model);
+  for (const n of next.nodes) assert.equal(n.slot, model.byId[n.id].slot);
+});
+
+test('LH2 up to twelve machine outer shells including their largest nodes never intersect', () => {
+  for (let count = 1; count <= 12; count++) {
+    const s = { ...state(), machines: Array.from({ length: count }, (_, i) => machine(`machine-${i}`)) };
+    const model = scene(s);
+    for (let i = 0; i < count; i++) for (let j = i + 1; j < count; j++) {
+      const a = model.clusters[i], b = model.clusters[j];
+      assert.ok(Math.hypot(...a.centre.map((v, k) => v - b.centre[k])) > 262, `outer shells intersect at ${count} machines`);
+    }
+    assert.deepEqual(scene(s).clusters, model.clusters);
+  }
+});

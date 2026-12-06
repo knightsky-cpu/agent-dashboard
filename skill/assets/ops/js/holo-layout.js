@@ -94,8 +94,10 @@ export function layoutHolo(state, now, previous = null) {
   const machines = [...merged.values()];
   for (const m of machines) {
     const a = clusters.length * TAU / machines.length, flags = own(state?.hosts, m.id);
+    // Keep neighbouring unknown-age shells plus the maximum CPU footprint apart.
+    const orbitRadius = Math.max(330, 286 / (2 * Math.sin(Math.PI / Math.max(2, machines.length))));
     const cluster = { id: m.id, name: text(m.name) || m.id, color: hex(m.color, clusters.length),
-      centre: [330 * Math.sin(a), 0, -330 * Math.cos(a)], radius: 150,
+      centre: [orbitRadius * Math.sin(a), 0, -orbitRadius * Math.cos(a)], radius: 150,
       stale: own(flags, 'stale') === true, staleSince: number(own(flags, 'staleSinceMs')) ? flags.staleSinceMs : null };
     clusters.push(cluster); byMachine[m.id] = cluster;
     for (const [agents, inferred] of [[list(m.agents), false], [list(m.unrecorded), true]]) {
@@ -161,6 +163,9 @@ export function layoutHolo(state, now, previous = null) {
     const cluster = byMachine[node.machine], clock = cluster.stale ? cluster.staleSince ?? state?.liveAt : now;
     const prior = own(previous?.byId, node.id);
     const same = prior?.machine === node.machine && prior.name === node.name;
+    // The stale boundary wins over persistence: evidence newer than that boundary
+    // is inadmissible, even if this makes a previously observed node unknown.
+    // Carried evidence is historical; roster/process changes do not re-resolve it.
     if (same && node.provenance !== 'inferred' && prior.provenance !== 'inferred' && number(prior.lastObserved)
       && (!cluster.stale || cluster.staleSince === null || prior.lastObserved <= cluster.staleSince)) {
       node.lastObserved = Math.max(node.lastObserved ?? -Infinity, prior.lastObserved);
@@ -169,11 +174,30 @@ export function layoutHolo(state, now, previous = null) {
     node.observed = node.lastObserved !== null;
     node.distance = age === null ? UNOBSERVED_DISTANCE
       : 18 + 82 * Math.log1p(Math.min(age, 600000) / 5000) / Math.log(121);
-    if (cluster.stale && cluster.staleSince === null && same && number(prior.distance)) {
+    if (cluster.stale && cluster.staleSince === null && same && prior.observed === node.observed && number(prior.distance)) {
       node.distance = prior.distance;
     }
     node.position = [cluster.centre[0] + Math.cos(node.slot) * node.distance, HEIGHT[node.stage],
       cluster.centre[2] + Math.sin(node.slot) * node.distance];
+  }
+  // Slot angles and age distances retain their meaning. A common footprint scale
+  // per machine/stage keeps CPU ratios while fitting solid nodes into the actual
+  // world-space gaps, including the narrow inner shell at 50 agents. The renderer
+  // projects radius, never imposing a pixel floor that would undo this bound.
+  const groups = new Map();
+  for (const node of nodes) {
+    const key = JSON.stringify([node.machine, node.stage]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(node);
+  }
+  for (const group of groups.values()) {
+    let fit = 1;
+    for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
+      const a = group[i], b = group[j];
+      const gap = Math.hypot(...a.position.map((v, k) => v - b.position[k]));
+      fit = Math.min(fit, 0.85 * gap / (a.size + b.size));
+    }
+    for (const node of group) node.radius = node.size * fit;
   }
   const comets = pending.map(c => ({ ...c, from: byMachine[c.machine].centre.slice(), to: byId[c.node].position.slice() }));
   return { clusters, nodes, byMachine, byId, comets };
