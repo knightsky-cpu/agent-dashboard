@@ -1,0 +1,17 @@
+# P4 lane P · pass LP6: pipeline readability and interaction (owner request, 2026-12-06)
+
+For: the Codex builder of lane P. Branch `p4/lane-p`, worktree `.worktrees/lane-p`, base: LP5b as committed (the lead names the hash). `AGENTS.md`, `docs/briefs/p4-lane-p.md`, `docs/briefs/p4-lane-p-lp5.md` and `docs/briefs/p4-lane-p-lp5b.md` apply. Files you may change: `skill/assets/ops/*.css`, `skill/assets/ops/js/pipeline.js`, `panels.js`, `ui-state.js`, `inspector.js`, `views.js`, `main.js`, `store.js` and `derive.js` (only where these items need them), the matching `tests/js/ops-*.test.mjs`, and `docs/p4-design.md`.
+
+The owner looked at the Pipeline tab in the Lab Ops app on the iPhone Duo (unfolded) and asked for the following. They apply to the pipeline wherever it appears: `/view/pipeline` and the pipeline part of `/ops`. LP5's rule stays: fit the width, scroll vertically, nothing sized from the viewport height.
+
+1. **Readable agent cards.** Most agents are "not running" and their cards are drawn faded until they are barely readable. Keep a clear, distinct not-running style (for example a muted border, the status pill and a dimmer accent), but every text on every card must reach at least WCAG AA contrast (4.5:1) against the card, and body text must be at least 13 px on screens 900 px wide and below. No card content may be clipped.
+2. **Focus on one role.** Each role header (Plan, Build, Review, Merge, Human approval) is a button. Tapping it shows only that role's agents, as one full-width list, with an "All roles" control (and Escape) to return. The focused role is shown in the header and remembered in the existing UI state (the `localStorage` UI-state store; nothing else is stored). It works with a keyboard and has proper `aria-expanded`/`aria-pressed` states.
+3. **The run log collapses.** Its header gets a show/hide button. Expanded, it keeps its capped height and scrolls inside. Collapsed, only its header line shows (with the event count). The state is remembered.
+4. **Agent Activity collapses.** Its header gets a show/hide button. Expanded is today's view. Collapsed is a single summary line (ports, events per minute, the machine colour legend). The state is remembered.
+5. **Tap a port on Agent Activity to see that agent.** Each port box on the bus is a button. Tapping it pops out that agent's card over the page, larger than the inline card, with its full details (the same fields the role card and the existing inspector show). It closes with a close button, a tap outside or Escape, and returns focus to the port. One card at a time. Ports of inferred (≈) entries show their inferred card, marked as such.
+
+Keep the security rules (no inline styles, all data through `esc`, colours through `hex`, nonce CSP), the honesty rules (only observed events pulse, inferred items marked, stale hosts never animate) and the keyboard shortcuts. Do not add a JavaScript bridge or any new network call.
+
+Tests (Node's runner, RED first): the role focus state and its persistence; the log and bus collapse states and their persistence; a port click opening the right agent's card (and an inferred one), and Escape and outside-tap closing it with focus returned; contrast of the card text colours computed from the theme values (a small contrast helper in the test is fine); no inline style introduced. The lead checks the layout visually on the phone sizes.
+
+Report to `.tmp/lane-p/report-lp6.md`. Verification as in `docs/briefs/p4-lane-p.md`.
