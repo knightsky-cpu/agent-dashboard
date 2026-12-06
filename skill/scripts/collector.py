@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Local event spool and read-only pull protocol. Real readers are injected."""
+from contextlib import ExitStack
 import fcntl
+import importlib.util
 import json
 import math
 import os
 from pathlib import Path
+import platform
 import re
 import secrets
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -25,7 +30,7 @@ DATA_KEYS = {
     "session.end": {"harness", "session_id", "pid", "proc_start", "kind", "entrypoint", "version", "name", "status"},
     "turn.start": {"harness", "session_id", "turn_id"},
     "turn.end": {"harness", "session_id", "turn_id", "duration_ms"},
-    "token.usage": {"harness", "session_id", "total_tokens", "input_tokens", "output_tokens", "context_window", "rate_limits"},
+    "token.usage": {"harness", "session_id", "total_tokens", "input_tokens", "output_tokens", "context_window", "last_input_tokens", "rate_limits"},
     "compaction": {"harness", "session_id", "window_number"},
     "adapter.unsupported": {"adapter", "reason"},
 }
@@ -57,6 +62,8 @@ def _clean_data(kind, data):
     if kind.startswith("session.") and data.get("harness") == "codex":
         keys = {"harness", "session_id", "version"}
     cleaned = {key: value for key, value in data.items() if key in keys}
+    if kind == "token.usage" and type(cleaned.get("last_input_tokens")) is not int:
+        cleaned.pop("last_input_tokens", None)
     if kind == "token.usage" and "rate_limits" in cleaned:
         limits = cleaned["rate_limits"]
         cleaned["rate_limits"] = {
@@ -81,7 +88,13 @@ def _reject_constant(value):
 
 
 def _valid_boot_id(value):
-    return isinstance(value, str) and len(value) <= 64
+    if not isinstance(value, str) or len(value) > 64:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        return False
+    return True
 
 
 def _validate_state(state):
@@ -157,7 +170,10 @@ class Spool:
                 fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RuntimeError("already running") from None
-            self.config = dict(DEFAULT_CONFIG, **_load_json(self.home / "config.json"))
+            config = _load_json(self.home / "config.json")
+            if not isinstance(config, dict):
+                raise ValueError("invalid config")
+            self.config = dict(DEFAULT_CONFIG, **config)
             host_id = self.config.get("host_id")
             if not isinstance(host_id, str) or re.fullmatch(r"[a-z0-9-]{1,32}", host_id) is None:
                 raise ValueError("invalid host_id")
@@ -286,11 +302,13 @@ def _read_reply(since, maximum, home, out, err, now):
         return 3
     segments = _segments(home / "spool")
     last = reserved
+    parsed = {}
     for _, path in reversed(segments):
         complete = None
         try:
             with open(path, "rb") as stream:
-                for event in _events(stream):
+                parsed[path] = list(_events(stream))
+                for event in parsed[path]:
                     if event.get("epoch") == epoch:
                         complete = event["host_seq"]
         except FileNotFoundError:
@@ -311,8 +329,10 @@ def _read_reply(since, maximum, home, out, err, now):
     count = 0
     for _, path in segments[start:]:
         try:
-            with open(path, "rb") as stream:
-                for event in _events(stream):
+            with ExitStack() as stack:
+                events = (parsed.pop(path) if path in parsed
+                          else _events(stack.enter_context(open(path, "rb"))))
+                for event in events:
                     if event.get("epoch") != epoch or not since < event["host_seq"] <= last:
                         continue
                     out.write(_json_line(event))
@@ -333,13 +353,36 @@ class _UTF8Output:
 
 
 def main(argv, environ):
-    if len(argv) < 2 or argv[1] != "read":
+    if len(argv) < 2 or argv[1] not in ("read", "run"):
         return 2
     home = environ.get("LAB_COLLECTOR_HOME")
     if home is None:
         home = os.path.expanduser("~/.lab-collector")
-    request = environ.get("SSH_ORIGINAL_COMMAND", " ".join(argv[1:]))
-    return read_command(request, home, _UTF8Output(sys.stdout), sys.stderr, time.time())
+    if argv[1] == "read":
+        request = environ.get("SSH_ORIGINAL_COMMAND", " ".join(argv[1:]))
+        return read_command(request, home, _UTF8Output(sys.stdout), sys.stderr, time.time())
+
+    def read_file(path):
+        return Path(path).read_text(encoding="utf-8")
+
+    def run_cmd(args, env=None):
+        try:
+            result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    text=True, env=env, timeout=15)
+            return result.stdout if result.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    darwin = platform.system() == "Darwin"
+    probe_mod = load_probe(os.path.dirname(os.path.abspath(__file__)))
+    ticks = None if darwin else os.sysconf("SC_CLK_TCK")
+    return run(home=home, probe_mod=probe_mod, darwin=darwin,
+               claude_dir=os.path.expanduser("~/.claude/sessions"),
+               codex_root=os.path.expanduser("~/.codex/sessions"),
+               boot_id_value=boot_id(darwin, read_file, run_cmd),
+               start_key=lambda pid: proc_start_key(pid, darwin, read_file, run_cmd),
+               start_value=lambda key: start_epoch(key, darwin, read_file, ticks),
+               clock=time.time, mono=time.monotonic, sleep=time.sleep)
 
 
 def boot_id(darwin, read_file, run_cmd):
@@ -353,6 +396,143 @@ def boot_id(darwin, read_file, run_cmd):
         return value if _valid_boot_id(value) else ""
     except Exception:
         return ""
+
+
+def load_probe(bin_dir):
+    spec = importlib.util.spec_from_file_location("probe", os.path.join(bin_dir, "probe.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def proc_start_key(pid, darwin, read_file, run_cmd):
+    try:
+        if darwin:
+            return run_cmd(["ps", "-o", "lstart=", "-p", str(pid)],
+                           env={"LC_ALL": "C"}).strip() or None
+        text = read_file("/proc/%s/stat" % pid)
+        rest = text[text.rindex(")") + 2:].split()
+        return rest[19]
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def start_epoch(key, darwin, read_file, clk_tck):
+    if key is None:
+        return None
+    try:
+        if darwin:
+            return float(time.mktime(time.strptime(key, "%a %b %d %H:%M:%S %Y")))
+        for line in read_file("/proc/stat").splitlines():
+            parts = line.split()
+            if parts and parts[0] == "btime":
+                return float(int(parts[1]) + int(key) / clk_tck)
+    except (OSError, ValueError, IndexError, TypeError, OverflowError, ZeroDivisionError):
+        return None
+    return None
+
+
+def _report_error(adapter, exc):
+    sys.stderr.write("%s %s\n" % (adapter, type(exc).__name__))
+
+
+def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono):
+    try:
+        result = probe_mod.metrics_darwin() if darwin else probe_mod.metrics_linux()
+    except (OSError, ValueError, KeyError) as exc:
+        _report_error("sampler", exc)
+        result = {"ok": False}
+    try:
+        result["procs"] = probe_mod.processes(darwin)
+    except Exception as exc:
+        _report_error("sampler", exc)
+        result["procs"] = None
+    try:
+        result["sys"] = probe_mod.system_detail(darwin)
+    except Exception as exc:
+        _report_error("sampler", exc)
+    spool.emit("host.sample", result, now, mono, adapter="sampler")
+    if isinstance(result.get("procs"), list):
+        previous = spool.state["procs"]
+        current = {}
+        for group in result["procs"]:
+            for pid in group["pids"]:
+                raw_key = start_key(pid)
+                if raw_key is None:
+                    current.update({key: data for key, data in previous.items() if data["pid"] == pid})
+                    continue
+                key = "%s:%s" % (pid, raw_key)
+                if key in previous:
+                    current[key] = previous[key]
+                else:
+                    current[key] = {"pid": pid, "start": float(start_value(raw_key)),
+                                    "tool": group["tool"], "label": group["label"]}
+        for key in list(previous):
+            if key not in current:
+                data = previous.pop(key)
+                spool.emit("proc.exit", data, now, mono, adapter="sampler")
+        for key, data in current.items():
+            if key not in previous:
+                previous[key] = data
+                spool.emit("proc.start", data, now, mono, adapter="sampler")
+    spool.save_state()
+
+
+def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_key,
+        start_value, clock, mono, sleep, max_loops=None, install_signals=True):
+    try:
+        spool = Spool(home, boot_id_value)
+    except Exception as exc:
+        _report_error("collector", exc)
+        return 1
+    stopped = False
+    handlers = {}
+
+    def stop(signum, frame):
+        nonlocal stopped
+        stopped = True
+
+    try:
+        if install_signals:
+            for signum in (signal.SIGTERM, signal.SIGINT):
+                handlers[signum] = signal.getsignal(signum)
+                signal.signal(signum, stop)
+        try:
+            spool.emit("collector.start", {"version": "1",
+                       "python": "%s.%s" % sys.version_info[:2],
+                       "os": "Darwin" if darwin else "Linux"}, clock(), mono())
+        except Exception as exc:
+            _report_error("collector", exc)
+        next_sample = mono()
+        next_heartbeat = next_sample + 30
+        loops = 0
+        while not stopped and (max_loops is None or loops < max_loops):
+            current = mono()
+            if current >= next_sample:
+                try:
+                    sample_once(spool, probe_mod, darwin, start_key, start_value, clock(), mono())
+                except Exception as exc:
+                    _report_error("sampler", exc)
+                next_sample = mono() + spool.config["sample_interval"]
+            if mono() >= next_heartbeat:
+                try:
+                    spool.emit("heartbeat", {}, clock(), mono())
+                except Exception as exc:
+                    _report_error("collector", exc)
+                next_heartbeat = mono() + 30
+            loops += 1
+            if stopped or (max_loops is not None and loops >= max_loops):
+                break
+            delay = min(next_sample, next_heartbeat) - mono()
+            if delay > 0:
+                sleep(delay)
+        return 0
+    finally:
+        try:
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
+        finally:
+            spool.close()
 
 
 if __name__ == "__main__":

@@ -201,11 +201,28 @@ class DispatchTests(CollectorCase):
         self.assertEqual((code, out.getvalue(), err.getvalue()), (2, "", "refused\n"))
         self.assertFalse(self.home.exists())
 
-    def test_run_stub_and_unknown_dispatch_never_read(self):
-        with patch("builtins.open", side_effect=AssertionError("no reads")):
-            for argv in (["x", "run"], ["x"], ["x", "unknown"]):
+    def test_run_and_unknown_dispatch_never_read(self):
+        probe = object()
+        calls = []
+        def run(**options):
+            calls.append(options)
+            return 7
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.collector, "run", side_effect=run, create=True))
+            stack.enter_context(patch.object(self.collector, "load_probe", return_value=probe))
+            stack.enter_context(patch.object(self.collector, "boot_id", return_value="boot-alpha"))
+            stack.enter_context(patch.object(self.collector.os.path, "expanduser", return_value=str(self.home)))
+            stack.enter_context(patch.object(self.collector.os, "sysconf", return_value=100))
+            stack.enter_context(patch("platform.system", return_value="Linux"))
+            stack.enter_context(patch("builtins.open", side_effect=AssertionError("no reads")))
+            for request in ("read 0", "run", "unknown"):
+                self.assertEqual(self.collector.main(["x", "run"],
+                    {"LAB_COLLECTOR_HOME": str(self.home), "SSH_ORIGINAL_COMMAND": request}), 7)
+            for argv in (["x"], ["x", "unknown"]):
                 self.assertEqual(self.collector.main(argv,
-                    {"LAB_COLLECTOR_HOME": str(self.home), "SSH_ORIGINAL_COMMAND": "read 0"}), 2)
+                    {"LAB_COLLECTOR_HOME": str(self.home), "SSH_ORIGINAL_COMMAND": "run"}), 2)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(call["probe_mod"] is probe and call["home"] == str(self.home) for call in calls))
         self.assertFalse(self.home.exists())
 
     def test_local_and_forced_request_are_passed_to_reader_without_importing_probe(self):
@@ -237,13 +254,33 @@ class DispatchTests(CollectorCase):
             self.assertEqual(err.getvalue(), "")
 
     def test_script_guard_exits_with_dispatch_result(self):
-        with patch.object(sys, "argv", ["x", "run"]):
-            with self.assertRaises(SystemExit) as raised:
-                runpy.run_path(str(ROOT / "skill/scripts/collector.py"), run_name="__main__")
-        self.assertEqual(raised.exception.code, 2)
-        tree = ast.parse((ROOT / "skill/scripts/collector.py").read_text())
+        path = ROOT / "skill/scripts/collector.py"
+        tree = ast.parse(path.read_text())
         expected = ast.parse('if __name__ == "__main__":\n    sys.exit(main(sys.argv, os.environ))').body[0]
         self.assertEqual(ast.dump(tree.body[-1]), ast.dump(expected))
+        # Execute the actual guard with the real dispatcher and injected run.
+        namespace = runpy.run_path(str(path), run_name="collector_guard")
+        namespace = namespace["main"].__globals__
+        calls = []
+        def run(**options):
+            calls.append(options)
+            return 7
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(namespace, {"__name__": "__main__", "run": run,
+                                "load_probe": lambda folder: "fake-probe",
+                                "boot_id": lambda *args: "boot-alpha"}))
+            stack.enter_context(patch.object(sys, "argv", ["x", "run"]))
+            stack.enter_context(patch.dict(self.collector.os.environ,
+                                {"LAB_COLLECTOR_HOME": str(self.home), "SSH_ORIGINAL_COMMAND": "read 0"}))
+            stack.enter_context(patch.object(self.collector.os.path, "expanduser", return_value=str(self.home)))
+            stack.enter_context(patch.object(self.collector.os, "sysconf", return_value=100))
+            stack.enter_context(patch("platform.system", return_value="Linux"))
+            with self.assertRaises(SystemExit) as raised:
+                exec(compile(ast.Module(body=[tree.body[-1]], type_ignores=[]), str(path), "exec"), namespace)
+        self.assertEqual(raised.exception.code, 7)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["probe_mod"], "fake-probe")
+        self.assertFalse(self.home.exists())
 
 
 if __name__ == "__main__":

@@ -393,7 +393,7 @@ def processes(darwin):
         g["quiet"] = min(quiet) if quiet else None
     out = []
     for g in groups.values():
-        g.pop("roots")
+        g["pids"] = sorted(g.pop("roots"))
         g["cpu"] = round(g["cpu"], 1)
         out.append(g)
     out.sort(key=lambda g: (g["tool"], g["label"]))
