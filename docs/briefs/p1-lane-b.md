@@ -164,7 +164,7 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN.
 From your worktree root, each with a 120000 ms timeout:
 - `mkdir -p .tmp/lane-b && TMPDIR="$PWD/.tmp/lane-b" python3 -I -m unittest discover -s tests -t . -p 'test_*.py' -v`
 - `TMPDIR="$PWD/.tmp/lane-b" /usr/bin/python3 -I -m unittest discover -s tests -t . -p 'test_hub_*.py' -v`
-- `/usr/bin/python3 -I -B -m py_compile skill/scripts/hub_store.py skill/scripts/hub_pull.py skill/scripts/live.py skill/scripts/snapshot.py`
+- `/usr/bin/python3 -I -B -m py_compile skill/scripts/hub_store.py skill/scripts/live.py skill/scripts/snapshot.py`, plus `skill/scripts/hub_pull.py` from H2 on (it does not exist in H1). Compile only lane files that exist at the end of your pass.
 
 ## Do not
 
