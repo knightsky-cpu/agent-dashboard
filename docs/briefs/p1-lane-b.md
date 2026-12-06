@@ -77,6 +77,12 @@ Do only the pass the lead names. Each numbered step is RED, then GREEN.
 
 ### H2 · `hub_pull.py`
 
+0. **Store fixes from the H1b review (in `hub_store.py`, each with its own RED test first):**
+   - a line refused by the integer bound still counts for the cursor: `parse_int` returns a sentinel instead of raising, the line is then rejected, and its `host_seq` (when it is a valid int) advances `last_seq` like any rejected line;
+   - **progress guard** (design §7): `repull` is true only when `last_seq` moved past `since` in this ingest or a gap was recorded;
+   - parse and validate the reply's lines **before** taking the store lock; only the database writes run under it.
+
+
 1. **`select_machines(machines)`** (a resolved host_id that duplicates another machine's is skipped and named; add one test):
    - keeps entries with `collector.enabled is True`;
    - the alias must match the §7 regex with `re.fullmatch`;

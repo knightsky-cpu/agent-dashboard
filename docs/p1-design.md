@@ -148,7 +148,7 @@ Hub events have:
   - **Refused**, with `refused` on stderr and exit code 2: anything else, including a `max` over 20000.
   - **Not initialized**, with `not initialized` on stderr and exit code 3: `config.json` or `state.json` is missing or unreadable.
 - **Reading only:** `read` uses a read-only loader and never `Spool()`, never locks and never creates or writes anything.
-- **Choosing segments:** by file name only. Open the newest segment whose `first_seq ≤ since + 1`, and every segment after it, but never older ones. Stop as soon as `max` events have been written.
+- **Choosing segments:** by file name only. Open the newest segment whose `first_seq ≤ since + 1`, and every segment after it, but never older ones, for the events output. (Only the header's `last_seq` may look at older segments, newest first, when the newer ones hold no complete line.) Stop as soon as `max` events have been written.
 - **Output range:** only events with `since < host_seq ≤ header.last_seq`. The header is computed first, and lines appended after it are left for the next pull.
 - **Skipped while reading:**
   - a final line with no `\n`;
@@ -208,7 +208,7 @@ Hub events have:
   - If `since != 0`, store nothing else from the reply, set `last_seq = 0`, and return `repull = True`.
   - If `since == 0`, ingest normally, including the gap rule.
 - **Gap (same epoch):** if `header.first_seq > since + 1`, insert `gap {"from_seq": since+1, "to_seq": first_seq-1}`.
-- **New `last_seq`:** `max(since, the highest integer host_seq in (since, header.last_seq])` across every line that parsed, **including rejected and duplicate lines**, and also at least `header.first_seq - 1` whenever a gap was recorded (the seqs below `first_seq` are gone from the spool, and the gap event already says so). `repull` is true when that value is below `header.last_seq`. An empty reply with no gap keeps `last_seq = since`. So a gap is recorded once, not on every pull. In the same epoch, `since` above `header.last_seq` keeps `last_seq = since` and stores nothing.
+- **New `last_seq`:** `max(since, the highest integer host_seq in (since, header.last_seq])` across every line that parsed, **including rejected and duplicate lines**, and also at least `header.first_seq - 1` whenever a gap was recorded (the seqs below `first_seq` are gone from the spool, and the gap event already says so). `repull` is true when that value is below `header.last_seq` **and** it moved past `since` in this ingest (or a gap was recorded), so a reply that makes no progress never causes an immediate re-pull; the normal interval or backoff applies instead. An empty reply with no gap keeps `last_seq = since`. So a gap is recorded once, not on every pull. In the same epoch, `since` above `header.last_seq` keeps `last_seq = since` and stores nothing.
 - **`latest_sample`:** replaced only by a `host.sample` with a higher `host_seq` in the current epoch. `latest_sample_ts` is its `ts`.
 - **Duplicates** count neither as inserted nor as rejected.
 
