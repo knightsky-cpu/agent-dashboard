@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from pathlib import Path
 import sys
 import unittest
@@ -64,7 +65,7 @@ class ProcessActivityBasisTests(unittest.TestCase):
             202: {"ppid": 1, "tool": "codex", "up": 30, "cpu": 0.0, "rss": 2048},
         }
         register = {101: {"name": "lane-1", "state": "busy"}}
-        with (
+        patches = [
             patch.object(probe, "process_table", return_value=table),
             patch.object(probe, "cwd_names", return_value={202: "/synthetic/lane-2"}),
             patch.object(probe, "tmux_panes", return_value={}),
@@ -76,7 +77,10 @@ class ProcessActivityBasisTests(unittest.TestCase):
             patch.object(probe, "sh", side_effect=AssertionError("unexpected command")),
             patch("probe.open", side_effect=AssertionError("unexpected file read"), create=True),
             patch.object(probe.os, "stat", side_effect=AssertionError("unexpected stat")),
-        ):
+        ]
+        with ExitStack() as stack:
+            for context in patches:
+                stack.enter_context(context)
             groups = probe.processes(False)
 
         self.assertEqual(len(groups), 2)
