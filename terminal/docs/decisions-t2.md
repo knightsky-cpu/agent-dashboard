@@ -1,0 +1,35 @@
+# Track 3 · T2 terminal decisions
+
+Recorded 2026-12-06 from the owner's answers, after the loopback experiments E19, E20, E25 and E26 (each with an independent check). Decision numbers refer to the private terminal design. This file adds to `decisions-t0.md`; where they differ, this file wins.
+
+## Owner decisions
+
+| # | Decision | Owner's choice |
+|---|---|---|
+| D41 | Gateway runtime | **Go**, on one condition: a Linux PTY pass on the Delta (or another owner-approved Linux host) passes the same tests as E19 (echo latency, 50 MiB flood, UTF-8 split, SIGTERM and reattach, drain on close). If it fails, the gateway is written in Python instead. Adopting Go also needs, each approved by the owner before use: an AGENTS.md change for `go test` and the Go toolchain, a pinned Go version, and the WebSocket library by name, version, source and hash. |
+| D58 | Terminal-agent runtime | Same as D41. |
+| D7r | Who may revoke a device | Revoking **another** device needs a fresh step-up on the device doing it: a passkey or device-key check with the device's biometric (Touch ID on the iPhone Duo). A device can always revoke itself. The local kill switch and re-bootstrap on the hub still override everything. |
+| D59 | Device key wording | The Secure Enclave device key is unlocked by the device's biometric (Touch ID on the iPhone Duo), not specifically Face ID. |
+
+Performance did not decide D41: Go and Python measured the same (sub-millisecond echo, about 13 s per 50 MiB flood through tmux, both bounded by the macOS PTY). Dependencies and deployment did: Go needs one third-party package and has passkey ECDSA in its standard library; Python needs `websockets` and `cryptography`.
+
+## Rules for the gateway build (from the experiments; apply whatever the runtime)
+
+1. Check session validity before acting on **every** WebSocket frame; close a device's sockets at once on revoke or rotation. (E26: input kept flowing after revocation.)
+2. Revoking a device also cancels the pairing codes and grants it issued; store the issuer with each code; cap outstanding codes per device. (E25 check: codes outlived their issuer.)
+3. Sessions expire and have an idle timeout.
+4. Request bodies must be JSON objects; oversized bodies get 413; the cookie parser rejects duplicate names.
+5. Logs hold metadata only: the route without its query string, never a key or token.
+6. On terminal close, keep reading the PTY until EOF, then close it. (E19: otherwise each closing tmux client stalls every other terminal for about 600 ms.)
+7. Coalesce PTY reads; measure gateway CPU during a flood. (E19: about 4-byte reads used a full core.)
+8. Set `COLORTERM=truecolor` in the PTY environment.
+9. The page calls `new WebglAddon()` with no argument and keeps `customGlyphs` in the Terminal options; decode PTY output as a stream.
+10. Byte-exact tests use `stty -opost` (macOS adds stray CR bytes under load).
+11. If Go is used: every Go build gets a scratch HOME and redirected caches (Go writes telemetry counters to the real home even with `GOTELEMETRY=off`).
+
+## Still open
+
+- The Linux PTY pass (D41 condition), on the Delta or another approved Linux host.
+- Go adoption: the AGENTS.md change, the toolchain pin, the WebSocket library pin.
+- D54 copy behaviour, after the browser copy matrix.
+- The browser checklists (Safari, Firefox, Edge) and every phone leg, which need T1.
