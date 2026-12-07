@@ -301,7 +301,10 @@ refits the occupied silhouette on every draw as it turns or nodes age, including
 when Auto rotate resumes, so a full turn keeps every cloud on canvas while
 retaining the occupied-extent framing. Resuming from a manual overview camera
 uses the same 900 ms eased flight as Reset before per-draw fitting resumes;
-resuming a focused machine preserves its target and radius. The fit reserves
+resuming a focused machine preserves its target and radius. Auto rotate during
+a Reset, All machines or 0 flight keeps that flight's target and original easing
+clock. Turning Auto off and straight back on without moving starts rotation
+without a new flight. The fit reserves
 the top HUD height as an asymmetric top margin while keeping occupied discs
 inside the canvas. Manual camera choices and in-progress
 flights keep their own camera paths. A resize
@@ -318,7 +321,8 @@ map, and equal-status names use stable ids. A free prior slot is retained;
 three-draw visibility/slot decisions and entry clearance steady labels while
 orbiting. A still scene requests the few extra frames needed to settle pending
 plate decisions and their short residence, then stops rendering. A zero-area
-stage suspends pending plate settling and resumes it on the next sized resize.
+stage suspends all frame requests, including deferred draws, busy-node motion
+and Auto rotation, and drawing resumes on the next sized resize.
 Reduced motion applies placements immediately because no animation
 frames run to settle visibility. HUD and stage-caption space remains reserved. The complete list remains
 in DOM. Focus readout markup changes only when its content changes.
@@ -330,6 +334,8 @@ agent list. Canvas mouse and touch card opens wait 330 ms for a second click/tap
 a second primary press begun inside that window holds the pending open until
 release, even if release crosses the original deadline. Its click flies in;
 its drag opens nothing. Escape and non-primary presses cancel the pending open.
+Escape during a held second press also cancels that release, so it cannot create
+a new pending card open; a later fresh press works normally.
 A second click/tap, drag, multitouch, pointer cancellation and destruction clear
 that pending open. A new pointer down elsewhere, fly-in, overview, controls or another card also cancel it.
 Enter and clicks on agent list rows open immediately; a mouse double-click on a
@@ -344,10 +350,14 @@ Each newly observed, attributed live event gets a core-to-node comet, deduplicat
 by event id. Age uses the event's own time plus the host offset (hub minus host
 seconds) when available. Future corrected times cap at receipt (ingest time for
 history, or the first layout time as a last resort when both are absent). When
-ingest is absent, that cap is retained by event id while the event remains in the
-log, including
-through host-offset changes, missing process attribution, and pruning of a live
-receipt without an ingest timestamp. Store reset clears it; log eviction removes
+ingest is absent, that cap is retained by event id and its own timestamp while
+the event remains in the log. The timestamp identity excludes the host offset,
+so the same event keeps its cap through host-offset changes, missing process
+attribution, and pruning of a live
+receipt without an ingest timestamp. A stored cap applies only when neither a
+receipt nor ingest is available and the event's own timestamp still matches;
+fresh receipt/ingest clocks and a replacement timestamp supersede it even if an
+undetected hub restart reuses the id. Store reset clears it; log eviction removes
 its cache entry while historical node evidence continues to age. Repeated layout
 never advances the cap. A missing numeric event timestamp uses ingest time.
 With neither numeric clock the age stays unknown. Animation eligibility requires corrected observation

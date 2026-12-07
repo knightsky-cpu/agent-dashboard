@@ -1145,3 +1145,85 @@ test('LH2f phone overview reserves HUD space and shows each cluster plate in 95 
   }
   for (const [name, count] of visible) assert.ok(count / frames >= .95, `${name}: ${count}/${frames}`);
 });
+
+// Removing animating()'s area check must fail each case independently.
+for (const cause of ['deferred draw', 'busy agent', 'Auto rotate']) test(`LH2g zero-area suspends ${cause} and sized resize resumes drawing`, t => {
+  const x = setup({ width: 786, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].unrecorded = [];
+  x.s.machines[0].agents.forEach(a => a.status = cause === 'busy agent' ? 'busy' : 'idle');
+  x.render();
+  if (cause !== 'Auto rotate') click(x, '[data-action="auto"]');
+  settle(x);
+  if (cause === 'deferred draw') {
+    assert.equal(x.queue.size, 0, 'idle scene has settled');
+    x.render(); x.render();
+    assert.equal(x.queue.size, 1, 'data updates leave a deferred draw before resize');
+  }
+  const stage = x.q('.hv-scene'); stage.clientWidth = 0; stage.clientHeight = 0; x.handle.resize();
+  assert.equal(x.queue.size, 0, 'zero-area resize cancels the frame queue');
+  x.draws.length = 0;
+  for (let i = 0; i < 200; i++) x.tick(20);
+  assert.equal(x.queue.size, 0, 'no frame loop after four seconds');
+  assert.equal(x.draws.length, 0, 'no zero-area drawing');
+  stage.clientWidth = 786; stage.clientHeight = 491.25;
+  x.handle.resize();
+  assert.ok(x.draws.some(d => d.op === 'clearRect'), 'resize restores drawing');
+  x.draws.length = 0; settle(x);
+  if (cause === 'deferred draw') assert.equal(x.queue.size, 0, 'idle scene settles again');
+  else {
+    assert.equal(x.queue.size, 1, 'motion resumes at a drawable size');
+    assert.ok(x.draws.some(d => d.op === 'clearRect'), 'resumed frames draw');
+  }
+});
+
+const elevationOf = x => readout(x).match(/φ ([+−]\d+)/)[1];
+for (const reset of ['reset', 'all', '0']) for (const delay of [100, 300, 600])
+  test(`LH2g Auto during ${reset} at ${delay}ms preserves the existing flight`, t => {
+    const make = () => {
+      const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+      idleClouds(x, 3); x.render(); x.tick(20);
+      for (let i = 0; i < 6; i++) fire(x.q('.hv-scene'), 'keydown', { key: 'ArrowDown' });
+      if (reset === '0') fire(x.q('.hv-scene'), 'keydown', { key: '0' });
+      else click(x, `[data-action="${reset}"]`);
+      for (let ms = 0; ms < delay; ms += 20) x.tick(20);
+      return x;
+    };
+    const x = make(), control = make();
+    click(x, '[data-action="auto"]');
+    // The pre-existing ease keeps both its target and its original clock.
+    for (let ms = delay; ms < 880; ms += 20) {
+      x.tick(20); control.tick(20);
+      assert.equal(elevationOf(x), elevationOf(control), 'Reset elevation trajectory is preserved');
+      assert.equal(radiusOf(x), radiusOf(control), 'Auto never restarts the radial ease');
+    }
+    settle(x);
+    assert.equal(elevationOf(x), '+25');
+    assert.equal(x.q('[data-action="auto"]').getAttribute('aria-pressed'), 'true');
+    const before = readout(x); x.tick(600); assert.notEqual(readout(x), before, 'rotation follows the flight');
+  });
+
+test('LH2g Auto off then on without camera movement rotates immediately without a flight', t => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  idleClouds(x, 3); x.render(); settle(x);
+  click(x, '[data-action="auto"]'); settle(x);
+  const before = readout(x);
+  click(x, '[data-action="auto"]');
+  for (let i = 0; i < 20; i++) x.tick(20);
+  assert.notEqual(readout(x).match(/θ (\d+)/)[1], before.match(/θ (\d+)/)[1], 'rotation starts inside the 900ms flight window');
+});
+
+for (const [view, width] of [['graph', 382], ['ops', 704], ['ops', 1440]])
+  for (const pointerType of ['mouse', 'touch', 'pen']) test(`LH2g Escape cancels held second ${pointerType} release in ${view} ${width}`, t => {
+    const x = setup({ view, width, reduced: true }); t.after(() => x.handle.destroy());
+    const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width, height: x.q('.hv-scene').clientHeight });
+    const e = { pointerId: 1, pointerType, button: 0, clientX: p.x, clientY: p.y }, cv = x.q('canvas');
+    tapAt(x, p, pointerType); x.tick(200); fire(cv, 'pointerdown', e); x.tick(50);
+    fire(x.q('.hv-scene'), 'keydown', { key: 'Escape' }); x.tick(50);
+    fire(cv, 'pointerup', e); x.tick(500);
+    assert.equal(x.q('.hv-pop').hidden, true); assert.equal(x.picked.length, 0);
+    assert.equal(x.timers.size, 0, 'release cannot create another pending open');
+    assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false', 'release cannot fly in');
+    tapAt(x, p, pointerType); x.tick(340);
+    if (view === 'ops' && width > 1180) assert.equal(x.picked.length, 1, 'later fresh tap still opens inspector');
+    else assert.equal(x.q('.hv-pop').hidden, false, 'later fresh tap still opens card');
+  });

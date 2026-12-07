@@ -120,7 +120,7 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
   }
   const events = new Map(list(state?.log).filter(e => e && typeof e === 'object').map(e => [e.id, e]));
   const receipts = new Map(list(state?.pulses).filter(p => p && number(p.at)).map(p => [p.id, p.at]));
-  // Caps belong to retained events, independent of attribution or host offset.
+  // Cap identity is event id plus its own timestamp, never the host offset.
   // Preserve them through missing samples, but bound memory to this log/epoch.
   const clockCaps = new Map(!resetEvidence ? [...(previous?.clockCaps || [])].filter(([id]) => events.has(id)) : []);
   const joins = new Map(), attributed = new Map(), eventTimes = new Map();
@@ -153,10 +153,14 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
     const ms = number(event.ts) ? (event.ts + (number(offset) ? offset : 0)) * 1000 : ingest;
     // Remember a last-resort cap while this malformed event remains in the log;
     // recapping it at each new `now` would keep it reading as just observed.
-    const priorCap = clockCaps.get(event.id);
+    const stored = clockCaps.get(event.id);
+    const priorCap = receipt === null && stored?.ts === event.ts ? stored?.at : null;
     const cap = number(priorCap) ? priorCap : receipt ?? (number(now) ? now : null);
     const time = number(ms) ? (number(cap) ? Math.min(ms, cap) : ms) : null;
-    if (ingest === null && number(time) && (number(priorCap) || time < ms)) clockCaps.set(event.id, cap);
+    // Fresh receipt/ingest clocks supersede an old cap, including after id reuse.
+    // A receipt cap is retained for the same event when its pulse is pruned.
+    clockCaps.delete(event.id);
+    if (ingest === null && number(time) && (number(priorCap) || time < ms)) clockCaps.set(event.id, { ts: event.ts, at: cap });
     eventTimes.set(event.id, time);
     if (cluster.stale && cluster.staleSince !== null && time !== null && time > cluster.staleSince) continue;
     attributed.set(event.id, node);

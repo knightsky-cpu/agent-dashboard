@@ -183,7 +183,6 @@ export function mount(el, ctx) {
   function measure() {
     const r = stage.getBoundingClientRect();
     width = Math.max(0, r.width); height = Math.max(0, r.height);
-    if (!width || !height) drawWanted = false;
     dpr = Math.min(1.5, Math.max(1, ctx.dpr ? ctx.dpr() : win.devicePixelRatio || 1));
     const w = Math.round(width * dpr), h = Math.round(height * dpr);
     if (cv.width !== w) { cv.width = w; lastDrawAt = -Infinity; }
@@ -395,6 +394,7 @@ export function mount(el, ctx) {
     paint.globalAlpha = 1; dom();
   }
   function animating() {
+    if (!width || !height) return false;
     return drawWanted || labelsSettling() || !!flight || Math.abs(velocity.azimuth || 0) + Math.abs(velocity.elevation || 0) > 1e-7 || effects.length
       || (mem.auto && !touched && mem.scene?.clusters.some(m => !m.stale))
       || mem.scene?.nodes.some(n => n.status === 'busy' && !mem.scene.byMachine[n.machine].stale);
@@ -441,9 +441,9 @@ export function mount(el, ctx) {
     if (name === 'reset' || name === 'all') { overview(name === 'reset'); return; }
     if (name === 'auto') {
       mem.auto = !rotating();
-      // Resume a manually moved overview along Reset's flight path. Focused
-      // rotation keeps the machine target and radius.
-      if (mem.auto && touched && !mem.focus) move(fitOverview(mem.scene, mem.cam, viewport()));
+      // Keep an overview flight's target and easing clock. Otherwise ease back
+      // from a manual camera; focused rotation keeps its target and radius.
+      if (mem.auto && touched && !mem.focus && !flight) move(fitOverview(mem.scene, mem.cam, viewport()));
       touched = false; refresh(); return;
     }
     if (name === 'order') { mem.order = !mem.order; effects = []; previousEvent = null; refresh(); return; }
@@ -514,7 +514,10 @@ export function mount(el, ctx) {
   });
   // Modal keyboard ownership is checked before page shortcuts (LP8b).
   on(doc, 'keydown', e => {
-    if (e.key === 'Escape') cancelTap();
+    if (e.key === 'Escape') {
+      cancelTap();
+      if (gesture?.double) gesture.primary = false;
+    }
     if (!popId) return;
     if (e.key === 'Escape') { e.preventDefault(); closeCard(); }
     else if (e.key === 'Tab') {

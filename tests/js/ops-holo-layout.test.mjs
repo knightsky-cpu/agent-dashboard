@@ -645,3 +645,35 @@ for (const transition of ['offset', 'sample gap', 'pruned receipt']) test(`LH2f 
   assert.equal(later.comets.length, 0);
   assert.equal(later.clockCaps.size, 1);
 });
+
+// An id-only cap must not override a replacement event's clocks or timestamp.
+for (const replacement of ['ingest', 'receipt', 'changed clockless time']) test(`LH2g reused event id gets its own age with ${replacement}`, () => {
+  const old = { ...envelope(1, 42, NOW + 3600000), ts_ingest: null };
+  let s = liveEvent(reducerState(), old, NOW);
+  const first = holo.layoutHolo(s, NOW);
+  const previous = holo.layoutHolo({ ...s, pulses: [] }, NOW + 6000, first);
+  assert.equal(previous.nodes[0].lastObserved, NOW);
+  const nextAt = NOW + 900000;
+  // The view missed the epoch change; the reducer has already refilled ids.
+  s = reduce(reducerState(), { type: 'history', body: { events: [
+    { ...envelope(1, 42, replacement === 'changed clockless time' ? nextAt : NOW + 3600000), ts_ingest: replacement === 'ingest' ? nextAt / 1000 : null },
+    envelope(2, 43, nextAt), envelope(3, 43, nextAt),
+  ] }, now: nextAt });
+  if (replacement === 'receipt') s.pulses = [{ id: 1, host: 'alpha', agent: 'lane-1', kind: 'session.update', at: nextAt }];
+  assert.ok(s.lastId > 1);
+  const next = holo.layoutHolo(s, nextAt, previous, { resetEvidence: false });
+  assert.equal(next.nodes[0].lastObserved, nextAt, 'old cap cannot age a different event');
+  const pruned = holo.layoutHolo({ ...s, pulses: [] }, nextAt + 600000, next);
+  assert.equal(pruned.nodes[0].lastObserved, nextAt, 'replacement cap/evidence survives later pulse pruning');
+  assert.equal(pruned.nodes[0].distance, 100);
+});
+
+test('LH2g history with neither timestamp nor cap keeps its observed age unknown', () => {
+  const s = reduce(reducerState(), { type: 'history', body: { events: [
+    { ...envelope(1, 42), ts: undefined, ts_ingest: null },
+  ] }, now: NOW });
+  const next = holo.layoutHolo(s, NOW);
+  assert.equal(next.nodes[0].lastObserved, null);
+  assert.equal(next.nodes[0].distance, 118);
+  assert.equal(next.clockCaps.size, 0);
+});
