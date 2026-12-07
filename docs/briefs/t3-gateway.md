@@ -86,6 +86,34 @@ Branch `t3/t2b-gate`, base T2b-f as committed (the lead names the hash). Tests o
 
 Report to `.tmp/lane-g/report-t2b-g.md`.
 
+### Pass T2b-h · the last lock and Host gaps, pinned by behaviour first (lead, 2026-12-06)
+Branch `t3/t2b-gate`, base T2b-g as committed (the lead names the hash). Tests only, unless a test shows a real defect. Evidence: `.tmp/lane-g/evidence-t2b-g/`, holding `agy-38.md` (Echo review 38, FAIL) and `crosscheck-t2b-g.json`. Both found the production code correct. Each item must fail on its mutants under plain `go test`, in a scratch copy under `.tmp/lane-g/`.
+1. **Exact Host, completely (blocking; review 38 F1, XC30-2, F6).** Cover:
+   - a superstring or subdomain ending in the allowed name (`evil.alpha.invalid:8843`, `xalpha.invalid:8843`);
+   - an empty Host header, setting `request.Host = ""` explicitly;
+   - Host with surrounding whitespace;
+   - an allow-list entry with no port (`alpha.invalid`, the form a deployment on 443 uses) receiving `alpha.invalid:1` and `alpha.invalid:8843`.
+   Each gets 403, and the handler is not called. Must fail on: `HasSuffix`, a subdomain match, `r.Host != "" &&`, `TrimSpace`, and stripping the port from Host.
+2. **RevokeDevice ends stepped-up sessions (blocking; XC30-1).** A device with a session rotated by `StepUpRotation` (and one rotated for both reasons): RevokeDevice refuses it. Must fail on `&& item.StepUp.IsZero()`.
+3. **Behaviour before structure (blocking; review 38 F4, XC30-4).** Use the existing seams, adding test-only seams only where needed, so the lock windows are forced behaviourally and are not pinned by the AST test alone:
+   - pause Kill while it holds the lock, and run Create and NewBootstrap against it;
+   - pause inside Random between `validLocked` and `endLocked` in Rotate;
+   - pause UseTicket before its delete, for example at `grant.timer.Stop()`.
+   With `TestControlMethodsKeepUnlockDeferred` skipped, the brief's T2b-g lock mutants must still fail: the killed check before Lock in Create and NewBootstrap; the Unlock/Lock windows in Create, Rotate, UseBootstrap, UseTicket and RevokeDevice; and `t.tickets` read before Lock. Report which ones still need the AST test.
+4. **The AST test closes the spelled-differently bypasses (blocking; review 38 F2, F3, XC30-S1, XC30-S2).** In every `*Table` method and every package-level function that takes a `*Table`, reject:
+   - any reference to `t.mu` other than a direct `t.mu.Lock()` or `t.mu.Unlock()` (so no `&t.mu`, no `mu := &t.mu`);
+   - any use of the receiver other than a direct field or method selector (so no `s := t`, no `(*t)`, and no passing `t` to a package-level helper that touches the lock or state), except to the existing locked helpers listed by name;
+   - goto and labels;
+   - a function literal that is called immediately or synchronously and takes or releases the lock.
+   Only callback literals passed to `t.config.AfterFunc` are independent critical sections. A pure closure that never touches `t` is allowed (review 38 F5). Keep the harmless-refactor checks: a method moved to another file, a renamed receiver, and `defer func(){ t.mu.Unlock() }()` (nit XC30-S3).
+5. **Smaller points.**
+   - The audit log's default key source is `crypto/rand`: two logs built with nil readers give different tags (XC30-3).
+   - The stored-digest check also rejects a `range` assignment and a pointer write to the alias (F6).
+
+**Lead note on the standard.** After this pass, the lead grades a surviving mutant that only deliberate obfuscation reaches as a nit, unless it also survives the behavioural tests. Examples are reflection, `unsafe`, and code generation. The owner is asked to confirm this for later passes.
+
+Report to `.tmp/lane-g/report-t2b-h.md`.
+
 ## Lane W · pass T2c: PTY, terminal process and WebSocket
 
 Branch `t3/t2c-pty`, worktree `.worktrees/lane-w`, base `main` at the commit the lead names. Files (new only): `terminal/gateway/internal/pty/…` (with `pty_linux.go` and `pty_darwin.go`), `terminal/gateway/internal/term/…`, `terminal/gateway/internal/wsterm/…` and their `_test.go` files.
