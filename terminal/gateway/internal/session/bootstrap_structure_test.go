@@ -220,6 +220,22 @@ func storedBootstrapDigest(expr ast.Expr, use *ast.FuncDecl) bool {
 	}
 	var source ast.Expr = field.X
 	if local, ok := source.(*ast.Ident); ok && local.Obj != nil {
+		// The initializer alone does not establish provenance if any path
+		// can replace the alias later, including a nested or dead branch.
+		reassigned := false
+		ast.Inspect(use.Body, func(n ast.Node) bool {
+			if assignment, ok := n.(*ast.AssignStmt); ok && assignment != local.Obj.Decl {
+				for _, lhs := range assignment.Lhs {
+					if sameObject(lhs, local) {
+						reassigned = true
+					}
+				}
+			}
+			return true
+		})
+		if reassigned {
+			return false
+		}
 		switch declaration := local.Obj.Decl.(type) {
 		case *ast.AssignStmt:
 			if len(declaration.Rhs) != 1 {

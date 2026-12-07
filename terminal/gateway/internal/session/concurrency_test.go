@@ -107,7 +107,7 @@ func TestTableMutexWaitRequiresDirectCaller(t *testing.T) {
 }
 
 func TestPerFrameCallsSerialiseWithSessionEnd(t *testing.T) {
-	for _, caller := range []string{"Allowed", "Get", "MintTicket", "RevokeDevice", "UseTicket", "Kill", "Rotate", "Touch", "Revoke", "NewBootstrap", "ClearKill"} {
+	for _, caller := range []string{"Allowed", "Get", "MintTicket", "RevokeDevice", "UseTicket", "Kill", "Rotate", "Touch", "Revoke", "NewBootstrap", "ClearKill", "UseBootstrap", "Create"} {
 		for _, end := range []string{"Revoke", "Kill", "Rotate", "expiry"} {
 			t.Run(caller+"/"+end, func(t *testing.T) {
 				func() {
@@ -121,6 +121,10 @@ func TestPerFrameCallsSerialiseWithSessionEnd(t *testing.T) {
 						t.Fatal(err)
 					}
 					grant, err := table.MintTicket(first.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					code, err := table.NewBootstrap()
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -165,6 +169,10 @@ func TestPerFrameCallsSerialiseWithSessionEnd(t *testing.T) {
 							table.NewBootstrap()
 						case "ClearKill":
 							table.ClearKill()
+						case "UseBootstrap":
+							table.UseBootstrap(code)
+						case "Create":
+							table.Create("device-1")
 						}
 					}()
 					waitForSignal(t, pause.entered)
@@ -469,7 +477,7 @@ func TestGrantTimerSerialisesWithKill(t *testing.T) {
 func TestRealTimerCallbacksExpireWithoutTraffic(t *testing.T) {
 	for _, kind := range []string{"session", "ticket", "bootstrap"} {
 		t.Run(kind, func(t *testing.T) {
-			table := realTimerTable(t, time.Second)
+			table := realTimerTable(t, time.Minute)
 			switch kind {
 			case "session":
 				table.config.IdleTTL = 5 * time.Millisecond

@@ -1,9 +1,24 @@
 package session
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"testing"
 )
+
+func TestDefaultRandomIsCryptoRand(t *testing.T) {
+	table, clock := newTable(t)
+	config := table.config
+	config.Random = nil
+	config.Now = clock.Now
+	actual, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actual.config.Random != rand.Reader {
+		t.Fatal("default entropy source must be crypto/rand.Reader")
+	}
+}
 
 // Every byte supplied is nonzero and consecutive reads are distinct. Reading
 // only raw[:8] or raw[:15] leaves an encoded zero suffix and must fail.
