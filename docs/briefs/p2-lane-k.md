@@ -188,3 +188,20 @@ Base K1i as committed (fce6f5c). Same files as K1i. Evidence: `.tmp/lane-k/evide
 3. Keep everything K1i added.
 
 Report to `.tmp/lane-k/report-k1j.md`.
+
+## Pass K1k · the run scan and the left edge pinned; numbers above 255 end a run (lead, 2026-12-07)
+
+Base K1j as committed (a3c1223). Same files as K1j. Evidence: `.tmp/lane-k/evidence-k1j/`, holding `agy-49.md` (Echo review 49, FAIL, tests only) and `crosscheck-k1j.json` (no blockers). Six questions for the fix, and RED first.
+
+1. **Every run is scanned (blocking, tests; review 49 F1).** A value with a benign number run first and an address run second is refused, in all three layers. The test fails when `start = stop` becomes `break`.
+2. **The left edge is the trailing digits (blocking, tests; review 49 F2).** The test fails when the `$` anchor is dropped from the left-edge match. Example: `x1y192-0-2-1` must use `192`, not `1`.
+3. **A whole number above 255 ends a run (a fix; the cross-check's ADDR-K1j-PORT-SUFFIX). Lead decision, within the privacy scope.** Split each digit run at any all-digit token whose value is above 255, then apply the K1j rule to each piece. These become refused: `ip-10-0-0-1-8080`, `10-0-0-1-443`, `10_0_0_1_8080`. These stay allowed:
+   - `release-1-2-3-4-5` (no token above 255);
+   - `1192-0-2-1` and `192-0-2-1256`;
+   - dates such as `2026-12-07` and `2026-12-07-1030`.
+
+   A five-part run of numbers all at or below 255 (`ip-10-0-0-1-22`) stays allowed, as K1g decided. List that in the report as the known remaining limit. Apply it identically in all three layers. Add it to the generated matrix, and report the new mutants and the tests that fail on them.
+4. **The retry test cannot hang (nit; XC49-N1).** `test_retry_ceiling_is_rechecked_after_an_oversleep` gets the same attempt cap as the other pacing tests, so it fails rather than hangs under the no-pacing mutant.
+5. **Note for later (no change here).** `codex_hook.py` and `agy_hook.py` (lanes C and A) copy this rule. K2 will move it into one shared module, so all five copies stay identical.
+
+Report to `.tmp/lane-k/report-k1k.md`.
