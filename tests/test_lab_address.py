@@ -238,9 +238,29 @@ class AddressTests(unittest.TestCase):
                 with self.subTest(value=prefix + value + suffix):
                     self.assertFalse(self.address._address_free(prefix + value + suffix))
         self.assertFalse(self.address._address_free("255.0-0-1"))
+        # The first numeric window can be benign while a later, overlapping
+        # window is an address. Both full scanning and lookahead are needed.
+        for value in ("2026-10.0-0-1", "256-10.0-0-1", "256.10.0-0-1",
+                      "1000-10_0.0.1", "1-2-3-4-5-ip-10.0-0-1"):
+            self.assertFalse(self.address._address_free(value), value)
+            for name in ("lab_hook", "codex_hook", "agy_hook", "collector", "hub_store"):
+                module = load(name)
+                with self.subTest(value=value, consumer=name):
+                    if name.endswith("hook"):
+                        self.assertFalse(module._id(value))
+                    else:
+                        self.assertFalse(module._hook_check(value, "id"))
         for value in ("1.2.3-rc1", "release-1.2.3", "1.2-rc3", "1.2-3", "1_2.3",
                       "256.0-0-1", "10_0.0.256"):
             self.assertTrue(self.address._address_free(value), value)
+
+    def test_four_part_package_versions_remain_fail_closed(self):
+        # These shapes cannot be distinguished from mixed-separator IPv4;
+        # the metadata field is dropped deliberately rather than risking a leak.
+        for value in ("1.2.3-1", "v1.2.3-4", "python-3.9.6-1", "ubuntu-24.04.1-2",
+                      "node-22.22.2-1", "pkg-1.2.3-1.el9", "1.2.3_1"):
+            with self.subTest(value=value):
+                self.assertFalse(self.address._address_free(value))
 
     def test_seeded_hostile_and_benign_address_matrices_at_every_layer(self):
         hostile, benign = generated_address_matrix()

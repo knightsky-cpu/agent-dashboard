@@ -69,6 +69,73 @@ class HooksTests(CollectorCase):
             writer.emit("compaction", dict(harness="codex", session_id="../bad", window_number=2),
                         1000, 50, adapter="codex-hook")
 
+    def test_shared_inboxes_report_claude_only_kinds_and_continue_draining(self):
+        writer = self.spool()
+        for harness in ("codex", "agy"):
+            with self.subTest(harness=harness):
+                common = dict(harness=harness, session_id="session-1", hook_pid=101)
+                cases = (("message.send", dict(tool_use_id="use-1", recipient="lane-2")),
+                         ("approval.wait", {}), ("task.create", dict(task_id="task-1")),
+                         ("task.done", dict(task_id="task-1")))
+                raw = b""
+                for kind, fields in cases:
+                    data = dict(common, **fields)
+                    raw += self.line(kind=kind, data=data)
+                good = dict(common, tool_name="Read", tool_use_id="use-2")
+                path = self.inbox / (harness + "-session-1.jsonl")
+                path.write_bytes(raw + self.line(data=good))
+                before = len(self.events())
+                adapter = self.collector.ClaudeHooks(self.inbox, mono=self.clock.mono, harness=harness)
+                adapter.poll(writer, 1000)
+                added = self.events()[before:]
+                self.assertEqual([event["kind"] for event in added],
+                                 ["adapter.unsupported"] * 4 + ["tool.start"])
+                self.assertEqual([event["data"] for event in added],
+                    [dict(adapter=harness + "-hook", reason="missing or mistyped field")] * 4 + [good])
+                self.assertTrue(all(event["source"]["adapter"] == harness + "-hook" for event in added))
+                self.assertEqual(list(self.inbox.iterdir()), [])
+                adapter.poll(writer, 1001)
+                self.assertEqual(len(self.events()), before + 5)
+
+    def test_shared_hook_data_rejects_claude_only_kinds(self):
+        from tests.test_hub_store_hooks import CASES as claude_cases
+        for harness in ("codex", "agy"):
+            for kind in ("message.send", "approval.wait", "task.create", "task.done"):
+                data = dict(harness=harness, session_id="session-1", hook_pid=101, **claude_cases[kind])
+                with self.subTest(harness=harness, kind=kind), self.assertRaises(ValueError):
+                    self.collector._hook_data(kind, data)
+
+    def test_spool_rejects_shared_hook_source_mismatches_before_reserving_sequence(self):
+        writer = self.spool()
+        for harness in ("codex", "agy"):
+            for other in ("claude", "agy" if harness == "codex" else "codex"):
+                with self.subTest(source=harness, harness=other):
+                    data = dict(harness=other, session_id="session-1", hook_pid=101,
+                                trigger="auto", window_number=2)
+                    before = self.snapshot()
+                    with self.assertRaises(ValueError):
+                        writer.emit("compaction", data, 1000, 50, adapter=harness + "-hook")
+                    self.assertEqual(self.snapshot(), before)
+                    self.assertEqual(writer.state["host_seq"], 0)
+
+    def test_non_codex_compaction_with_rollout_fields_keeps_hook_validation(self):
+        writer = self.spool()
+        for harness in ("claude", "agy"):
+            good = dict(harness=harness, session_id="session-1", hook_pid=101, trigger="auto")
+            with self.subTest(harness=harness):
+                writer.emit("compaction", dict(good, window_number=2), 1000, 50)
+                self.assertEqual(self.events()[-1]["data"], good)
+                before = self.snapshot()
+                with self.assertRaises(ValueError):
+                    writer.emit("compaction", dict(harness=harness, session_id="../bad", window_number=2),
+                                1000, 50)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_hook_adapter_constructor_refuses_unrecognized_harness(self):
+        for harness in ("other", "", None):
+            with self.subTest(harness=harness), self.assertRaises(ValueError):
+                self.collector.ClaudeHooks(self.inbox, harness=harness)
+
     def test_shared_state_validation_prunes_wrong_prefixes_and_rejects_wrong_types(self):
         writer = self.spool()
         for harness in ("codex", "agy"):

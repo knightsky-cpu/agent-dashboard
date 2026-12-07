@@ -74,8 +74,72 @@ class HubHooksTests(unittest.TestCase):
 
     def test_shared_adapter_unsupported_events_are_accepted(self):
         for adapter in ("codex-hook", "agy-hook"):
-            data = dict(adapter=adapter, reason="line too long")
-            self.assertEqual(self.hub._data("adapter.unsupported", data), data)
+            cases = [("adapter.unsupported", dict(adapter=adapter, reason=reason))
+                     for reason in ("line too long", "missing or mistyped field", "first line not session_meta")]
+            with self.subTest(adapter=adapter):
+                result, stored = self.ingest_cases(adapter, cases)
+                self.assertEqual(result, (3, 0, False))
+                self.assertEqual([(event["kind"], event["data"]) for event in stored], cases)
+                self.assertTrue(all(event["source"] == dict(adapter=adapter, version="1") for event in stored))
+
+    def ingest_cases(self, adapter, cases):
+        with tempfile.TemporaryDirectory() as directory:
+            store = self.hub.Store(Path(directory) / "hub.sqlite")
+            try:
+                header = dict(v=1, host_id="alpha", epoch="a" * 32, boot_id="boot-1",
+                              first_seq=1, last_seq=len(cases), now=1000.0)
+                rows = [json.dumps(dict(v=1, kind=kind, host_id="alpha", epoch="a" * 32,
+                    boot_id="boot-1", host_seq=seq, ts=999.0, mono=50.0, provenance="observed",
+                    source=dict(adapter=adapter, version="1"), data=data))
+                    for seq, (kind, data) in enumerate(cases, 1)]
+                result = store.ingest("alpha", header, rows, 0, 1000.0)
+                return result, store.events_since(0, 100)
+            finally:
+                store.db.close()
+
+    def test_shared_hook_sources_refuse_nonshared_kinds_at_ingest(self):
+        for harness in ("codex", "agy"):
+            cases = [("session.start", dict(harness=harness, session_id="session-1", version="1")),
+                     ("turn.start", dict(harness=harness, session_id="session-1", turn_id="turn-1")),
+                     ("token.usage", dict(harness=harness, session_id="session-1", total_tokens=10)),
+                     ("heartbeat", dict(harness=harness))]
+            with self.subTest(harness=harness):
+                result, stored = self.ingest_cases(harness + "-hook", cases)
+                self.assertEqual(result, (0, 4, False))
+                self.assertEqual(stored, [])
+
+    def test_shared_hook_sources_cannot_claim_another_harness_at_ingest(self):
+        for harness in ("codex", "agy"):
+            good = dict(harness=harness, session_id="session-1", hook_pid=101, trigger="auto")
+            other = "agy" if harness == "codex" else "codex"
+            cases = [("compaction", dict(good, window_number=2)),
+                     ("compaction", dict(harness="codex", session_id="../bad", window_number=2)),
+                     ("tool.start", dict(harness=other, session_id="session-1", hook_pid=101,
+                                         tool_name="Read", tool_use_id="use-1"))]
+            with self.subTest(harness=harness):
+                result, stored = self.ingest_cases(harness + "-hook", cases)
+                self.assertEqual(result, (1, 2, False))
+                self.assertEqual([(event["kind"], event["data"]) for event in stored], [("compaction", good)])
+
+    def test_shared_non_subagent_metadata_drops_agent_id_at_ingest(self):
+        for harness in ("codex", "agy"):
+            cases, expected = [], []
+            for kind, fields in SHARED_CASES.items():
+                data = dict(harness=harness, session_id="session-1", hook_pid=101, **fields)
+                data["lab"] = dict(agent_id="lane-1")
+                expected.append((kind, data))
+                contaminated = dict(data)
+                if not kind.startswith("subagent."):
+                    contaminated["agent_id"] = "untrusted-1"
+                cases.append((kind, contaminated))
+            with self.subTest(harness=harness):
+                result, stored = self.ingest_cases(harness + "-hook", cases)
+                self.assertEqual(result, (6, 0, False))
+                self.assertEqual([(event["kind"], event["data"]) for event in stored], expected)
+        trusted = dict(self.data("tool.start"), agent_id="agent-1")
+        result, stored = self.ingest_cases("claude-hook", [("tool.start", trusted)])
+        self.assertEqual(result, (1, 0, False))
+        self.assertEqual(stored[0]["data"], trusted)
 
     def test_shared_compaction_source_cannot_bypass_hook_validation_as_a_rollout(self):
         with tempfile.TemporaryDirectory() as directory:
