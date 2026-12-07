@@ -2,7 +2,7 @@
 // All data text goes through esc and every colour through hex. The machine `host` field is never read.
 import { esc as escDefault, hex as hexDefault, MB, pct } from './fmt.js';
 import { norm, PROV } from './provenance.js';
-import { hookMachines, hookLines } from './store.js';
+import { hookMachines, hookLines, drawnHookEdges } from './store.js';
 import { machineOf, hostOf } from './views.js';
 
 const KIND = { coord: 'Claude coordinator', merge: 'Claude merger', plan: 'Claude planning', build: 'Claude builder',
@@ -69,10 +69,10 @@ const latestPulse = (state, test) => {
 };
 const sourceLine = (c, id, kind) => (id == null ? '' : '<div class="src"><b>source event #' + c.e(id) + '</b>' + (kind ? ' · ' + c.e(kind) : '') + '</div>');
 const hookBlock = (c, a, deps) => hookLines(a, typeof deps?.now === 'function' ? deps.now() : deps?.now).map(line => c.row('Hook metadata', c.e(line))).join('');
-const linksBlock = (c, state, m, a) => {
-  const keys = a.hookKeys || [];
-  const edges = (state.edges || []).filter(e => keys.includes(e.from) || keys.includes(e.to));
-  return '<h4>Observed links</h4><div class="gl">' + (edges.length ? edges.map(e => c.e(e.type + ' · observed')).join('<br>') : (state.edges?.length ? 'No observed links for this identifier in the retained history window' : 'Links arrive with P2; no links in this history window')) + '. Older state is outside the history window.</div>';
+const linksBlock = (c, state, m, a, group = 'agents') => {
+  const drawn = drawnHookEdges(state), id = JSON.stringify([m.id, group, a.name]);
+  const edges = drawn.filter(e => e.from === id || e.to === id);
+  return '<h4>Observed links</h4><div class="gl">' + (edges.length ? edges.map(e => c.e(e.type + ' · observed')).join('<br>') : (drawn.length ? 'No observed links for this identifier in the retained history window' : 'Links arrive with P2; no links in this history window')) + '. Older state is outside the history window.</div>';
 };
 const head = (c, glyph, name, badge, cls) => '<div class="ih">' + glyph + '<h2>' + c.e(name) + '</h2>' + (badge || '')
   + '<button type="button" class="x" data-close aria-label="Close inspector">×</button></div>' + (cls ? '<div class="ik">' + cls + '</div>' : '');
@@ -116,7 +116,7 @@ function unrecordedHTML(c, state, m, u, deps) {
     + c.row('Process', c.e((num(p.cpu) ? Math.round(p.cpu) + '% CPU' : '? CPU') + (num(p.rss) ? ' · ' + MB(p.rss) : '') + (num(p.n) ? ' · ' + p.n + ' processes' : '')))
     + hookBlock(c, u, deps)
     + provBlock(c, 'inferred', 'The process is observed; that it is an agent is inferred.')
-    + linksBlock(c, state, m, u);
+    + linksBlock(c, state, m, u, 'unrecorded');
 }
 
 function machineHTML(c, state, m) {

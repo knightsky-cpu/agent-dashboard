@@ -2207,3 +2207,30 @@ test('P2c mounted pipeline passes its render clock to elapsed wait lines', t => 
   assert.match(el.textContent, /Waiting for approval · 60 s/);
   assert.doesNotMatch(el.textContent, /Waiting for approval · time unknown/);
 });
+
+// Hosts-only updates can change which retained links have drawable endpoints.
+test('P2d mounted Ring key link note and dock subtitle follow drawn edges, including unmapped history', t => {
+  const x = ringSetup(t), mapped = p2State(x);
+  for (const s of [mapped, { ...mapped, hostMap: {} }, mapped, { ...mapped, edges: [] }]) {
+    x.s = s; x.render();
+    const drawn = layoutHolo(s, NOW).edges.length > 0;
+    assert.equal(/observed delegate.*message.*chords/.test(x.q('.rg-side .sgk').textContent), drawn);
+    assert.equal(/no chords until P2/.test(x.q('.rg-side .sgk').textContent), !drawn);
+    assert.equal(/Observed hand-offs only/.test(x.q('[data-link-note]').textContent), drawn);
+    assert.equal(/No traffic until P2/.test(x.q('[data-link-note]').textContent), !drawn);
+    assert.equal(x.q('.dk-sub').textContent, 'every agent on a ring of machine arcs · ' + (drawn ? 'observed links' : 'routes arrive with P2'));
+  }
+});
+
+for (const mode of ['holo', 'ring']) test(`P2d hosts-only legend refresh preserves ${mode} visibility`, t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  x.ctx.ui.mode = mode;
+  const host = x.doc.createElement('div'); x.doc.body.append(host);
+  const legend = mountLegend(host, x.ctx); t.after(() => legend.destroy());
+  const mapped = p2State(x);
+  for (const s of [mapped, { ...mapped, hostMap: {} }, mapped]) {
+    legend.render(s, new Set(['hosts']));
+    assert.equal(/observed delegate links/.test(host.textContent), layoutHolo(s, NOW).edges.length > 0);
+    for (const group of host.querySelectorAll('[data-lg]')) assert.equal(group.hidden, group.dataset.lg !== mode);
+  }
+});

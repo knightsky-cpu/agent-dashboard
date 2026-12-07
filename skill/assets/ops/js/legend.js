@@ -64,7 +64,7 @@ export function mount(el, ctx) {
     render(state, dirty) {
       const next = drawnHookEdges(state).length > 0;
       if (next !== links) { links = next; el.querySelector('.legend').innerHTML = legendHTML(state).replace(/^<div class="legend">|<\/div>$/g, ''); last = null; }
-      if (!dirty || dirty.has('ui') || dirty.has('agents') || dirty.has('log')) render();
+      if (!dirty || dirty.has('ui') || dirty.has('agents') || dirty.has('log') || dirty.has('hosts')) render();
     },
     resize() {},
     destroy() { tab.removeEventListener('click', onClick); el.innerHTML = ''; },

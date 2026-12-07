@@ -328,7 +328,7 @@ export function mount(el, ctx) {
   function renderPopover(state) {
     if (!popId) return;
     const c = model.ports.find(x => x.id === popId);
-    const detail = c && inspectorHTML(state, inspectRef(c), { esc, hex });
+    const detail = c && inspectorHTML(state, inspectRef(c), { esc, hex, now: ctx.now });
     if (!detail) { closePopover(); return; }
     const html = detail + '<p class="pl-port-details">' + esc(ROLES.find(r => r.id === c.role).label + ' · Port ' + c.pn + ' · ' + c.procText
       + (c.stale ? ' · ' + c.staleText : '')) + '</p>';

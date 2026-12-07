@@ -191,7 +191,10 @@ function replayHooks(log, lastId) {
     const a = agent(e, d);
     // Subagent events identify the child; an absent parent denotes the enclosing
     // session. Its hook pid belongs to that session, never to the child.
-    if (!a.agentId && Number.isInteger(d.hook_pid) && !e.kind.startsWith('subagent.')) a.pid = d.hook_pid;
+    // agy children have their own session root (no actor id on later hooks).
+    // Clear an earlier pid too when the subagent evidence arrives out of order.
+    if (e.kind.startsWith('subagent.') && d.agent_id) { a.subagent = true; a.pid = null; }
+    if (!a.agentId && !a.subagent && Number.isInteger(d.hook_pid) && !e.kind.startsWith('subagent.')) a.pid = d.hook_pid;
     if (d.lab) a.lab = { ...d.lab }; // declared only; never used to join or draw edges
     if (e.kind === 'approval.wait' && !endedSessions.has(sessionKey) && later(e, closers.get(key)) && later(e, waits.get(key))) {
       a.wait = { key, tool: d.tool_name || null, since: a.wait ? a.wait.since : fin(e.ts_ingest) ?? fin(e.ts), id: e.id };

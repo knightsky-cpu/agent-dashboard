@@ -1466,3 +1466,23 @@ for (const view of ['pipeline', 'ops']) for (const width of [704, 786]) {
     } finally { x.handle.destroy(); }
   });
 }
+for (const opener of ['port', 'role']) for (const view of ['pipeline', 'ops'])
+  test(`P2d ${view} ${opener} pop-out uses the page clock and refreshes approval wait age`, () => {
+    const x = setup(view);
+    try {
+      const a = x.s.machines[0].agents[0];
+      a.hooks = [{ currentTool: null, lastToolOk: null, lastTurnResult: null, lab: null,
+        wait: { tool: 'Write', since: 940 } }];
+      x.handle.render(x.s, new Set(['agents']));
+      const target = x.el.querySelectorAll(opener === 'port' ? '[data-port]' : '.ag').find(n => n.getAttribute('aria-label').includes('lane-1'));
+      assert.ok(target);
+      fire(target, 'click');
+      const dialog = x.el.querySelector('.pl-pop-card');
+      assert.equal(x.el.querySelector('.pl-popover').hidden, false);
+      assert.match(dialog.textContent, /Waiting for approval: Write · 60 s/);
+      assert.doesNotMatch(dialog.textContent, /time unknown/);
+      x.ctx.now = () => 1030000;
+      x.handle.render(x.s, new Set(['agents']));
+      assert.match(dialog.textContent, /Waiting for approval: Write · 90 s/);
+    } finally { x.handle.destroy(); }
+  });
