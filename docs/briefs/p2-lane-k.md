@@ -111,3 +111,28 @@ Report to `.tmp/lane-k/report-k1f.md`.
 
 **Lead resolution of the first K1f stop (2026-12-06).** The builder found that item 1(b)'s "at least two non-empty hex groups" contradicted the evidence values `g::1` and `::1.ad`, and the existing `[::1]:22` test. The rule is now: any window that parses as IPv6 and contains a hex digit is an address. This errs on the side of privacy, and loopback is refused like any other address. A value such as `mod::add` is now refused as well. That is accepted: refusing drops the field and never captures content. Continue from the provisional work already in the worktree.
 
+
+## Pass K1g · contention never drops an event; the address tests that were missing (lead, 2026-12-06)
+
+Base K1f as committed (the lead names the hash). Same files as K1f. Evidence: `.tmp/lane-k/evidence-k1f/`, holding `agy-42.md` (Echo review 42, FAIL) and `crosscheck-k1f.json`. Both found the new address check sound and fast: 0.4 ms worst case on 3.9, zero bypasses among the listed spellings, AST parity. Collector integrity is clean. Six questions and RED first.
+
+1. **Lock contention alone never drops an event (blocking; review 42 B1, K1f-FLAKE-1, FLAKE-2; the cause of the lead's 1-in-17 failure).** K1f item 4's 100 ms monotonic deadline was the lead's mistake. Real 0.5 ms sleeps overshoot to 1 to 11 ms under load, so a hook could make only 5 to 12 attempts before giving up, and it lost an event to contention. The rule now:
+   - keep retrying until both at least 201 attempts and at least 100 ms of monotonic time have passed;
+   - make one final non-blocking attempt;
+   - never run past a hard ceiling of 1 s monotonic.
+   This keeps K1e's count guarantee and K1f's time floor. The ceiling bounds the hook, which runs async and never blocks Claude. Tests:
+   - patch the hook's `time.monotonic` and `time.sleep`: a hook whose sleeps each take 10 ms still makes 201 attempts and writes its event when the lock frees on attempt 150;
+   - the ceiling is honoured;
+   - the 50-way real-process exactly-once test passes 20 runs out of 20 under 8 CPU-burning processes (lead-run if the sandbox refuses the load).
+2. **Timing tests control time (blocking; review 42 B2, M2, K1f-FLAKE-2).** `test_busy_sibling_lock_is_retried_instead_of_dropping_event` and `test_persistent_contention_has_a_small_bounded_wait` patch `time.monotonic` and `time.sleep`. No test asserts against real elapsed time.
+3. **The 8-group IPv6 path has tests (blocking; review 42 B3, MUT-WIN7).** Add uncompressed 8-group IPv6 values with long groups (for example `2001:db8:1234:5678:9abc:def0:1111:2222`, joined and glued) to the hostile values and the generated matrix, so that a window of 7 tokens fails in all three layers.
+4. **Dash MACs as K1e refused them (blocking; ADDR-DASH).** Rule (c) becomes six groups of one or two hex digits joined by `-`, with no letter or digit directly before or after. `0-1b-63-84-45-e6` is refused again: move it back to the hostile list. A dash MAC glued to letters (`gaa-bb-cc-dd-ee-ff`) stays accepted, because it cannot be told apart from ordinary hyphenated words such as `release-1-2-3-4-5`, which stays benign. Say so in a comment.
+5. **Hostname forms of addresses (minor; ADDR-BEYOND).**
+   - Refuse exactly four decimal parts of 0 to 255 joined by `-` or `_`, with no further digit-joined part before or after (`ip-192-0-2-1`, `192_0_2_1`). `release-1-2-3-4-5`, with five parts, stays benign.
+   - Refuse any value containing `ipv6-literal`.
+   The same code goes in all three layers, with tests.
+6. **Near-miss benign forms (minor; review 42 M1, nit N1).**
+   - Add benign values that kill the colon-MAC endpoint and Cisco middle-length mutants: `:aa:bb:cc:dd:ee`, `aa:bb:cc:dd:ee:` and `aabb.ccd.eeff`.
+   - Add a non-restart test for moving the quiet-tail anchor on rename.
+
+Report to `.tmp/lane-k/report-k1g.md`.
