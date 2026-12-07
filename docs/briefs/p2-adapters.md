@@ -54,9 +54,21 @@ Files (new only): `skill/scripts/agy_hook.py`, `tests/test_agy_hook.py`.
 - Tests as in C1, plus: the reply is always neutral, the time stays under the cap with a slow disk (fake it), and a `lastUserInput` holding hostile content never leaks.
 - In the report, give the exact fragment for `~/.gemini/config/hooks.json` that installs it, with `exec`, `timeout: 1` and the six events it needs. Do not apply it.
 
-## Pass K2 (lane K, after K1 merges; written later)
+## Pass K2 · one shared address rule; the collector and hub accept Codex and agy (lane K2, Charlie; lead, 2026-12-07)
 
-The collector gets `codex-hook` and `agy-hook` adapters on the same inbox, with source prefixes `codex-` and `agy-`. The hub accepts `harness` values `codex` and `agy` under this contract, with the optional fields above.
+Branch `p2/k2`: main (with lane K merged) plus the Codex lane (C1 to C3) and the agy lane (A1 to A4) on top, built by the lead; the lead names the hash. Built on the Charlie in a lane clone, work left uncommitted. Evidence: `.tmp/lane-k2/evidence/` (the K1k cross-check, the K1l/A3/C2 cross-check, and the C3 and A4 reports). Today `test_codex_hook.py` and `test_agy_hook.py` each fail one test, the address-rule parity check against `lab_hook.py`, because K1k changed the Claude hook's rule after C1 and A1 copied it. That is expected, and this pass ends it.
+
+1. **One address rule (blocking).** Move the address rule (`_address_free` and its helpers) into one new module, `skill/scripts/lab_address.py`, used by `lab_hook.py`, `codex_hook.py`, `agy_hook.py`, `collector.py` and `hub_store.py`. The behaviour is K1k's rule exactly, as `lab_hook.py` has it on main.
+   - The hooks run as `python3 -I <dir>/<hook>.py`, and `-I` keeps the script's folder off `sys.path`. Each hook adds its own folder (`os.path.dirname(os.path.realpath(__file__))`) and nothing else, then imports the module. If the import fails, the hook drops the event silently and exits 0, like any other failure: test it.
+   - Replace the parity tests with: the rule's own tests in one place (move the existing address cases there, none dropped); and for each of the five consumers, a test that it refuses an address and keeps a plain label through the shared module.
+   - Keep Python 3.9 syntax for now.
+2. **The collector reads Codex and agy (blocking).** `codex-hook` and `agy-hook` adapters on the same inbox (`codex-<session_id>.jsonl`, `agy-<session_id>.jsonl`), with source prefixes `codex-` and `agy-`, the same offsets, partial-line, malformed-line, rename and delete rules as the Claude adapter, and the contract's optional fields only.
+3. **The hub accepts `harness` values `codex` and `agy` (blocking)** under the shared contract, with the existing kinds. A Codex turn whose Stop never arrives shows its outcome as unknown (D9). Tests at the hub.
+4. **Known gaps from the cross-checks (minor):**
+   - Addresses written with mixed dots and hyphens or underscores (`10.0-0-1`, `10_0.0.1`, `ip-10.0-0-1`) pass today. Refuse them in the shared rule, with tests, and keep ordinary dotted versions (`1.2.3-rc1`) allowed.
+   - One event in 200 was lost once at a load average near 86 (`test_real_parallel_hooks_deliver_exactly_once_during_frequent_retirement`). Reproduce it under 8 CPU burners you start and stop by exact pid. If it is real, find the cause and stop and report before changing the append or retirement protocol; if it is the test, fix the test.
+
+Run the hook, collector and hub tests 10 times, the full Python suite on both interpreters you have, and Node. Report to `.tmp/lane-k2/report-k2.md`.
 
 Report each pass to `.tmp/lane-<x>/report-<pass>.md`. Verification as in `docs/briefs/p4-lane-p.md` (both Python versions available on the Charlie; say which).
 
