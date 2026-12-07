@@ -143,6 +143,48 @@ class HubHooksTests(unittest.TestCase):
     def test_above_octet_numbers_split_runs_at_every_layer(self):
         self.assert_hostname_forms(PORT_ADDRESSES, K1K_BENIGN)
 
+    def assert_allowed_task_labels(self, labels):
+        for module in self.layers():
+            for value in labels:
+                with self.subTest(layer=module.__name__, value=value):
+                    self.assertTrue(module._address_free(value))
+                    data = dict(self.data("task.create"), task_id=value,
+                                teammate_name=value, lab={"agent_id": value})
+                    message = dict(self.data("message.send"), recipient=value)
+                    if hasattr(module, "_metadata"):
+                        event = module._metadata(dict(hook_event_name="TaskCreated",
+                            session_id="session-1", task_id=value, teammate_name=value),
+                            {"LAB_AGENT_ID": value})
+                        self.assertEqual(event["data"]["task_id"], value)
+                        self.assertEqual(event["data"]["teammate_name"], value)
+                        self.assertEqual(event["data"]["lab"], {"agent_id": value})
+                        event = module._metadata(dict(hook_event_name="PreToolUse",
+                            session_id="session-1", tool_name="SendMessage",
+                            tool_use_id="use-1", tool_input={"to": value}), {})
+                        self.assertEqual(event["kind"], "message.send")
+                        self.assertEqual(event["data"]["recipient"], value)
+                    else:
+                        clean = module._hook_data if hasattr(module, "_hook_data") else module._data
+                        self.assertEqual(clean("task.create", data), data)
+                        self.assertEqual(clean("message.send", message), message)
+
+    def test_glued_left_edge_256_labels_remain_allowed_at_every_layer(self):
+        # Whole-token 256 controls end the run before the glued-edge bound.
+        self.assert_allowed_task_labels(("sha256-1-2-3", "ip256-0-2-1"))
+
+    def test_glued_right_edge_256_labels_remain_allowed_at_every_layer(self):
+        self.assert_allowed_task_labels(("192-0-2-256x", "1-2-3-256.lan"))
+
+    def test_glued_edges_at_255_remain_refused_at_every_layer(self):
+        self.assert_hostname_forms(("ip255-0-2-1", "192-0-2-255x"))
+
+    def test_four_low_parts_after_large_token_remain_refused_at_every_layer(self):
+        # These ordinary labels fail closed under the approved privacy rule.
+        self.assert_hostname_forms(("2026-12-07-10-30", "pr-1024-1-2-3-4"))
+
+    def test_five_low_parts_with_reference_remain_refused_at_every_layer(self):
+        self.assert_hostname_forms(("release-1-2-3-4-5 [3fa9c1]",))
+
     def test_address_worst_case_128_char_values_under_two_ms(self):
         # Dense separators, oversized groups and almost-addresses force full
         # rejection scans; process time excludes unrelated scheduler stalls.
