@@ -109,6 +109,7 @@ Next pass (proposal only): <...>
   - It prints only the hook entries. No other part of the file is ever printed, copied, logged or quoted, in reports, chat or the repository.
   - Nothing else under those folders may be read: no sessions, auth, credentials, logs or history.
   - Builders and reviewers never get this exception.
+  - **Status-line observers (owner, 2026-12-07).** The same exception covers adding the Account Info status-line observer to the Claude and agy status-line settings on every lab machine, approved for all machines. The observer must compose with an existing status line, never replace it: the owner's own status-line command keeps running and its output stays exactly as it was. Same backup, hooks-only printing and no-other-keys rules.
 - **Never start, stop or signal** the live dashboard server, `agent-dash`, the Claude, Codex or agy apps, or any process you did not start. Stop your own processes by exact pid only.
 - **Never SSH, never use the network**, and never add dependencies (no pip, npm or brew, and no downloads).
   - **One exception (owner, 2026-12-06):** the Go module `github.com/coder/websocket` v1.8.15, vendored by the lead under `terminal/gateway/vendor/` and pinned by its checksum in `terminal/gateway/go.sum`. Builders use it only through the vendor folder, offline, and never change, upgrade or add to it.
