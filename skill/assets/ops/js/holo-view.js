@@ -33,45 +33,105 @@ export function pickNode(nodes, point, minimum = 22) {
     || Math.hypot(a.x - point.x, a.y - point.y) - Math.hypot(b.x - point.x, b.y - point.y))[0] || null;
 }
 
-// Fit cluster shells and their labels into this canvas's aspect, not the page's
-// viewport height. Bounds depend on machines, not a transient event's idle age.
+// Fit occupied nodes (including their solid radii) and core sparks, with a
+// margin. Empty outer shells are not occupied space. Labels fit separately.
 export function fitOverview(scene, cam, view) {
   if (!scene?.clusters.length || !view.width || !view.height) return camera(cam);
-  const centres = scene.clusters.map(m => m.centre);
-  const pan = [0, 1, 2].map(i => i === 1 ? 24
-    : (Math.min(...centres.map(c => c[i])) + Math.max(...centres.map(c => c[i]))) / 2);
+  const occupied = scene.nodes.map(n => ({ position: n.position, radius: n.radius + 8 }))
+    .concat(scene.clusters.map(m => ({ position: m.centre, radius: 8 })));
   const matrix = cameraMatrix(cam), tangent = Math.tan(Math.PI / 6);
-  let radius = 150;
-  for (const c of centres) for (const dx of [-136, 136]) for (const dz of [-136, 136]) for (const y of [-112, 158]) {
-    const p = [c[0] + dx - pan[0], y - pan[1], c[2] + dz - pan[2]];
-    const [x, up, z] = [0, 3, 6].map(k => p.reduce((n, v, i) => n + v * matrix[k + i], 0));
-    radius = Math.max(radius, z + Math.max(Math.abs(x) / (tangent * view.width / view.height * .9), Math.abs(up) / (tangent * .72)));
-  }
+  const points = occupied.map(p => ({ xyz: [0, 3, 6].map(k => p.position.reduce((n, v, i) => n + v * matrix[k + i], 0)), radius: p.radius }));
+  // Intersect each point's permitted camera-target interval. Solving in camera
+  // space centres the perspective silhouette, rather than the world-space box.
+  const bounds = (axis, slope) => [
+    Math.max(...points.map(p => p.xyz[axis] + p.radius + slope * (p.xyz[2] + p.radius))),
+    Math.min(...points.map(p => p.xyz[axis] - p.radius - slope * (p.xyz[2] + p.radius))),
+  ];
+  const sx = tangent * view.width / view.height * .9, sy = tangent * .86;
+  const [left, right] = bounds(0, sx), [top, bottom] = bounds(1, sy);
+  const z = (Math.min(...points.map(p => p.xyz[2])) + Math.max(...points.map(p => p.xyz[2]))) / 2;
+  const radius = Math.max(150, (left - right) / (2 * sx) - z, (top - bottom) / (2 * sy) - z);
+  const target = [(left + right) / 2, (top + bottom) / 2, z];
+  const pan = [0, 1, 2].map(i => target.reduce((n, v, k) => n + v * matrix[k * 3 + i], 0));
   return camera({ ...cam, pan, radius });
 }
 
 const overlaps = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
-// Labels have opaque plates, are bounded by the canvas, and reserve space in
-// selection/status priority. Every omitted name remains in the real DOM list.
-export function placeLabels(points, view, focus, measure, reserved = []) {
-  const rank = { busy: 0, review: 1, wait: 2, idle: 3, off: 4 };
-  const candidates = points.filter(p => p.id === focus.node || p.node.machine === focus.focus)
-    .sort((a, b) => Number(b.id === focus.node) - Number(a.id === focus.node)
-      || (rank[a.node.status] ?? 3) - (rank[b.node.status] ?? 3) || a.depth - b.depth);
-  const placed = reserved.slice(), labels = [];
-  for (const p of candidates) {
-    const text = prefix(p.node) + p.node.name, width = Math.min(view.width - 8, measure(text) + 14), height = 22;
-    let chosen = null;
-    search: for (const dy of [-11, -35, 13, -59, 37]) for (const side of [1, -1]) {
-      const x = Math.max(4, Math.min(view.width - width - 4, side === 1 ? p.x + p.radius + 7 : p.x - p.radius - 7 - width));
-      const y = Math.max(4, Math.min(view.height - height - 4, p.y + dy));
-      const rect = { x, y, width, height };
-      if (!placed.some(r => overlaps(rect, r))) { chosen = rect; break search; }
+// Shared plate placement. Incumbents keep their slot while it is free. A new
+// slot/visibility must be available for three draws; entry clearance provides
+// hysteresis, while retained plates may use that clearance as the camera moves.
+// If a slot is briefly blocked, hold the last free rectangle before relocating.
+function placePlates(candidates, view, reserved, memory) {
+  const placed = reserved.slice(), labels = [], initial = !memory?.size;
+  const current = new Set(candidates.map(p => p.id));
+  if (memory) for (const id of memory.keys()) if (!current.has(id)) memory.delete(id);
+  const free = (r, gap = 0) => r.x >= 4 && r.y >= 4 && r.x + r.width <= view.width - 4 && r.y + r.height <= view.height - 4
+    && !placed.some(p => overlaps({ x: r.x - gap, y: r.y - gap, width: r.width + gap * 2, height: r.height + gap * 2 }, p));
+  // Give a newly shown plate a three-draw residence before other moving
+  // labels can take its rectangle. A HUD/viewport collision still wins.
+  const held = new Map();
+  for (const c of candidates) {
+    const prior = memory?.get(c.id);
+    if (prior?.visible && prior.shown < 3 && free(prior.rect)) {
+      held.set(c.id, prior.rect); placed.push(prior.rect);
     }
+  }
+  for (const candidate of candidates) {
+    const prior = memory?.get(candidate.id), slots = candidate.slots;
+    const old = prior && slots.find(r => r.slot === prior.slot);
+    const desired = old && free(old) ? old : slots.find(r => free(r, prior ? 8 : 0));
+    const stable = desired ? (desired.slot === prior?.pending ? prior.stable + 1 : 1) : 0;
+    let chosen = held.get(candidate.id) || desired;
+    const retained = prior?.visible && old && desired === old;
+    if (!held.has(candidate.id) && memory && !initial && !retained && stable < 3) {
+      chosen = prior?.visible && prior.rect && free(prior.rect) ? prior.rect : null;
+    }
+    if (memory) memory.set(candidate.id, {
+      visible: !!chosen, shown: chosen ? (prior?.visible ? prior.shown + 1 : 1) : 0,
+      stable: prior?.visible && !chosen ? 0 : stable, pending: desired?.slot,
+      slot: chosen?.slot ?? prior?.slot, rect: chosen || prior?.rect,
+    });
+    // Pending slots reserve their space too: a lower-priority plate must not
+    // occupy a slot just as its three-frame visibility decision completes.
+    if (!held.has(candidate.id) && (chosen || desired)) placed.push(chosen || desired);
     if (!chosen) continue;
-    placed.push(chosen); labels.push({ ...chosen, id: p.id, text });
+    const { slots: _, ...data } = candidate;
+    labels.push({ ...data, ...chosen });
   }
   return labels;
+}
+const bounded = (x, y, width, height, view, slot) => ({
+  x: Math.max(4, Math.min(view.width - width - 4, x)),
+  y: Math.max(4, Math.min(view.height - height - 4, y)), width, height, slot,
+});
+
+// Agent labels obey selection/status priority; omitted names remain in the DOM.
+export function placeLabels(points, view, focus, measure, reserved = [], memory = null) {
+  const rank = Object.assign(Object.create(null), { busy: 0, review: 1, wait: 2, idle: 3, off: 4 });
+  const candidates = points.filter(p => p.id === focus.node || p.node.machine === focus.focus)
+    .sort((a, b) => Number(b.id === focus.node) - Number(a.id === focus.node)
+      || (rank[a.node.status] ?? 3) - (rank[b.node.status] ?? 3) || String(a.id).localeCompare(String(b.id)))
+    .map(p => {
+      const text = prefix(p.node) + p.node.name, width = Math.min(view.width - 8, measure(text) + 14), height = 22;
+      const slots = [-11, -35, 13, -59, 37].flatMap(dy => [1, -1].map(side => bounded(
+        side === 1 ? p.x + p.radius + 7 : p.x - p.radius - 7 - width, p.y + dy, width, height, view, dy + ':' + side)));
+      return { id: p.id, text, slots };
+    });
+  return placePlates(candidates, view, reserved, memory);
+}
+
+// A cluster's name, counts and stale line are one collision unit, never fragments.
+export function placeClusterLabels(points, view, focus, measure, reserved = [], memory = null) {
+  const candidates = points.slice().sort((a, b) => Number(b.id === focus.focus) - Number(a.id === focus.focus)
+    || b.busy - a.busy || a.depth - b.depth).map(p => {
+    const sub = p.busy + ' busy · ' + p.count + ' agents';
+    const width = Math.min(view.width - 8, Math.max(measure(p.machine.name), measure(sub), p.machine.stale ? measure(staleText(p.machine)) : 0) + 16);
+    const height = p.machine.stale ? 54 : 38;
+    const slots = [0, -1, 1, -2, 2].flatMap(row => [0, -1, 1].map(side => bounded(
+      p.x - width / 2 + side * (width + 6), p.y - 28 + row * (height + 6), width, height, view, row + ':' + side)));
+    return { id: p.id, machine: p.machine, sub, slots };
+  });
+  return placePlates(candidates, view, reserved, memory);
 }
 
 export function mount(el, ctx) {
@@ -103,7 +163,7 @@ export function mount(el, ctx) {
   let velocity = {}, flight = null, projected = [], popId = null, opener = null, unlock = null, domSig = '';
   let lastDrawAt = -Infinity, drawWanted = false;
   let width = 0, height = 0, dpr = 1, touched = false, pointers = new Map(), gesture = null, lastTap = null;
-  const bindings = [], marks = new Map();
+  const bindings = [], marks = new Map(), nameSlots = new Map(), clusterSlots = new Map();
   let effects = [], previousEvent = null;
   const now = () => ctx.now ? ctx.now() : Date.now();
   const perf = () => win.performance ? win.performance.now() : now();
@@ -119,7 +179,7 @@ export function mount(el, ctx) {
     const w = Math.round(width * dpr), h = Math.round(height * dpr);
     if (cv.width !== w) { cv.width = w; lastDrawAt = -Infinity; }
     if (cv.height !== h) { cv.height = h; lastDrawAt = -Infinity; }
-    const key = JSON.stringify([width, height, mem.scene?.clusters.map(m => m.centre)]);
+    const key = JSON.stringify([width, height, mem.scene?.clusters.map(m => m.centre), mem.scene?.nodes.map(n => [n.id, n.machine, n.stage])]);
     if (mem.fit && mem.fitKey !== key && mem.scene) {
       mem.cam = fitOverview(mem.scene, mem.cam, { width, height }); mem.fitKey = key;
     }
@@ -198,7 +258,7 @@ export function mount(el, ctx) {
     const degrees = v => Math.round(v * 180 / Math.PI);
     output.textContent = 'CAM θ ' + String((degrees(mem.cam.azimuth) + 360) % 360).padStart(3, '0') + '° · φ '
       + (mem.cam.elevation >= 0 ? '+' : '−') + Math.abs(degrees(mem.cam.elevation)) + '° · R ' + Math.round(mem.cam.radius);
-    focusOutput.innerHTML = mem.focus ? 'FOCUS · <bdi>' + esc(scene.byMachine[mem.focus].name) + '</bdi>' : 'ALL MACHINES';
+    replace(focusOutput, mem.focus ? 'FOCUS · <bdi>' + esc(scene.byMachine[mem.focus].name) + '</bdi>' : 'ALL MACHINES');
   }
   const viewport = () => ({ width, height });
   function line(a, b, color, alpha = 1, weight = 1) {
@@ -214,7 +274,13 @@ export function mount(el, ctx) {
   function draw(at = lastDrawAt) {
     if (!active() || !mem.scene || !paint || !width || !height) return;
     if (!rm() && Number.isFinite(lastDrawAt) && at - lastDrawAt < 15) { drawWanted = true; request(); return; }
-    lastDrawAt = Number.isFinite(at) ? at : 0; drawWanted = false;
+    // Retain fractional frame budget at intermediate refresh rates. After a
+    // pause, advance whole budgets rather than attempting to replay old frames.
+    const step = 1000 / 60;
+    lastDrawAt = Number.isFinite(at) && Number.isFinite(lastDrawAt)
+      ? lastDrawAt + Math.max(1, Math.floor((at - lastDrawAt + step - 15) / step)) * step
+      : Number.isFinite(at) ? at : 0;
+    drawWanted = false;
     const scene = mem.scene, t = now(), view = viewport(), reserved = [
       { x: 0, y: 0, width: Math.min(width, 330), height: 74 },
       { x: 0, y: height - 66, width: 158, height: 66 },
@@ -230,20 +296,8 @@ export function mount(el, ctx) {
       paint.shadowColor = col; paint.shadowBlur = m.stale ? 0 : 10;
       circle(p, Math.max(1.5, (p?.scale || 0) * 5), col, true, m.stale ? 0.4 : 0.85);
       paint.shadowBlur = 0;
-      const label = project([m.centre[0], 132, m.centre[2]], mem.cam, view);
-      if (label) {
-        paint.font = '600 13px system-ui'; paint.textAlign = 'center'; paint.globalAlpha = 1;
-        const count = scene.nodes.filter(n => n.machine === m.id);
-        const sub = count.filter(n => n.status === 'busy').length + ' busy · ' + count.length + ' agents';
-        const w = Math.min(width - 8, Math.max(paint.measureText(m.name).width, paint.measureText(sub).width) + 16);
-        const r = { x: Math.max(4, Math.min(width - w - 4, label.x - w / 2)), y: Math.max(76, Math.min(height - 42, label.y - 28)), width: w, height: m.stale ? 54 : 38 };
-        paint.fillStyle = '#05070f'; paint.fillRect(r.x, r.y, r.width, r.height);
-        paint.fillStyle = '#e8ecff'; paint.fillText(m.name, r.x + w / 2, r.y + 14, w - 8);
-        paint.font = '12px system-ui'; paint.fillText(sub, r.x + w / 2, r.y + 30, w - 8);
-        if (m.stale) paint.fillText(staleText(m), r.x + w / 2, r.y + 46, w - 8);
-        reserved.push(r);
-      }
     }
+
     projected = projectNodes(scene, mem.cam, view);
     for (const p of projected) {
       const n = p.node, m = scene.byMachine[n.machine], inferred = n.provenance === 'inferred';
@@ -287,7 +341,27 @@ export function mount(el, ctx) {
         reserved.push(r); bottom = r.y + 24;
       }
     }
-    const labels = placeLabels(projected, view, mem, text => paint.measureText(text).width, reserved);
+    paint.font = '600 13px system-ui';
+    const clusterPoints = scene.clusters.flatMap(machine => {
+      const p = project(machine.centre, mem.cam, view);
+      const cloud = projected.filter(p => p.node.machine === machine.id);
+      const nodes = scene.nodes.filter(n => n.machine === machine.id);
+      return p ? [{ ...p, y: Math.min(p.y, ...cloud.map(p => p.y - p.radius)) - 10, id: machine.id, machine, count: nodes.length, busy: nodes.filter(n => n.status === 'busy').length }] : [];
+    });
+    // Static mode has no subsequent animation frames to settle visibility.
+    for (const label of placeClusterLabels(clusterPoints, view, mem, text => paint.measureText(text).width, reserved, rm() ? null : clusterSlots)) {
+      paint.globalAlpha = 1; paint.fillStyle = '#05070f'; paint.fillRect(label.x, label.y, label.width, label.height);
+      paint.textAlign = 'left'; paint.font = '600 13px system-ui';
+      paint.fillStyle = label.machine.stale ? '#c5cbe3' : hex(label.machine.color);
+      paint.fillRect(label.x, label.y, 2, label.height);
+      paint.fillText(label.machine.name, label.x + 9, label.y + 14, label.width - 14);
+      paint.fillStyle = '#c9d0f0'; paint.font = '12px system-ui';
+      paint.fillText(label.sub, label.x + 9, label.y + 30, label.width - 14);
+      if (label.machine.stale) paint.fillText(staleText(label.machine), label.x + 9, label.y + 46, label.width - 14);
+      reserved.push(label);
+    }
+    paint.font = '13px system-ui'; paint.textAlign = 'left';
+    const labels = placeLabels(projected, view, mem, text => paint.measureText(text).width, reserved, rm() ? null : nameSlots);
     for (const label of labels) {
       paint.globalAlpha = 1; paint.fillStyle = '#05070f'; paint.fillRect(label.x, label.y, label.width, label.height);
       paint.fillStyle = '#e8ecff'; paint.fillText(label.text, label.x + 7, label.y + 15, label.width - 14);
@@ -337,16 +411,19 @@ export function mount(el, ctx) {
     refresh();
   }
   function fly(id) {
+    cancelTap();
     const m = mem.scene?.byMachine[id]; if (!m) return;
     mem.focus = id; mem.node = mem.scene.nodes.find(n => n.machine === id)?.id || null;
     move({ ...mem.cam, pan: m.centre, elevation: 0.44, radius: 430 });
   }
   function overview(reset = false) {
+    cancelTap();
     mem.focus = null; mem.node = null;
     move(fitOverview(mem.scene, { ...camera(), azimuth: reset ? camera().azimuth : mem.cam.azimuth }, viewport()));
     mem.fit = true; mem.fitKey = null;
   }
   function action(name) {
+    cancelTap();
     if (name === 'reset' || name === 'all') { overview(name === 'reset'); return; }
     if (name === 'auto') { mem.auto = !rotating(); touched = false; refresh(); return; }
     if (name === 'order') { mem.order = !mem.order; effects = []; previousEvent = null; refresh(); return; }
@@ -381,6 +458,7 @@ export function mount(el, ctx) {
     }
   }
   function openCard(id, keyboard = false, origin = stage) {
+    cancelTap();
     const node = mem.scene?.byId[id]; if (!node) return;
     mem.node = id;
     const ref = refOf(node), comet = mem.scene.comets.filter(e => e.node === id).at(-1);
@@ -433,6 +511,8 @@ export function mount(el, ctx) {
     mem.cam = orbit(mem.cam, { pan: [0, 1, 2].map(i => (-matrix[i] * dx + matrix[i + 3] * dy) * factor) });
   }
   on(cv, 'pointerdown', e => {
+    const p = point(e);
+    if (lastTap && (perf() - lastTap.at >= 330 || Math.hypot(p.x - lastTap.x, p.y - lastTap.y) >= 34)) cancelTap();
     interact(); stage.focus({ preventScroll: true });
     cv.setPointerCapture(e.pointerId); pointers.set(e.pointerId, point(e));
     if (pointers.size === 1) gesture = { pan: e.button === 2, moved: 0, multi: false, at: perf(), start: perf(), last: perf() };
@@ -468,7 +548,7 @@ export function mount(el, ctx) {
     if (!pointers.size && gesture) {
       if (e.type === 'pointerup' && !gesture.multi && gesture.moved < 8 && perf() - gesture.start < 450 && !gesture.pan) {
         velocity = {}; const p = point(e), at = perf();
-        if (e.pointerType !== 'mouse' && lastTap && at - lastTap.at < 330 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 34) {
+        if (lastTap && at - lastTap.at < 330 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 34) {
           cancelTap();
           const clouds = (mem.scene?.clusters || []).flatMap(m => {
             const sc = project(m.centre, mem.cam, viewport()); return sc ? [{ ...sc, id: m.id, radius: m.radius * sc.scale }] : [];
@@ -478,7 +558,10 @@ export function mount(el, ctx) {
         } else {
           cancelTap();
           const node = pickNode(projected, p, e.pointerType === 'mouse' ? 14 : 22);
-          if (e.pointerType === 'mouse') { if (node) openCard(node.id); }
+          if (e.pointerType === 'mouse') {
+            if (node) openCard(node.id);
+            lastTap = { ...p, at };
+          }
           else {
             lastTap = { ...p, at };
             tapTimer = win.setTimeout(() => {
@@ -494,9 +577,10 @@ export function mount(el, ctx) {
   }
   on(cv, 'pointerup', endPointer); on(cv, 'pointercancel', endPointer); on(cv, 'lostpointercapture', endPointer);
   on(cv, 'contextmenu', e => e.preventDefault());
+  on(doc, 'pointerdown', e => { if (e.target !== cv) cancelTap(); }, true);
   on(stage, 'wheel', e => {
     if (!e.ctrlKey && !stage.contains(doc.activeElement)) return;
-    e.preventDefault(); interact();
+    e.preventDefault(); cancelTap(); interact();
     const factor = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1;
     mem.cam = camera({ ...mem.cam, radius: mem.cam.radius * Math.exp(e.deltaY * factor * (e.ctrlKey ? 0.01 : 0.0013)) }); refresh();
   }, { passive: false });

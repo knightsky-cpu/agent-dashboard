@@ -539,20 +539,50 @@ for (const offset of [null, 30, -30]) test(`LH2b late event uses its own clock w
   assert.deepEqual(model.comets, []);
 });
 
-test('LH2b corrected event clocks gate comets at both edges, not receipt or ingestion', () => {
-  for (const [eventAt, offset, eligible] of [[NOW - 31000, 30, true], [NOW + 29000, -30, true], [NOW - 5000, 0, false], [NOW + 1, 0, false]]) {
+test('LH2c corrected observation time gates delivery age, receipt sets comet time', () => {
+  for (const [eventAt, offset, eligible] of [[NOW - 31000, 30, true], [NOW + 29000, -30, true], [NOW - 15000, 0, true], [NOW - 15001, 0, false], [NOW + 1, 0, true]]) {
     let s = reducerState(); s.hosts.alpha.offset = offset;
     s = liveEvent(s, { ...envelope(1, 42, eventAt), ts_ingest: NOW / 1000 }, NOW);
     const model = holo.layoutHolo(s, NOW);
     assert.equal(model.comets.length, eligible ? 1 : 0);
-    if (eligible) assert.equal(model.comets[0].at, eventAt + offset * 1000);
+    if (eligible) assert.equal(model.comets[0].at, NOW);
   }
 });
 
-test('LH2b absent event time is unknown even with an ingest time and a pulse', () => {
+test('LH2c absent numeric event time uses ingestion as observed evidence', () => {
   let s = reducerState(); s = liveEvent(s, { ...envelope(1, 42), ts: null, ts_ingest: NOW / 1000 }, NOW);
   const model = holo.layoutHolo(s, NOW);
-  assert.equal(model.nodes[0].lastObserved, null); assert.deepEqual(model.comets, []);
+  assert.equal(model.nodes[0].lastObserved, NOW); assert.equal(model.comets.length, 1);
+});
+
+test('LH2c future corrected times cap at receipt and cannot pin carried age', () => {
+  let s = liveEvent(reducerState(), { ...envelope(1, 42, NOW + 3600000), ts_ingest: NOW / 1000 }, NOW);
+  const first = holo.layoutHolo(s, NOW);
+  assert.equal(first.nodes[0].lastObserved, NOW);
+  s = liveEvent(s, envelope(2, 42, NOW + 60000), NOW + 60000);
+  const next = holo.layoutHolo(s, NOW + 1800000, first);
+  assert.equal(next.nodes[0].lastObserved, NOW + 60000); assert.equal(next.nodes[0].distance, 100);
+  s.log = []; s.pulses = [];
+  assert.equal(holo.layoutHolo(s, NOW + 1800000, next).nodes[0].lastObserved, NOW + 60000);
+});
+
+test('LH2c history caps future timestamps at ingest, missing both clocks stays unknown', () => {
+  const s = reducerState();
+  const e = { ...envelope(1, 42, NOW + 60000), ts_ingest: (NOW - 1000) / 1000 };
+  const history = reduce(s, { type: 'history', body: { events: [e] }, now: NOW });
+  assert.equal(holo.layoutHolo(history, NOW).nodes[0].lastObserved, NOW - 1000);
+  for (const ts of [null, undefined, NaN, Infinity, '2000']) {
+    const live = liveEvent(s, { ...e, ts, ts_ingest: NOW / 1000 }, NOW);
+    assert.equal(holo.layoutHolo(live, NOW).nodes[0].lastObserved, NOW);
+  }
+  const unknown = liveEvent(s, { ...e, ts: null, ts_ingest: null }, NOW);
+  assert.equal(holo.layoutHolo(unknown, NOW).nodes[0].lastObserved, null);
+});
+
+test('LH2c receipt window remains five seconds, and latency is measured at receipt', () => {
+  const s = liveEvent(reducerState(), { ...envelope(1, 42, NOW - 14000), ts_ingest: NOW / 1000 }, NOW);
+  assert.equal(holo.layoutHolo(s, NOW + 4999).comets.length, 1);
+  assert.equal(holo.layoutHolo(s, NOW + 5000).comets.length, 0);
 });
 
 test('LH2b reset option retains slots but neither frozen distance nor historical evidence', () => {

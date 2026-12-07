@@ -119,6 +119,7 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
     byName.set(key, byName.has(key) ? null : node);
   }
   const events = new Map(list(state?.log).filter(e => e && typeof e === 'object').map(e => [e.id, e]));
+  const receipts = new Map(list(state?.pulses).filter(p => p && number(p.at)).map(p => [p.id, p.at]));
   const joins = new Map(), attributed = new Map(), eventTimes = new Map();
   for (const event of events.values()) {
     const key = event.joinKey, host = own(state?.hostMap, key?.hostId);
@@ -139,11 +140,14 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
     }
     const node = joins.get(host).get(key.pid);
     if (!node) continue; // byName contains recorded nodes only
-    // Event time is the observation clock. Offset is hub minus host (seconds);
-    // ingest/receipt time cannot turn a delayed backlog into current activity.
+    // Observation sets age; offset is hub minus host seconds. Missing ts uses
+    // ingest, and future observation clocks cap at receipt (ingest for history).
+    // Old backlog observations keep their age; only animation uses receipt.
     const cluster = byMachine[host], offset = own(own(state?.hosts, host), 'offset');
-    const ms = number(event.ts) ? (event.ts + (number(offset) ? offset : 0)) * 1000 : null;
-    const time = number(ms) ? ms : null;
+    const ingest = number(event.ts_ingest) ? event.ts_ingest * 1000 : null;
+    const receipt = receipts.get(event.id) ?? ingest;
+    const ms = number(event.ts) ? (event.ts + (number(offset) ? offset : 0)) * 1000 : ingest;
+    const time = number(ms) ? (number(receipt) ? Math.min(ms, receipt) : ms) : null;
     eventTimes.set(event.id, time);
     if (cluster.stale && cluster.staleSince !== null && time !== null && time > cluster.staleSince) continue;
     attributed.set(event.id, node);
@@ -158,9 +162,9 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
     if (!node || node.name !== pulse.agent) continue;
     const cluster = byMachine[node.machine];
     const at = eventTimes.get(event.id);
-    if (!cluster.stale && number(now) && number(at) && now >= at && now - at < 5000
+    if (!cluster.stale && number(now) && number(at) && pulse.at >= at && pulse.at - at <= 15000
       && number(pulse.at) && now >= pulse.at && now - pulse.at < 5000 && !seen.has(pulse.id)) {
-      pending.push({ id: pulse.id, node: node.id, machine: node.machine, at });
+      pending.push({ id: pulse.id, node: node.id, machine: node.machine, at: pulse.at });
       seen.add(pulse.id);
     }
   }

@@ -294,33 +294,47 @@ count so twelve unknown-age shells plus maximum node sizes remain apart. Picking
 uses at least the actual solid radius and a minimum of 14 pixels for mouse or 22
 for touch; a front disc covering the point wins over a closer centre behind it.
 
-The initial overview and Reset fit cluster bounds and label clearance to the
-canvas aspect. A resize refits an untouched overview; manual camera choices and
+The initial overview and Reset fit the actual occupied node footprints and core
+sparks, plus a margin, to the canvas aspect. Camera-space bounds centre the
+perspective silhouette; empty never-observed shells are not reserved. A resize
+or roster change refits an untouched overview; manual camera choices and
 fly-in stay transient across remounts. Camera-facing cluster plates show names,
-busy/agent counts and stale time. A small HUD key labels ↕ STAGE and ↔ IDLE TIME;
+busy/agent counts and stale time as one collision unit, with the focused machine
+first, then busy count. Plates try alternate positions or are omitted whole;
+their anchors follow the occupied clouds. A small HUD key labels ↕ STAGE and ↔ IDLE TIME;
 a focused cloud adds PLAN, BUILD, REVIEW, MERGE and PERSON captions beside its
 bands. Agent labels use opaque plates with bounded, disjoint rectangles, trying
 alternate offsets before skipping a name. Focused/selected names get priority,
-then busy, review, waiting, idle and not running. The complete list remains in DOM.
+then busy, review, waiting, idle and not running. Status ranks use an own-key
+map, and equal-status names use stable ids. A free prior slot is retained;
+three-draw visibility/slot decisions and entry clearance steady labels while
+orbiting. Reduced motion applies placements immediately because no animation
+frames run to settle visibility. HUD and stage-caption space remains reserved. The complete list remains
+in DOM. Focus readout markup changes only when its content changes.
 
 Drag orbits with inertia; pinch/wheel zooms; right drag or two fingers pan. An
 unfocused wheel scrolls the page; focus/touch engages scene zoom. Double-tapping a
 cloud or choosing its machine chip flies the camera in and filters the real DOM
 agent list. A touch card open waits 330 ms for a second tap; a second tap, drag,
-multitouch, pointer cancellation and destruction clear that pending open. Mouse
-clicks and Enter open immediately. Reset view and 0 return to all machines.
+multitouch, pointer cancellation and destruction clear that pending open. A new
+pointer down elsewhere, fly-in, overview, controls or another card also cancel it.
+Mouse clicks and Enter open immediately; mouse double-click on a cloud flies in.
+Reset view and 0 return to all machines.
 Camera controls are native
 44-pixel-minimum buttons. With the scene focused, arrows orbit, plus/minus zoom,
 1–9 choose machines and Enter opens the focused or first agent. Every agent name
 is independently reachable by Tab without using the canvas.
 
 Each newly observed, attributed live event gets a core-to-node comet, deduplicated
-by event id and expiring against its observation timestamp. Age and animation
-eligibility use the event's own time plus the host offset (hub minus host seconds)
-when available; without an offset the event time is used directly. Missing event
-time stays unknown, never replaced by ingest/receipt time. A fresh live pulse and
-an event time within the five-second window are both required; motion trails last
-2.4 seconds. Delayed old events retain their measured age and do not animate.
+by event id. Age uses the event's own time plus the host offset (hub minus host
+seconds) when available. Future corrected times cap at receipt (ingest time for
+history); a missing numeric event timestamp uses ingest time. With neither numeric
+clock the age stays unknown. Animation eligibility requires corrected observation
+time no more than 15 seconds before receipt and a live receipt inside the existing
+five-second pulse window. Both motion modes use that same rule. The animation
+clock starts at receipt: a comet delivered 0.2, 1, 3, 5 or 10 seconds late plays its
+full 2.4 seconds; a 20-second outage backlog sets age without animating. Static
+reduced-motion highlights last five seconds from receipt.
 Backfill alone never animates; inferred and stale nodes never emit trails.
 Optional event-order ribbons
 say "event order, not a message between agents"; a first event, expired
@@ -332,8 +346,9 @@ comets, flights, inertia, auto-rotation and animation loops; observed events get
 static highlight described by the caption, cleared by one expiry timer that
 re-arms until every mark expires. Auto-rotation stops on interaction; its pressed
 state reflects actual rotation, and one click resumes it. Draws and pointer bursts
-share the rAF timestamp with a 15 ms tolerance (60 Hz every frame, 120 Hz about
-every other frame). Canvas dimensions are written only on actual size changes;
+share the rAF timestamp with a 15 ms tolerance. Advancing by whole 16.7 ms budgets
+retains the remainder: 60 and 120 Hz keep their cadence, and 75, 90, 100, 144 and
+165 Hz displays draw near 60 fps. Canvas dimensions are written only on actual size changes;
 stationary scenes draw only on change. Page visibility, intersection visibility,
 the active-view predicate and unmount stop the loop.
 
