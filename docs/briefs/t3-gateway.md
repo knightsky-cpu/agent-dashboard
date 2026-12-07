@@ -377,6 +377,13 @@ Branch `t3/t2c-pty`, base T2c-l as committed (ff419bc, the lead names the rebase
 
 Shell matrix from T2c-l (sh, dash, bash, zsh login) for every Close test. Report the 10-run idle and loaded rates per shell. Run Go with the section 5 environment; the lead runs real enumeration and Linux. Report to `.tmp/lane-w/report-t2c-m.md`.
 
+**T2c-m stop 1, lead resolution (2026-12-07).** The builder stopped correctly: item 3 and T2c-i item 1 (`TestCloseOwnGroupHiddenByEveryScan`) both stand, and they meet on one fact. A process group ID cannot be reused while any process is in that group, so after the leader is reaped a successful signal-0 probe of `-PID` is evidence that the group still exists with hidden members; an `ESRCH` probe proves it is gone. Resume with this rule:
+- **After the reap, probe before any real signal.** The first own-group call after the leader is reaped is always `ownGroupSignal(0)`. `ESRCH` latches the group as gone: no TERM or KILL to `-PID` after that, in the loop or in `finishDeadline`, and a clean Close returns as soon as the confirmation scans allow.
+- **A successful probe authorizes the next step only.** TERM or KILL `-PID` (in phase order, item 2) only right after a probe in the same pass reported the group present, or while a fresh enumeration shows members in it. Probe again before each later signal, and after the KILL as today.
+- **Signal 0 is not a signal for item 3.** A probe cannot affect a reused group. The new regression `TestCloseNeverSignalsAlreadyReapedAbsentOwnGroup` keeps its intent: it must see no TERM and no KILL, and allows signal-0 probes; adjust only that assertion, and keep its timing check.
+- **The remaining race is named, not hidden.** A group could empty and its ID be reused between a successful probe and the next signal only after a full PID wraparound in that gap; this is the same snapshot-then-signal race the other groups already accept in `snapshotGroups`. Say so in a comment at the probe.
+- Pinning the group by deferring the reap was considered and is not authorized here: it changes when `Wait` returns.
+
 ### Pass T2c-l · the dash drain on macOS explained; zsh joins every shell test (lead, 2026-12-07)
 
 Branch `t3/t2c-pty`, base T2c-k as committed and rebased on main (the lead names the hash). Built on the **Charlie** (Linux) in a lane clone, with Go 1.27.4 at `~/sdk/go1.27.4/bin` (put it first on PATH) and the AGENTS.md section 5 environment. The macOS runs are lead-run. Evidence: `.tmp/lane-w/evidence-t2c-l/` holds the lead's real-process run of T2c-k on the Alpha (`w-leadrun.log`; race run 1 in `go-w-d1.log` FAILED `TestCloseDrainSlowDashWriter` 10 of 10 at load about 2, race run 2 in `go-w-d2.log` passed all 119) and the T2c-k report.
