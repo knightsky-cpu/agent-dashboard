@@ -311,3 +311,28 @@ Branch `t3/t2b-gate`, base T2b-i as committed (798821c). Same files as T2b-i. Ev
 5. **The rule stays small and accepts harmless refactors.** These must still pass: a moved method, a renamed receiver, a pure helper. Report the rule's size in lines. Under the owner's mutation standard, a mutant that only deliberate obfuscation reaches (reflection, `unsafe`, code generation, aliasing tricks) is a minor note: list those in the report, without rules for them.
 
 Report to `.tmp/lane-g/report-t2b-j.md`.
+
+### Pass T2b-k · behaviour tests guard the session table; the rule stays small (owner decision, 2026-12-07)
+
+**Owner decision.** After three rounds in which reviews kept finding holes in the code-shape rule (reviews 48 and 51, cross-checks XC48 and XC51), the owner chose to "pin every security property with behaviour tests and keep a small rule". From now on, for `internal/session`, a mutant is blocking only if it changes behaviour that a test can observe. Examples: a killed table creating a live session, a bootstrap code or ticket admitted twice, a revoked or expired session still allowed, an end callback running under the lock (re-entrant deadlock), or a data race seen by `-race`. A mutant that only changes the code's shape without changing any of those is a minor note. The obfuscation standard of 2026-12-07 still applies.
+
+Branch `t3/t2b-gate`, base T2b-j as committed (e777fd0). Same files as T2b-i. Evidence: `.tmp/lane-g/evidence-t2b-j/`, holding `agy-51.md` and `crosscheck-t2b-j.json`. The cross-check's repro tests are under `.tmp/xcheck51/`: read them, but write your own. Production code changes only where an item says so.
+
+1. **Shrink the rule (blocking).** `lock_structure_test.go` keeps only these rules:
+   - `tableState` is reached only through `t.with`;
+   - `with`'s body is Lock, deferred Unlock, then the callback;
+   - no exported `Table` method calls another one under the lock;
+   - no goroutine is started inside a `with` literal.
+
+   Everything else from T2b-i and T2b-j's rule goes: the single-entry count, the escape typing and the endings ordering. Aim for under 150 lines, and report the size. All of review 51's harmless refactors must pass: moved methods, renamed receivers, extracted pure helpers, multi-file layouts.
+2. **Behaviour tests for every security property (blocking).** Write them deterministically where the existing pause seams allow it, and as bounded stress tests run under `-race` otherwise. Each must fail on the matching mutants from reviews 48 and 51 and the XC48 and XC51 cross-checks: the split `with` through a helper or an IIFE, `finish` moved inside `with`, `*entry` escaping in a struct, a helper's goroutine capturing the map, and value receivers.
+   - Kill against Create, and against NewBootstrap: no session or bootstrap survives a Kill.
+   - Bootstrap and tickets are single-use under contention: at most one winner over many rounds.
+   - Revoke and RevokeDevice against Allowed, Touch, MintTicket and UseTicket: nothing is allowed after the revoke returns.
+   - Expiry found by any per-frame call, with a re-entrant OnEnd: no deadlock (watchdog).
+   - Get, Touch and Rotate overlapping under `-race`.
+
+   List every mutant you tried and the test that fails on it. Name any mutant no behaviour test can catch, and say why it is harmless.
+3. **Flakes:** run the session package `-count=200`, and `-race -count=20` with 8 CPU burners (stopped after). Stress tests must fail reliably on their mutants: report the failure rate over 10 runs per mutant.
+
+Report to `.tmp/lane-g/report-t2b-k.md`.
