@@ -1927,3 +1927,78 @@ for (const hideBy of ['page', 'stage'])
     hide(false); x.tick(340);
     assert.equal(x.q('.hv-pop').hidden, true);
   });
+
+for (const [view, width] of [['graph', 382], ['ops', 704]])
+  test(`LH3f off-screen ${view} machine actions refresh the displayed roster`, t => {
+    const x = setup({ view, width, docked: true }); t.after(() => x.handle.destroy());
+    x.s.machines.push({ id: 'bravo', name: 'Bravo', agents: [{ id: 'three', name: 'lane-003' }] });
+    x.render(); x.observers[1].fn([{ isIntersecting: false }]); x.draws.length = 0;
+    x.q('.hv-scene').getBoundingClientRect = () => { throw Error('off-screen measurement'); };
+    click(x, '[data-machine="alpha"]');
+    assert.equal(x.q('[data-machine="alpha"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(x.q('.hv-agents').getAttribute('aria-label'), 'Agents on Alpha');
+    assert.equal(x.q('[data-node="three"]'), null, 'machine action filters the roster without a store render');
+    click(x, '[data-action="all"]');
+    assert.equal(x.q('[data-action="all"]').getAttribute('aria-pressed'), 'true');
+    assert.ok(x.q('[data-node="three"]'), 'All machines restores the other roster');
+    click(x, '[data-action="order"]');
+    assert.equal(x.q('[data-action="order"]').getAttribute('aria-pressed'), 'true');
+    assert.match(x.q('.hv-caption').textContent, /Observed event order/);
+    assert.equal(x.draws.length, 0); assert.equal(x.queue.size, 0);
+  });
+
+test('LH3f newer evidence folded on an already stale host replaces its frozen clock', t => {
+  const x = setup({ reduced: true, docked: true, view: 'ops', width: 704 });
+  const control = setup({ reduced: true, docked: true, view: 'ops', width: 704 });
+  t.after(() => { x.handle.destroy(); control.handle.destroy(); });
+  for (const y of [x, control]) {
+    seenEvent(y.s, 1, 42, NOW - 600000);
+    Object.assign(y.s.hosts.alpha, { stale: true, staleSinceMs: null }); y.s.liveAt = NOW;
+    y.render(); click(y, '[data-machine="alpha"]');
+  }
+  const oldDiscs = lastDiscs(x);
+  x.ctx.setUi({ mode: 'ring' }); x.render();
+  for (const y of [x, control]) {
+    y.tick(400000); seenEvent(y.s, 2, 42, NOW + 100000);
+    Object.assign(y.s.hosts.alpha, { stale: true, staleSinceMs: null }); y.s.liveAt = NOW + 400000;
+    y.render(); y.s.log = []; y.s.pulses = []; y.render();
+  }
+  x.ctx.setUi({ mode: 'holo' }); x.render();
+  assert.notDeepEqual(lastDiscs(control), oldDiscs, 'new observation is five minutes old rather than ten');
+  assert.deepEqual(lastDiscs(x), lastDiscs(control), 'hidden fold must not make the newer observation read as just now');
+});
+
+for (const [view, width] of [['graph', 382], ['ops', 704]])
+  test(`LH3f page return refreshes off-screen ${view} roster and card immediately`, t => {
+    // Standalone view: a page-level or dock render must not mask this listener.
+    const x = setup({ view, width }); t.after(() => x.handle.destroy());
+    click(x, '[data-node="one"]');
+    x.observers[1].fn([{ isIntersecting: false }]);
+    x.doc.hidden = true; fire(x.doc, 'visibilitychange');
+    const before = x.q('.hv-agents').innerHTML, cardBefore = x.q('.hv-details').innerHTML;
+    x.s.machines[0].agents[0].status = 'off';
+    x.s.machines[0].agents.splice(1, 1, { id: 'three', name: 'lane-003', status: 'waiting' });
+    x.s.machines.push({ id: 'bravo', name: 'Bravo', agents: [] });
+    x.render();
+    assert.equal(x.q('.hv-agents').innerHTML, before, 'hidden page folds without DOM work');
+    assert.equal(x.q('.hv-details').innerHTML, cardBefore);
+    x.draws.length = 0;
+    x.q('.hv-scene').getBoundingClientRect = () => { throw Error('off-screen measurement'); };
+    x.doc.hidden = false; fire(x.doc, 'visibilitychange');
+    assert.match(x.q('[data-node="one"]').textContent, /not running/);
+    assert.equal(x.q('[data-node="two"]'), null);
+    assert.match(x.q('[data-node="three"]').textContent, /waiting/);
+    assert.ok(x.q('[data-machine="bravo"]'));
+    assert.equal(x.q('.hv-details .st').textContent, 'off');
+    assert.equal(x.draws.length, 0); assert.equal(x.queue.size, 0);
+  });
+
+for (const hideBy of ['page', 'stage'])
+  test(`LH3f ${hideBy} observer cancels the highlight timer immediately`, t => {
+    const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+    seenEvent(x.s); x.render(); assert.equal(x.timers.size, 1, 'highlight expiry is pending');
+    if (hideBy === 'page') { x.doc.hidden = true; fire(x.doc, 'visibilitychange'); }
+    else x.observers[1].fn([{ isIntersecting: false }]);
+    assert.equal(x.timers.size, 0, 'observer removes the timer before its deadline');
+    assert.equal(x.queue.size, 0);
+  });

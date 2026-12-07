@@ -798,3 +798,34 @@ test('LH3e a newer observation invalidates an existing unknown-boundary stale fr
   assert.equal(fresh.nodes[0].lastObserved, NOW);
   assert.equal(fresh.nodes[0].distance, 18, 'new evidence cannot retain a ten-minute-old placement');
 });
+
+// These argument combinations are direct-API coverage: the view clears evidence
+// on reset and always chains its scene and evidence together.
+test('LH3f direct fold reset discards an old age clock even with the same new observation', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42, NOW - 600000), NOW);
+  Object.assign(s.hosts.alpha, { stale: true, staleSinceMs: null }); s.liveAt = NOW;
+  const prior = holo.foldHoloEvidence(s, NOW), id = JSON.stringify(['alpha', 'agent', 'lane-1']);
+  assert.equal(prior.byId[id].ageClock, NOW);
+  s.liveAt = NOW + 300000;
+  const fresh = holo.foldHoloEvidence(s, NOW + 300000, freeze(prior), { resetEvidence: true });
+  assert.equal(fresh.byId[id].lastObserved, NOW - 600000);
+  assert.equal(fresh.byId[id].ageClock, NOW + 300000, 'reset cannot reuse a previous epoch clock');
+});
+
+test('LH3f direct layout reset cannot treat the previous scene as a separate folded clock', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  Object.assign(s.hosts.alpha, { stale: true, staleSinceMs: null }); s.liveAt = NOW;
+  const prior = holo.layoutHolo(s, NOW); s.liveAt = NOW + 300000;
+  const fresh = holo.layoutHolo(s, NOW + 300000, freeze(prior), { resetEvidence: true, evidence: prior });
+  assert.equal(fresh.nodes[0].ageClock, NOW + 300000);
+  assert.ok(fresh.nodes[0].distance > prior.nodes[0].distance + 10);
+});
+
+test('LH3f direct layout stale freeze carries its clock as well as its distance', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  Object.assign(s.hosts.alpha, { stale: true, staleSinceMs: null }); s.liveAt = NOW + 60000;
+  const prior = holo.layoutHolo(s, NOW + 60000); s.liveAt = NOW + 300000;
+  const resumed = holo.layoutHolo(s, NOW + 300000, freeze(prior));
+  assert.equal(resumed.nodes[0].distance, prior.nodes[0].distance);
+  assert.equal(resumed.nodes[0].ageClock, NOW + 60000, 'clock must describe the frozen distance');
+});

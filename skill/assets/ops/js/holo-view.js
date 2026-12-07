@@ -660,7 +660,7 @@ export function mount(el, ctx) {
     }
   }
   on(doc, 'visibilitychange', () => {
-    if (!active()) { stop(); cancelTap(); win.clearTimeout(stillTimer); stillTimer = 0; }
+    if (!displayed()) { stop(); cancelTap(); win.clearTimeout(stillTimer); stillTimer = 0; }
     else if (last) render(last);
   });
   const ro = win.ResizeObserver ? new win.ResizeObserver(() => { measure(); refresh(); }) : null;
