@@ -112,3 +112,15 @@ Required:
 - Make sure no other card is caught by the same rule: the Holo card, the Ring/shared inspector on Graph, Machines cards and Run Log row cards.
 
 Tests: RED first. Add a geometry test asserting that every card overlay's box lies inside the visible viewport at 382 × 562, 669 × 951 and 786 × 669, including `.pl-pop-card` in its popover. Report to `.tmp/lane-pw-p/report-pw1b.md`.
+
+## Pass PW2b · review 100's findings and a full condition sweep (lane PW-C; full bar)
+
+Base PW2 as committed. Review 100 (`.tmp/lane-pw-c/evidence/agy-100.md`) found the privacy and safety core clean: no path, URL, config or repository content escaped, no program was executed, and symlinks, FIFOs, devices, huge files and unreadable folders were all refused. It failed on one bug and on surviving mutants of named controls.
+
+1. **F16, production fix (RED first, six questions).** A missing, unreadable or symlinked root on any line of `worktree-roots` must skip that root only; the remaining roots are still scanned.
+2. **F17, production fix.** The roots pre-filter must not follow symlinks. Use the same no-follow checks as `_wt_dir`.
+3. **F19, production fix.** Treat a relative `worktrees/<entry>/gitdir` the same way in metadata and in enumeration: resolve it against the admin folder, or refuse it in both places. Normalise a leading `//` so that one path always hashes to one id.
+4. **Tests for every blocking survivor F01 to F15.** These are the backlink and confinement checks when discovering from the main repo; the `worktrees` layout check; the `.git` basename on enumerated `gitdir`; `.git` must be a directory for clones under roots; `"."` refused at the collector and the hub; empty branch refused at all three layers; lowercase-only hex for `id`, `detached` and `wt`; non-list `repos` and `worktrees` refused, not repaired; `wt: null` and `head_mtime: null` accepted; a file that grows past 4 KiB during the read is refused; a 41-hex detached head is refused; duplicate ids are not emitted; empty names and invalid admin entry names are refused. Also the F18 boundary survivors: exact-maximum valid inputs (4096 B, a 64-character name, a 120-character branch, 8 roots, 40 repos, 200 worktrees) must be accepted, and one more must be refused.
+5. **The sweep, so the next review finds nothing new.** For every condition PW2 added or changed in `probe.py`, `collector.py` and `hub_store.py`, apply these mutants: flip each boundary, negate each comparison, drop each `and`/`or` operand and each regex quantifier bound, and replace each early return or raise with fall-through. Every non-equivalent survivor gets a killing test. In the report, list every mutant as killed, killed by a new test, or equivalent, with a one-line reason; review 100's equivalence notes may be reused.
+
+Python 3.9 syntax; memory rule and test commands as in PW2. Report to `.tmp/lane-pw-c/report-pw2b.md`.
