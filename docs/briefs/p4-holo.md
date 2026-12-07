@@ -193,3 +193,22 @@ Branch `p4/holo`, base LH3b as committed (66222b4). Same files as LH3. Evidence:
 The lead re-checks it in the browser before review. Report to `.tmp/lane-h/report-lh3c.md`.
 
 **Lead correction to LH3c (2026-12-07).** The lead's LH3c reproduction was wrong. The browser had kept LH3's `holo-view.js` in its cache: the stack of the running handler pointed at LH3's document listener, not LH3b's window listener. Reloaded with a query string, which passes to every module, LH3b behaves correctly at 704×786 with real key presses. The first Escape closes only Holo's card, keeps the role and puts focus back on the agent's row; the second Escape clears the role. LH3c's whole-page integration test is kept as coverage. It passes on LH3b, and its mutants (the listener moved to document capture; `stopImmediatePropagation` removed) fail it.
+
+### LH3d · hidden Holo keeps its evidence; the inactive guards tested (lead, 2026-12-07)
+
+Branch `p4/holo`, base LH3c as committed (2a38b52). Same files as LH3. Evidence: `.tmp/lane-h/evidence-lh3d/`, holding `crosscheck-lh3bc.json` and `agy-52.md` (Echo review 52, PASS with minors). The cross-check's harnesses are under `.tmp/xcheck53/`: read them, but write your own tests. Fixes get the six questions and RED first. For tests-only items, show each mutant in a scratch copy.
+
+1. **Hidden Holo still keeps its evidence (blocking, a fix; XC53-1). Lead resolution of a conflict between brief items.** LH3b's item 5 (no layout or drawing while hidden) met its own words, but it broke LH1c item 3: an agent once observed is never shown as never observed. Events that arrive while Holo is hidden behind the Ring, a collapsed dock or a hidden page are lost once the 400-entry log rolls over. Resolve both:
+   - while inactive, Holo folds only the evidence (each agent's last observed time, and its carried-forward state) on every render;
+   - it does no scene layout for drawing, no measuring, no DOM and no drawing.
+
+   Test it at 704 px with the real dock: Ring mode, then an observed event, then 400 filler events, then back to Holo. The agent keeps its observed age. The test fails on LH3c.
+2. **The inactive guards are pinned (blocking, tests; XC53-2, XC53-3).**
+   - Reduced-motion highlight timers stop while Holo is inactive: a page hidden, or the stage off screen, leaves no timer re-arming.
+   - `refresh()` does no DOM work while inactive, including from a resize.
+
+   Each fails on the reverted LH3 guard.
+3. **Destroy removes the window listener (minor, tests; XC53-4, review 52 F1).** After `destroy()`, Escape on the window reaches later listeners.
+4. **Nits:** review 52 F2 to F4, and the cross-check's nits, where cheap. List the rest.
+
+The lead re-checks it in the browser (with cache busting) before review. Report to `.tmp/lane-h/report-lh3d.md`.
