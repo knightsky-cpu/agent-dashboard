@@ -116,6 +116,30 @@ Branch `t3/t2b-gate`, base T2b-g as committed (the lead names the hash). Tests o
 
 Report to `.tmp/lane-g/report-t2b-h.md`.
 
+### Pass T2b-i · the session table's state is reachable only under its lock (owner decision, 2026-12-07)
+Branch `t3/t2b-gate`, base T2b-h as committed (the lead names the hash). Files: `terminal/gateway/internal/session/*` (production and tests). Evidence: `.tmp/lane-g/evidence-t2b-h/`, holding `agy-41.md` (Echo review 41, FAIL) and `crosscheck-t2b-h.json`.
+
+**Owner decision: restructure instead of testing lock placement.** Since T2b-d every review has found another way an edit could misplace the table lock while the tests stay green: aliases, inline closures, goto, `defer` order, `go` statements, and windows around Random, timer Stop and the audit write. The production code has been correct throughout. The fix is structural: make a misplaced lock impossible to write, not something a test has to catch.
+
+1. **One locked entry point (blocking).**
+   - All mutable table state moves into one unexported struct, for example `tableState`, holding sessions, tickets, bootstrap, killed, callbacks and anything else the methods read or write under `t.mu` today. `Table` keeps only `mu`, a pointer to that state, and the immutable config.
+   - Every `*Table` method and every timer callback reaches the state only through one helper, for example `func (t *Table) with(fn func(s *tableState))` (or a generic variant that returns values). It locks `t.mu`, calls `fn` with the state, and unlocks with `defer`.
+   - The former `...Locked` helpers become methods on `*tableState`, so they cannot be called without the state, and the state only exists inside `with`.
+   - Work that today runs after the lock is released, such as the OnEnd callbacks in `finish`, stays outside `with`: return what it needs from `with`.
+   - No other code may hold a `*tableState` beyond the callback. It must not be stored, sent on a channel or captured by a goroutine.
+2. **Behaviour is unchanged (blocking).**
+   - Every rule in decisions-t2.md and every existing behavioural test must still pass unchanged: validity, Origin, Host, cookies, constant-time compare, kill switch, revocation including RevokeDevice and step-up, rotation, single use of tickets and bootstrap codes, idle refresh, audit content, and the overlap and concurrency tests.
+   - Seams such as Now, Random, AfterFunc and the audit writer are called at the same points, inside or outside the lock, as today. A seam that ran under the lock still does.
+   - List any test you have to change, and why.
+3. **Replace the big lock-structure test with a small structural rule (blocking).** Retire the parts of `TestControlMethodsKeepUnlockDeferred` and the checker that the new shape makes unnecessary. Keep or add a short structural test that checks only these:
+   - `t.mu` is used only inside `with`;
+   - the state pointer field is read only inside `with`;
+   - `*tableState` values do not escape the callback: no assignment to fields, globals or channels, and no `go` statement inside the callback.
+   Keep the stored-digest and constant-time structure tests that are not about locking.
+4. **Mutants.** In scratch copies, show that the realistic misplacements no longer compile or fail a test: state read outside `with`, `with` without its lock, an early unlock inside `with`, state escaping to a goroutine. List any that compile and pass, with a judgement.
+
+Report to `.tmp/lane-g/report-t2b-i.md`.
+
 ## Lane W · pass T2c: PTY, terminal process and WebSocket
 
 Branch `t3/t2c-pty`, worktree `.worktrees/lane-w`, base `main` at the commit the lead names. Files (new only): `terminal/gateway/internal/pty/…` (with `pty_linux.go` and `pty_darwin.go`), `terminal/gateway/internal/term/…`, `terminal/gateway/internal/wsterm/…` and their `_test.go` files.
