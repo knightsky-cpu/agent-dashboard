@@ -367,6 +367,36 @@ class AgyHookTests(unittest.TestCase):
         self.assertEqual(self.lines()[0]["kind"], "tool.start")
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
+    def test_created_inbox_file_is_private_even_when_lock_never_succeeds(self):
+        # A broad O_CREAT mode must not be hidden by the post-lock fchmod.
+        elapsed, attempts = [0.0], []
+
+        def busy(descriptor, operation):
+            attempts.append(elapsed[0])
+            elapsed[0] += 0.25
+            raise BlockingIOError("synthetic persistent contention")
+
+        def sleep(seconds):
+            elapsed[0] += seconds
+
+        previous = os.umask(0o022)
+        try:
+            with patch.object(signal, "setitimer"):
+                with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+                    with patch.object(self.hook.time, "sleep", side_effect=sleep):
+                        with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+                            with patch.object(self.hook.os, "fchmod", wraps=os.fchmod) as chmod:
+                                self.call(payload())
+        finally:
+            os.umask(previous)
+        path = self.home / "inbox/agy-session-1.jsonl"
+        self.assertEqual(path.read_bytes(), b"")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertGreater(len(attempts), 1)
+        self.assertTrue(all(moment < 1.0 for moment in attempts))
+        self.assertGreaterEqual(elapsed[0], 1.0)
+        chmod.assert_not_called()
+
     def test_inbox_bytes_use_exact_compact_json_separators(self):
         with patch.object(self.hook.time, "time", return_value=1000.25):
             with patch.object(self.hook.os, "getppid", return_value=1234):
@@ -438,10 +468,34 @@ class AgyHookTests(unittest.TestCase):
         inbox.mkdir(mode=0o700)
         path = inbox / "agy-session-1.jsonl"
         os.mkfifo(path, 0o600)
-        with patch.object(self.hook.os, "write", wraps=os.write) as write:
-            self.call(payload())
+        elapsed, opens = [0.0], []
+        open_file = os.open
+
+        def open_fifo(name, *args, **kwargs):
+            if name == path.name:
+                opens.append(name)
+                if len(opens) > 25:
+                    raise OSError("synthetic FIFO retry safety bound")
+            return open_file(name, *args, **kwargs)
+
+        def sleep(seconds):
+            elapsed[0] += 0.1
+
+        # Linux permits flock on a FIFO; Darwin's refusal must not hide a
+        # missing S_ISREG guard. A continue mutant must not retry the FIFO.
+        with patch.object(signal, "setitimer"):
+            with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+                with patch.object(self.hook.time, "sleep", side_effect=sleep) as sleeper:
+                    with patch.object(self.hook.os, "open", side_effect=open_fifo):
+                        with patch.object(self.hook.fcntl, "flock", return_value=None) as lock:
+                            with patch.object(self.hook.os, "write", wraps=os.write) as write:
+                                self.call(payload())
         self.assertTrue(stat.S_ISFIFO(path.stat().st_mode))
+        self.assertEqual(path.stat().st_size, 0)
         self.assertEqual(write.call_count, 0)
+        lock.assert_not_called()
+        sleeper.assert_not_called()
+        self.assertEqual(opens, [path.name])
 
     def test_dangling_inbox_symlink_never_creates_target(self):
         self.home.mkdir(mode=0o700)
@@ -775,7 +829,10 @@ class AgyHookTests(unittest.TestCase):
                 with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
                     with patch.object(self.hook.time, "sleep", side_effect=sleep):
                         with patch.object(self.hook.fcntl, "flock", side_effect=busy):
-                            self.call(dict(hookEventName="Stop", conversationId="session-1"))
+                            # Retry pacing uses fake time; a real deadline
+                            # must not preempt it when the machine is loaded.
+                            with patch.object(signal, "setitimer"):
+                                self.call(dict(hookEventName="Stop", conversationId="session-1"))
                 self.assertEqual(self.lines(), [])
                 self.assertGreaterEqual(attempt_times[-2], 0.100)
                 self.assertTrue(all(moment < 1.0 for moment in attempt_times))
@@ -1191,6 +1248,36 @@ class AgyHookTests(unittest.TestCase):
             self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
             self.assertEqual(signal.getsignal(signal.SIGALRM), original)
 
+    def test_previous_handler_is_restored_only_after_timer_is_disarmed(self):
+        previous = signal.getsignal(signal.SIGALRM)
+        install = signal.signal
+        self.addCleanup(install, signal.SIGALRM, previous)
+        for value, delivered in ((payload(), 1), (b"{", 0), (payload("PreInvocation"), 0)):
+            with self.subTest(value=value["hookEventName"] if isinstance(value, dict) else "invalid"):
+                timer, restored_timers = [(0.0, 0.0)], []
+
+                def set_timer(which, seconds):
+                    before = timer[0]
+                    timer[0] = (float(seconds), 0.0)
+                    return before
+
+                def set_handler(which, handler):
+                    if handler == previous:
+                        restored_timers.append(timer[0])
+                    return install(which, handler)
+
+                before = len(self.lines())
+                # Model the armed timer without risking delivery to SIG_DFL
+                # under the swapped-cleanup mutant or scheduler preemption.
+                with patch.object(signal, "getitimer", side_effect=lambda which: timer[0]):
+                    with patch.object(signal, "setitimer", side_effect=set_timer):
+                        with patch.object(signal, "signal", side_effect=set_handler):
+                            self.call(value)
+                self.assertEqual(restored_timers, [(0.0, 0.0)])
+                self.assertEqual(timer[0], (0.0, 0.0))
+                self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+                self.assertEqual(len(self.lines()), before + delivered)
+
     def test_outer_guard_silences_setup_failures_and_escaping_base_exception(self):
         class SyntheticFailure(BaseException):
             pass
@@ -1300,6 +1387,27 @@ class AgyHookTests(unittest.TestCase):
         self.assertEqual(retired.read_bytes(), before)
         self.assertEqual(len(self.lines()), 1)
         self.assertEqual(len(calls), 2)
+
+    def test_post_lock_symlink_to_retired_inode_receives_no_bytes(self):
+        self.home.mkdir(mode=0o700)
+        inbox = self.home / "inbox"
+        inbox.mkdir(mode=0o700)
+        path = inbox / "agy-session-1.jsonl"
+        path.touch(mode=0o600)
+        retired = inbox / ".draining-synthetic"
+        lock = self.hook.fcntl.flock
+
+        def retire_and_link(descriptor, operation):
+            lock(descriptor, operation)
+            path.rename(retired)
+            path.symlink_to(retired.name)
+
+        with patch.object(self.hook.fcntl, "flock", side_effect=retire_and_link):
+            with patch.object(self.hook.os, "write", wraps=os.write) as write:
+                self.call(payload())
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(retired.read_bytes(), b"")
+        self.assertEqual(write.call_count, 0)
 
     def test_clean_backlog_near_cap_stays_byte_identical(self):
         self.call(payload())
