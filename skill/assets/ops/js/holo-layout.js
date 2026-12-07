@@ -155,9 +155,11 @@ function observations(state, now, previous, machines, byMachine, nodes) {
   return { events, attributed, eventTimes, clockCaps };
 }
 
-// Evidence has no positions, slots, sizes, colours or animation. It shares the
-// scene's identity, attribution, clock-cap and historical carry rules, so hidden
-// renders can retain observations even after the store evicts their log entries.
+// Evidence has no positions, slots, sizes, colours or animation. Its ageClock
+// retains the last usable age clock, freezing it when a stale boundary is absent.
+// This is clock bookkeeping only; no distance or geometry is computed hidden.
+// It shares the scene's identity, attribution, clock-cap and historical carry
+// rules, so observations survive the store evicting their log entries.
 export function foldHoloEvidence(state, now, previous = null, { resetEvidence = false } = {}) {
   const machines = [], merged = new Map(), nodes = [], byId = Object.create(null), byMachine = Object.create(null);
   for (const m of list(state?.machines)) {
@@ -179,6 +181,14 @@ export function foldHoloEvidence(state, now, previous = null, { resetEvidence = 
     }
   }
   const { clockCaps } = observations(state, now, resetEvidence ? null : previous, machines, byMachine, nodes);
+  for (const node of nodes) {
+    const cluster = byMachine[node.machine], prior = resetEvidence ? null : own(previous?.byId, node.id);
+    const same = prior?.machine === node.machine && prior.name === node.name && prior.lastObserved === node.lastObserved;
+    const clock = cluster.stale ? cluster.staleSince ?? state?.liveAt : now;
+    node.ageClock = node.lastObserved === null ? null
+      : cluster.stale && cluster.staleSince === null && same && prior.ageClock !== undefined
+      ? prior.ageClock : number(clock) ? clock : null;
+  }
   return { byId, clockCaps };
 }
 
@@ -236,16 +246,25 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
   }
   spread(nodes, previous);
   for (const node of nodes) {
-    const cluster = byMachine[node.machine], clock = cluster.stale ? cluster.staleSince ?? state?.liveAt : now;
+    const cluster = byMachine[node.machine], folded = own(evidence?.byId, node.id);
+    // A separate fold can hold a newer frozen clock. The preceding scene's
+    // clock alone must not bypass resetEvidence's one-layout freeze invalidation.
+    const foldedClock = evidence !== previous && folded?.machine === node.machine && folded.name === node.name
+      && folded.lastObserved === node.lastObserved && number(folded.ageClock);
+    const clock = cluster.stale && cluster.staleSince === null && foldedClock
+      ? folded.ageClock : cluster.stale ? cluster.staleSince ?? state?.liveAt : now;
     const prior = own(previous?.byId, node.id);
     // A store reset keeps the previous placement, but never its evidence or freeze.
     const same = !resetEvidence && prior?.machine === node.machine && prior.name === node.name;
     const age = number(clock) && node.lastObserved !== null ? Math.max(0, clock - node.lastObserved) : null;
     node.observed = node.lastObserved !== null;
+    node.ageClock = node.observed && number(clock) ? clock : null;
     node.distance = age === null ? UNOBSERVED_DISTANCE
       : 18 + 82 * Math.log1p(Math.min(age, 600000) / 5000) / Math.log(121);
-    if (cluster.stale && cluster.staleSince === null && same && prior.observed === node.observed && number(prior.distance)) {
-      node.distance = prior.distance;
+    // A pre-hide scene cannot overwrite a newer folded observation or age.
+    if (cluster.stale && cluster.staleSince === null && same && prior.observed === node.observed
+      && prior.lastObserved === node.lastObserved && (!foldedClock || folded.ageClock === prior.ageClock) && number(prior.distance)) {
+      node.distance = prior.distance; node.ageClock = prior.ageClock !== undefined ? prior.ageClock : node.ageClock;
     }
     node.position = [cluster.centre[0] + Math.cos(node.slot) * node.distance, HEIGHT[node.stage],
       cluster.centre[2] + Math.sin(node.slot) * node.distance];

@@ -741,3 +741,60 @@ test('LH3d evidence folding avoids CPU, stage and colour geometry and retains cl
   s.log = [];
   assert.equal(holo.foldHoloEvidence(s, NOW + 7000, next).byId[id].lastObserved, NOW);
 });
+
+for (const duplicate of ['explicit identity', 'machine record'])
+  test(`LH3e hidden evidence keeps the first ${duplicate} occurrence`, () => {
+    const s = liveEvent(reducerState(), envelope(1, 42), NOW);
+    const first = s.machines[0].agents[0]; first.id = 'resident';
+    if (duplicate === 'explicit identity') s.machines[0].agents.push({ ...first });
+    else s.machines.push(machine('alpha', [{ ...first }]));
+    const folded = holo.foldHoloEvidence(freeze(s), NOW);
+    assert.equal(folded.byId.resident.lastObserved, NOW, 'a duplicate cannot make its first occurrence ambiguous');
+    assert.equal(holo.foldHoloEvidence({ ...s, log: [], pulses: [] }, NOW + 6000, folded).byId.resident.lastObserved, NOW);
+  });
+
+test('LH3e hidden evidence merges recorded and inferred rosters from duplicate machines', () => {
+  const s = liveEvent(reducerState(), envelope(1, 43), NOW);
+  const second = s.machines[0].agents.pop();
+  s.machines.push(machine('alpha', [second]));
+  s.machines[1].unrecorded.push({ name: 'scratch', tool: 'codex' });
+  const folded = holo.foldHoloEvidence(freeze(s), NOW);
+  assert.equal(folded.byId[JSON.stringify(['alpha', 'agent', 'lane-2'])]?.lastObserved, NOW);
+  assert.equal(folded.byId[JSON.stringify(['alpha', 'inferred', 'codex', 'scratch'])]?.provenance, 'inferred');
+});
+
+for (const hostile of ['__proto__', 'constructor'])
+  test(`LH3e hidden evidence attributes hostile machine and agent identity ${hostile}`, () => {
+    const s = reducerState(), original = s.machines[0];
+    original.id = hostile; original.agents[0].id = hostile;
+    s.hostMap = { 'source-1': hostile };
+    s.hosts = { [hostile]: s.hosts.alpha };
+    s.log = [{ ...envelope(1, 42), host: hostile, provenance: 'observed',
+      joinKey: { hostId: 'source-1', harness: 'claude', pid: 42 } }];
+    const folded = holo.foldHoloEvidence(freeze(s), NOW);
+    assert.equal(folded.byId[hostile].lastObserved, NOW, 'hostile ids retain actual observation evidence');
+    assert.equal(Object.getPrototypeOf(folded.byId), null);
+    const resumed = holo.layoutHolo({ ...s, log: [], pulses: [] }, NOW + 6000, null, { evidence: folded });
+    assert.equal(resumed.byId[hostile].observed, true);
+  });
+
+test('LH3e explicit reset invalidates stale freeze even with the same observation time', () => {
+  const s = liveEvent(reducerState(), envelope(1, 42), NOW);
+  const prior = holo.layoutHolo(s, NOW + 60000);
+  s.hosts.alpha.stale = true; s.hosts.alpha.staleSinceMs = null; s.liveAt = NOW + 300000;
+  const fresh = holo.layoutHolo(s, NOW + 400000, prior, { resetEvidence: true });
+  assert.equal(fresh.nodes[0].lastObserved, NOW, 'new epoch independently re-observed at the same time');
+  assert.equal(fresh.nodes[0].slot, prior.nodes[0].slot, 'placement slot survives reset');
+  assert.ok(fresh.nodes[0].distance > prior.nodes[0].distance + 10, 'new epoch uses its own stale clock');
+});
+
+test('LH3e a newer observation invalidates an existing unknown-boundary stale freeze', () => {
+  let s = liveEvent(reducerState(), envelope(1, 42, NOW - 600000), NOW);
+  s.hosts.alpha.stale = true; s.hosts.alpha.staleSinceMs = null; s.liveAt = NOW;
+  const old = holo.layoutHolo(s, NOW);
+  assert.equal(old.nodes[0].distance, 100);
+  s = liveEvent(s, envelope(2, 42, NOW), NOW);
+  const fresh = holo.layoutHolo(s, NOW, old);
+  assert.equal(fresh.nodes[0].lastObserved, NOW);
+  assert.equal(fresh.nodes[0].distance, 18, 'new evidence cannot retain a ten-minute-old placement');
+});

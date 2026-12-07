@@ -294,10 +294,14 @@ UI record migrates mode `tree` and height `h.tree` to `holo` and `h.holo` (an ex
 modes retain fallback behavior. No new storage key is added. Dock height defaults
 carry over to Holo. The dock notifies inactive Holo of the latest state, so a
 collapse or mode switch stops its frame loop and releases its pop-out immediately.
-Inactive Holo skips scene layout, canvas measurement, drawing and DOM rebuilding,
-including resize callbacks and reduced-motion highlight timers. On resumption it
-lays out the latest state using its previous scene. Every hidden render folds
-only structured observed evidence and its clock caps, without geometry work, so
+Hidden Holo (Ring mode, a collapsed dock or a hidden page) skips scene layout,
+canvas measurement, drawing and DOM rebuilding, including resize callbacks and
+reduced-motion highlight timers. A stage outside the viewport stops only canvas
+work: each render still updates the machine bar, roster and open card, laying out
+the scene for that DOM without measuring, drawing or scheduling frames. On
+resumption Holo lays out the latest state using its previous scene. Every hidden
+render folds only structured observed evidence, clock caps and the age clock
+used for unknown-boundary stale freezing, without geometry work, so
 observations survive the store's 400-entry log rollover. This evidence follows
 the same stale boundary, roster identity and store-epoch rules as visible Holo;
 store resets discard evidence while preserving placement slots. Hiding Holo
@@ -320,7 +324,10 @@ Removed agents leave the current scene. The stale boundary wins over
 carried evidence newer than that boundary, even if the node becomes unobserved;
 carried evidence otherwise remains historical and is not re-resolved against a
 changed process roster. Without a stale boundary, distance freezes only when the
-old and new observed flags agree, so new evidence cannot remain on the unknown shell.
+old and new observation times agree, so new evidence cannot retain an obsolete
+freeze. Hidden folds retain the last usable age clock; resuming freezes at that
+folded age rather than the pre-hide scene's distance. Store resets invalidate
+the previous epoch's freeze for one layout, even after an intervening hidden fold.
 
 Each machine is a free-floating cloud around a small core spark, with a facing
 name label, above a faint shared floor grid. There are no machine rings, halos,

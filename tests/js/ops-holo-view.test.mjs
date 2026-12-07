@@ -1533,7 +1533,8 @@ for (const hiddenBy of ['ring', 'collapsed', 'page', 'offscreen'])
     for (let id = 2; id <= 401; id++) send(id, 'proc.start', {});
     assert.equal(x.s.log.length, 400);
     assert.equal(x.s.log.some(e => e.id === 1), false, 'real store evicts the observation');
-    assert.equal(x.q('.hv-agents').innerHTML, before, 'hidden evidence changes no Holo DOM');
+    if (hiddenBy !== 'offscreen') assert.equal(x.q('.hv-agents').innerHTML, before, 'hidden evidence changes no Holo DOM');
+    else assert.match(x.q('[data-node="one"]').textContent, /CPU · observed activity/, 'off-screen canvas keeps the visible roster live');
     x.tick(6000); control.tick(6000); control.render(); hide(false);
     assert.match(x.q('[data-node="one"]').textContent, / · observed activity/);
     assert.doesNotMatch(x.q('[data-node="two"]').textContent, /CPU · observed activity/);
@@ -1812,3 +1813,117 @@ for (const pointerType of ['mouse', 'pen']) for (const press of [1, 2])
       assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false', 'no fly-in starts');
       assert.equal(x.timers.size, 0, 'no pending open remains');
     });
+
+// LH3e: intersection describes the canvas only; the flow content remains live.
+for (const [view, width] of [['graph', 382], ['ops', 704]])
+  test(`LH3e off-screen ${view} keeps roster and machines current without canvas work`, t => {
+    const x = setup({ view, width, docked: true }); t.after(() => x.handle.destroy());
+    x.observers[1].fn([{ isIntersecting: false }]);
+    x.draws.length = 0;
+    let measures = 0;
+    x.q('.hv-scene').getBoundingClientRect = () => { measures++; throw Error('off-screen measurement'); };
+    x.s.machines[0].agents[0].status = 'off';
+    x.s.machines[0].agents[0].procs = [{ cpu: 23 }];
+    x.s.machines[0].agents.splice(1, 1, { id: 'three', name: 'lane-003', kind: 'build', status: 'waiting' });
+    x.s.machines.push({ id: 'bravo', name: 'Bravo', agents: [] });
+    x.s.hosts.alpha = { stale: true, staleSinceMs: NOW };
+    x.render();
+    assert.match(x.q('[data-node="one"]').textContent, /not running/);
+    assert.match(x.q('[data-node="one"]').textContent, /23.0% CPU/);
+    assert.match(x.q('[data-node="one"]').textContent, /stale since/);
+    assert.equal(x.q('[data-node="two"]'), null, 'removed agent is no longer actionable');
+    assert.match(x.q('[data-node="three"]').textContent, /waiting/);
+    assert.match(x.q('[data-machine="bravo"]').textContent, /Bravo/);
+    x.tick(1000); x.handle.resize(); x.observers[0].fn();
+    assert.equal(measures, 0); assert.equal(x.draws.length, 0); assert.equal(x.queue.size, 0);
+  });
+
+for (const [view, width] of [['graph', 382], ['ops', 704]])
+  test(`LH3e off-screen ${view} refreshes an open card and closes it when its agent leaves`, t => {
+    const x = setup({ view, width, docked: true }); t.after(() => x.handle.destroy());
+    x.observers[1].fn([{ isIntersecting: false }]);
+    click(x, '[data-node="one"]'); assert.equal(x.q('.hv-pop').hidden, false);
+    const before = x.q('.hv-details').innerHTML;
+    x.s.machines[0].agents[0].status = 'off'; x.render();
+    assert.notEqual(x.q('.hv-details').innerHTML, before, 'card receives the new store state');
+    assert.equal(x.q('.hv-details .st').textContent, 'off');
+    x.s.machines[0].agents.shift(); x.render();
+    assert.equal(x.q('.hv-pop').hidden, true);
+    assert.equal(x.q('[data-node="one"]'), null);
+    assert.equal(x.queue.size, 0);
+  });
+
+const lastDiscs = x => x.draws.slice(x.draws.findLastIndex(d => d.op === 'clearRect'))
+  .filter(d => d.op === 'arc').map(d => d.args.slice(0, 3));
+
+test('LH3e reset latch clears so subsequent unknown-boundary stale geometry stays frozen', t => {
+  const x = setup({ view: 'ops', width: 704, docked: true, reduced: true }); t.after(() => x.handle.destroy());
+  x.s.storeId = 'epoch-a'; seenEvent(x.s, 5); x.render();
+  x.s.storeId = 'epoch-b'; x.s.log = []; x.s.pulses = []; seenEvent(x.s, 1); x.render();
+  click(x, '[data-machine="alpha"]');
+  x.tick(30000); x.render(); x.tick(30000); x.render();
+  x.s.hosts.alpha.stale = true; x.s.hosts.alpha.staleSinceMs = null; x.s.liveAt = NOW + 60000;
+  x.render(); const before = lastDiscs(x); assert.ok(before.length > 0);
+  x.tick(180000); x.s.liveAt = NOW + 240000; x.render();
+  assert.deepEqual(lastDiscs(x), before, 'a completed reset cannot disable all future stale freezes');
+});
+
+for (const resetBy of ['identity', 'rewind'])
+  test(`LH3e hidden ${resetBy} reset latch survives a fold before unknown-clock stale resume`, t => {
+    const x = setup({ view: 'ops', width: 704, docked: true, reduced: true }); t.after(() => x.handle.destroy());
+    x.s.storeId = 'epoch-a'; seenEvent(x.s, 5); x.render();
+    click(x, '[data-machine="alpha"]'); const old = lastDiscs(x);
+    x.ctx.setUi({ mode: 'ring' }); x.render();
+    if (resetBy === 'identity') x.s.storeId = 'epoch-b'; else x.s.lastId = 0;
+    x.s.log = []; x.s.pulses = []; x.render();
+    // Same observation time in the new epoch; no usable stale clock. The old
+    // epoch's measured distance must not mask the new unknown-age placement.
+    seenEvent(x.s, 1); x.s.hosts.alpha.stale = true; x.s.hosts.alpha.staleSinceMs = null;
+    x.s.liveAt = null; x.render(); x.s.log = []; x.s.pulses = []; x.render();
+    x.ctx.setUi({ mode: 'holo' }); x.render();
+    assert.match(x.q('[data-node="one"]').textContent, /CPU · observed activity/);
+    assert.notDeepEqual(lastDiscs(x), old, 'new epoch cannot reuse the old freeze');
+  });
+
+for (const direction of ['new observation', 'aging'])
+  test(`LH3e hidden fold freezes the ${direction} age on a later unknown-boundary stale host`, t => {
+    const x = setup({ view: 'ops', width: 704, docked: true, reduced: true });
+    const control = setup({ view: 'ops', width: 704, docked: true, reduced: true });
+    t.after(() => { x.handle.destroy(); control.handle.destroy(); });
+    for (const y of [x, control]) {
+      seenEvent(y.s, 1, 42, direction === 'new observation' ? NOW - 540000 : NOW); y.render();
+      click(y, '[data-machine="alpha"]');
+    }
+    x.ctx.setUi({ mode: 'ring' }); x.render();
+    for (const y of [x, control]) {
+      y.tick(300000);
+      if (direction === 'new observation') seenEvent(y.s, 2, 42, NOW + 300000);
+      y.render(); y.s.log = []; y.s.pulses = [];
+      y.s.hosts.alpha.stale = true; y.s.hosts.alpha.staleSinceMs = null;
+      y.s.liveAt = NOW + 310000; y.tick(10000); y.render();
+      y.s.liveAt = NOW + 550000; y.tick(240000); y.render();
+    }
+    x.ctx.setUi({ mode: 'holo' }); x.render();
+    assert.deepEqual(lastDiscs(x), lastDiscs(control), 'frozen age matches the continuously visible path');
+  });
+
+test('LH3e hidden render eagerly cancels the reduced-motion highlight timer', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  seenEvent(x.s); x.render(); assert.equal(x.timers.size, 1);
+  x.shown = false; x.render();
+  assert.equal(x.timers.size, 0, 'no timer waits out its deadline after a hidden render');
+});
+
+for (const hideBy of ['page', 'stage'])
+  test(`LH3e ${hideBy} observer cancels deferred taps before a quick return`, t => {
+    const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+    const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 382, height: 382 });
+    tapAt(x, p); assert.equal(x.timers.size, 1);
+    const hide = yes => {
+      if (hideBy === 'page') { x.doc.hidden = yes; fire(x.doc, 'visibilitychange'); }
+      else x.observers[1].fn([{ isIntersecting: !yes }]);
+    };
+    hide(true); assert.equal(x.timers.size, 0, 'observer alone cancels the pending open');
+    hide(false); x.tick(340);
+    assert.equal(x.q('.hv-pop').hidden, true);
+  });

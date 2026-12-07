@@ -176,7 +176,8 @@ export function mount(el, ctx) {
   const now = () => ctx.now ? ctx.now() : Date.now();
   const perf = () => win.performance ? win.performance.now() : now();
   const rm = () => !!(ctx.reducedMotion && ctx.reducedMotion());
-  const active = () => !destroyed && visible && !doc.hidden && (!ctx.active || ctx.active());
+  const displayed = () => !destroyed && !doc.hidden && (!ctx.active || ctx.active());
+  const active = () => visible && displayed();
   const on = (target, name, fn, opts) => { target.addEventListener(name, fn, opts); bindings.push(() => target.removeEventListener(name, fn, opts)); };
   const stop = () => { if (raf) win.cancelAnimationFrame(raf); raf = 0; frameAt = null; };
   const request = () => { if (!raf && active() && !rm()) raf = win.requestAnimationFrame(frame); };
@@ -204,7 +205,7 @@ export function mount(el, ctx) {
     mem.storeId = storeId; mem.lastId = last.lastId;
   }
   function layout() {
-    if (!last || !active()) return;
+    if (!last || !displayed()) return;
     syncEpoch();
     mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence: !!mem.resetEvidence, evidence: mem.evidence }); lastLayout = now();
     mem.evidence = mem.scene; mem.resetEvidence = false;
@@ -422,7 +423,8 @@ export function mount(el, ctx) {
     draw(at); if (animating()) request();
   }
   function refresh() {
-    if (!active()) { stop(); return; }
+    if (!displayed()) { stop(); return; }
+    if (!active()) { dom(); stop(); return; }
     dom(); draw(); if (!rm() && animating()) request(); else stop();
   }
   function interact() { touched = true; mem.fit = false; flight = null; velocity = {}; }
@@ -629,7 +631,7 @@ export function mount(el, ctx) {
   function render(state) {
     if (destroyed) return;
     last = state;
-    if (!active()) {
+    if (!displayed()) {
       if (last) {
         syncEpoch();
         mem.evidence = foldHoloEvidence(last, now(), mem.evidence);
@@ -638,8 +640,12 @@ export function mount(el, ctx) {
       if (ctx.active && !ctx.active()) closeCard(false);
       stop(); win.clearTimeout(stillTimer); stillTimer = 0; return;
     }
-    layout(); measure(); dom();
+    layout(); dom();
     if (popId) cardHTML();
+    // Intersection observes only the stage. The roster and card below it can
+    // still be on screen, so keep their DOM current without canvas work.
+    if (!active()) { cancelTap(); stop(); win.clearTimeout(stillTimer); stillTimer = 0; return; }
+    measure();
     if (rm()) { flight = null; velocity = {}; effects = []; stop(); }
     refresh();
     scheduleMarks();
@@ -653,10 +659,15 @@ export function mount(el, ctx) {
       }, Math.max(1, end - now()));
     }
   }
-  on(doc, 'visibilitychange', () => { if (!active()) stop(); else if (last) render(last); });
+  on(doc, 'visibilitychange', () => {
+    if (!active()) { stop(); cancelTap(); win.clearTimeout(stillTimer); stillTimer = 0; }
+    else if (last) render(last);
+  });
   const ro = win.ResizeObserver ? new win.ResizeObserver(() => { measure(); refresh(); }) : null;
   const io = win.IntersectionObserver ? new win.IntersectionObserver(entries => {
-    visible = entries.at(-1)?.isIntersecting ?? visible; if (!active()) stop(); else if (last) render(last);
+    visible = entries.at(-1)?.isIntersecting ?? visible;
+    if (!active()) { stop(); cancelTap(); win.clearTimeout(stillTimer); stillTimer = 0; }
+    else if (last) render(last);
   }) : null;
   ro?.observe(stage); io?.observe(stage);
   return {
