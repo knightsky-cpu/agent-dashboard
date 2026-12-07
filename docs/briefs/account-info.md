@@ -90,3 +90,7 @@ Base AI1b as committed (22769b2, rebased on main; the lead names the hash). Evid
 5. **Every named control fails a test (F1 to F8, F12):** unknown agy window in a known group; Codex `email_masked` under `unknown` refused; meter window bounds, boolean window and `resets_at` ceiling; disabled agy bucket marked unsupported; the observer's `S_ISREG` FIFO guard (a real FIFO, Linux and macOS); `mask_email`'s alphanumeric initial guard; the hub's Codex meter bounds and the `resets_at == now` boundary; `accounts_inbox` state validation, the Claude/agy-only inbox allow-list and `_decode`'s kind check; the hub's `harness == "codex"` guard. Show each review 90 mutant (M80, M83 to M86, M88 to M102) and the test that kills it.
 
 Tests and rules as in AI1, including the memory rule and Python 3.9 syntax. Report to `.tmp/lane-ai/report-ai1c.md`.
+
+## Pass AI1d · the envelope test runs on macOS (lane AI, Alpha; lead, 2026-12-07)
+
+Base AI1c as committed. Tests only. `tests/js/ops-account-info-envelope.test.mjs` starts its Python fixture through `bash -c 'ulimit -v …; exec timeout 600 python3 …'`. `timeout` does not exist on macOS and `ulimit -v` fails there (AGENTS.md section 5: never make tests depend on Linux), so the test fails on the Alpha with exit 127. Start the fixture with `spawnSync('python3', ['-I', '-c', generator], { cwd, encoding, timeout: 120000 })` instead, keep every assertion, and run the full Node suite. Report to `.tmp/lane-ai/report-ai1d.md`.
