@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { layoutHolo } from '../../skill/assets/ops/js/holo-layout.js';
 import { camera, project } from '../../skill/assets/ops/js/holo-math.js';
-import { mount as mountDock } from '../../skill/assets/ops/js/dock.js';
+import { mount as mountDock, graphModel } from '../../skill/assets/ops/js/dock.js';
 import { defaults } from '../../skill/assets/ops/js/ui-state.js';
 import { reduce } from '../../skill/assets/ops/js/store.js';
 import { mount as mountPipeline } from '../../skill/assets/ops/js/pipeline.js';
@@ -35,7 +35,7 @@ class Element {
   get parentElement() { return this.parentNode; }
   get offsetWidth() { return this.clientWidth; }
   get offsetHeight() { return this.clientHeight; }
-  append(...xs) { for (const x of xs) { x.parentNode = this; this.children.push(x); } }
+  append(...xs) { for (const x of xs) { x.remove(); x.parentNode = this; this.children.push(x); } }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(x => x !== this); this.parentNode = null; }
   contains(x) { return this === x || this.children.some(c => c.contains(x)); }
   matches(sel) {
@@ -141,6 +141,7 @@ test('LH3c DOM dispatch uses window before document, registration order and imme
 // Run the whole entry module and its real region imports. Only browser IO and
 // the server-generated status module are supplied here; no page wiring is cut
 // out or reconstructed. In particular, main owns the shared context and keys.
+let pageSequence = 0;
 async function mountedPage(t) {
   const { doc } = dom(), win = doc.defaultView;
   doc.head = doc.createElement('head'); doc.documentElement.append(doc.head);
@@ -197,7 +198,7 @@ async function mountedPage(t) {
     },
   });
   t.after(() => hooks.deregister());
-  await import('../../skill/assets/ops/js/main.js?lh3c');
+  await import('../../skill/assets/ops/js/main.js?hp1-' + ++pageSequence);
   // Dynamic imports and feed promises settle before rendering; no real timers,
   // server, EventSource or network are involved.
   for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
@@ -262,6 +263,7 @@ function setup({ view = 'graph', width = 382, reduced = false, initialRender = t
   const picked = [];
   const ctx = { view, active: () => shown, reducedMotion: () => rm, now: () => now,
     openInspector: ref => picked.push(ref), selected: () => null, dockState: () => 'expanded' };
+  ctx.graph = () => graphModel(s);
   ctx.ui = { ...defaults(), mode: 'holo' };
   ctx.setUi = patch => { ctx.ui = { ...ctx.ui, ...patch }; };
   const mount = () => docked ? dockMount(el, ctx) : holo.mount(el, ctx);
@@ -277,7 +279,7 @@ function setup({ view = 'graph', width = 382, reduced = false, initialRender = t
   return { ...x, win, ctx, draws, queue, observers, timers, picked, render, tick, remount,
     get handle() { return handle; }, get s() { return s; }, set s(v) { s = v; },
     set shown(v) { shown = v; }, set rm(v) { rm = v; }, set now(v) { now = v; },
-    q: sel => el.querySelector(sel) };
+    q: sel => el.querySelector(sel) || doc.querySelector(sel) };
 }
 const click = (x, selector) => { const b = x.q(selector); assert.ok(b, selector); fire(b, 'click', { detail: 1 }); };
 const readout = x => x.q('.hv-camera').textContent;
@@ -296,10 +298,10 @@ test('Holo mount exposes width-derived canvas, real machine controls and all acc
   assert.equal(x.q('canvas').height, 573);
   assert.equal(x.el.querySelectorAll('[data-machine]').length, 1);
   assert.equal(x.el.querySelectorAll('[data-node]').length, 3);
-  assert.match(x.q('.hv-agents').textContent, /lane-001/);
-  assert.match(x.q('.hv-agents').textContent, /≈.*scratch/);
-  assert.match(x.q('.hv-agents').textContent, /no sample/);
-  assert.match(x.q('.hv-agents').textContent, /no observed activity/);
+  assert.match(x.q('.hv-agent-keys').textContent, /lane-001/);
+  assert.match(x.q('.hv-agent-keys').textContent, /≈.*scratch/);
+  assert.match(x.q('.hv-agent-keys').textContent, /no sample/);
+  assert.match(x.q('.hv-agent-keys').textContent, /no observed activity/);
   assert.match(x.q('.hv-key').textContent, /role.*not a live stage/);
   assert.equal(x.el.querySelectorAll('[data-links]').length, 0);
   x.handle.destroy();
@@ -310,7 +312,7 @@ test('camera buttons and keyboard orbit, zoom, reset and fly to a machine withou
   fire(stage, 'keydown', { key: 'ArrowRight' }); assert.notEqual(readout(x), before);
   fire(stage, 'keydown', { key: '+' }); assert.equal(Number(readout(x).match(/R (\d+)/)[1]), Math.max(150, Math.round(Number(before.match(/R (\d+)/)[1]) * .8)));
   fire(stage, 'keydown', { key: '1' }); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'true');
-  assert.match(x.q('.hv-agents').getAttribute('aria-label'), /Alpha/);
+  assert.match(x.q('.hv-agent-keys').getAttribute('aria-label'), /Alpha/);
   fire(stage, 'keydown', { key: '0' }); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false');
   click(x, '[data-action="reset"]'); assert.equal(readout(x), before);
   for (const key of ['ArrowLeft', 'ArrowUp', 'ArrowDown', '-', '=']) fire(stage, 'keydown', { key });
@@ -428,7 +430,7 @@ test('hostile names, ids and colours are escaped; private fields are never read 
   x.s.machines[0].agents[0].name = '<script>x</script>'; x.s.machines[0].agents[0].id = '__proto__';
   Object.defineProperty(x.s.machines[0], 'host', { get() { throw Error('private field'); } });
   Object.defineProperty(x.s, 'collector', { get() { throw Error('private field'); } });
-  x.render(); assert.match(x.q('.hv-agents').innerHTML, /&lt;script&gt;/);
+  x.render(); assert.match(x.q('.hv-agent-keys').innerHTML, /&lt;script&gt;/);
   assert.equal(x.el.querySelectorAll('img').length, 0); assert.equal(x.el.querySelectorAll('script').length, 0);
   assert.doesNotMatch(x.el.innerHTML, /style=/);
   click(x, '[data-action="order"]'); assert.match(x.q('.hv-caption').textContent, /static highlight/);
@@ -756,10 +758,10 @@ test('label rectangles never overlap, priority is selected then busy, waiting, i
   assert.equal(x.el.querySelectorAll('[data-node]').length, 3);
 });
 
-test('HUD axis key, focused band labels and cluster counts are present', t => {
+test('HUD axis key and focused band labels remain without cluster counts', t => {
   const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
   assert.match(x.q('.hv-axis')?.textContent || '', /↕ STAGE.*↔ IDLE TIME/);
-  assert.ok(x.draws.some(d => d.op === 'fillText' && d.args[0] === '1 busy · 3 agents'));
+  assert.equal(x.draws.some(d => d.op === 'fillText' && d.args[0] === '1 busy · 3 agents'), false);
   click(x, '[data-machine]');
   for (const name of ['PLAN', 'BUILD', 'REVIEW', 'MERGE', 'PERSON']) assert.ok(x.draws.some(d => d.op === 'fillText' && d.args[0] === name), name);
 });
@@ -836,7 +838,7 @@ test('agent and machine names are isolated from trusted row and pop-out header t
   const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
   x.s.machines[0].name = 'Alpha\u202e'; x.s.machines[0].agents[0].name = '<lane>\u202e'; x.render();
   const row = x.q('[data-node="one"]');
-  assert.match(x.q('.hv-agents').innerHTML, /<bdi>&lt;lane&gt;\u202e<\/bdi>/); assert.match(x.q('.hv-agents').innerHTML, /<bdi>Alpha\u202e<\/bdi>/);
+  assert.match(x.q('.hv-agent-keys').innerHTML, /<bdi>&lt;lane&gt;\u202e<\/bdi>/); assert.match(x.q('.hv-agent-keys').innerHTML, /<bdi>Alpha\u202e<\/bdi>/);
   click(x, '[data-node="one"]'); assert.ok(x.q('.hv-details h2').querySelector('bdi'));
 });
 
@@ -957,16 +959,6 @@ for (const width of [382,1440]) test(`LH2c slow orbit has no one-frame name blin
   assert.deepEqual(blinks,[]);
 });
 
-test('LH2c cluster plates collide as whole units, focused first then busy count', () => {
-  assert.equal(typeof holo.placeClusterLabels,'function');
-  const pts = [ ['quiet',0], ['busy',5], ['focused',1] ].map(([id,busy])=>({id,x:100,y:140,depth:400,machine:{id,name:id,stale:false},busy,count:10}));
-  const reserved=[{x:0,y:0,width:250,height:74}];
-  const labels=holo.placeClusterLabels(pts,{width:382,height:382},{focus:'focused'},s=>s.length*7,reserved);
-  assert.equal(labels[0].id,'focused'); assert.equal(labels[1].id,'busy');
-  for(let i=0;i<labels.length;i++) for(const b of [...reserved,...labels.slice(i+1)]) assert.equal(intersects(labels[i],b),false);
-  assert.deepEqual(holo.placeClusterLabels(pts,{width:382,height:382},{},s=>s.length*7,[{x:0,y:0,width:382,height:382}]),[]);
-});
-
 for(const name of ['elsewhere','outside canvas','wheel','fly','overview','control','other card']) test(`LH2c pending tap cancels on ${name}`,t=>{
   const x=setup({reduced:true}); t.after(()=>x.handle.destroy());
   const p=project(layoutHolo(x.s,NOW).byId.one.position,overviewCam(x),{width:382,height:382});
@@ -1014,7 +1006,7 @@ test('LH2c machine-only reassignment refreshes an identical agent row',t=>{
   assert.match(x.q('[data-node="one"]').textContent,/Bravo/);
 });
 
-for (const width of [382,704,786,1440]) test(`LH2c drawn cluster plates remain whole and disjoint at ${width}px`,t=>{
+for (const width of [382,704,786,1440]) test(`HP1 agent plates stay disjoint without machine plates at ${width}px`,t=>{
   const x=setup({width,reduced:true}); t.after(()=>x.handle.destroy());
   const base=x.s.machines[0];
   x.s.machines=Array.from({length:5},(_,i)=>({...base,id:`m${i}`,name:`Cloud-${i}`,unrecorded:[],agents:base.agents.map(a=>({...a,id:`${i}-${a.id}`}))}));
@@ -1027,7 +1019,7 @@ for (const width of [382,704,786,1440]) test(`LH2c drawn cluster plates remain w
     for(let i=0;i<plates.length;i++) for(const b of [...hud,...plates.slice(i+1)]) assert.equal(intersects(plates[i],b),false);
     const names=x.draws.filter(d=>d.op==='fillText' && /^Cloud-/.test(d.args[0]));
     const counts=x.draws.filter(d=>d.op==='fillText' && /busy · \d+ agents/.test(d.args[0]));
-    assert.ok(names.length>0,'some cluster names are drawn'); assert.equal(names.length,counts.length,'every count has its complete name plate');
+    assert.equal(names.length, 0); assert.equal(counts.length, 0);
   }
 });
 
@@ -1194,12 +1186,12 @@ test('LH2f focused Auto rotate keeps the machine camera instead of fitting overv
   assert.equal(x.q('[data-machine="cloud-0"]').getAttribute('aria-pressed'), 'true');
 });
 
-test('LH2f cluster plates settle after one still-overview key without extra renders', t => {
+test('HP1 still overview settles without machine plates', t => {
   const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
   idleClouds(x, 12); x.render(); click(x, '[data-action="auto"]'); settle(x);
   fire(x.q('.hv-scene'), 'keydown', { key: 'ArrowRight' }); settle(x);
   assert.equal(x.queue.size, 0);
-  const settled = lastPlates(x); assert.ok(settled.length > 0);
+  const settled = lastPlates(x); assert.deepEqual(settled, []);
   // Force four more real draws; settled rectangles must already be final.
   for (let i = 0; i < 4; i++) { x.draws.length = 0; x.render(); x.tick(20); }
   assert.deepEqual(lastPlates(x), settled);
@@ -1267,7 +1259,7 @@ for (const [view, width] of [['graph', 382], ['ops', 704], ['ops', 1440]]) {
   });
 }
 
-test('LH2f phone overview reserves HUD space and shows each cluster plate in 95 percent of a full turn', t => {
+test('HP1 phone overview reserves HUD space without machine plates throughout a full turn', t => {
   const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
   idleClouds(x, 2); x.q('.hv-scene').clientHeight = 562; x.render();
   const visible = new Map([['Cloud-0', 0], ['Cloud-1', 0]]);
@@ -1281,7 +1273,7 @@ test('LH2f phone overview reserves HUD space and shows each cluster plate in 95 
       assert.ok(px - r >= 0 && px + r <= 382 && py - r >= 74 && py + r <= 562, 'occupied discs clear the reserved HUD top margin');
     }
   }
-  for (const [name, count] of visible) assert.ok(count / frames >= .95, `${name}: ${count}/${frames}`);
+  for (const count of visible.values()) assert.equal(count, 0);
 });
 
 // Removing animating()'s area check must fail each case independently.
@@ -1521,7 +1513,7 @@ for (const hiddenBy of ['ring', 'collapsed', 'page', 'offscreen'])
       x.render();
     };
     hide(true);
-    const before = x.q('.hv-agents').innerHTML;
+    const before = x.q('.hv-agent-keys').innerHTML;
     const send = (id, kind, data) => {
       const env = { host_id: 'source-1', kind, data, provenance: 'observed',
         ts: (NOW - 8000) / 1000, ts_ingest: NOW / 1000 };
@@ -1533,7 +1525,7 @@ for (const hiddenBy of ['ring', 'collapsed', 'page', 'offscreen'])
     for (let id = 2; id <= 401; id++) send(id, 'proc.start', {});
     assert.equal(x.s.log.length, 400);
     assert.equal(x.s.log.some(e => e.id === 1), false, 'real store evicts the observation');
-    if (hiddenBy !== 'offscreen') assert.equal(x.q('.hv-agents').innerHTML, before, 'hidden evidence changes no Holo DOM');
+    if (hiddenBy !== 'offscreen') assert.equal(x.q('.hv-agent-keys').innerHTML, before, 'hidden evidence changes no Holo DOM');
     else assert.match(x.q('[data-node="one"]').textContent, /CPU · observed activity/, 'off-screen canvas keeps the visible roster live');
     x.tick(6000); control.tick(6000); control.render(); hide(false);
     assert.match(x.q('[data-node="one"]').textContent, / · observed activity/);
@@ -1682,17 +1674,17 @@ for (const hiddenBy of ['ring', 'collapsed'])
     x.ctx.setUi(hiddenBy === 'ring' ? { mode: 'ring' } : { state: 'collapsed' }); x.render();
     const stage = x.q('.hv-scene'), rect = stage.getBoundingClientRect.bind(stage);
     let rects = 0; stage.getBoundingClientRect = () => { rects++; return rect(); };
-    const before = x.q('.hv-agents').innerHTML;
+    const before = x.q('.hv-agent-keys').innerHTML;
     for (let i = 0; i < 5; i++) {
       x.s.machines[0].agents[0].name = 'lane-new-' + i;
       x.render(); x.tick();
     }
     assert.equal(rects, 0, 'hidden Holo never measures');
-    assert.equal(x.q('.hv-agents').innerHTML, before, 'hidden Holo never rebuilds its list');
+    assert.equal(x.q('.hv-agent-keys').innerHTML, before, 'hidden Holo never rebuilds its list');
     assert.equal(x.queue.size, 0, 'no hidden Holo frame remains');
     x.ctx.setUi({ mode: 'holo', state: 'expanded' }); x.render(); x.tick();
     assert.ok(rects > 0);
-    assert.match(x.q('.hv-agents').textContent, /lane-new-4/);
+    assert.match(x.q('.hv-agent-keys').textContent, /lane-new-4/);
     assert.equal(x.queue.size, 1, 'visible busy Holo resumes');
   });
 
@@ -1936,7 +1928,7 @@ for (const [view, width] of [['graph', 382], ['ops', 704]])
     x.q('.hv-scene').getBoundingClientRect = () => { throw Error('off-screen measurement'); };
     click(x, '[data-machine="alpha"]');
     assert.equal(x.q('[data-machine="alpha"]').getAttribute('aria-pressed'), 'true');
-    assert.equal(x.q('.hv-agents').getAttribute('aria-label'), 'Agents on Alpha');
+    assert.equal(x.q('.hv-agent-keys').getAttribute('aria-label'), 'Agents on Alpha');
     assert.equal(x.q('[data-node="three"]'), null, 'machine action filters the roster without a store render');
     click(x, '[data-action="all"]');
     assert.equal(x.q('[data-action="all"]').getAttribute('aria-pressed'), 'true');
@@ -1975,12 +1967,12 @@ for (const [view, width] of [['graph', 382], ['ops', 704]])
     click(x, '[data-node="one"]');
     x.observers[1].fn([{ isIntersecting: false }]);
     x.doc.hidden = true; fire(x.doc, 'visibilitychange');
-    const before = x.q('.hv-agents').innerHTML, cardBefore = x.q('.hv-details').innerHTML;
+    const before = x.q('.hv-agent-keys').innerHTML, cardBefore = x.q('.hv-details').innerHTML;
     x.s.machines[0].agents[0].status = 'off';
     x.s.machines[0].agents.splice(1, 1, { id: 'three', name: 'lane-003', status: 'waiting' });
     x.s.machines.push({ id: 'bravo', name: 'Bravo', agents: [] });
     x.render();
-    assert.equal(x.q('.hv-agents').innerHTML, before, 'hidden page folds without DOM work');
+    assert.equal(x.q('.hv-agent-keys').innerHTML, before, 'hidden page folds without DOM work');
     assert.equal(x.q('.hv-details').innerHTML, cardBefore);
     x.draws.length = 0;
     x.q('.hv-scene').getBoundingClientRect = () => { throw Error('off-screen measurement'); };
@@ -2043,7 +2035,7 @@ test('P2 hidden Holo folds hook evidence; offscreen Holo updates hook roster and
   x.render();
   assert.equal(x.draws.length, 0);
   assert.ok(x.q('[data-links]'));
-  assert.match(x.q('.hv-agents').textContent, /child-1/);
+  assert.match(x.q('.hv-agent-keys').textContent, /child-1/);
 });
 
 test('P2 Ring draws delegate and message chords and refreshes link notes when edges arrive or leave', t => {
@@ -2233,4 +2225,146 @@ for (const mode of ['holo', 'ring']) test(`P2d hosts-only legend refresh preserv
     assert.equal(/observed delegate links/.test(host.textContent), layoutHolo(s, NOW).edges.length > 0);
     for (const group of host.querySelectorAll('[data-lg]')) assert.equal(group.hidden, group.dataset.lg !== mode);
   }
+});
+
+for (const reduced of [false, true]) for (const width of [382, 669, 704, 1440])
+  test(`HP1 H-1 no machine plates or reservations at ${width}, reduced=${reduced}`, t => {
+    const x = setup({ width, reduced }); t.after(() => x.handle.destroy());
+    x.s.machines.push({ id: 'bravo', name: 'Bravo', color: '#ffd21f', agents: [] });
+    x.s.hosts.alpha = { stale: true, staleSince: NOW / 1000 };
+    for (const focus of [false, true]) {
+      if (focus) click(x, '[data-machine="alpha"]');
+      x.draws.length = 0; x.render(); x.tick(40);
+      const text = x.draws.filter(d => d.op === 'fillText').map(d => d.args[0]);
+      assert.equal(text.some(s => ['Alpha', 'Bravo'].includes(s) || /busy · \d+ agents/.test(s) || /^stale since/.test(s)), false);
+      assert.match(x.q('.hv-machines').textContent, /Alpha.*Bravo/);
+      assert.match(x.q('.hv-camera').textContent, /R /);
+      if (focus) {
+        const scene = layoutHolo(x.s, NOW), view = { width, height: width < 520 ? width : width * 10 / 16 };
+        const points = holo.projectNodes(scene, camera({ radius: 430, elevation: .44, pan: scene.clusters[0].centre }), view);
+        // The actual focused labels retain collision handling for HUD/bands;
+        // machine plates must not occupy any of those canvas rectangles.
+        assert.ok(points.length > 0);
+        assert.ok(text.includes('PLAN'));
+      }
+    }
+  });
+
+for (const [width, height] of [[669,951], [704,786]]) for (const target of ['backdrop', 'padding', 'tab bar', 'safe area'])
+  test(`HP1 H-2 outside ${target} closes at ${width}x${height}`, t => {
+    const x = setup({ width, reduced: true }); t.after(() => x.handle.destroy());
+    x.win.innerHeight = height;
+    const row = x.q('[data-node="one"]'); fire(row, 'click');
+    const pop = x.q('.hv-pop'), dialog = x.q('.hv-dialog');
+    dialog.scrollTop = 600;
+    fire(x.q('.hv-details h2'), 'click'); assert.equal(pop.hidden, false, 'card content does not dismiss');
+    let under = 0;
+    const outside = target === 'backdrop' ? x.q('.hv-backdrop') : target === 'padding' ? pop : x.doc.createElement('nav');
+    if (!outside.parentNode) x.doc.body.append(outside);
+    outside.addEventListener('click', () => under++);
+    fire(outside, 'click', { clientX: 2, clientY: target === 'safe area' ? height - 1 : height - 30 });
+    assert.equal(pop.hidden, true, 'all outside targets dismiss');
+    assert.equal(under, 0, 'dismissal does not activate the page underneath');
+    assert.equal(x.doc.activeElement, row);
+    assert.equal(x.doc.documentElement.classList.contains('card-open'), false);
+  });
+
+test('HP1 H-2 modal lives above clipping ancestors and removes its viewport layer on destroy', t => {
+  const x = setup({ reduced: true });
+  const pop = x.q('.hv-pop');
+  assert.ok(pop.parentElement === x.doc.body, 'modal is attached to the viewport layer');
+  x.handle.destroy(); assert.equal(x.doc.body.contains(pop), false);
+});
+
+for (const mode of ['ring', 'holo']) for (const view of ['graph', 'ops']) for (const [width, height] of [[669,951], [704,786]]) for (const chip of [false, true])
+  test(`HP1 H-4 ${view} ${mode} ${width}x${height} ${chip ? 'chip' : 'plot'} click preserves max through card close`, t => {
+    const x = setup({ view, width, docked: true, reduced: true });
+    x.win.innerHeight = height; t.after(() => x.handle.destroy());
+    x.ctx.setUi({ mode, state: 'max' }); x.render();
+    assert.equal(x.el.dataset.state, 'max');
+    if (mode === 'ring') click(x, chip ? '.rg-side [data-go]' : '.rg-n'); else click(x, chip ? '.hv-info [data-go]' : '[data-node="one"]');
+    x.render();
+    assert.equal(x.ctx.ui.state, 'max', 'process activation is not Restore');
+    assert.equal(x.el.dataset.state, 'max');
+    if (mode === 'ring') assert.equal(x.picked.at(-1).name, 'lane-001');
+    else { assert.equal(x.q('.hv-pop').hidden, false); click(x, '[data-close]'); }
+    x.render(); assert.equal(x.el.dataset.state, 'max');
+    click(x, '.dk-max'); x.render(); assert.equal(x.el.dataset.state, 'expanded', 'explicit Restore still works');
+  });
+
+test('HP1 H-2 close header stays in the scroll viewport with a fixed touch target', () => {
+  const css = readFileSync(new URL('../../skill/assets/ops/holo.css', import.meta.url), 'utf8');
+  const head = css.match(/\.hv-details \.ih\{([^}]+)\}/)?.[1] || '';
+  assert.match(head, /position:sticky/); assert.match(head, /top:0/);
+  assert.match(css, /\.hv-details \[data-close\]\{[^}]*min-width:44px[^}]*min-height:44px/);
+});
+
+for (const focused of [false, true]) test(`HP1 H-3 shared busy/wait panel filters focus=${focused} and opens the plotted card`, t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents[1].status = 'idle';
+  x.s.machines.push({ id: 'bravo', name: 'Bravo', agents: [{ id: 'waiter', name: 'lane-wait', status: 'wait', provenance: 'reported' }] });
+  x.render(); if (focused) click(x, '[data-machine="alpha"]');
+  assert.ok(!x.q('.hv-agents'), 'verbose roster is removed');
+  const panel = x.q('.hv-info'); assert.ok(panel, 'compact activity panel replaces it');
+  assert.match(panel.textContent, /Busy.*1 agent.*lane-001.*Waiting/);
+  assert.equal(panel.textContent.includes('lane-wait'), !focused);
+  assert.doesNotMatch(panel.textContent, /lane-002|scratch/);
+  const chip = panel.querySelector('[data-go]'); fire(chip, 'click');
+  assert.equal(x.q('.hv-pop').hidden, false); assert.match(x.q('.hv-details').textContent, /lane-001/);
+  click(x, '[data-close]');
+  // The scene's Tab path still includes idle and inferred agents. Enter on
+  // their focused controls opens the same card as the plot.
+  const keys = x.q('.hv-scene').querySelectorAll('[data-node]');
+  assert.equal(keys.length, focused ? 3 : 4);
+  for (const key of keys) {
+    key.focus(); fire(key, 'keydown', { key: 'Enter' });
+    assert.equal(x.q('.hv-pop').hidden, false);
+    assert.match(x.q('.hv-details').textContent, new RegExp(key.querySelector('bdi').textContent));
+    click(x, '[data-close]');
+  }
+});
+
+for (const mode of ['ring', 'holo']) test(`HP1 real page ${mode} card opens and closes over max`, async t => {
+  const { doc, saved, flush } = await mountedPage(t);
+  const dock = doc.getElementById('dock');
+  fire(dock.querySelector('[data-mode="' + mode + '"]'), 'click'); flush();
+  fire(dock.querySelector('.dk-max .ic'), 'click'); flush();
+  assert.equal(dock.dataset.state, 'max');
+  const opener = dock.querySelector(mode === 'ring' ? '.rg-n' : '[data-node]');
+  fire(opener, 'click', { detail: 1 }); flush();
+  assert.equal(dock.dataset.state, 'max');
+  assert.equal(doc.documentElement.classList.contains('dk-max'), true);
+  const card = mode === 'ring' ? doc.getElementById('insp') : doc.querySelector('.hv-pop');
+  assert.equal(card.hidden, false); assert.match(card.textContent, /lane-1/);
+  fire(card.querySelector('[data-close]'), 'click'); flush();
+  assert.equal(card.hidden, true);
+  assert.equal(dock.dataset.state, 'max');
+  fire(dock.querySelector('.dk-max .ic'), 'click'); flush();
+  assert.equal(dock.dataset.state, 'expanded');
+  assert.equal(saved.at(-1).state, 'expanded');
+});
+
+test('HP1 shared activity panel keeps Ring and Holo status lists in sync through live changes', t => {
+  const x = setup({ docked: true, reduced: true }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents[1].status = 'wait';
+  for (const empty of [false, true]) {
+    if (empty) x.s.machines[0].agents.forEach(a => a.status = 'idle');
+    x.ctx.setUi({ mode: 'holo' }); x.render();
+    const text = x.q('.hv-info').textContent;
+    x.ctx.setUi({ mode: 'ring' }); x.render();
+    const ring = x.q('.rg-side');
+    const busy = ring.querySelector('[data-s="busy"]'), wait = ring.querySelector('[data-s="wait"]');
+    for (const section of [busy, wait]) assert.ok(text.includes(section.textContent));
+    assert.equal(text.includes('lane-002'), !empty);
+    if (empty) assert.match(text, /Nobody is busy.*Nobody is waiting/);
+  }
+});
+
+test('HP1 Holo chip close restores its current control after selection redraw', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  const chip = x.q('.hv-info [data-go]'); assert.ok(chip);
+  chip.focus(); fire(chip, 'click');
+  assert.equal(x.q('.hv-pop').hidden, false);
+  click(x, '[data-close]');
+  assert.ok(x.doc.activeElement === x.q('.hv-info [data-go]'), 'focus returns to the current chip');
 });

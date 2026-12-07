@@ -2,6 +2,7 @@
 import { esc, hex } from './fmt.js';
 import { layoutHolo, foldHoloEvidence } from './holo-layout.js';
 import { camera, cameraMatrix, orbit, inertia, flyTo, project, hitTest } from './holo-math.js';
+import { activityHTML } from './ring-view.js';
 import { inspectorHTML, lockCardScroll } from './inspector.js';
 
 const TAU = Math.PI * 2;
@@ -126,20 +127,6 @@ export function placeLabels(points, view, focus, measure, reserved = [], memory 
   return placePlates(candidates, view, reserved, memory);
 }
 
-// A cluster's name, counts and stale line are one collision unit, never fragments.
-export function placeClusterLabels(points, view, focus, measure, reserved = [], memory = null) {
-  const candidates = points.slice().sort((a, b) => Number(b.id === focus.focus) - Number(a.id === focus.focus)
-    || b.busy - a.busy || a.depth - b.depth).map(p => {
-    const sub = p.busy + ' busy · ' + p.count + ' agents';
-    const width = Math.min(view.width - 8, Math.max(measure(p.machine.name), measure(sub), p.machine.stale ? measure(staleText(p.machine)) : 0) + 16);
-    const height = p.machine.stale ? 54 : 38;
-    const slots = [0, -1, 1, -2, 2].flatMap(row => [0, -1, 1].map(side => bounded(
-      p.x - width / 2 + side * (width + 6), p.y - 28 + row * (height + 6), width, height, view, row + ':' + side)));
-    return { id: p.id, machine: p.machine, sub, slots };
-  });
-  return placePlates(candidates, view, reserved, memory);
-}
-
 export function mount(el, ctx) {
   const doc = el.ownerDocument, win = doc.defaultView;
   el.classList.add('hv-host');
@@ -150,6 +137,7 @@ export function mount(el, ctx) {
   }
   el.innerHTML = '<div class="hv"><div class="hv-scene" tabindex="0" role="group" aria-label="Holo Space camera. Arrows orbit; plus and minus zoom; zero shows all; one to nine fly to machines; Enter opens an agent.">'
     + '<canvas aria-hidden="true"></canvas><i class="hv-br hv-tl" aria-hidden="true"></i><i class="hv-br hv-tr" aria-hidden="true"></i><i class="hv-br hv-bl" aria-hidden="true"></i><i class="hv-br hv-brt" aria-hidden="true"></i>'
+    + '<div class="hv-agent-keys" role="group" aria-label="All agents"></div>'
     + '<output class="hv-camera" aria-live="off" aria-label="Camera position"></output><span class="hv-focus"></span>'
     + '<div class="hv-axis" aria-label="Position axes"><span>↕ STAGE</span><span>↔ IDLE TIME</span></div></div>'
     + '<div class="hv-controls" role="group" aria-label="Camera controls">'
@@ -157,22 +145,24 @@ export function mount(el, ctx) {
     + '<button type="button" data-action="auto" aria-pressed="false">Auto rotate</button>'
     + '<button type="button" data-action="order" aria-pressed="false">Event order</button><span class="hv-links"></span></div>'
     + '<p class="hv-caption"></p><div class="hv-machines" role="group" aria-label="Fly to a machine"></div>'
-    + '<section class="hv-agents" aria-label="All agents"></section>'
+    + '<section class="hv-info" aria-label="Busy and waiting agents"></section>'
     + '<section class="hv-key"><h3>Reading Holo Space</h3><p>↕ Stage from role or kind: plan, build, review, merge, person approval; role, not a live stage. ↔ Distance: time since last observed activity, capped at ten minutes. The outer shell means no observed activity. Size: CPU, or a floor with no sample; crowded bands scale together. Glow: status.</p>'
     + '<p>Busy is bright; waiting is orange; idle is dim; not running is a wireframe point. ≈ Dashed orange means inferred. Stale clouds are cold and still.</p>'
     + '<p>Drag to orbit. Pinch or engaged wheel to zoom. Two fingers or right drag to pan. Double-tap a cloud or choose its machine below to fly in. Reset view shows all. Tab reaches every agent name.</p></section>'
     + '<div class="hv-pop" hidden><div class="hv-backdrop"></div><section class="hv-dialog" role="dialog" aria-modal="true" aria-label="Agent details" tabindex="-1"><div class="hv-details"></div></section></div></div>';
   const q = s => el.querySelector(s), stage = q('.hv-scene'), cv = q('canvas'), paint = cv.getContext('2d');
-  const bar = q('.hv-machines'), agents = q('.hv-agents'), output = q('.hv-camera'), focusOutput = q('.hv-focus');
+  const bar = q('.hv-machines'), agents = q('.hv-agent-keys'), output = q('.hv-camera'), focusOutput = q('.hv-focus');
   const pop = q('.hv-pop'), dialog = q('.hv-dialog'), details = q('.hv-details');
+  // A viewport layer escapes the graph's scrolling/clipping and stacking contexts.
+  doc.body.append(pop);
   let last = null, destroyed = false, visible = true, raf = 0, frameAt = null, lastLayout = 0, stillTimer = 0, tapTimer = 0;
   let velocity = {}, flight = null, projected = [], popId = null, opener = null, unlock = null, domSig = '';
   let lastDrawAt = -Infinity, drawWanted = false;
   let width = 0, height = 0, dpr = 1, touched = false, pointers = new Map(), gesture = null, lastTap = null, absorbedTap = null;
-  const bindings = [], marks = new Map(), nameSlots = new Map(), clusterSlots = new Map();
+  const bindings = [], marks = new Map(), nameSlots = new Map();
   let effects = [], previousEvent = null;
-  const labelsSettling = () => width > 0 && height > 0 && [nameSlots, clusterSlots].some(slots => [...slots.values()].some(p =>
-    (p.pending !== undefined && p.stable < 3) || (p.visible && p.shown < 3)));
+  const labelsSettling = () => width > 0 && height > 0 && [...nameSlots.values()].some(p =>
+    (p.pending !== undefined && p.stable < 3) || (p.visible && p.shown < 3));
   const now = () => ctx.now ? ctx.now() : Date.now();
   const perf = () => win.performance ? win.performance.now() : now();
   const rm = () => !!(ctx.reducedMotion && ctx.reducedMotion());
@@ -235,7 +225,7 @@ export function mount(el, ctx) {
     const focus = element.contains(doc.activeElement) ? { ...doc.activeElement.dataset } : null;
     element.innerHTML = html;
     if (focus) {
-      const key = focus.node !== undefined ? 'node' : focus.machine !== undefined ? 'machine' : 'action', value = focus[key];
+      const key = focus.go !== undefined ? 'go' : focus.node !== undefined ? 'node' : focus.machine !== undefined ? 'machine' : 'action', value = focus[key];
       const restored = [...element.querySelectorAll('[data-' + key + ']')].find(b => b.dataset[key] === value);
       (restored || stage).focus({ preventScroll: true });
     }
@@ -243,7 +233,8 @@ export function mount(el, ctx) {
   function dom() {
     const scene = mem.scene;
     if (!scene) return;
-    const sig = JSON.stringify([scene.clusters, scene.nodes.map(n => [n.id, n.name, n.stage, n.machine, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), rotating(), mem.order, mem.links, scene.edges]);
+    const model = ctx.graph ? ctx.graph() : { agents: [] };
+    const sig = JSON.stringify([model.agents, mem.node, scene.clusters, scene.nodes.map(n => [n.id, n.name, n.stage, n.machine, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), rotating(), mem.order, mem.links, scene.edges]);
     if (sig !== domSig) {
       domSig = sig;
       replace(bar, '<button type="button" data-action="all" aria-pressed="' + (!mem.focus) + '">0 · All machines</button>'
@@ -252,15 +243,21 @@ export function mount(el, ctx) {
       for (const b of bar.querySelectorAll('[data-color]')) b.style.setProperty('--c', hex(b.dataset.color));
       agents.setAttribute('aria-label', mem.focus ? 'Agents on ' + scene.byMachine[mem.focus].name : 'All agents');
       const nodes = scene.nodes.filter(n => !mem.focus || n.machine === mem.focus);
-      replace(agents, '<h3>' + (mem.focus ? '<bdi>' + esc(scene.byMachine[mem.focus].name) + '</bdi> · agents' : 'All agents') + '</h3>'
-        + (nodes.length ? nodes.map(n => {
-          const m = scene.byMachine[n.machine], inferred = n.provenance === 'inferred';
-          return '<button type="button" class="hv-node' + (inferred ? ' hv-inferred' : '') + (m.stale ? ' hv-stale' : '') + '" data-node="' + esc(n.id)
-            + '" aria-haspopup="dialog"><b>' + esc(prefix(n)) + '<bdi>' + esc(n.name) + '</bdi></b><span><bdi>'
-            + esc(m.name) + '</bdi>' + esc(' · ' + n.stage + ' · ' + (n.status === 'off' ? 'not running' : n.status || 'status unavailable')) + '</span><span>'
-            + esc((n.cpu === null ? 'no sample' : n.cpu.toFixed(1) + '% CPU') + ' · ' + (n.observed ? 'observed activity' : 'no observed activity')
-              + (m.stale ? ' · ' + staleText(m) : '') + (inferred ? ' · inferred, not in records' : '')) + '</span></button>';
-        }).join('') : '<p>No agents in this view.</p>'));
+      replace(agents, nodes.map(n => {
+        const m = scene.byMachine[n.machine], inferred = n.provenance === 'inferred';
+        return '<button type="button" class="hv-node" data-node="' + esc(n.id) + '" aria-haspopup="dialog">'
+          + esc(prefix(n)) + '<bdi>' + esc(n.name) + '</bdi> · <bdi>' + esc(m.name) + '</bdi>'
+          + esc(' · ' + n.stage + ' · ' + (n.status === 'off' ? 'not running' : n.status || 'status unavailable')
+            + ' · ' + (n.cpu === null ? 'no sample' : n.cpu.toFixed(1) + '% CPU') + ' · ' + (n.observed ? 'observed activity' : 'no observed activity')
+            + (m.stale ? ' · ' + staleText(m) : '') + (inferred ? ' · inferred, not in records' : '')) + '</button>';
+      }).join(''));
+      const activity = model.agents.flatMap(a => {
+        const n = nodes.find(n => n.machine === a.machine && n.name === a.name && refOf(n).type === a.ref.type);
+        return n ? [{ ...a, id: n.id }] : [];
+      });
+      const info = q('.hv-info');
+      replace(info, activityHTML(activity, mem.node));
+      for (const b of info.querySelectorAll('[data-cc]')) b.style.setProperty('--cc', hex(b.dataset.cc));
       q('[data-action="auto"]').setAttribute('aria-pressed', String(rotating()));
       q('[data-action="auto"]').disabled = rm();
       q('[data-action="order"]').setAttribute('aria-pressed', String(mem.order));
@@ -369,26 +366,6 @@ export function mount(el, ctx) {
         reserved.push(r); bottom = r.y + 24;
       }
     }
-    paint.font = '600 13px system-ui';
-    const clusterPoints = scene.clusters.flatMap(machine => {
-      const p = project(machine.centre, mem.cam, view);
-      const cloud = projected.filter(p => p.node.machine === machine.id);
-      const nodes = scene.nodes.filter(n => n.machine === machine.id);
-      return p ? [{ ...p, y: Math.min(p.y, ...cloud.map(p => p.y - p.radius)) - 10, id: machine.id, machine, count: nodes.length, busy: nodes.filter(n => n.status === 'busy').length }] : [];
-    });
-    // Reduced motion places immediately; other still scenes request just the
-    // frames needed for the same gate used during continuous motion.
-    for (const label of placeClusterLabels(clusterPoints, view, mem, text => paint.measureText(text).width, reserved, rm() ? null : clusterSlots)) {
-      paint.globalAlpha = 1; paint.fillStyle = '#05070f'; paint.fillRect(label.x, label.y, label.width, label.height);
-      paint.textAlign = 'left'; paint.font = '600 13px system-ui';
-      paint.fillStyle = label.machine.stale ? '#c5cbe3' : hex(label.machine.color);
-      paint.fillRect(label.x, label.y, 2, label.height);
-      paint.fillText(label.machine.name, label.x + 9, label.y + 14, label.width - 14);
-      paint.fillStyle = '#c9d0f0'; paint.font = '12px system-ui';
-      paint.fillText(label.sub, label.x + 9, label.y + 30, label.width - 14);
-      if (label.machine.stale) paint.fillText(staleText(label.machine), label.x + 9, label.y + 46, label.width - 14);
-      reserved.push(label);
-    }
     paint.font = '13px system-ui'; paint.textAlign = 'left';
     const labels = placeLabels(projected, view, mem, text => paint.measureText(text).width, reserved, rm() ? null : nameSlots);
     for (const label of labels) {
@@ -479,7 +456,9 @@ export function mount(el, ctx) {
     if (unlock) { unlock(); unlock = null; }
     if (returnFocus) {
       const row = [...agents.querySelectorAll('[data-node]')].find(b => b.dataset.node === id);
-      (opener && el.contains(opener) ? opener : row || stage).focus({ preventScroll: true });
+      const chip = opener?.dataset.go !== undefined
+        ? [...q('.hv-info').querySelectorAll('[data-go]')].find(b => b.dataset.go === id) : null;
+      (opener && el.contains(opener) ? opener : chip || row || stage).focus({ preventScroll: true });
     }
     opener = null;
   }
@@ -519,10 +498,17 @@ export function mount(el, ctx) {
     if (b && el.contains(b)) {
       if (b.hasAttribute ? b.hasAttribute('data-close') : b.getAttribute('data-close') !== null) { closeCard(); return; }
       if (b.dataset.machine !== undefined) fly(b.dataset.machine);
+      else if (b.dataset.go !== undefined) openCard(b.dataset.go, e.detail === 0, b);
       else if (b.dataset.node !== undefined) openCard(b.dataset.node, e.detail === 0, b);
       else if (b.dataset.action) action(b.dataset.action);
-    } else if (e.target === q('.hv-backdrop')) closeCard();
+    }
   });
+  on(pop, 'click', e => { if (e.target.closest('[data-close]')) closeCard(); });
+  // Capture before page controls (including the dock) can act on an outside tap.
+  on(doc, 'click', e => {
+    if (!popId || dialog.contains(e.target)) return;
+    e.preventDefault(); e.stopImmediatePropagation(); closeCard();
+  }, true);
   on(agents, 'focusin', e => { if (e.target.dataset.node) { mem.node = e.target.dataset.node; refresh(); } });
   on(stage, 'keydown', e => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.repeat || e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
@@ -530,7 +516,7 @@ export function mount(el, ctx) {
     if (Object.hasOwn(actions, e.key)) action(actions[e.key]);
     else if (e.key === '0') overview();
     else if (/^[1-9]$/.test(e.key)) { const m = mem.scene?.clusters[Number(e.key) - 1]; if (m) fly(m.id); else return; }
-    else if (e.key === 'Enter') { const n = mem.scene?.byId[mem.node] || mem.scene?.nodes.find(n => !mem.focus || n.machine === mem.focus); if (n) openCard(n.id, true); }
+    else if (e.key === 'Enter') { const n = mem.scene?.byId[mem.node] || mem.scene?.nodes.find(n => !mem.focus || n.machine === mem.focus); if (n) openCard(n.id, true, e.target.closest('[data-node]') || stage); }
     else return;
     e.preventDefault();
   });
@@ -687,7 +673,7 @@ export function mount(el, ctx) {
     destroy() {
       closeCard(); destroyed = true; stop(); win.clearTimeout(stillTimer); cancelTap();
       for (const id of pointers.keys()) if (cv.hasPointerCapture?.(id)) cv.releasePointerCapture(id);
-      pointers.clear(); ro?.disconnect(); io?.disconnect(); bindings.forEach(remove => remove()); el.classList.remove('hv-host'); el.innerHTML = '';
+      pointers.clear(); ro?.disconnect(); io?.disconnect(); bindings.forEach(remove => remove()); pop.remove(); el.classList.remove('hv-host'); el.innerHTML = '';
     },
   };
 }

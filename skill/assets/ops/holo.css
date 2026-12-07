@@ -1,6 +1,6 @@
 /* Holo Space owns its width-derived scene and natural-height reading flow. */
 .hv{width:100%;min-width:0;color:#e8ecff;font:14px/1.45 var(--text,system-ui)}
-.hv *{box-sizing:border-box}
+.hv *,.hv-pop,.hv-pop *{box-sizing:border-box}
 .hv-scene{position:relative;width:100%;aspect-ratio:1 / 1;overflow:clip;touch-action:none;user-select:none;cursor:grab;border:1px solid #23306a;border-radius:4px;background:radial-gradient(ellipse at 50% 55%,#0d1430,#06081a 60%,#030409);box-shadow:inset 0 0 60px #000,0 0 24px #00e5ff14}
 @media(min-width:520px){.hv-scene{aspect-ratio:16 / 10}}
 .hv-scene:active{cursor:grabbing}
@@ -11,24 +11,34 @@
 .hv-camera,.hv-focus{position:absolute;pointer-events:none;left:14px;right:14px;width:fit-content;max-width:calc(100% - 28px);padding:2px 6px;background:#05070fe6;border-left:2px solid #00e5ff;color:#c9d0f0;font:12px/1.35 var(--mono,monospace);overflow-wrap:anywhere}
 .hv-camera{top:12px}.hv-focus{top:48px}
 .hv-controls{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.hv button{font:inherit;color:#e8ecff;background:#0b0f26;border:1px solid #2b3670;border-radius:4px;cursor:pointer;min-width:44px;min-height:44px;padding:8px 10px;max-width:100%;overflow-wrap:anywhere;text-align:left}
+.hv button,.hv-pop button{font:inherit;color:#e8ecff;background:#0b0f26;border:1px solid #2b3670;border-radius:4px;cursor:pointer;min-width:44px;min-height:44px;padding:8px 10px;max-width:100%;overflow-wrap:anywhere;text-align:left}
 .hv button:hover{border-color:#00e5ff}.hv button[aria-pressed="true"]{border-color:#00e5ff;background:#123243}
 .hv button:disabled{opacity:.65;cursor:default}
 .hv button:focus-visible,.hv-scene:focus-visible{outline:2px solid #00e5ff;outline-offset:2px}
 .hv-caption,.hv-key{color:#c9d0f0;font-size:13px;overflow-wrap:anywhere}
 .hv-machines{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:6px;margin:8px 0}
 .hv-machines button{border-left:3px solid var(--c,#c9d0f0)}
-.hv-machines b,.hv-machines span,.hv-node b,.hv-node span{display:block;overflow-wrap:anywhere;white-space:normal}
-.hv-machines span,.hv-node span{color:#c9d0f0;font-size:13px}
-.hv-agents{display:grid;gap:6px;min-width:0}.hv-agents h3,.hv-key h3{margin:12px 0 4px;font:600 14px var(--disp,system-ui)}
-.hv-node{width:100%}.hv-node.hv-inferred{border:1px dashed #ff9a5c}.hv-node.hv-stale{border-color:#58627e;background:#0a0d20}
-.hv-node.hv-inferred.hv-stale{border-color:#aa795d}
+.hv-machines b,.hv-machines span{display:block;overflow-wrap:anywhere;white-space:normal}
+.hv-machines span{color:#c9d0f0;font-size:13px}
+.hv-info{border:1px solid #23306a;border-radius:4px;padding:10px;min-width:0}
+.hv-info h4,.hv-key h3{margin:8px 0;font:600 14px var(--disp,system-ui)}
+.hv-info h4 span,.hv-info .none{color:#c9d0f0;font-size:13px}
+.hv-info .chips{display:flex;flex-wrap:wrap;gap:6px}
+.hv-info .chip{display:inline-flex;align-items:center;gap:6px;border-color:var(--cc,#2b3670)}
+.hv-info .chip.dsh{border-style:dashed}.hv-info .chip.on{background:#123243}
+.hv-info .sh{width:20px;height:20px;flex:none}
+/* Every plotted agent remains in the scene's Tab order. Only the focused
+   keyboard control is shown, so idle agents never become a second long list. */
+.hv-agent-keys{position:absolute;left:8px;right:8px;bottom:8px;z-index:1;pointer-events:none}
+.hv-agent-keys .hv-node{position:absolute;width:1px;height:1px;min-width:0;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%)}
+.hv-agent-keys .hv-node:focus{position:relative;width:100%;height:auto;min-height:44px;padding:8px 10px;clip-path:none;pointer-events:auto}
 .hv-key{border-top:1px solid #23306a;margin-top:12px;padding:0 4px 12px}
 .hv-pop[hidden]{display:none}
 .hv-pop{position:fixed;inset:0;z-index:120;display:flex;justify-content:center;align-items:flex-start;padding:calc(env(safe-area-inset-top,0px) + 1rem) max(8px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 4.5rem) max(8px,env(safe-area-inset-left,0px))}
 .hv-backdrop{position:absolute;inset:0;background:#000b;touch-action:none;overscroll-behavior:contain}
-.hv-dialog{position:relative;width:min(620px,100%);min-width:0;max-height:100%;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;border:1px solid #46658a;border-radius:4px;background:#0b0f20;padding:16px;color:#e8ecff}
-.hv-details .ih{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.hv-details h2{font-size:18px;overflow-wrap:anywhere;flex:1}.hv-details .sh{width:24px;height:24px;flex:none}
+.hv-dialog{position:relative;width:min(620px,100%);min-width:0;max-height:100%;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;border:1px solid #46658a;border-radius:4px;background:#0b0f20;padding:0 16px 16px;color:#e8ecff}
+.hv-details .ih{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;padding:8px 0;background:#0b0f20}.hv-details h2{font-size:18px;overflow-wrap:anywhere;flex:1;min-width:0}.hv-details .sh{width:24px;height:24px;flex:none}
+.hv-details [data-close]{min-width:44px;min-height:44px;flex:none;align-self:flex-start}
 .hv-details .row{display:grid;grid-template-columns:minmax(5rem,.7fr) minmax(0,1.5fr);gap:10px;margin:8px 0}
 .hv-details .row>*{min-width:0;overflow-wrap:anywhere}.hv-details .row>span,.hv-details .gl,.hv-details .pvt{color:#c9d0f0}
 .hv-details .evl{list-style:none;margin:8px 0;padding:0;font-size:13px;line-height:1.45}
@@ -45,4 +55,4 @@
 
 .hv-axis{position:absolute;left:14px;bottom:14px;pointer-events:none;display:grid;gap:4px;font:600 12px/1.4 var(--mono,monospace);color:#dfe3f7}
 .hv-axis span{background:#05070fe6;border-left:2px solid #e8ecff;padding:2px 6px}.hv-axis span:first-child{border-color:#00ffa3;color:#c9f7e6}
-.hv bdi{unicode-bidi:isolate}
+.hv bdi,.hv-pop bdi{unicode-bidi:isolate}

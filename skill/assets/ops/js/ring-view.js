@@ -47,6 +47,22 @@ export function chipsHTML(agents, sel, esc = escape, empty = 'Nobody is busy.') 
     + a.svg + esc(a.name) + '</button>').join('');
 }
 
+// Shared compact activity panel for Ring and Holo; both use the dock's graph model.
+export function activitySections(agents, selected, esc = escape) {
+  const busy = agents.filter(a => a.status === 'busy'), wait = agents.filter(a => a.status === 'wait');
+  return {
+    nb: busy.length + (busy.length === 1 ? ' agent' : ' agents'),
+    nw: wait.length + (wait.length === 1 ? ' agent' : ' agents'),
+    busy: chipsHTML(busy, selected, esc, 'Nobody is busy.'),
+    wait: chipsHTML(wait, selected, esc, 'Nobody is waiting.'),
+  };
+}
+export function activityHTML(agents, selected, esc = escape) {
+  const s = activitySections(agents, selected, esc);
+  return '<h4>Busy <span data-s="nb">' + s.nb + '</span></h4><div class="chips" data-s="busy">' + s.busy
+    + '</div><h4>Waiting <span data-s="nw">' + s.nw + '</span></h4><div class="chips" data-s="wait">' + s.wait + '</div>';
+}
+
 // The centre readout: busy and waiting; the foot is the event rate, "No recent events" or the collector-off notice.
 export function readoutHTML(c, rate, notice, esc = escape) {
   const ft = notice ? notice : rate === null || rate === undefined ? emptyText.events : (Number.isInteger(rate) ? rate : rate.toFixed(1)) + ' ev/min';
@@ -113,7 +129,7 @@ export function mount(el, ctx) {
     + '<div class="rg-tip" hidden></div></div>'
     + '<aside class="rg-side" aria-label="Signal ring details: busy and waiting agents, key, machine arcs">'
     + '<section class="keyc">' + lgBtn(false) + '</section>'
-    + '<section><h4>Busy <span data-s="nb"></span></h4><div class="chips" data-s="busy"></div><h4>Waiting <span data-s="nw"></span></h4><div class="chips" data-s="wait"></div></section>'
+    + '<section>' + activityHTML([], null, esc) + '</section>'
     + '<section class="key"><h4>Reading the ring ' + lgBtn(true) + '</h4>' + KEY_RING + '</section>'
     + '<section><h4>Machine arcs <span>clockwise from the top</span></h4><div data-s="arcs"></div></section>'
     + '<section><h4>Top talkers <span>events, last minute</span></h4><p class="none" data-link-note>' + esc(TALKERS) + '</p></section>'
@@ -386,11 +402,7 @@ export function mount(el, ctx) {
   }
 
   function renderSide(st) {
-    const busy = model.agents.filter(a => a.status === 'busy'), wait = model.agents.filter(a => a.status === 'wait');
-    put('nb', busy.length + (busy.length === 1 ? ' agent' : ' agents'));
-    put('nw', wait.length + (wait.length === 1 ? ' agent' : ' agents'));
-    put('busy', chipsHTML(busy, sel, esc, 'Nobody is busy.'));
-    put('wait', chipsHTML(wait, sel, esc, 'Nobody is waiting.'));
+    for (const [key, html] of Object.entries(activitySections(model.agents, sel, esc))) put(key, html);
     put('arcs', arcsHTML(model, esc));
   }
 

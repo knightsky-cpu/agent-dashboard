@@ -135,7 +135,7 @@ test('LP8: Max is visible on graph and ops, and only max makes the header inert'
         getContext() { return null; }, getBoundingClientRect() { return {width:0,height:0}; },
         innerHTML: '', textContent: '', clientWidth: 0, clientHeight: 0, offsetHeight: 0,
         classList: { add() {}, remove() {}, toggle() {} },
-        setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+        setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {}, remove() {},
         contains(other) { return other === this || [...children.values()].some(n => n.contains(other)); },
         querySelector(s) { if (!children.has(s)) children.set(s, node()); return children.get(s); },
         querySelectorAll: () => [], focus() { doc.activeElement = this; } };
@@ -143,6 +143,7 @@ test('LP8: Max is visible on graph and ops, and only max makes the header inert'
     const el = node(), header = node(), insp = node();
     insp.id = 'insp';
     el.parentElement = { children: [header, el, insp] };
+    doc.body = { append() {} };
     doc.documentElement = node(); doc.activeElement = header;
     doc.documentElement.style.removeProperty = () => {};
     doc.defaultView = { innerWidth: 669, innerHeight: 786, setTimeout: () => 1, clearTimeout() {},

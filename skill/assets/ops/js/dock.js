@@ -410,7 +410,7 @@ export function mount(el, ctx) {
     const r = t.closest('[role="radio"]');
     if (r && R.sw.contains(r)) { setUi(step(ui(), r.dataset.mode)); return; }
     if (t.closest('.dk-col')) { setUi(step(ui(), 'dock')); return; }
-    if (t.closest('.dk-max')) { setUi(step(ui(), 'max')); return; }
+    if (R.max.contains(t)) { setUi(step(ui(), 'max')); return; }
     if (t.closest('.dk-lgc')) { setUi({ legend: true }); }
   };
   const onSwKey = e => {
