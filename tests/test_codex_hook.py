@@ -809,15 +809,22 @@ class HookTests(unittest.TestCase):
     def test_outcomes_and_parent_are_not_invented_from_untyped_fields(self):
         for name in ("PostToolUse", "Stop", "SubagentStart", "SubagentStop"):
             for value in (True, False, "completed", "failed", None, {"ok": True}):
+                before = len(self.lines())
                 self.call(dict(self.payload(name), ok=value, status=value, success=value,
                                error_type="rate_limit", parent="parent-1", parent_session_id="parent-1",
                                tool_response={"success": True, "exit_code": 0}))
+                self.assertEqual(len(self.lines()), before + 1)
+                self.assertEqual(self.lines()[-1]["kind"],
+                                 {"PostToolUse": "tool.end", "Stop": "turn.stop",
+                                  "SubagentStart": "subagent.start", "SubagentStop": "subagent.stop"}[name])
                 data = self.lines()[-1]["data"]
                 for key in ("ok", "error_type", "parent", "duration_ms"):
                     self.assertNotIn(key, data)
         for name in ("SubagentStart", "SubagentStop"):
             for value in (None, True, [], "../bad", "192.0.2.1"):
+                before = len(self.lines())
                 self.call(dict(self.payload(name), agent_type=value))
+                self.assertEqual(len(self.lines()), before + 1)
                 self.assertNotIn("agent_type", self.lines()[-1]["data"])
 
     def test_unmapped_events_and_wrong_event_types_emit_nothing(self):
@@ -975,20 +982,265 @@ class HookTests(unittest.TestCase):
 
     def test_python39_syntax_for_lane_files(self):
         import ast
+        from tests.test_collector_syntax import violations
         for path in (self.path, Path(__file__)):
             ast.parse(path.read_text(), feature_version=(3, 9))
+            self.assertEqual(violations(path.read_text()), [], path.name)
 
     def test_coverage_default_home_uses_only_invented_home_and_modes(self):
-        with patch.object(self.hook.os.path, "expanduser", return_value=str(self.home)):
+        self.home.mkdir()
+        with patch.dict(os.environ, {"HOME": str(self.home)}, clear=True):
             self.assertEqual(self.hook.main(io.BytesIO(json.dumps(self.payload("Stop")).encode()), {}), 0)
-        inbox = self.home / "inbox"
+        inbox = self.home / ".lab-collector/inbox"
+        self.assertEqual(set(self.home.iterdir()), {inbox.parent})
         path = inbox / "codex-session-1.jsonl"
         self.assertEqual(stat.S_IMODE(inbox.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         path.chmod(0o644)
-        self.call(self.payload("Stop"))
+        self.assertEqual(self.hook.main(io.BytesIO(json.dumps(self.payload("Stop")).encode()),
+                                       {"LAB_COLLECTOR_HOME": str(inbox.parent)}), 0)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        self.assertEqual(len(self.lines()), 2)
+        self.assertEqual(len(path.read_bytes().splitlines()), 2)
+
+    def valid_input_of_size(self, size):
+        # Keep the oversized content syntactically valid: invalid JSON would
+        # still be dropped if the byte cap were accidentally removed.
+        prefix = b'{"hook_event_name":"Stop","session_id":"session-1","tool_input":"'
+        raw = prefix + b"x" * (size - len(prefix) - 2) + b'"}'
+        self.assertEqual(len(raw), size)
+        self.assertEqual(json.loads(raw)["hook_event_name"], "Stop")
+        return raw
+
+    def test_valid_json_input_byte_boundary_memory_and_real_descriptor(self):
+        self.assertEqual(self.hook.MAX_INPUT_BYTES, 1048576)
+        for size in (1048576, 1048577):
+            for descriptor in (False, True):
+                with self.subTest(size=size, descriptor=descriptor):
+                    raw = self.valid_input_of_size(size)
+                    before = len(self.lines())
+                    if descriptor:
+                        result = subprocess.run([sys.executable, "-I", "-B", str(self.path)],
+                                                input=raw, capture_output=True,
+                                                env={"LAB_COLLECTOR_HOME": str(self.home)}, timeout=5)
+                        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+                    else:
+                        self.call(raw)
+                    self.assertEqual(len(self.lines()), before + (size == 1048576))
+                    if size == 1048576:
+                        event = self.lines()[-1]
+                        self.assertEqual(event["kind"], "turn.stop")
+                        self.assertEqual(set(event["data"]), {"harness", "session_id", "hook_pid"})
+
+    def test_descriptor_input_cap_and_multichunk_reassembly(self):
+        stream = type("SyntheticFD", (), {"fileno": lambda self: 17})()
+        for size in (200000, 1048576, 1048577, 1100000):
+            with self.subTest(size=size):
+                raw = self.valid_input_of_size(size)
+                source = io.BytesIO(raw)
+                counts = []
+
+                def read(fd, count):
+                    self.assertEqual(fd, 17)
+                    counts.append(count)
+                    return source.read(count)
+
+                with patch.object(self.hook.time, "monotonic", return_value=0):
+                    with patch.object(self.hook.select, "select", return_value=([17], [], [])):
+                        with patch.object(self.hook.os, "read", side_effect=read):
+                            result = self.hook._read_input(stream)
+                if size <= 1048576:
+                    self.assertEqual(result, raw)
+                else:
+                    self.assertIsNone(result)
+                self.assertGreater(len(counts), 1)
+                self.assertTrue(all(0 < count <= 65536 for count in counts))
+                self.assertLessEqual(source.tell(), 1048577)
+
+    def test_descriptor_select_uses_remaining_total_budget(self):
+        stream = type("SyntheticFD", (), {"fileno": lambda self: 17})()
+        elapsed, waits = [0.0], []
+        chunks = iter((b'{"hook_event_name":', b'"Stop"}', b""))
+
+        def select_readable(readers, writers, errors, wait):
+            self.assertEqual((readers, writers, errors), ([17], [], []))
+            waits.append(wait)
+            return ([17], [], [])
+
+        def read(fd, count):
+            elapsed[0] += 0.2
+            return next(chunks)
+
+        with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+            with patch.object(self.hook.select, "select", side_effect=select_readable):
+                with patch.object(self.hook.os, "read", side_effect=read):
+                    self.assertEqual(self.hook._read_input(stream), b'{"hook_event_name":"Stop"}')
+        self.assertEqual(len(waits), 3)
+        for actual, expected in zip(waits, (0.5, 0.3, 0.1)):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_compaction_trigger_is_a_closed_enum(self):
+        for trigger in ("manual", "auto", "other", "AUTO", "arbitrary text allowed", "a" * 64):
+            with self.subTest(trigger=trigger):
+                before = len(self.lines())
+                self.call(dict(self.payload("PreCompact"), trigger=trigger))
+                self.assertEqual(len(self.lines()), before + (trigger in ("manual", "auto")))
+                if trigger in ("manual", "auto"):
+                    self.assertEqual(self.lines()[-1]["kind"], "compaction")
+                    self.assertEqual(self.lines()[-1]["data"]["trigger"], trigger)
+
+    def test_contract_fields_use_their_identifier_or_name_pattern(self):
+        cases = (("Stop", "session_id", False, False),
+                 ("PreToolUse", "tool_use_id", False, False),
+                 ("PostToolUse", "tool_use_id", False, False),
+                 ("SubagentStart", "agent_id", False, False),
+                 ("SubagentStop", "agent_id", False, False),
+                 ("PreToolUse", "tool_name", True, False),
+                 ("PostToolUse", "tool_name", True, False),
+                 ("SubagentStart", "agent_type", True, True),
+                 ("SubagentStop", "agent_type", True, True))
+        for name, field, is_name, optional in cases:
+            for value in ("alpha beta", "x" * 64, "x" * 65, "x" * 128, "x" * 129):
+                with self.subTest(name=name, field=field, value=value):
+                    accepted = len(value) <= (64 if is_name else 128) and (is_name or " " not in value)
+                    event = self.hook._metadata(dict(self.payload(name), **{field: value}), {})
+                    if accepted:
+                        self.assertIsNotNone(event)
+                        self.assertIn(field, event["data"])
+                        self.assertEqual(event["data"][field], value)
+                    elif optional:
+                        self.assertIsNotNone(event)
+                        self.assertNotIn(field, event["data"])
+                    else:
+                        self.assertIsNone(event)
+
+    def test_lab_fields_use_their_identifier_or_name_pattern_independently(self):
+        fields = {"LAB_AGENT_ID": "agent_id", "LAB_ROLE": "role",
+                  "LAB_TASK_ID": "task_id", "LAB_PARENT_AGENT": "parent"}
+        valid = {source: "lane-1" for source in fields}
+        for source, target in fields.items():
+            for value in ("alpha beta", "x" * 64, "x" * 65, "x" * 128, "x" * 129):
+                with self.subTest(source=source, value=value):
+                    is_name = source == "LAB_ROLE"
+                    accepted = len(value) <= (64 if is_name else 128) and (is_name or " " not in value)
+                    expected = {field: "lane-1" for field in fields.values() if field != target}
+                    if accepted:
+                        expected[target] = value
+                    event = self.hook._metadata(self.payload("Stop"), dict(valid, **{source: value}))
+                    self.assertEqual(event["data"]["lab"], expected)
+
+    def test_serialization_has_exact_compact_separators(self):
+        with patch.object(self.hook.time, "time", return_value=1000.25):
+            with patch.object(self.hook.os, "getppid", return_value=123):
+                self.call(dict(hook_event_name="PreToolUse", session_id="session-1",
+                               tool_name="alpha beta", tool_use_id="use-1"))
+        raw = (self.home / "inbox/codex-session-1.jsonl").read_bytes()
+        self.assertEqual(raw, b'{"v":1,"kind":"tool.start","ts":1000.25,"data":'
+                         b'{"harness":"codex","session_id":"session-1","hook_pid":123,'
+                         b'"tool_name":"alpha beta","tool_use_id":"use-1"}}\n')
+
+    def test_symlinked_root_and_private_inbox_are_refused_independently(self):
+        target = Path(self.temp.name) / "target"
+        target.mkdir(mode=0o700)
+        self.home.symlink_to(target, target_is_directory=True)
+        self.call(self.payload("Stop"))
+        self.assertEqual(list(target.iterdir()), [])
+        self.home.unlink()
+        self.home.mkdir()
+        (self.home / "inbox").symlink_to(target, target_is_directory=True)
+        self.call(self.payload("Stop"))
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_dangling_inbox_file_symlink_never_creates_its_target(self):
+        inbox = self.home / "inbox"
+        inbox.mkdir(parents=True, mode=0o700)
+        target = self.home / "untouched"
+        path = inbox / "codex-session-1.jsonl"
+        path.symlink_to(target)
+        self.call(self.payload("Stop"))
+        self.assertFalse(target.exists())
+        self.assertTrue(path.is_symlink())
+
+    def test_fifo_receives_no_event_bytes(self):
+        inbox = self.home / "inbox"
+        inbox.mkdir(parents=True, mode=0o700)
+        path = inbox / "codex-session-1.jsonl"
+        os.mkfifo(path, 0o600)
+        reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            self.call(self.payload("Stop"))
+            self.assertEqual(os.read(reader, 8192), b"")
+        finally:
+            os.close(reader)
+
+    def test_stat_enoent_after_lock_retries_without_writing_retired_inode(self):
+        self.call(self.payload("Stop"))
+        path = self.home / "inbox/codex-session-1.jsonl"
+        retired = path.with_name(".draining-synthetic")
+        before = path.read_bytes()
+        flock = self.hook.fcntl.flock
+        calls = []
+
+        def retire(fd, operation):
+            flock(fd, operation)
+            calls.append(True)
+            if len(calls) == 1:
+                path.rename(retired)  # No canonical name until the retry creates it.
+
+        with patch.object(self.hook.fcntl, "flock", side_effect=retire):
+            self.call(self.payload("Stop"))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(retired.read_bytes(), before)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(self.lines()[0]["kind"], "turn.stop")
+
+    def test_clean_file_one_to_ten_bytes_below_cap_stays_byte_identical(self):
+        inbox = self.home / "inbox"
+        inbox.mkdir(parents=True, mode=0o700)
+        path = inbox / "codex-session-1.jsonl"
+        for remaining in range(1, 11):
+            with self.subTest(remaining=remaining):
+                before = b"x" * (1048576 - remaining - 1) + b"\n"
+                path.write_bytes(before)
+                self.call(self.payload("Stop"))
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_dead_tail_at_exact_file_cap_cannot_add_a_separator(self):
+        inbox = self.home / "inbox"
+        inbox.mkdir(parents=True, mode=0o700)
+        path = inbox / "codex-session-1.jsonl"
+        before = b"x" * 1048576
+        path.write_bytes(before)
+        self.call(self.payload("Stop"))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_exact_output_line_byte_boundary(self):
+        self.assertEqual(self.hook.MAX_LINE_BYTES, 4096)
+        for size in (4096, 4097):
+            with self.subTest(size=size):
+                # Simulate future metadata growth without bypassing main's
+                # serializer, line cap or append; use only invented data.
+                event = self.hook._metadata(self.payload("Stop"), {})
+                event["data"]["padding"] = ""
+                base = (json.dumps(event, separators=(",", ":")) + "\n").encode()
+                event["data"]["padding"] = "x" * (size - len(base))
+                before = len(self.lines())
+                with patch.object(self.hook, "_metadata", return_value=event):
+                    self.call(self.payload("Stop"))
+                self.assertEqual(len(self.lines()), before + (size == 4096))
+                if size == 4096:
+                    path = self.home / "inbox/codex-session-1.jsonl"
+                    self.assertEqual(len(path.read_bytes()), 4096)
+                    self.assertEqual(self.lines()[-1], event)
+
+    def test_base_exceptions_are_zero_and_silent(self):
+        for stage in ("_read_input", "_metadata", "_append"):
+            with self.subTest(stage=stage):
+                with patch.object(self.hook, stage, side_effect=KeyboardInterrupt("synthetic failure")):
+                    try:
+                        self.call(self.payload("Stop"))
+                    except BaseException as error:
+                        self.fail("observer propagated %s" % type(error).__name__)
+        self.assertEqual(self.lines(), [])
 
     def test_coverage_fd_input_caps_and_total_deadline(self):
         # A continuously readable descriptor must not restart the time budget.
