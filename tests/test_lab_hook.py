@@ -20,7 +20,34 @@ HOSTNAME_ADDRESSES = (
     "ip192-0-2-1.lan", "node1-10-0-0-5", "ec2-192-0-2-1", "ip192-0-2-1x",
     "ip192-0-2-1-999host", "v1-2-3-4", "rc1-2-3-4", "1-2-3-4rc", "192-0-2-1x",
     "v4-10-0-0-1x", "node12-10-0-0-5", "ec20-192-0-2-1", "host10-192-0-2-1",
-    "vm10_192_0_2_1", "lane2-10-0-1")
+    "vm10_192_0_2_1", "lane2-10-0-1", "x.192-0-2-1", "x:192-0-2-1",
+    "build 192-0-2-1", "a.10-0-0-5.b", "n_.192-0-2-1", "x 192-0-2-1 y")
+
+
+def hostname_neighbour_cases():
+    # Every ASCII letter/digit, plus each punctuation/space neighbour the
+    # field patterns permit. Spaces exercise names; ids reject them earlier.
+    neighbours = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.: -_"
+    cases = []
+    for neighbour in neighbours:
+        for separator in ("-", "_"):
+            for parts, glued in ((("1", "2", "3", "4"), False),
+                                 (("1", "2", "3", "4", "5"), False),
+                                 (("1", "2", "3", "4", "9y"), True)):
+                address = separator.join(parts)
+                for side, left, right in (("left", "x" + neighbour, ""),
+                                          ("right", "", neighbour + "y"),
+                                          ("both", "x" + neighbour, neighbour + "y")):
+                    # A full five-part run remains benign. A glued endpoint
+                    # can be dropped; the five-part glued seed exercises that
+                    # even when the neighbouring character is - or _.
+                    hostile = len(parts) == 4 or glued or neighbour not in "-_"
+                    cases.append((neighbour, separator, len(parts), glued, side,
+                                  hostile, left + address + right))
+    return tuple(cases)
+
+
+HOSTNAME_NEIGHBOURS = hostname_neighbour_cases()
 CONTENT = {key: "private-%s-marker" % key for key in (
     "prompt", "tool_input", "tool_response", "error", "message", "last_assistant_message",
     "compact_summary", "custom_instructions", "task_subject", "task_description", "content",
@@ -61,7 +88,8 @@ HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invali
                     "ipv4-192-0-2-1", "host1-192-0-2-1", "eth0-192-0-2-1",
                     "vm0_192_0_2_1", "v4-10-0-0-1x", "192-0-2-1-2a", "192-0-2-1-1st",
                     "10-0-0-1-2host", "ip-192-0-2-1", "192_0_2_1",
-                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net") + HOSTNAME_ADDRESSES
+                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net") + HOSTNAME_ADDRESSES + tuple(sorted(
+                        {case[-1] for case in HOSTNAME_NEIGHBOURS if case[-2]}))
 PLAIN_METADATA = ("lane-2", "alpha", "v1.2:x", "release-1.2.3", "167772161", "10.1", "127.1",
                   "0xc0a80001", "1.2.3", "toolu_01ABCdef", "mcp__srv__do_thing", "aabbccddeeff",
                   "a" * 64, "release-1-2-3-4-5", "codex:lane-1", "mcp__srv__tool", "cafe-bead-face",
@@ -114,6 +142,7 @@ def generated_address_matrix():
     # Exercise each hostname edge independently and together, including glued
     # digit prefixes whose whole value must survive tokenization (no suffix cuts).
     hostile.update(HOSTNAME_ADDRESSES)
+    hostile.update(case[-1] for case in HOSTNAME_NEIGHBOURS if case[-2])
     for separator in ("-", "_"):
         for parts in (("192", "0", "2", "1"), ("10", "0", "0", "5"),
                       ("1", "2", "3", "4"), ("255",) * 4, ("0",) * 4):
@@ -127,6 +156,8 @@ def generated_address_matrix():
         benign.add(rng.choice(("toolx-" + str(rng.randrange(10 ** 9)), digits,
                                "version-%d.%d.%d" % tuple(rng.randrange(100) for _ in range(3)),
                                "worker [" + digits[:rng.randint(4, 16)] + "]")))
+    # Add controls after generation so every earlier seeded case is retained.
+    benign.update(case[-1] for case in HOSTNAME_NEIGHBOURS if not case[-2])
     return sorted(hostile), sorted(benign)
 CASES = [
     ("PreToolUse", "tool.start", {"tool_name": "Read", "tool_use_id": "use-1"}),

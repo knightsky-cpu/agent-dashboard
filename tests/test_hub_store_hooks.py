@@ -8,7 +8,8 @@ import time
 import unittest
 
 from tests.test_lab_hook import (CONTENT, HOSTILE_METADATA, PLAIN_METADATA,
-                                 EVIDENCE_ADDRESSES, HOSTNAME_ADDRESSES, generated_address_matrix)
+                                 EVIDENCE_ADDRESSES, HOSTNAME_ADDRESSES, HOSTNAME_NEIGHBOURS,
+                                 generated_address_matrix)
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
@@ -96,6 +97,21 @@ class HubHooksTests(unittest.TestCase):
             with self.subTest(layer=module.__name__):
                 self.assertEqual([value for value in hostile if module._address_free(value)], [])
                 self.assertEqual([value for value in benign if not module._address_free(value)], [])
+
+    def test_hostname_neighbour_matrix_at_every_layer(self):
+        self.assertEqual({case[0] for case in HOSTNAME_NEIGHBOURS},
+                         set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.: -_"))
+        self.assertEqual(len(HOSTNAME_NEIGHBOURS), 67 * 2 * 3 * 3)
+        for module in self.layers():
+            with self.subTest(layer=module.__name__):
+                wrong = [case for case in HOSTNAME_NEIGHBOURS
+                         if module._address_free(case[-1]) == case[-2]]
+                self.assertEqual(len(wrong), 0, wrong[:8])
+                # A reference suffix cannot disguise the same hostile recipient.
+                check = module._recipient if hasattr(module, "_recipient") else (
+                    lambda value: module._hook_check(value, "recipient"))
+                self.assertEqual([case[-1] for case in HOSTNAME_NEIGHBOURS
+                                  if case[-2] and check(case[-1] + " [abcd]")], [])
 
     def test_address_worst_case_128_char_values_under_two_ms(self):
         # Dense separators, oversized groups and almost-addresses force full

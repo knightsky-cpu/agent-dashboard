@@ -118,6 +118,7 @@ def _address_free(value):
     if "ipv6-literal" in value.lower():
         return False
     # Extend each maximal numeric run symmetrically with glued edge digits.
+    # A left edge uses all trailing digits, even after punctuation or a space.
     # Only glued edges may be dropped: full five-part version labels stay valid.
     parts = re.split(r"[-_]", value)
     start = 0
@@ -128,7 +129,7 @@ def _address_free(value):
         stop = start + 1
         while stop < len(parts) and re.fullmatch(r"[0-9]+", parts[stop]) is not None:
             stop += 1
-        left = re.search(r"[A-Za-z]([0-9]+)$", parts[start - 1]) if start else None
+        left = re.search(r"([0-9]+)$", parts[start - 1]) if start else None
         right = re.match(r"[0-9]+", parts[stop]) if stop < len(parts) else None
         extended = parts[start:stop]
         if left is not None:
