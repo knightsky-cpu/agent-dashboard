@@ -27,6 +27,7 @@ DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2,
 DATA_KEYS = {
     "collector.start": {"version", "python", "os"},
     "heartbeat": set(),
+    "git.worktrees": {"repos"},
     "host.sample": {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct", "mem_note", "procs", "sys"},
     "proc.start": {"pid", "start", "tool", "label"},
     "proc.exit": {"pid", "start", "tool", "label"},
@@ -142,7 +143,72 @@ def _depth(value):
     return 0
 
 
+def _worktree_data(data):
+    """Strict PW2 boundary: refuse the whole inventory, never truncate/repair."""
+    def name(value):
+        return (isinstance(value, str) and value != "." and ".." not in value
+                and re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", value) is not None)
+
+    def hex_string(value, length):
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{%d}" % length, value) is not None
+
+    if not isinstance(data, dict) or set(data) != {"repos"} or not isinstance(data["repos"], list):
+        raise ValueError("invalid worktrees")
+    if len(data["repos"]) > 40:
+        raise ValueError("repo limit")
+    result, ids, count = [], set(), 0
+    for repo in data["repos"]:
+        if (not isinstance(repo, dict) or set(repo) != {"repo", "worktrees"}
+                or not name(repo["repo"]) or not isinstance(repo["worktrees"], list)):
+            raise ValueError("invalid repo")
+        worktrees = []
+        count += len(repo["worktrees"])
+        if count > 200:
+            raise ValueError("worktree limit")
+        for item in repo["worktrees"]:
+            fields = {"id", "name", "kind", "branch", "detached", "missing", "head_mtime"}
+            if (not isinstance(item, dict) or set(item) != fields
+                    or not hex_string(item["id"], 12) or item["id"] in ids
+                    or not name(item["name"]) or item["kind"] not in ("main", "linked", "clone")
+                    or type(item["missing"]) is not bool):
+                raise ValueError("invalid worktree")
+            branch, detached, mtime = item["branch"], item["detached"], item["head_mtime"]
+            if branch is not None:
+                if (not isinstance(branch, str) or re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", branch) is None
+                        or branch.startswith("/") or ".." in branch or detached is not None):
+                    raise ValueError("invalid branch")
+            elif not hex_string(detached, 7):
+                raise ValueError("invalid detached head")
+            try:
+                valid_mtime = mtime is None or (type(mtime) in (int, float) and math.isfinite(mtime))
+            except OverflowError:
+                valid_mtime = False
+            if not valid_mtime:
+                raise ValueError("invalid head time")
+            ids.add(item["id"])
+            worktrees.append(dict(item))
+        result.append({"repo": repo["repo"], "worktrees": worktrees})
+    return {"repos": result}
+
+
+def _worktree_links(data):
+    groups = data.get("procs")
+    if isinstance(groups, list):
+        for group in groups:
+            if isinstance(group, dict) and "wt" in group:
+                value = group["wt"]
+                if value is not None and (not isinstance(value, str) or
+                        re.fullmatch(r"[0-9a-f]{12}", value) is None):
+                    raise ValueError("invalid worktree link")
+
+
 def _clean_data(kind, data, adapter=None):
+    if kind == "git.worktrees":
+        if adapter != "sampler":
+            raise ValueError("invalid worktree source")
+        return _worktree_data(data)
+    if kind == "host.sample":
+        _worktree_links(data)
     if adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported":
         if data.get("harness") != adapter[:-5]:
             raise ValueError("invalid hook source")
@@ -589,8 +655,20 @@ def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono):
     except (OSError, ValueError, KeyError) as exc:
         _report_error("sampler", exc)
         result = {"ok": False}
+    inventory = []
+    def worktrees(cwds):
+        try:
+            data, links = probe_mod.discover_worktrees(cwds, spool.home)
+            inventory.append(_clean_data("git.worktrees", data, "sampler"))
+            return links
+        except Exception as exc:
+            _report_error("sampler", exc)
+            return {}
     try:
-        result["procs"] = probe_mod.processes(darwin)
+        if callable(getattr(probe_mod, "discover_worktrees", None)):
+            result["procs"] = probe_mod.processes(darwin, worktrees=worktrees)
+        else:
+            result["procs"] = probe_mod.processes(darwin)
     except Exception as exc:
         _report_error("sampler", exc)
         result["procs"] = None
@@ -599,6 +677,15 @@ def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono):
     except Exception as exc:
         _report_error("sampler", exc)
     spool.emit("host.sample", result, now, mono, adapter="sampler")
+    if inventory:
+        data = inventory[-1]
+        signature = _json_line({"repos": sorted(
+            (dict(repo, worktrees=sorted(repo["worktrees"], key=lambda item: item["id"]))
+             for repo in data["repos"]), key=lambda repo: _json_line(repo))})
+        previous_inventory, sent = getattr(spool, "_worktrees_sent", (None, None))
+        if signature != previous_inventory or sent is None or mono - sent >= 60:
+            spool.emit("git.worktrees", data, now, mono, adapter="sampler")
+            spool._worktrees_sent = signature, mono
     if isinstance(result.get("procs"), list):
         previous = spool.state["procs"]
         current = {}

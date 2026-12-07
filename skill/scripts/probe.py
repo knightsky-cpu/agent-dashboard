@@ -20,12 +20,14 @@ started (tests, tools, servers), each counted once, under its topmost agent.
 A process that detached from its agent (reparented to init) is not counted.
 """
 import glob
+import hashlib
 import json
 import os
 import platform
 import re
 import shutil
 import subprocess
+import stat
 import time
 
 AGENT_TOOLS = {"claude", "codex", "agy"}
@@ -180,6 +182,225 @@ def cwd_names(pids, darwin):
     return out
 
 
+# Worktree discovery reads only Git's location files and HEAD, never Git commands.
+# Directory descriptors plus NOFOLLOW keep symlinks (including racing parents)
+# out of metadata reads. Paths remain local; only hashes and vetted names leave.
+def _wt_dir(path):
+    if not os.path.isabs(path):
+        raise ValueError("relative directory")
+    descriptor = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.split("/"):
+            if not part:
+                continue
+            if part in (".", ".."):
+                raise ValueError("unsafe directory")
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+            if not os.fstat(descriptor).st_mode & 0o555:
+                raise ValueError("unreadable directory")
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _wt_read(path, private=False):
+    directory = _wt_dir(os.path.dirname(path))
+    try:
+        descriptor = os.open(os.path.basename(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=directory)
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+                raise ValueError("invalid metadata file")
+            if private and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600):
+                raise ValueError("invalid roots permissions")
+            content = os.read(descriptor, 4096)
+            if os.fstat(descriptor).st_size > 4096:
+                raise ValueError("metadata grew")
+            text = content.decode("utf-8")
+            return (text[:-1] if text.endswith("\n") else text), info.st_mtime
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(directory)
+
+
+def _wt_name(value):
+    return (isinstance(value, str) and value not in (".", "..") and ".." not in value
+            and re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", value) is not None)
+
+
+def _wt_path(text, base):
+    if not text or any(ord(char) < 32 or ord(char) == 127 for char in text):
+        raise ValueError("invalid location")
+    return os.path.normpath(text if os.path.isabs(text) else os.path.join(base, text))
+
+
+def _wt_pointer(root):
+    text, _ = _wt_read(os.path.join(root, ".git"))
+    if not text.startswith("gitdir: "):
+        raise ValueError("invalid gitdir")
+    return _wt_path(text[8:], root)
+
+
+def _wt_metadata(root):
+    marker = os.path.join(root, ".git")
+    info = os.lstat(marker)
+    if stat.S_ISDIR(info.st_mode):
+        descriptor = _wt_dir(marker)
+        os.close(descriptor)
+        return marker, marker
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("invalid git marker")
+    admin = _wt_pointer(root)
+    common = os.path.dirname(os.path.dirname(admin))
+    # Only the standard linked-worktree layout establishes a repository boundary.
+    if (os.path.basename(common) != ".git" or os.path.basename(os.path.dirname(admin)) != "worktrees"
+            or not _wt_name(os.path.basename(admin))):
+        raise ValueError("external gitdir")
+    text, _ = _wt_read(os.path.join(admin, "commondir"))
+    if _wt_path(text, admin) != common:
+        raise ValueError("external commondir")
+    backlink, _ = _wt_read(os.path.join(admin, "gitdir"))
+    if _wt_path(backlink, admin) != marker:
+        raise ValueError("mismatched backlink")
+    return common, admin
+
+
+def _wt_record(root, admin, kind, missing=False):
+    name = os.path.basename(root)
+    if not _wt_name(name):
+        raise ValueError("invalid folder name")
+    text, mtime = _wt_read(os.path.join(admin, "HEAD"))
+    branch, detached = None, None
+    if text.startswith("ref: refs/heads/"):
+        branch = text[16:]
+        if (re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", branch) is None
+                or branch.startswith("/") or ".." in branch):
+            raise ValueError("invalid branch")
+    elif re.fullmatch(r"[A-Fa-f0-9]{40}", text):
+        detached = text[:7].lower()
+    else:
+        raise ValueError("invalid HEAD")
+    return {"id": hashlib.sha1(os.fsencode(root)).hexdigest()[:12], "name": name,
+            "kind": kind, "branch": branch, "detached": detached, "missing": missing,
+            "head_mtime": mtime}
+
+
+def _wt_children(path):
+    descriptor = _wt_dir(path)
+    try:
+        return sorted(os.listdir(descriptor))
+    finally:
+        os.close(descriptor)
+
+
+def discover_worktrees(cwds, home=None):
+    """Return ({repos: [...]}, {pid: id}); no path is returned or persisted.
+
+    Check the starting directory and at most twelve ancestors. Optional roots
+    enumerate direct standalone clones, never recursively. Invalid entries are
+    skipped whole. A clone is its own repo: no remote/config identity is read.
+    """
+    candidates, clones = [], set()
+    if home is not None:
+        try:
+            text, _ = _wt_read(os.path.join(str(home), "worktree-roots"), private=True)
+            roots = text.splitlines()
+            if len(roots) > 8 or any(not os.path.isabs(root) for root in roots):
+                raise ValueError("invalid roots")
+            for root in roots:
+                root = _wt_path(root, "/")
+                for name in _wt_children(root):
+                    path = os.path.join(root, name)
+                    if _wt_name(name) and os.path.isdir(os.path.join(path, ".git")):
+                        clones.add(path)
+                        candidates.append((None, path, False))
+        except (OSError, ValueError, UnicodeError):
+            pass
+    candidates = [(pid, path, True) for pid, path in cwds.items()] + candidates
+    repos, links, included, count = {}, {}, set(), 0
+    for pid, path, walk in candidates:
+        if not isinstance(path, str) or not os.path.isabs(path):
+            continue
+        try:
+            root = _wt_path(path, "/")
+            for level in range(13 if walk else 1):
+                try:
+                    os.lstat(os.path.join(root, ".git"))
+                    break
+                except FileNotFoundError:
+                    parent = os.path.dirname(root)
+                    if parent == root:
+                        raise ValueError("no repo")
+                    root = parent
+            else:
+                continue
+            known = hashlib.sha1(os.fsencode(root)).hexdigest()[:12]
+            if known in included:
+                if pid is not None:
+                    links[pid] = known
+                continue
+            if len(repos) >= 40 or count >= 200:
+                continue
+            common, admin = _wt_metadata(root)
+            current = _wt_record(root, admin, "linked" if admin != common else
+                                 "clone" if root in clones else "main")
+            if common not in repos:
+                if len(repos) >= 40 or count >= 200:
+                    continue
+                main = os.path.dirname(common)
+                first = _wt_record(main, common, "clone" if main in clones else "main")
+                repo = {"repo": first["name"], "worktrees": [first]}
+                repos[common] = repo
+                included.add(first["id"])
+                count += 1
+                try:
+                    entries = _wt_children(os.path.join(common, "worktrees"))
+                except (OSError, ValueError):
+                    entries = []
+                for entry in entries:
+                    if count >= 200:
+                        break
+                    try:
+                        if not _wt_name(entry):
+                            continue
+                        linked_admin = os.path.join(common, "worktrees", entry)
+                        text, _ = _wt_read(os.path.join(linked_admin, "commondir"))
+                        if _wt_path(text, linked_admin) != common:
+                            continue
+                        text, _ = _wt_read(os.path.join(linked_admin, "gitdir"))
+                        marker = _wt_path(text, linked_admin)
+                        if not os.path.isabs(text) or os.path.basename(marker) != ".git":
+                            continue
+                        linked_root = os.path.dirname(marker)
+                        try:
+                            descriptor = _wt_dir(linked_root)
+                        except FileNotFoundError:
+                            missing = True
+                        else:
+                            os.close(descriptor)
+                            missing = False
+                            if _wt_pointer(linked_root) != linked_admin:
+                                continue
+                        record = _wt_record(linked_root, linked_admin, "linked", missing)
+                        if record["id"] not in included:
+                            repo["worktrees"].append(record)
+                            included.add(record["id"])
+                            count += 1
+                    except (OSError, ValueError, UnicodeError):
+                        continue
+            if pid is not None and current["id"] in included:
+                links[pid] = current["id"]
+        except (OSError, ValueError, UnicodeError):
+            continue
+    return {"repos": list(repos.values())}, links
+
+
 # Activity: is a running agent working right now? Each tool is read its own way.
 # - Claude: the state its session register reports (busy, idle, waiting).
 # - agy: its own log, which it holds open. Working, it logs several lines a minute; idle, only a
@@ -314,10 +535,11 @@ def short_folder(path):
     return os.path.basename(path.rstrip("/")) or "home"
 
 
-def processes(darwin):
+def processes(darwin, worktrees=None):
     table = process_table(darwin)
     agents = [p for p, r in table.items() if r["tool"] in AGENT_TOOLS]
     cwds = cwd_names(agents, darwin)
+    links = worktrees(cwds) if worktrees is not None else discover_worktrees(cwds)[1]
     panes = tmux_panes()
     reg = claude_register()
 
@@ -394,6 +616,8 @@ def processes(darwin):
     out = []
     for g in groups.values():
         g["pids"] = sorted(g.pop("roots"))
+        identities = {links.get(pid) for pid in g["pids"]}
+        g["wt"] = identities.pop() if len(identities) == 1 else None
         g["cpu"] = round(g["cpu"], 1)
         out.append(g)
     out.sort(key=lambda g: (g["tool"], g["label"]))

@@ -18,7 +18,7 @@ HOST_PATTERN = r"[a-z0-9-]{1,32}"
 EPOCH_PATTERN = r"[0-9a-f]{32}"
 SAMPLE_KEYS = {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct",
                "mem_note", "procs", "sys"}
-COLLECTOR_KINDS = {"collector.start", "heartbeat", "host.sample", "proc.start", "proc.exit",
+COLLECTOR_KINDS = {"git.worktrees", "collector.start", "heartbeat", "host.sample", "proc.start", "proc.exit",
                    "session.start", "session.update", "session.end", "turn.start", "turn.end",
                    "token.usage", "compaction", "adapter.unsupported", "tool.start", "tool.end",
                    "subagent.start", "subagent.stop", "message.send", "approval.wait",
@@ -155,7 +155,71 @@ def _hook_metadata(data, fields, optional=None, agent=True, harnesses=("claude",
     return result
 
 
+def _worktree_data(data):
+    """Strict PW2 boundary: refuse the whole inventory, never truncate/repair."""
+    def name(value):
+        return (isinstance(value, str) and value != "." and ".." not in value
+                and re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", value) is not None)
+
+    def hex_string(value, length):
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{%d}" % length, value) is not None
+
+    if not isinstance(data, dict) or set(data) != {"repos"} or not isinstance(data["repos"], list):
+        raise ValueError("invalid worktrees")
+    if len(data["repos"]) > 40:
+        raise ValueError("repo limit")
+    result, ids, count = [], set(), 0
+    for repo in data["repos"]:
+        if (not isinstance(repo, dict) or set(repo) != {"repo", "worktrees"}
+                or not name(repo["repo"]) or not isinstance(repo["worktrees"], list)):
+            raise ValueError("invalid repo")
+        worktrees = []
+        count += len(repo["worktrees"])
+        if count > 200:
+            raise ValueError("worktree limit")
+        for item in repo["worktrees"]:
+            fields = {"id", "name", "kind", "branch", "detached", "missing", "head_mtime"}
+            if (not isinstance(item, dict) or set(item) != fields
+                    or not hex_string(item["id"], 12) or item["id"] in ids
+                    or not name(item["name"]) or item["kind"] not in ("main", "linked", "clone")
+                    or type(item["missing"]) is not bool):
+                raise ValueError("invalid worktree")
+            branch, detached, mtime = item["branch"], item["detached"], item["head_mtime"]
+            if branch is not None:
+                if (not isinstance(branch, str) or re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", branch) is None
+                        or branch.startswith("/") or ".." in branch or detached is not None):
+                    raise ValueError("invalid branch")
+            elif not hex_string(detached, 7):
+                raise ValueError("invalid detached head")
+            try:
+                valid_mtime = mtime is None or (type(mtime) in (int, float) and math.isfinite(mtime))
+            except OverflowError:
+                valid_mtime = False
+            if not valid_mtime:
+                raise ValueError("invalid head time")
+            ids.add(item["id"])
+            worktrees.append(dict(item))
+        result.append({"repo": repo["repo"], "worktrees": worktrees})
+    return {"repos": result}
+
+
+def _worktree_links(data):
+    groups = data.get("procs")
+    if isinstance(groups, list):
+        for group in groups:
+            if isinstance(group, dict) and "wt" in group:
+                value = group["wt"]
+                if value is not None and (not isinstance(value, str) or
+                        re.fullmatch(r"[0-9a-f]{12}", value) is None):
+                    raise ValueError("invalid worktree link")
+
+
 def _data(kind, data, adapter=None):
+    if kind == "git.worktrees":
+        if adapter != "sampler":
+            raise ValueError("invalid worktree source")
+        return _worktree_data(data)
+
     if not isinstance(data, dict):
         raise ValueError("data must be an object")
     _check_data_keys(data)
@@ -189,6 +253,7 @@ def _data(kind, data, adapter=None):
     if kind == "heartbeat":
         result = {}
     elif kind == "host.sample":
+        _worktree_links(data)
         result = _clean({key: value for key, value in data.items() if key in SAMPLE_KEYS},
                         max_depth=6)
         if len(_json(result).encode("utf-8")) > 65536:
@@ -321,6 +386,10 @@ class Store:
                     load1 REAL, n INTEGER, PRIMARY KEY(host_id, res, bucket)
                 );
             """)
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(hosts)")}
+            for name, form in (("latest_worktrees", "TEXT"), ("latest_worktrees_seq", "INTEGER")):
+                if name not in columns:
+                    self.db.execute("ALTER TABLE hosts ADD COLUMN " + name + " " + form)
             self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('store_id', ?)",
                             (secrets.token_hex(8),))
 
@@ -405,7 +474,8 @@ class Store:
                             (header["epoch"], header["boot_id"], host_id))
             if changed:
                 self.db.execute("""UPDATE hosts SET last_seq = 0, latest_sample = NULL,
-                    latest_sample_seq = NULL, latest_sample_ts = NULL WHERE host_id = ?""", (host_id,))
+                    latest_sample_seq = NULL, latest_sample_ts = NULL,
+                    latest_worktrees = NULL, latest_worktrees_seq = NULL WHERE host_id = ?""", (host_id,))
                 self._hub_event(host_id, header, "collector.reset",
                                 {"old_epoch": host["epoch"], "new_epoch": header["epoch"]}, now)
                 if since != 0:
@@ -425,6 +495,10 @@ class Store:
                         latest_sample_ts = ? WHERE host_id = ? AND
                         (latest_sample_seq IS NULL OR latest_sample_seq < ?)""",
                         (sample, seq, body["ts"], host_id, seq))
+                if count and body["kind"] == "git.worktrees":
+                    self.db.execute("""UPDATE hosts SET latest_worktrees = ?, latest_worktrees_seq = ?
+                        WHERE host_id = ? AND (latest_worktrees_seq IS NULL OR latest_worktrees_seq < ?)""",
+                        (_json(body["data"]), seq, host_id, seq))
             self.db.execute("UPDATE hosts SET last_seq = ? WHERE host_id = ?", (cursor, host_id))
             return inserted, rejected, cursor < header["last_seq"] and cursor > since
 
@@ -480,6 +554,8 @@ class Store:
                 hosts[row["host_id"]] = {
                     "last_seq": row["last_seq"], "stale": stale, "stale_since": stale_since,
                     "offset_s": row["offset_s"],
+                    "worktrees": json.loads(row["latest_worktrees"])
+                    if row["latest_worktrees"] is not None else None,
                     "sample_fresh": row["latest_sample_ts"] is not None and
                     now - (row["latest_sample_ts"] + (row["offset_s"] or 0)) <= 90,
                     "latest_sample": json.loads(row["latest_sample"])

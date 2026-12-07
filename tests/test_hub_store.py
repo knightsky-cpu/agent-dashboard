@@ -558,7 +558,7 @@ class StoreTests(unittest.TestCase):
         store.record_error("alpha", "timeout", 110.0)
         self.assertEqual(store.snapshot(120.0, 3), {"last_id": 0, "store_id": store.store_id(), "hosts": {
             "alpha": {"last_seq": 0, "stale": True, "stale_since": 100.0,
-                      "offset_s": None, "sample_fresh": False, "latest_sample": None}}})
+                      "offset_s": None, "sample_fresh": False, "latest_sample": None, "worktrees": None}}})
 
     def test_snapshot_derives_pull_staleness_at_three_intervals(self):
         store = self.open_store()

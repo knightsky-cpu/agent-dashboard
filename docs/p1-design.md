@@ -77,7 +77,8 @@ collector.py read ◄──SSH (restricted key)──── hub_pull.py ──�
 |---|---|
 | `collector.start` | `{"version": "1", "python": "3.9", "os": "Linux"\|"Darwin"}` |
 | `heartbeat` | `{}`. Sent every 30 s. |
-| `host.sample` | Exactly the object `probe.py` prints, with each `procs` group gaining `"pids"` (sorted root pids). Its top-level keys are `ok`, `cores`, `load`, `mem_total`, `mem_used`, `mem_used_pct`, `mem_note`, `procs` and `sys`. Nested content is limited only by depth (≤ 6) and size (≤ 64 KiB). |
+| `host.sample` | Exactly the object `probe.py` prints, with each `procs` group gaining `"pids"` (sorted root pids) and `"wt"` (12 lowercase hex worktree id or null). A group spanning different or unresolved worktrees has null `wt`. Its top-level keys are `ok`, `cores`, `load`, `mem_total`, `mem_used`, `mem_used_pct`, `mem_note`, `procs` and `sys`. Nested content is limited only by depth (≤ 6) and size (≤ 64 KiB). |
+| `git.worktrees` | `{"repos": [{"repo": str, "worktrees": [{"id": str, "name": str, "kind": "main"\|"linked"\|"clone", "branch": str\|null, "detached": str\|null, "missing": bool, "head_mtime": number\|null}]}]}`. Sampler metadata only; rules below. |
 | `proc.start` / `proc.exit` | `{"pid": int, "start": float, "tool": "claude"\|"codex"\|"agy", "label": str}` |
 | `session.start` / `session.update` / `session.end` (claude) | `{"harness": "claude", "session_id", "pid", "proc_start", "kind", "entrypoint", "version", "name", "status"}`. `pid` is an int and the rest are strings, with `""` when missing or mistyped. `session.end` carries the last full set. |
 | `session.start` (codex) | `{"harness": "codex", "session_id": str, "version": str}` |
@@ -90,7 +91,7 @@ The fixed reasons for `adapter.unsupported` are `"missing or mistyped field"`, `
 
 **`source.adapter` values:**
 - `collector`: `collector.start` and `heartbeat`;
-- `sampler`: `host.sample`, `proc.start` and `proc.exit`;
+- `sampler`: `host.sample`, `git.worktrees`, `proc.start` and `proc.exit`;
 - `claude-register`: the Claude session events;
 - `codex-rollout`: the Codex events;
 - `hub`: hub events.
@@ -109,6 +110,16 @@ Hub events have:
 - `epoch` from the header;
 - `source` `{"adapter": "hub", "version": "1"}`;
 - `provenance` `"observed"`.
+
+**PW2 worktree carve-out (owner, 2026-12-07).** Worktree/branch metadata appears only in `git.worktrees` and the `host.sample.procs[].wt` link. Never copy a full path, cwd, remote URL or config value. Uncommitted changes are not collected.
+
+- Discovery starts at the already resolved agent cwd, checking that directory and at most 12 parents for the first `.git`. It reads files only, never executes Git or another command. A normal `.git` directory supplies `HEAD`; a linked `.git` file supplies `gitdir: <path>` and its administrative directory supplies `commondir`, `gitdir` and `HEAD`. Linked locations must use the standard `<common .git>/worktrees/<entry>` layout, resolve `commondir` back to that `.git`, and have matching backlinks. Arbitrary external gitdir targets are skipped.
+- Enumerate the main worktree and `<common .git>/worktrees/*/gitdir`; missing worktree folders retain their metadata with `missing: true`. A valid `HEAD` is `ref: refs/heads/<branch>` or 40 hex digits (detached: first 7, lowercase). Invalid or unreadable entries are skipped whole. No config, index, objects, other refs or logs are read.
+- Each file read is at most 4096 bytes; nonregular files, symlinks (including directory components), loops and unreadable paths are skipped. At most 40 repos and 200 worktrees are reported per machine. `id` is the first 12 lowercase hex digits of SHA-1 of the absolute normalized worktree path's filesystem bytes; paths are never emitted or persisted.
+- An optional `<collector home>/worktree-roots`, owned by the current user and exactly mode 0600, contains at most 8 absolute roots, one per line (also at most 4096 bytes total). With no file there is no additional scan. Only direct subfolders with a `.git` directory are standalone clones; a clone is its own repo and its main entry has `kind: "clone"`. No remote identity is inferred. Linked entries remain `kind: "linked"`.
+- Folder names are 1–64 ASCII letters, digits, spaces, dots, underscores or hyphens; `.` and any `..` substring are refused. This conservative rule also rejects slashes, backslashes, emails and controls. Branches are 1–120 characters from `[A-Za-z0-9._/-]`, with no leading slash or `..` substring. Invalid values are dropped by discovery, never repaired. Exactly one of branch or detached is non-null. `head_mtime` is the finite modification time of the same opened `HEAD`, or null on the wire.
+- The sampler emits its first inventory, then at the first sample at least 60 monotonic seconds after the previous emission, and on any metadata set change (order alone is ignored). Empty inventories are emitted too. A failed discovery keeps the hub's prior inventory and retries on the next sample. Cadence state is memory-only, so a collector restart emits again.
+- Collector and hub independently revalidate the exact inventory fields, all nested types, names, IDs, limits and the sampler source. Unknown fields and invalid values reject the entire event; they are never truncated or repaired. IDs must be unique within an inventory. `wt`, when present, is revalidated before generic sample string truncation. Older collectors' groups without `wt` remain accepted.
 
 **Never copied from any source:**
 - prompts, responses, messages, instructions or agent output;
@@ -170,7 +181,7 @@ Hub events have:
 - **Restart needed:** enabling or disabling a collector needs a restart of `live.py`.
 
 **Store.** SQLite in WAL mode at `<dashboard_dir>/.state/hub.sqlite`. The folder is chmod 0700 and the database file 0600.
-- `hosts(host_id PK, epoch, last_seq, boot_id, last_ok, last_error, stale_since, offset_s, offsets_json, latest_sample, latest_sample_seq, latest_sample_ts, rollup_wm_60, rollup_wm_900)`
+- `hosts(host_id PK, epoch, last_seq, boot_id, last_ok, last_error, stale_since, offset_s, offsets_json, latest_sample, latest_sample_seq, latest_sample_ts, rollup_wm_60, rollup_wm_900, latest_worktrees, latest_worktrees_seq)`
 - `events(id INTEGER PRIMARY KEY AUTOINCREMENT, host_id, epoch, host_seq, kind, ts_host, ts_ingest, provenance, body, UNIQUE(host_id, epoch, host_seq))`. Hub events have a NULL host_seq, so they never clash.
 - `rollups(host_id, res, bucket, cpu_pct, mem_pct, load1, n, PRIMARY KEY(host_id, res, bucket))`
 
@@ -204,12 +215,13 @@ Hub events have:
   - `data` keys outside the §4 allow-list for that kind, which are removed (re-truncating strings to 200);
   - a `host.sample` nested deeper than 6, or larger than 64 KiB once serialized, which is rejected.
 - **Unknown host:** create the row with the header's epoch and boot_id, with no reset. If `header.first_seq > since + 1`, insert a `gap`.
-- **Epoch change:** always set `hosts.epoch` and `hosts.boot_id` to the header's values, clear `latest_sample`, `latest_sample_seq` and `latest_sample_ts`, and insert **one** `collector.reset`.
+- **Epoch change:** always set `hosts.epoch` and `hosts.boot_id` to the header's values, clear `latest_sample`, `latest_sample_seq`, `latest_sample_ts`, `latest_worktrees` and `latest_worktrees_seq`, and insert **one** `collector.reset`.
   - If `since != 0`, store nothing else from the reply, set `last_seq = 0`, and return `repull = True`.
   - If `since == 0`, ingest normally, including the gap rule.
 - **Gap (same epoch):** if `header.first_seq > since + 1`, insert `gap {"from_seq": since+1, "to_seq": first_seq-1}`.
 - **New `last_seq`:** `max(since, the highest integer host_seq in (since, header.last_seq])` across every line that parsed, **including rejected and duplicate lines**, and also at least `header.first_seq - 1` whenever a gap was recorded (the seqs below `first_seq` are gone from the spool, and the gap event already says so). `repull` is true when that value is below `header.last_seq` **and** it moved past `since` in this ingest (or a gap was recorded), so a reply that makes no progress never causes an immediate re-pull; the normal interval or backoff applies instead. An empty reply with no gap keeps `last_seq = since`. So a gap is recorded once, not on every pull. In the same epoch, `since` above `header.last_seq` keeps `last_seq = since` and stores nothing.
 - **`latest_sample`:** replaced only by a `host.sample` with a higher `host_seq` in the current epoch. `latest_sample_ts` is its `ts`.
+- **`latest_worktrees`:** the validated data object of the newest `git.worktrees` in the current epoch, replaced only on a higher `host_seq`. It is independent of sample freshness and pull staleness, retained through pruning and restart, and cleared on epoch reset. Existing databases gain nullable `latest_worktrees` and `latest_worktrees_seq` columns without changing samples.
 - **Duplicates** count neither as inserted nor as rejected.
 
 **Freshness.**
@@ -270,7 +282,7 @@ Hub events have:
   - **Store identity:** `store_id` is 16 random hex characters created with the database and kept in a `meta` table. It appears in the reset data and in `/snapshot`, so a long-lived page can tell that ids restarted.
   - **Locking:** the stream never holds `live.LOCK`.
 - **`/history?since=&limit=`:** `{"events": [...], "next": <last id returned, or since when the result is empty>}`.
-- **`/snapshot`:** `{"last_id", "store_id", "hosts": {<host_id>: {"machine_id", "last_seq", "stale", "stale_since", "offset_s", "sample_fresh", "latest_sample"}}}`. `machine_id` is the `dashboard.json` machine `id` the host_id belongs to (or null if no enabled machine maps to it), so the page never needs the SSH alias. `latest_sample` is the `data` object of the newest `host.sample` (not the full envelope), or null. `ts_ingest` everywhere is epoch seconds (float), like `ts`.
+- **`/snapshot`:** `{"last_id", "store_id", "hosts": {<host_id>: {"machine_id", "last_seq", "stale", "stale_since", "offset_s", "sample_fresh", "latest_sample", "worktrees"}}}`. `machine_id` is the `dashboard.json` machine `id` the host_id belongs to (or null if no enabled machine maps to it), so the page never needs the SSH alias. `latest_sample` is the `data` object of the newest `host.sample` (not the full envelope), or null. `worktrees` is the newest validated `git.worktrees` data object, or null before any inventory in the current epoch. The existing snapshot assembly forwards it with the same Host/key checks and machine mapping. `ts_ingest` everywhere is epoch seconds (float), like `ts`.
 - **`/live.json`:** the same shape as today. Per machine: if its collector is enabled, it is in the running Puller, it is not stale and its sample is fresh, use `sane(copy of latest_sample)`. Otherwise use the probe exactly as today. The machines list served to the browser never includes a machine's `collector` block (it carries the SSH alias).
 
 ## 8. Lead runbook (in order; not Codex)
