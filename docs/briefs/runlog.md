@@ -84,3 +84,22 @@ Review 94 (RL1 + RL1b at 2e5a552) killed all of review 93's mutants and found pr
 4. **R4 (minor)** `panels.js:247`: `flashAfter` falls back to 0 after an empty replay. Assert the first lower-id batch after an empty replay is highlighted as new.
 
 R5 (the unused `select` helper) stays a note. Report to `.tmp/lane-rl/report-rl1c.md`.
+
+## Pass RL1d (tests only): review 95's survivors and a full condition sweep
+
+Review 95 (RL1 to RL1c at 9451c9d) killed every review 93 and 94 mutant and found production sound. Four survive. Same rules as RL1b, **only `tests/js/ops-runlog.test.mjs`**:
+
+1. **R95-1 (blocking)** `panels.js:254`: drop `&& newCount`. With nothing held, scrolling to 1 or 2 must neither redraw the log nor snap it back to 0.
+2. **R95-2 (blocking)** `panels.js:218`: `scrollTop > 2` weakened to `>= 2`. At `scroll(1)` and `scroll(2)` with nothing held, new rows render live (no "N new"); at `scroll(3)` they are held.
+3. **R95-3 (minor)** `panels.js:228`: drop `anchor &&`. At the newest with a replay pending, the reset state renders live (no frozen rows, current total).
+4. **R95-4 (minor)** `panels.js:189`: assert the reset announcement keeps `role="status"`.
+
+5. **The sweep, so the next review finds nothing new.** For every condition the RL1 commit adds or changes in `panels.js`, `main.js` and `views.js` (each comparison, each `&&` and `||` operand, each ternary, each early return, and each ARIA or role attribute the brief names), apply these mutants in a scratch copy:
+   - flip each boundary (`<` ↔ `<=`, `>` ↔ `>=`);
+   - negate each comparison;
+   - drop each `&&` or `||` operand;
+   - replace each early return with fall-through.
+
+   Any mutant that survives the full Node suite and is not equivalent gets a test that kills it. List every mutant in the report as killed, killed by your new test, or equivalent (with a one-line reason). Skip M3f and R5 (the allowed notes).
+
+Report to `.tmp/lane-rl/report-rl1d.md`.
