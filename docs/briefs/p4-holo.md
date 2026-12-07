@@ -176,3 +176,18 @@ Branch `p4/holo`, base LH3 as committed (b01eef3). Same files as LH3. Evidence: 
 5. **Minors and nits.** Holo does not lay out or draw while it is hidden by the Ring or by a collapsed `/ops` dock (XC50-4). Remove the unused Tree key CSS (review F6) and the redundant check (review F7). List any you leave.
 
 Report to `.tmp/lane-h/report-lh3b.md`.
+
+### LH3c · the Escape fix holds in a real page (lead, 2026-12-07)
+
+Branch `p4/holo`, base LH3b as committed (66222b4). Same files as LH3. Evidence: `.tmp/lane-h/evidence-lh3c/lead-browser.md`. In a real browser, LH3b's fix for XC50-1 does not work, although its tests pass. One Escape on narrow `/ops`, with Holo's own card open and a role set, still closes the card and clears the role.
+
+1. **Find why (blocking, a fix; the six questions).** Find out why Holo's window-capture listener does not stop the event in the real page, when a listener added after it still receives the event. Possible causes include:
+   - the listener was removed or never attached on the path the real dock takes (mount, re-render, the LH3b active/inactive changes);
+   - an early return before `stopImmediatePropagation`;
+   - an ordering difference between the test's DOM model and a browser's.
+
+   Fix the cause in the LH3 files. If the fix needs `pipeline.js`, stop and report.
+2. **A test that would have caught it (blocking).** The regression test drives the real `main.js`, `views.js`, `dock.js`, `pipeline.js` and `holo-view.js` mounted together, in the order the real page mounts them, with listener and capture semantics that match a browser. That means: window capture runs before document capture, `stopImmediatePropagation` stops later listeners on the same target, and listeners run in registration order. Check your DOM model against these rules in a small test of its own. The test must fail on LH3b.
+3. Keep everything else from LH3b.
+
+The lead re-checks it in the browser before review. Report to `.tmp/lane-h/report-lh3c.md`.
