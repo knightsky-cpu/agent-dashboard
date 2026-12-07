@@ -178,3 +178,13 @@ Base K1h as committed (the lead names the hash). Same files as K1h. Evidence: `.
 4. **Nits from the cross-check:** take them where cheap, and list the rest in the report.
 
 Report to `.tmp/lane-k/report-k1i.md`.
+
+## Pass K1j · the left edge is any trailing digits (lead, 2026-12-07)
+
+Base K1i as committed (fce6f5c). Same files as K1i. Evidence: `.tmp/lane-k/evidence-k1i/lead-probe.md`. Six questions and RED first.
+
+1. **The left edge does not need a letter (blocking; a regression from K1h).** K1i takes the left edge only when the previous token ends in digits after a letter, as the K1i brief worded it. So `x.192-0-2-1`, `x:192-0-2-1`, `build 192-0-2-1`, `a.10-0-0-5.b`, `n_.192-0-2-1` and `x 192-0-2-1 y` pass all three layers, although K1h refused them. The left edge is the trailing digits of the token just before the run, whatever precedes those digits inside the token (a letter, `.`, `:` or a space). That token is never all digits, because then it would be part of the run. The right edge is unchanged. Dropping a glued edge is still allowed, so `release-1-2-3-4-5` and `1192-0-2-1` stay benign.
+2. **The matrix covers every allowed neighbour (blocking, tests).** For each character the validated fields allow next to a run (a letter, a digit, `.`, `:`, a space, `-`, `_`), generate hostile values with that character on the left, on the right and on both sides. Do this for runs of 4 and of 5 parts, in all three layers, and in every field that runs the check (ids, names, recipients). Add a mutant for each, including "left edge only after letters" (K1i's rule), and report which test kills it.
+3. Keep everything K1i added.
+
+Report to `.tmp/lane-k/report-k1j.md`.
