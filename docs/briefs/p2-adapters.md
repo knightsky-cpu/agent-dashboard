@@ -102,3 +102,20 @@ Branch `p2/agy-hook`, base A2 as committed (ec8dfb9). Tests only. Built in `.wor
 3. **Minors F3 to F5.** A pre-existing 0644 inbox file ends 0600 after an append (F3); an explicitly empty `LAB_COLLECTOR_HOME` drops the event and never touches the default home (F4); a newly created home directory is 0700 (F5).
 
 Show each mutant fails a behaviour test with the AST parity test excluded. Run the hook tests, the full Python suite on `/usr/bin/python3` and `/opt/homebrew/bin/python3`, and Node. Report to `.tmp/lane-agy/report-a3.md`.
+
+## Passes C3 and A4 · the last hook controls fail a behaviour test (lanes C and A, Bravo; lead, 2026-12-07)
+
+Tests only, no production change. Built on the Bravo in lane clones (`~/lab-lanes/lane-c3`, `~/lab-lanes/lane-a4`), work left uncommitted. Evidence: `.tmp/research/p2-x61/crosscheck-k1l-a3-c2.json` in your clone (the cross-check of K1l, A3 and C2; read your lane's entries). The Claude hook (lane K) is merged into main, so both lanes are rebased on main: C is C1 and C2 on main; A is A1, A2 and A3 on main. An AST or source parity test is not a behaviour test: each mutant below must fail a test with the parity tests excluded, on both `python3` and `/usr/bin/python3` where present, and on Linux.
+
+**C3 (Codex hook, `tests/test_codex_hook.py`):**
+1. **The rollback's `except BaseException` (blocking; X61-1 c2).** Narrowing it to `except Exception` survives. Add a test where `os.write` writes part of the event and then raises a BaseException that is not an Exception (KeyboardInterrupt): `main` returns 0 and the inbox file is byte-identical to before.
+2. **`S_ISREG` on macOS (minor; X61-4 c2).** On macOS `flock` on a FIFO fails first, so the FIFO test passes without `S_ISREG`. Patch `flock` to Linux behaviour (succeeds) in a FIFO test so removing `S_ISREG` fails it on both systems.
+3. **Review 58 and cross-check minors:** `if home is None` versus `if not home` (an empty `LAB_COLLECTOR_HOME` drops the event and never touches the default home); a newly created home is 0700; the exact-deadline boundary (`remaining <= 0`; make the fake clock land exactly on zero); the `ipv6-literal` check is case-insensitive (an upper-case hostile fixture); the post-lock `os.stat(..., follow_symlinks=False)` (a symlink to the retired inode at the name gets 0 bytes).
+
+**A4 (agy hook, `tests/test_agy_hook.py`):**
+1. **Disarm before restore (blocking; X61-1 a3).** Swapping `setitimer(ITIMER_REAL, 0)` and `signal.signal(SIGALRM, previous)` survives. Add a test that fails on the swap, for example one that checks the timer is (0, 0) at the moment the previous handler is reinstalled, or fakes an expiry inside the restore call.
+2. **Create mode 0600 (blocking; X61-2 a3).** A file the hook creates but never locks keeps its creation mode. Under umask 022 with `flock` always busy until the ceiling, the inbox file must be 0600.
+3. **`S_ISREG` on macOS (blocking; X61-3 a3).** As C3 item 2: with `flock` patched to Linux behaviour, a FIFO in place of the inbox file gets no write and `flock` is never called.
+4. **Minors:** the post-lock `os.stat(..., follow_symlinks=False)` (X61-4); `test_persistent_contention_has_a_small_bounded_wait` must not depend on the real 0.5 s alarm under CPU load: patch the runtime budget or `setitimer` in that subtest (X61-5).
+
+Each lane: report every mutant above with the test that kills it, idle and under 8 CPU burners you start and stop by exact pid. Run the hook tests 10 times, the full Python suite and Node. Report to `.tmp/lane-<c3|a4>/report.md`.
