@@ -94,3 +94,23 @@ Tests and rules as in AI1, including the memory rule and Python 3.9 syntax. Repo
 ## Pass AI1d · the envelope test runs on macOS (lane AI, Alpha; lead, 2026-12-07)
 
 Base AI1c as committed. Tests only. `tests/js/ops-account-info-envelope.test.mjs` starts its Python fixture through `bash -c 'ulimit -v …; exec timeout 600 python3 …'`. `timeout` does not exist on macOS and `ulimit -v` fails there (AGENTS.md section 5: never make tests depend on Linux), so the test fails on the Alpha with exit 127. Start the fixture with `spawnSync('python3', ['-I', '-c', generator], { cwd, encoding, timeout: 120000 })` instead, keep every assertion, and run the full Node suite. Report to `.tmp/lane-ai/report-ai1d.md`.
+
+## Pass AI1e · kill review 92's surviving mutants (lane AI, Bravo; lead, 2026-12-07)
+
+Base AI1d as committed (`fa91baf`, rebased on main). Review 92 (`.tmp/lane-ai/evidence/agy-92.md`) found the privacy and security code clean and no production bug; it failed only because tests let named-control mutants survive. AI1e is **tests only** in `tests/test_account_info.py` (another file under `tests/` only if a fixture truly needs it), with one exception, item 9. For each mutant: apply it in a scratch copy under `.tmp/lane-ai/`, show the full Python suite passing with it, add the assertion, then show the test failing against the mutant and passing on the real code. If a mutant cannot be killed without a production change, stop and report.
+
+Blocking (review 92 F1–F8):
+1. **F1** `hub_store.py:267`: assert that `events_since()` (and so `/events` and `/history`) carries `observed_at` as `None` for "private-marker", -1 and True, not only `snapshot()`.
+2. **F2** `hub_store.py:392`: ingest a Codex reading with `observed_at` 0 and "1970-01-01T00:00:00Z" into an empty cache; it must be rejected.
+3. **F3** `hub_store.py:387`: give each bad part its own fresh Store, or assert `read_at` advances on each good step, so `resets_at = -1` is caught on its own.
+4. **F4** `accounts_feed.py:231` `MASK_RE`: at the wire, collector and hub checks, reject non-alphanumeric initials (`_•••@e•••.com`, `é•••@e•••.com`, `a•••@_•••.com`) and a 13-letter top-level domain; accept a 12-letter one.
+5. **F5** `statusline_observer.py:85`: an isolated agy bucket with only `remaining_amount` marks the reading unsupported.
+6. **F6** `collector.py`: `collector.run()` passes `accounts.ignored` to both `ClaudeRegister` and `sample_once` (put an ignored pid in the fake probe and the register), and a process group holding only ignored pids is dropped.
+7. **F7** `collector.py:1154`: `collector.run()` polls the accounts inbox: a status-line file in `inbox/` comes out as a reading.
+8. **F8** `account_reader.py:232`: two successful Claude components at different times give `read_at` equal to the older one.
+
+Minor (do them too): F9 (the 4096 pid bound), F10 (no spawn after close), F11 (`current is None` counts as ignored), F12 (equal `read_at` replaces), F13 (`reset_in_seconds` above one year rejected), F14 (more than 64 quota keys rejected), F15 (Claude ISO `resets_at` rejected).
+
+9. **F16, the one production change** (RED first, six questions): `collector.py` `_clean_data` checks `observed_at` on `token.usage` the way it checks `last_input_tokens`: only a finite number or `None` passes the spool.
+
+Python 3.9 syntax; memory rule and test commands as in AI1c. Report to `.tmp/lane-ai/report-ai1e.md`.
