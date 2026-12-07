@@ -110,7 +110,7 @@ Branch `t3/t2b-gate`, base T2b-g as committed (the lead names the hash). Tests o
    - The audit log's default key source is `crypto/rand`: two logs built with nil readers give different tags (XC30-3).
    - The stored-digest check also rejects a `range` assignment and a pointer write to the alias (F6).
 
-**Lead note on the standard.** After this pass, the lead grades a surviving mutant that only deliberate obfuscation reaches as a nit, unless it also survives the behavioural tests. Examples are reflection, `unsafe`, and code generation. The owner is asked to confirm this for later passes.
+**Lead note on the standard.** After this pass, the lead grades a surviving mutant that only deliberate obfuscation reaches as a nit, unless it also survives the behavioural tests. Examples are reflection, `unsafe`, and code generation. The owner confirmed this for all later passes, in every lane (owner, 2026-12-07): such a mutant is a minor note, not a blocker. A surviving mutant that ordinary code reaches, or that also survives the behavioural tests, stays blocking.
 
 **Lead resolution of the T2b-h stop (2026-12-06).** An instantaneous Unlock/Lock window (Unlock immediately followed by Lock, with no call in between) has no point where a behavioural test can pause, so no behavioural test can make it fail without a production hook. Those six windows (Create, NewBootstrap, Rotate before entropy, UseBootstrap, UseTicket, RevokeDevice) are accepted as pinned by `TestControlMethodsKeepUnlockDeferred` alone, which kills each of them. Every window that contains a call (Now, Random, the audit write, `grant.timer.Stop`) must still fail behaviourally.
 
