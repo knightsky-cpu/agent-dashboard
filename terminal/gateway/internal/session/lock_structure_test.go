@@ -2,8 +2,10 @@ package session
 
 import (
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,25 +18,29 @@ func TestTableStateHasSingleLockedEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fset := token.NewFileSet()
 	var files []*ast.File
 	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		file, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		files = append(files, file)
 	}
-	for _, problem := range stateStructureProblems(files) {
+	for _, problem := range stateStructureProblems(fset, files) {
 		t.Error(problem)
 	}
 }
 
-func stateStructureProblems(files []*ast.File) []string {
+func stateStructureProblems(fset *token.FileSet, files []*ast.File) []string {
 	var problems []string
 	reject := func(message string) { problems = append(problems, message) }
+	info := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue), Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object)}
+	config := types.Config{Importer: stateRuleImporter{importer.Default(), fset}, Error: func(err error) { reject(err.Error()) }}
+	_, _ = config.Check("session", fset, files, info)
 	var with *ast.FuncDecl
 	methods := make(map[string]bool)
 	for _, file := range files {
@@ -45,6 +51,12 @@ func stateStructureProblems(files []*ast.File) []string {
 			}
 			if receiverType(fn, "Table") && fn.Name.Name == "with" {
 				with = fn
+			}
+			if fn.Recv != nil {
+				receiver := fn.Recv.List[0].Type
+				if named(receiver, "tableState") || named(receiver, "Table") {
+					reject("state and Table require pointer receivers")
+				}
 			}
 			if receiverType(fn, "tableState") {
 				methods[fn.Name.Name] = true
@@ -65,6 +77,9 @@ func stateStructureProblems(files []*ast.File) []string {
 				}
 				fields := make(map[string]bool)
 				for _, field := range shape.Fields.List {
+					if len(field.Names) == 0 {
+						reject("Table cannot embed state or other fields")
+					}
 					for _, name := range field.Names {
 						fields[name.Name] = true
 					}
@@ -73,8 +88,39 @@ func stateStructureProblems(files []*ast.File) []string {
 					reject("Table must contain only mu, state and immutable config")
 				}
 			}
-			if fn, ok := n.(*ast.FuncDecl); ok && receiverType(fn, "tableState") {
-				checkStateBinding(fn.Recv.List[0].Names[0], fn.Body, methods, reject)
+			if fn, ok := n.(*ast.FuncDecl); ok {
+				if receiverType(fn, "tableState") {
+					checkStateBinding(fn.Recv.List[0].Names[0], fn.Body, methods, reject)
+					checkBorrowedValues(fn.Body, info, false, reject)
+				}
+				if receiverType(fn, "Table") && fn != with && fn.Name.IsExported() {
+					checkSingleEntry(fn.Body, info, reject)
+				}
+			}
+			if value, ok := n.(*ast.ValueSpec); ok && named(value.Type, "tableState") {
+				reject("state cannot be zero-constructed outside New")
+			}
+			if literal, ok := n.(*ast.CompositeLit); ok && named(literal.Type, "tableState") {
+				// New returns the fresh state directly; there is no local borrow to retain.
+				address, _ := parents[literal].(*ast.UnaryExpr)
+				field, _ := parents[address].(*ast.KeyValueExpr)
+				table, _ := parents[field].(*ast.CompositeLit)
+				tableAddress, _ := parents[table].(*ast.UnaryExpr)
+				ret, _ := parents[tableAddress].(*ast.ReturnStmt)
+				owner := astOwner(literal, parents)
+				if address == nil || address.Op != token.AND || field == nil || !named(field.Key, "state") || table == nil || !named(table.Type, "Table") || ret == nil || owner == nil || owner.Name.Name != "New" || owner.Recv != nil {
+					reject("state must be constructed directly in New's returned Table")
+				}
+			}
+			if call, ok := n.(*ast.CallExpr); ok && named(call.Fun, "new") && len(call.Args) == 1 && named(call.Args[0], "tableState") {
+				reject("state must be constructed directly in New's returned Table")
+			}
+			if literal, ok := n.(*ast.FuncLit); ok {
+				if call, ok := parents[literal].(*ast.CallExpr); ok && len(call.Args) == 2 && call.Args[1] == literal {
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "AfterFunc" {
+						checkSingleEntry(literal.Body, info, reject)
+					}
+				}
 			}
 			if literal, ok := n.(*ast.FuncLit); ok && withLiteral(literal, parents) {
 				params := literal.Type.Params.List
@@ -88,9 +134,16 @@ func stateStructureProblems(files []*ast.File) []string {
 					return true
 				}
 				checkStateBinding(params[0].Names[0], literal.Body, methods, reject)
+				checkBorrowedValues(literal.Body, info, true, reject)
 			}
 			if sel, ok := n.(*ast.SelectorExpr); ok {
-				if sel.Sel.Name == "mu" || sel.Sel.Name == "state" {
+				if method, ok := info.Uses[sel.Sel].(*types.Func); ok {
+					signature, _ := method.Type().(*types.Signature)
+					if signature != nil && signature.Recv() != nil && types.TypeString(signature.Recv().Type(), nil) == "*session.Table" && sel.Sel.Name != "with" {
+						reject("operations enter state through with, not another Table operation")
+					}
+				}
+				if (sel.Sel.Name == "mu" || sel.Sel.Name == "state") && isTableType(info.TypeOf(sel.X)) {
 					owner := parents[sel]
 					for owner != nil {
 						if _, ok := owner.(*ast.FuncDecl); ok {
@@ -220,4 +273,285 @@ func receiverMutexCall(expr ast.Expr, receiver *ast.Ident, method string) bool {
 	}
 	mutex, ok := selector.X.(*ast.SelectorExpr)
 	return ok && mutex.Sel.Name == "mu" && sameObject(mutex.X, receiver)
+}
+
+// Resolve reference types with the standard library and the local audit source;
+// no go command, export-cache generation or network access is needed here.
+type stateRuleImporter struct {
+	fallback types.Importer
+	fset     *token.FileSet
+}
+
+func (i stateRuleImporter) Import(path string) (*types.Package, error) {
+	if path != "agentdashboard/terminal/gateway/internal/audit" {
+		return i.fallback.Import(path)
+	}
+	paths, err := filepath.Glob("../audit/*.go")
+	if err != nil {
+		return nil, err
+	}
+	var files []*ast.File
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(i.fset, path, nil, 0)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, file)
+	}
+	cfg := types.Config{Importer: i.fallback}
+	return cfg.Check(path, i.fset, files, nil)
+}
+
+func astOwner(n ast.Node, parents map[ast.Node]ast.Node) *ast.FuncDecl {
+	for n != nil {
+		if fn, ok := n.(*ast.FuncDecl); ok {
+			return fn
+		}
+		n = parents[n]
+	}
+	return nil
+}
+
+// Count only this operation's entry, not the independent timer transactions it
+// schedules. A direct top-level statement cannot be repeated by a branch/loop.
+func checkSingleEntry(body *ast.BlockStmt, info *types.Info, reject func(string)) {
+	entries := 0
+	var entry ast.Stmt
+	ast.Inspect(body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		if _, ok := n.(*ast.GoStmt); ok {
+			reject("operation must enter synchronously")
+		}
+		if _, ok := n.(*ast.BranchStmt); ok {
+			reject("operation cannot jump across its entry")
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "with" {
+				entries++
+			}
+		}
+		return true
+	})
+	entryIndex := -1
+	for index, stmt := range body.List {
+		expression, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		call, ok := expression.X.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "with" {
+			entry = stmt
+			entryIndex = index
+		}
+	}
+	if entries != 1 || entry == nil {
+		reject("each operation and timer must have exactly one top-level with")
+	}
+	// End notification bookkeeping belongs to this operation, before its entry.
+	needsEndings, declarations := false, 0
+	if entry != nil {
+		ast.Inspect(entry, func(n ast.Node) bool {
+			if address, ok := n.(*ast.UnaryExpr); ok && address.Op == token.AND && types.TypeString(info.TypeOf(address), nil) == "*session.endings" {
+				needsEndings = true
+			}
+			return true
+		})
+	}
+	for _, stmt := range body.List {
+		declaration, ok := stmt.(*ast.DeclStmt)
+		if !ok {
+			continue
+		}
+		gen, ok := declaration.Decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			value := spec.(*ast.ValueSpec)
+			if !named(value.Type, "endings") {
+				continue
+			}
+			declarations++
+			if len(value.Names) != 1 || len(value.Values) != 0 {
+				reject("declare var ended endings before with")
+				continue
+			}
+			finishes := 0
+			for index, other := range body.List {
+				d, ok := other.(*ast.DeferStmt)
+				if !ok {
+					continue
+				}
+				sel, ok := d.Call.Fun.(*ast.SelectorExpr)
+				if ok && sel.Sel.Name == "finish" && sameObject(sel.X, value.Names[0]) && index < entryIndex && index > indexOfStmt(body, stmt) {
+					finishes++
+				}
+			}
+			if finishes != 1 {
+				reject("defer ended.finish must precede with")
+			}
+		}
+	}
+	if needsEndings && declarations != 1 {
+		reject("ending operations require local var ended endings")
+	}
+}
+func indexOfStmt(body *ast.BlockStmt, stmt ast.Stmt) int {
+	for i, s := range body.List {
+		if s == stmt {
+			return i
+		}
+	}
+	return -1
+}
+
+func mutableBorrow(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	switch typ.Underlying().(type) {
+	case *types.Pointer, *types.Map, *types.Slice, *types.Signature, *types.Chan:
+		return true
+	}
+	return types.TypeString(typ, nil) == "session.tableState"
+}
+
+// Local reference aliases are safe during the borrow. Values such as Session,
+// strings and bools may leave it; shared references must remain in its scope.
+func checkBorrowedValues(body *ast.BlockStmt, info *types.Info, callback bool, reject func(string)) {
+	parents := stateNodeParents(body)
+	local := func(expr ast.Expr) bool {
+		for {
+			switch e := expr.(type) {
+			case *ast.SelectorExpr:
+				expr = e.X
+			case *ast.IndexExpr:
+				expr = e.X
+			case *ast.StarExpr:
+				expr = e.X
+			default:
+				id, ok := expr.(*ast.Ident)
+				if !ok {
+					return false
+				}
+				if id.Name == "_" {
+					return true
+				}
+				obj := info.ObjectOf(id)
+				return obj != nil && obj.Pos() >= body.Pos() && obj.Pos() < body.End()
+			}
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if literal, ok := n.(*ast.FuncLit); ok && withLiteral(literal, parents) {
+			return false
+		}
+		if _, ok := n.(*ast.GoStmt); ok {
+			reject("no goroutine may capture a state borrow")
+		}
+		if assignment, ok := n.(*ast.AssignStmt); ok {
+			for index, rhs := range assignment.Rhs {
+				typ := info.TypeOf(rhs)
+				if tuple, ok := typ.(*types.Tuple); ok {
+					for j := 0; j < tuple.Len() && j < len(assignment.Lhs); j++ {
+						if mutableBorrow(tuple.At(j).Type()) && !local(assignment.Lhs[j]) {
+							reject("mutable result leaves state borrow")
+						}
+					}
+				} else if mutableBorrow(typ) && index < len(assignment.Lhs) && !local(assignment.Lhs[index]) {
+					// State helpers may update their state/parameters. Their receiver itself
+					// is checked separately; callback assignments must stay callback-local.
+					if callback || !stateParameterTarget(assignment.Lhs[index], info) {
+						reject("mutable reference leaves state borrow")
+					}
+				}
+			}
+		}
+		if send, ok := n.(*ast.SendStmt); ok && mutableBorrow(info.TypeOf(send.Value)) {
+			reject("mutable reference sent on channel")
+		}
+		if ret, ok := n.(*ast.ReturnStmt); ok && callback {
+			for _, expr := range ret.Results {
+				if mutableBorrow(info.TypeOf(expr)) {
+					reject("mutable reference returned from borrow")
+				}
+			}
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "finish" {
+				independent := false
+				for parent := parents[call]; parent != nil; parent = parents[parent] {
+					if literal, ok := parent.(*ast.FuncLit); ok {
+						if invocation, ok := parents[literal].(*ast.CallExpr); ok && len(invocation.Args) == 2 && invocation.Args[1] == literal {
+							if selector, ok := invocation.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "AfterFunc" {
+								independent = true
+							}
+						}
+						break
+					}
+				}
+				if !independent {
+					reject("end callbacks must run after with")
+				}
+			}
+			if signature, ok := info.TypeOf(call.Fun).(*types.Signature); ok && signature.Recv() == nil {
+				if id, ok := call.Fun.(*ast.Ident); ok {
+					if _, ok := info.ObjectOf(id).(*types.Var); ok {
+						reject("callback invoked inside with")
+					}
+				}
+				if _, ok := call.Fun.(*ast.IndexExpr); ok {
+					reject("callback invoked inside with")
+				}
+			}
+		}
+		id, ok := n.(*ast.Ident)
+		if !ok || !mutableBorrow(info.TypeOf(id)) {
+			return true
+		}
+		obj := info.Uses[id]
+		if obj == nil || obj.Pos() < body.Pos() || obj.Pos() >= body.End() {
+			return true
+		}
+		for parent := parents[id]; parent != nil; parent = parents[parent] {
+			if _, ok := parent.(*ast.FuncLit); ok {
+				reject("nested closure retains mutable state handle")
+				break
+			}
+		}
+		return true
+	})
+}
+func stateParameterTarget(expr ast.Expr, info *types.Info) bool {
+	for {
+		switch e := expr.(type) {
+		case *ast.SelectorExpr:
+			expr = e.X
+		case *ast.IndexExpr:
+			expr = e.X
+		default:
+			id, ok := expr.(*ast.Ident)
+			if !ok {
+				return false
+			}
+			typ := info.TypeOf(id)
+			return typ != nil && (types.TypeString(typ, nil) == "*session.tableState" || types.TypeString(typ, nil) == "*session.endings")
+		}
+	}
+}
+
+func isTableType(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	name := types.TypeString(typ, nil)
+	return name == "*session.Table" || name == "session.Table"
 }

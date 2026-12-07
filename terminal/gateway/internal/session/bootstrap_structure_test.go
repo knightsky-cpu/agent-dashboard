@@ -269,7 +269,16 @@ func storedBootstrapDigest(expr ast.Expr, use *ast.FuncDecl) bool {
 		if !ok || !withLiteral(literal, parents) || len(literal.Type.Params.List) != 1 {
 			return true
 		}
+		call := parents[literal].(*ast.CallExpr)
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || !sameObject(selector.X, use.Recv.List[0].Names[0]) {
+			return true
+		}
 		parameter := literal.Type.Params.List[0]
+		pointer, ok := parameter.Type.(*ast.StarExpr)
+		if !ok || !named(pointer.X, "tableState") {
+			return true
+		}
 		if len(parameter.Names) == 1 && sameObject(stored.X, parameter.Names[0]) {
 			found = true
 		}
@@ -308,6 +317,36 @@ func TestStoredDigestAliasProvenance(t *testing.T) {
 			})
 			if storedBootstrapDigest(operand, fn) != tc.valid {
 				t.Fatalf("alias provenance valid=%v want=%v", !tc.valid, tc.valid)
+			}
+		})
+	}
+}
+
+func TestStoredDigestUsesOwnTableState(t *testing.T) {
+	for _, tc := range []struct {
+		name, receiver, parameter string
+		valid                     bool
+	}{
+		{"own", "t", "*tableState", true},
+		{"other-table", "other", "*tableState", false},
+		{"wrong-state-type", "t", "*otherState", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := `package session;func(t *Table) UseBootstrap(value string)bool{var other *Table;` + tc.receiver + `.with(func(s ` + tc.parameter + `){_=subtle.ConstantTimeCompare(s.bootstrap.digest[:],codeDigest(value))});return false}`
+			file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", source, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			use := file.Decls[0].(*ast.FuncDecl)
+			var operand ast.Expr
+			ast.Inspect(use, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok && packageCall(call, "subtle", "ConstantTimeCompare", 2) {
+					operand = call.Args[0]
+				}
+				return true
+			})
+			if storedBootstrapDigest(operand, use) != tc.valid {
+				t.Fatalf("stored digest provenance valid=%v want=%v", !tc.valid, tc.valid)
 			}
 		})
 	}
