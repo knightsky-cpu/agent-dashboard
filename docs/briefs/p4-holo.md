@@ -232,3 +232,14 @@ Branch `p4/holo`, base LH3d as committed (d49252b before the rebase). Evidence: 
 4. **Nits:** XC57-5 where cheap.
 
 The lead re-checks it in the browser (with cache busting) before review. Report to `.tmp/lane-h/report-lh3e.md`.
+
+### LH3f · the LH3e controls each fail a test (lead, 2026-12-07)
+
+Branch `p4/holo`, base LH3e as committed (191dd56 before the rebase). Built on the Bravo in a lane clone, work left uncommitted. Evidence: `.tmp/lane-h/evidence-lh3f/agy-75.md` (review 75: FAIL on F1 and F2; scope, security, migration, privacy and every LH3d control pass; the LH3e cross-check was clean). Tests only, except item 3.
+
+1. **The off-screen branch of `refresh()` (blocking; F1).** Reverting `holo-view.js` `refresh()` to `if (!active()) { stop(); return; }` survives every test. Add a test where the stage is off screen but displayed, an interaction calls `refresh()` (a card or list action, the path the review names), and the list or card must update.
+2. **`foldHoloEvidence` compares `lastObserved` (blocking; F2).** Removing `&& prior.lastObserved === node.lastObserved` survives. Add the test the review describes: a stale freeze with unknown `staleSince`, a newer observation folded while hidden, and the resumed layout must not keep the old clock.
+3. **Return from a hidden page with the stage off screen (minor; F5, a small production fix allowed).** The `visibilitychange` handler checks `!active()` on return, so a displayed list stays stale until the next update. Make the return refresh the DOM whenever Holo is displayed, through the same path as item 1. RED first.
+4. **Minors F3 and F4:** a test that the observer hide handlers clear `stillTimer` at once (not after its 5 s expiry), and tests for the three defensive clock guards where they are reachable through the view; where one is reachable only through the direct API, say so.
+
+**Memory rule (lead, after out-of-memory kills during reviews):** run every node command inside `bash -c 'ulimit -v 6000000; exec timeout 600 node --max-old-space-size=2048 --test --test-timeout=120000 <files>'`, at most two at a time, mutants one after another. Report to `.tmp/lane-h/report-lh3f.md`.
