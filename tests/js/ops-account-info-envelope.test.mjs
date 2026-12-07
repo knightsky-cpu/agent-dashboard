@@ -50,7 +50,7 @@ print(json.dumps(result))
 `;
 
 test('AI1c: unknown source time keeps poll ts; real envelopes never produce a 1970 Codex card', () => {
-  const done = spawnSync('bash', ['-c', 'ulimit -v 6000000; exec timeout 600 python3 -I -c "$1"', 'fixture', generator],
+  const done = spawnSync('python3', ['-I', '-c', generator],
     { cwd: root, encoding: 'utf8', timeout: 120000 });
   assert.equal(done.status, 0, done.stderr);
   const cases = JSON.parse(done.stdout);
