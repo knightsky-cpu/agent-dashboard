@@ -159,3 +159,22 @@ Base K1g as committed (the lead names the hash). Same files as K1g. Evidence: `.
 6. **Out of scope, recorded.** Addresses written with non-standard separators, such as `192:168:1:1`, `aa_bb_cc_dd_ee_ff` or dash IPv6 without `ipv6-literal` (cross-check ADDR-BEYOND-SEPARATORS), are not refused. They are not standard notations, and the owner has not asked for them. Leave them out.
 
 Report to `.tmp/lane-k/report-k1h.md`.
+
+## Pass K1i · one symmetric hostname rule; the rename stays under the lock (lead, 2026-12-07)
+
+Base K1h as committed (the lead names the hash). Same files as K1h. Evidence: `.tmp/lane-k/evidence-k1h/`, holding `agy-46.md` (Echo review 46, FAIL) and `crosscheck-k1h.json`. Six questions and RED first.
+
+1. **One symmetric hostname rule (blocking; review 46 F1, F2, ADDR-LEADING-GLUED-LETTER).** K1h's lookbehind drops a first part that is glued to letters but keeps a glued last part. So `ip192-0-2-1`, `v10-0-0-1`, `x192-0-2-1`, `host192_0_2_1`, `ip192-0-2-1.lan` and `rc1-2-3-4` now pass, although K1g refused them. Replace the regex with this rule, the same in all three layers:
+   - Split the value into tokens on `-` and `_`.
+   - For each maximal run of consecutive all-digit tokens, build the extended run: the trailing digits of the token just before the run, if that token ends in digits after letters (`ip192` gives `192`); then the run itself; then the leading digits of the token just after it (`1x` gives `1`).
+   - Refuse if the extended run has exactly four parts, all 0 to 255.
+   - Also refuse if it has more than four parts and dropping one or both glued edge parts (never a whole all-digit token) leaves exactly four parts, all 0 to 255.
+   - Tokens joined by other separators, such as `.lan` or `:x`, end the run.
+   - Hostile, refused in all three layers: `ip192-0-2-1`, `v10-0-0-1`, `x192-0-2-1`, `ip10-0-0-5`, `host192_0_2_1`, `ip192-0-2-1.lan`, `node1-10-0-0-5`, `ec2-192-0-2-1`, `ip192-0-2-1x`, `ip192-0-2-1-999host`, `v1-2-3-4`, `rc1-2-3-4`, `1-2-3-4rc`, `192-0-2-1x`, `v4-10-0-0-1x`, and the forms K1g already refused.
+   - Benign, accepted: `release-1-2-3-4-5`, `v1-2-3`, `1192-0-2-1`, `192-0-2-1256`, and every existing benign value.
+   - Add these to the generated matrix as well, with letters glued on each side and on both, and remove the lookbehind clause. Report every mutant of the new rule and which test kills it.
+2. **The quiet-tail rename happens under the exclusive lock (blocking, tests only; MUT-RENAME-WHILE-LOCKED).** Add a test that fails when the unlock moves before `os.rename`. A hook that takes the lock between the unlock and the rename appends to the retired inode, and the torn tail is then reported twice. The cross-check's race probe is under `.tmp/xcheck38/`: read it, but write your own test.
+3. **The ceiling boundary (minor; review 46 F3).** Add a test that fails when `elapsed >= APPEND_CEILING` becomes `>`: an attempt at exactly 1.0 s must not sleep.
+4. **Nits from the cross-check:** take them where cheap, and list the rest in the report.
+
+Report to `.tmp/lane-k/report-k1i.md`.
