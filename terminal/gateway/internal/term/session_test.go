@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -51,30 +50,26 @@ func cleanupJobFile(t *testing.T, path string) {
 	})
 }
 
-func readJobPID(t *testing.T, p *Process) int {
+// Job-control notices differ between shells and can share the PTY with
+// stdout. Read only the file written by this test's leader, never parse a notice
+// as a PID. Cleanup is registered before startup by cleanupJobFile.
+func readJobFilePID(t *testing.T, path string) int {
 	t.Helper()
-	var line strings.Builder
-	for line.Len() < 32 {
-		one := make([]byte, 1)
-		if _, err := io.ReadFull(p, one); err != nil {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err == nil && pid > 1 {
+				return pid
+			}
+		} else if !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if one[0] == '\n' {
-			break
-		}
-		line.WriteByte(one[0])
+		time.Sleep(time.Millisecond)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(line.String()))
-	if err != nil || pid <= 1 {
-		t.Fatal("missing synthetic job PID")
-	}
-	t.Cleanup(func() {
-		if syscall.Kill(pid, 0) == nil {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-	return pid
+	t.Fatal("test-owned job did not publish its PID")
+	return 0
 }
 func requireGone(t *testing.T, pid int) {
 	t.Helper()
@@ -93,17 +88,9 @@ func TestLeadRunCloseEverySessionGroup(t *testing.T) {
 	if _, err := sessionProcesses(-1); err != nil {
 		t.Fatalf("session enumeration refused: %v", err)
 	}
-	for _, shell := range []string{"sh", "dash", "bash"} {
+	forShells(t, func(t *testing.T, shell testShell) {
 		for _, mode := range []string{"plain", "ignore", "same-group"} {
-			t.Run(shell+"/"+mode, func(t *testing.T) {
-				path := "/bin/sh"
-				if shell != "sh" {
-					var err error
-					path, err = exec.LookPath(shell)
-					if err != nil {
-						t.Skip("optional shell absent")
-					}
-				}
+			t.Run(mode, func(t *testing.T) {
 				setup := "set -m; "
 				job := "exec sleep 30"
 				if mode == "ignore" {
@@ -117,12 +104,12 @@ func TestLeadRunCloseEverySessionGroup(t *testing.T) {
 				cleanupJobFile(t, jobFile)
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				defer cancel()
-				p, err := Start(ctx, []string{path, "-c", setup + `(` + job + `) </dev/null >/dev/null 2>&1 & child=$!; printf '%s\n' "$child" > "$1"; printf '%s\n' "$child"; read value`, "shell", jobFile}, Options{Rows: 24, Cols: 80, CloseTimeout: 2 * time.Second})
+				p, err := Start(ctx, shell.command(setup+`(`+job+`) </dev/null >/dev/null 2>&1 & child=$!; printf '%s\n' "$child" > "$1"; printf '%s\n' "$child"; read value`, jobFile), shell.options(t, 2*time.Second))
 				if err != nil {
 					t.Fatal(err)
 				}
 				guardProcess(t, p)
-				pid := readJobPID(t, p)
+				pid := readJobFilePID(t, jobFile)
 				// Ensure the child's ignore dispositions have been installed before HUP.
 				time.Sleep(50 * time.Millisecond)
 				done := make(chan error, 1)
@@ -142,7 +129,7 @@ func TestLeadRunCloseEverySessionGroup(t *testing.T) {
 				}
 			})
 		}
-	}
+	})
 }
 
 func TestLeadRunLinuxLingeringSlaveHolder(t *testing.T) {
@@ -152,26 +139,28 @@ func TestLeadRunLinuxLingeringSlaveHolder(t *testing.T) {
 	if _, err := sessionProcesses(-1); err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(t.TempDir(), "tail")
-	jobFile := filepath.Join(t.TempDir(), "job")
-	cleanupJobFile(t, jobFile)
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	// Ignore HUP before forking so the holder inherits SIG_IGN: otherwise the
-	// kernel's controlling-tty hang-up at leader exit can beat its own trap.
-	// Its 100 ms sleep has 900 ms of margin before the first TERM at 4 s / 4.
-	p, err := Start(ctx, []string{"/bin/sh", "-c", `trap 'trap "" HUP; (sleep 0.1; printf late || exit 3; printf held > "$1") & printf "%s\n" "$!" > "$2"; exit 0' HUP; printf ready; read value`, "shell", marker, jobFile}, Options{Rows: 24, Cols: 80, CloseTimeout: 4 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	guardProcess(t, p)
-	if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
-		t.Fatal(err)
-	}
-	if err := closeProcess(p); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "held" {
-		t.Fatalf("post-reap tail missing: %q %v", data, err)
-	}
+	forShells(t, func(t *testing.T, shell testShell) {
+		marker := filepath.Join(t.TempDir(), "tail")
+		jobFile := filepath.Join(t.TempDir(), "job")
+		cleanupJobFile(t, jobFile)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		// Ignore HUP before forking so the holder inherits SIG_IGN: otherwise the
+		// kernel's controlling-tty hang-up at leader exit can beat its own trap.
+		// Its 100 ms sleep has 900 ms of margin before the first TERM at 4 s / 4.
+		p, err := Start(ctx, shell.command(`trap 'trap "" HUP; (sleep 0.1; printf late || exit 3; printf held > "$1") & printf "%s\n" "$!" > "$2"; exit 0' HUP; printf ready; read value`, marker, jobFile), shell.options(t, 4*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		guardProcess(t, p)
+		if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
+			t.Fatal(err)
+		}
+		if err := closeProcess(p); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(marker); err != nil || string(data) != "held" {
+			t.Fatalf("post-reap tail missing: %q %v", data, err)
+		}
+	})
 }

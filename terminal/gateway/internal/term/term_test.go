@@ -178,19 +178,9 @@ func TestCloseDrainsBeforeMasterClose(t *testing.T) {
 
 func closeDrainsForShells(t *testing.T) {
 	t.Helper()
-	for _, shell := range []string{"sh", "dash", "bash"} {
-		t.Run(shell, func(t *testing.T) {
-			path := "/bin/sh"
-			if shell != "sh" {
-				var err error
-				path, err = exec.LookPath(shell)
-				if err != nil {
-					t.Skip("optional shell is not installed")
-				}
-			}
-			closeDrainsBeforeMasterClose(t, path, 0)
-		})
-	}
+	forShells(t, func(t *testing.T, shell testShell) {
+		closeDrainsBeforeMasterClose(t, shell, 0)
+	})
 }
 
 // Keep concurrent shutdowns covered without depending on contention to cross
@@ -206,43 +196,38 @@ func TestCloseDrainsUnderParallelLoad(t *testing.T) {
 
 // Cleanup success must not hide an explicit child failure in Wait.
 func TestClosePreservesNonzeroChildExit(t *testing.T) {
-	closeDrainsBeforeMasterClose(t, "/bin/sh", 7)
+	forShells(t, func(t *testing.T, shell testShell) { closeDrainsBeforeMasterClose(t, shell, 7) })
 }
 
 func TestCloseDrainOutlastsTermGrace(t *testing.T) {
 	// A scheduled delay makes the writer cross the TERM boundary reliably,
 	// instead of relying on machine load to expose the fixture's old race.
-	closeDrainsWithDelay(t, "/bin/sh", 0, "2.2", 8*time.Second)
+	forShells(t, func(t *testing.T, shell testShell) { closeDrainsWithDelay(t, shell, 0, "2.2", 8*time.Second) })
 }
 
-// The 1 MiB shutdown write is intentionally back-pressured. Under contention,
-// completing it can exceed the old two-second KILL boundary even with TERM
-// ignored. Allow six seconds before KILL; this is a fixture budget, not a
-// promise that production Close waits until its deadline before escalating.
-// The smaller phase/grace limits remain exercised by the dedicated seam tests.
+// A shutdown writer must fit the scheduled KILL boundary at closeLimit/2,
+// not merely the final deadline. 64 KiB still exceeds the PTY queue, so the
+// writer cannot finish unless Close keeps draining. The separate flood test
+// covers 50 MiB throughput; this fixture measures shutdown, not throughput.
 const drainFixtureCloseTimeout = 12 * time.Second
 
-func TestCloseDrainSlowDashWriter(t *testing.T) {
-	shell, err := exec.LookPath("dash")
-	if err != nil {
-		t.Skip("optional shell is not installed")
-	}
-	// Model a shutdown writer descheduled beyond the old two-second KILL
-	// boundary, without relying on a particular machine's current load.
+func TestCloseDrainSlowWriter(t *testing.T) {
 	for lane := 0; lane < 10; lane++ {
 		t.Run(strconv.Itoa(lane), func(t *testing.T) {
 			t.Parallel()
-			closeDrainsWithDelay(t, shell, 0, "2.2", drainFixtureCloseTimeout)
+			forShells(t, func(t *testing.T, shell testShell) {
+				closeDrainsWithDelay(t, shell, 0, "2.2", drainFixtureCloseTimeout)
+			})
 		})
 	}
 }
 
-func closeDrainsBeforeMasterClose(t *testing.T, shell string, exitCode int) {
+func closeDrainsBeforeMasterClose(t *testing.T, shell testShell, exitCode int) {
 	t.Helper()
 	closeDrainsWithDelay(t, shell, exitCode, "0", drainFixtureCloseTimeout)
 }
 
-func closeDrainsWithDelay(t *testing.T, shell string, exitCode int, delay string, closeLimit time.Duration) {
+func closeDrainsWithDelay(t *testing.T, shell testShell, exitCode int, delay string, closeLimit time.Duration) {
 	t.Helper()
 	marker := filepath.Join(t.TempDir(), "drained")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -250,9 +235,9 @@ func closeDrainsWithDelay(t *testing.T, shell string, exitCode int, delay string
 	// A bare exit inherits the interrupted read's status in dash. Choose the
 	// trap's status explicitly, and only mark success after the entire write.
 	// Ignore TERM before forking the shutdown writer so it inherits SIG_IGN:
-	// under load its 1 MiB write can exceed closeLimit/4. This fixture tests
+	// under load its write can exceed closeLimit/4. This fixture tests
 	// drainage, not TERM escalation; KILL and the deadline still bound it.
-	process, err := startForTest(t, ctx, []string{shell, "-c", `stty -opost; trap 'trap "" TERM; if [ "$3" != 0 ]; then sleep "$3"; fi; dd if=/dev/zero bs=65536 count=16 2>/dev/null || exit 9; printf drained > "$1" || exit 10; exit "$2"' HUP; printf ready; read value`, "shell", marker, strconv.Itoa(exitCode), delay}, Options{Rows: 24, Cols: 80, CloseTimeout: closeLimit})
+	process, err := startForTest(t, ctx, shell.command(`stty -opost; trap 'trap "" TERM; if [ "$3" != 0 ]; then sleep "$3"; fi; dd if=/dev/zero bs=65536 count=1 2>/dev/null || exit 9; printf drained > "$1" || exit 10; exit "$2"' HUP; printf ready; read value`, marker, strconv.Itoa(exitCode), delay), shell.options(t, closeLimit))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,111 +282,104 @@ func closeDrainsWithDelay(t *testing.T, shell string, exitCode int, delay string
 }
 
 func TestWaitPreservesNaturalNonzeroChildExit(t *testing.T) {
-	process := startShell(t, `exit 7`)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	for range 2 {
-		var exitErr *exec.ExitError
-		if err := process.Wait(ctx); !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 {
-			t.Fatalf("Wait = %v; want child exit 7", err)
+	forShells(t, func(t *testing.T, shell testShell) {
+		process := startTestShell(t, shell, `exit 7`)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		for range 2 {
+			var exitErr *exec.ExitError
+			if err := process.Wait(ctx); !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 {
+				t.Fatalf("Wait = %v; want child exit 7", err)
+			}
+			if err := closeProcess(process); err != nil {
+				t.Fatalf("cleanup of failed child: %v", err)
+			}
 		}
-		if err := closeProcess(process); err != nil {
-			t.Fatalf("cleanup of failed child: %v", err)
+		if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
+			t.Fatal("failed child remains after Wait")
 		}
-	}
-	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
-		t.Fatal("failed child remains after Wait")
-	}
+	})
 }
 
 func TestCloseSignalsForegroundGroupAndReaps(t *testing.T) {
-	process := startShell(t, `set -m; trap 'wait; exit' HUP TERM; (trap '' HUP; exec sleep 30) & child=$!; printf '%s\n' "$child"; fg >/dev/null`)
-	var line []byte
-	one := []byte{0}
-	for len(line) < 32 {
-		if _, err := io.ReadFull(process, one); err != nil {
+	forShells(t, func(t *testing.T, shell testShell) {
+		jobFile := filepath.Join(t.TempDir(), "job")
+		cleanupJobFile(t, jobFile)
+		process := startTestShell(t, shell, `set -m; trap 'wait; exit' HUP TERM; (trap '' HUP; exec sleep 30) & child=$!; printf '%s\n' "$child" > "$1"; printf '%s\n' "$child"; fg >/dev/null`, jobFile)
+		child := readJobFilePID(t, jobFile)
+		process.enumerate = func(int) ([]sessionProcess, error) {
+			// Force foreground fallback while the job is live; then model recovery
+			// so the stricter completion rule can confirm two successful empty scans.
+			select {
+			case <-process.childDone:
+			default:
+				return nil, errors.New("fake enumeration refusal")
+			}
+			select {
+			case <-process.readDone:
+				return nil, nil
+			default:
+				return nil, errors.New("fake enumeration refusal")
+			}
+		}
+		group, err := syscall.Getpgid(child)
+		if err != nil || group == process.PID() {
+			t.Fatal("test did not create a separate foreground process group")
+		}
+		until := time.Now().Add(time.Second)
+		for {
+			fg, _ := process.pair.ForegroundGroup()
+			if fg == group {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatal("job never became foreground")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if err := closeProcess(process); err != nil {
 			t.Fatal(err)
 		}
-		if one[0] == '\n' {
-			break
+		deadline := time.Now().Add(time.Second)
+		for syscall.Kill(child, 0) != syscall.ESRCH && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
 		}
-		line = append(line, one[0])
-	}
-	child, err := strconv.Atoi(strings.TrimSpace(string(line)))
-	if err != nil {
-		t.Fatalf("synthetic child identifier: %v", err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
-	process.enumerate = func(int) ([]sessionProcess, error) {
-		// Force foreground fallback while the job is live; then model recovery
-		// so the stricter completion rule can confirm two successful empty scans.
-		select {
-		case <-process.childDone:
-		default:
-			return nil, errors.New("fake enumeration refusal")
+		if err := syscall.Kill(child, 0); err != syscall.ESRCH {
+			t.Fatal("foreground child remains after close")
 		}
-		select {
-		case <-process.readDone:
-			return nil, nil
-		default:
-			return nil, errors.New("fake enumeration refusal")
+		if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
+			t.Fatal("shell remains after close")
 		}
-	}
-	group, err := syscall.Getpgid(child)
-	if err != nil || group == process.PID() {
-		t.Fatal("test did not create a separate foreground process group")
-	}
-	until := time.Now().Add(time.Second)
-	for {
-		fg, _ := process.pair.ForegroundGroup()
-		if fg == group {
-			break
-		}
-		if time.Now().After(until) {
-			t.Fatal("job never became foreground")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if err := closeProcess(process); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(time.Second)
-	for syscall.Kill(child, 0) != syscall.ESRCH && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if err := syscall.Kill(child, 0); err != syscall.ESRCH {
-		t.Fatal("foreground child remains after close")
-	}
-	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
-		t.Fatal("shell remains after close")
-	}
+	})
 }
 
 func TestCloseEscalatesAndIsIdempotent(t *testing.T) {
-	process := startShell(t, `trap '' HUP TERM; printf ready; while :; do :; done`)
-	ready := make([]byte, 5)
-	if _, err := io.ReadFull(process, ready); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	if err := closeProcess(process); err != nil {
-		t.Fatal(err)
-	}
-	var exitErr *exec.ExitError
-	waitCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := process.Wait(waitCtx); !errors.As(err, &exitErr) || !exitErr.ProcessState.Sys().(syscall.WaitStatus).Signaled() {
-		t.Fatalf("forced Wait: %v", err)
-	}
-	if time.Since(started) > 2*time.Second {
-		t.Fatal("close exceeded its time limit")
-	}
-	if err := closeProcess(process); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
-		t.Fatal("unreaped shell after forced close")
-	}
+	forShells(t, func(t *testing.T, shell testShell) {
+		process := startTestShell(t, shell, `trap '' HUP TERM; printf ready; while :; do :; done`)
+		ready := make([]byte, 5)
+		if _, err := io.ReadFull(process, ready); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		if err := closeProcess(process); err != nil {
+			t.Fatal(err)
+		}
+		var exitErr *exec.ExitError
+		waitCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := process.Wait(waitCtx); !errors.As(err, &exitErr) || !exitErr.ProcessState.Sys().(syscall.WaitStatus).Signaled() {
+			t.Fatalf("forced Wait: %v", err)
+		}
+		if time.Since(started) > 2*time.Second {
+			t.Fatal("close exceeded its time limit")
+		}
+		if err := closeProcess(process); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(process.PID(), 0); err != syscall.ESRCH {
+			t.Fatal("unreaped shell after forced close")
+		}
+	})
 }
 
 func cleanupProcess(t *testing.T, p *Process, accepted ...error) {
@@ -428,28 +406,30 @@ func cleanupProcess(t *testing.T, p *Process, accepted ...error) {
 
 func TestInheritedIgnoredSignals(t *testing.T) {
 	if os.Getenv("TERM_SIGNAL_HELPER") == "1" {
-		closeDrainsBeforeMasterClose(t, "/bin/sh", 0)
-		p := startShell(t, `trap 'exit 17' INT; printf ready; read value`)
-		if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
-			t.Fatal(err)
-		}
-		_ = syscall.Kill(p.PID(), syscall.SIGINT)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		var exit *exec.ExitError
-		if err := p.Wait(ctx); !errors.As(err, &exit) || exit.ExitCode() != 17 {
-			t.Fatalf("child INT default: %v", err)
-		}
-		for _, name := range []string{"TSTP", "TTIN", "TTOU"} {
-			child := startShell(t, "trap 'exit 19' "+name+"; kill -s "+name+" $$; exit 20")
-			waitCtx, done := context.WithTimeout(context.Background(), time.Second)
-			var status *exec.ExitError
-			err := child.Wait(waitCtx)
-			done()
-			if !errors.As(err, &status) || status.ExitCode() != 19 {
-				t.Fatalf("child %s still inherited ignore: %v", name, err)
+		closeDrainsForShells(t)
+		forShells(t, func(t *testing.T, shell testShell) {
+			p := startTestShell(t, shell, `trap 'exit 17' INT; printf ready; read value`)
+			if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
+				t.Fatal(err)
 			}
-		}
+			_ = syscall.Kill(p.PID(), syscall.SIGINT)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			var exit *exec.ExitError
+			if err := p.Wait(ctx); !errors.As(err, &exit) || exit.ExitCode() != 17 {
+				t.Fatalf("child INT default: %v", err)
+			}
+			for _, name := range []string{"TSTP", "TTIN", "TTOU"} {
+				child := startTestShell(t, shell, "trap 'exit 19' "+name+"; kill -s "+name+" $$; exit 20")
+				waitCtx, done := context.WithTimeout(context.Background(), time.Second)
+				var status *exec.ExitError
+				err := child.Wait(waitCtx)
+				done()
+				if !errors.As(err, &status) || status.ExitCode() != 19 {
+					t.Fatalf("child %s still inherited ignore: %v", name, err)
+				}
+			}
+		})
 		// Originally ignored signals must remain harmless to the gateway.
 		for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU} {
 			_ = syscall.Kill(os.Getpid(), sig)
@@ -457,9 +437,9 @@ func TestInheritedIgnoredSignals(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `trap '' HUP INT TSTP TTIN TTOU; exec "$0" -test.run '^TestInheritedIgnoredSignals$' -test.count=1 -test.timeout=12s`, os.Args[0])
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `trap '' HUP INT TSTP TTIN TTOU; exec "$0" -test.run '^TestInheritedIgnoredSignals$' -test.count=1 -test.timeout=32s`, os.Args[0])
 	cmd.Env = append(os.Environ(), "TERM_SIGNAL_HELPER=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -469,37 +449,39 @@ func TestInheritedIgnoredSignals(t *testing.T) {
 }
 
 func TestStartContextPreservesExit(t *testing.T) {
-	for _, trigger := range []string{"cancel", "deadline"} {
-		for _, code := range []int{0, 7} {
-			t.Run(trigger+strconv.Itoa(code), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-				defer cancel()
-				p, err := startForTest(t, ctx, []string{"/bin/sh", "-c", `trap 'exit "$1"' HUP; printf ready; read value`, "shell", strconv.Itoa(code)}, Options{Rows: 24, Cols: 80})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
-					t.Fatal(err)
-				}
-				if trigger == "cancel" {
-					cancel()
-				}
-				waitCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
-				defer done()
-				err = p.Wait(waitCtx)
-				if code == 0 {
+	forShells(t, func(t *testing.T, shell testShell) {
+		for _, trigger := range []string{"cancel", "deadline"} {
+			for _, code := range []int{0, 7} {
+				t.Run(trigger+strconv.Itoa(code), func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+					defer cancel()
+					p, err := startForTest(t, ctx, shell.command(`trap 'exit "$1"' HUP; printf ready; read value`, strconv.Itoa(code)), shell.options(t, 0))
 					if err != nil {
-						t.Fatalf("real successful exit: %v", err)
+						t.Fatal(err)
 					}
-				} else {
-					var exit *exec.ExitError
-					if !errors.As(err, &exit) || exit.ExitCode() != code {
-						t.Fatalf("real nonzero exit: %v", err)
+					if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
+						t.Fatal(err)
 					}
-				}
-			})
+					if trigger == "cancel" {
+						cancel()
+					}
+					waitCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
+					defer done()
+					err = p.Wait(waitCtx)
+					if code == 0 {
+						if err != nil {
+							t.Fatalf("real successful exit: %v", err)
+						}
+					} else {
+						var exit *exec.ExitError
+						if !errors.As(err, &exit) || exit.ExitCode() != code {
+							t.Fatalf("real nonzero exit: %v", err)
+						}
+					}
+				})
+			}
 		}
-	}
+	})
 }
 
 // Fake enumeration only inspects the exact child this test started. Real

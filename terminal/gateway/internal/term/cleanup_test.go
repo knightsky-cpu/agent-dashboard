@@ -35,47 +35,49 @@ func guardProcess(t *testing.T, p *Process) func(error) {
 
 func TestGuardProcessCloseResult(t *testing.T) {
 	if mode := os.Getenv("TERM_CLEANUP_HELPER"); mode != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		p, err := start(ctx, []string{"/bin/sh", "-c", "printf ready; read value"}, Options{Rows: 24, Cols: 80, CloseTimeout: 100 * time.Millisecond}, func(sid int) ([]sessionProcess, error) {
-			group, err := syscall.Getpgid(sid)
-			if err == syscall.ESRCH {
-				return nil, nil
-			}
+		forShells(t, func(t *testing.T, shell testShell) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			p, err := start(ctx, shell.command("printf ready; read value"), shell.options(t, 100*time.Millisecond), func(sid int) ([]sessionProcess, error) {
+				group, err := syscall.Getpgid(sid)
+				if err == syscall.ESRCH {
+					return nil, nil
+				}
+				if err != nil {
+					return nil, err
+				}
+				return []sessionProcess{{sid, group}}, nil
+			})
 			if err != nil {
-				return nil, err
+				t.Fatal(err)
 			}
-			return []sessionProcess{{sid, group}}, nil
+			acceptClose := guardProcess(t, p)
+			if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
+				t.Fatal(err)
+			}
+			if mode != "nil-strict" {
+				// Refused enumeration cannot confirm completion, even after the shell
+				// and reader exit. Close must legitimately reach its deadline.
+				p.enumerate = func(int) ([]sessionProcess, error) { return nil, errors.New("synthetic refusal") }
+			}
+			first := closeProcess(p)
+			if mode == "nil-strict" {
+				if first != nil {
+					t.Fatal(first)
+				}
+			} else if !errors.Is(first, context.DeadlineExceeded) {
+				t.Fatalf("expected deadline: %v", first)
+			}
+			if repeated := closeProcess(p); repeated != first {
+				t.Fatalf("repeated Close = %v; first = %v", repeated, first)
+			}
+			switch mode {
+			case "deadline-accepted":
+				acceptClose(first)
+			case "deadline-wrong-result":
+				acceptClose(errors.New("different result"))
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		acceptClose := guardProcess(t, p)
-		if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
-			t.Fatal(err)
-		}
-		if mode != "nil-strict" {
-			// Refused enumeration cannot confirm completion, even after the shell
-			// and reader exit. Close must legitimately reach its deadline.
-			p.enumerate = func(int) ([]sessionProcess, error) { return nil, errors.New("synthetic refusal") }
-		}
-		first := closeProcess(p)
-		if mode == "nil-strict" {
-			if first != nil {
-				t.Fatal(first)
-			}
-		} else if !errors.Is(first, context.DeadlineExceeded) {
-			t.Fatalf("expected deadline: %v", first)
-		}
-		if repeated := closeProcess(p); repeated != first {
-			t.Fatalf("repeated Close = %v; first = %v", repeated, first)
-		}
-		switch mode {
-		case "deadline-accepted":
-			acceptClose(first)
-		case "deadline-wrong-result":
-			acceptClose(errors.New("different result"))
-		}
 		return // Registered guard cleanup runs after the validated Close.
 	}
 	for _, tc := range []struct {
@@ -129,36 +131,38 @@ func closeProcess(p *Process) error {
 }
 
 func TestCloseGuardKillsWhenCloseHangs(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	p, err := start(ctx, []string{"/bin/sh", "-c", `trap '' HUP TERM; printf ready; while :; do :; done`}, Options{Rows: 24, Cols: 80, CloseTimeout: 50 * time.Millisecond}, func(int) ([]sessionProcess, error) { return nil, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	watchdog := time.AfterFunc(2*time.Second, func() { killOwnedProcess(p) })
-	t.Cleanup(func() {
-		defer watchdog.Stop()
-		killOwnedProcess(p)
+	forShells(t, func(t *testing.T, shell testShell) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		p, err := start(ctx, shell.command(`trap '' HUP TERM; printf ready; while :; do :; done`), shell.options(t, 50*time.Millisecond), func(int) ([]sessionProcess, error) { return nil, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		watchdog := time.AfterFunc(2*time.Second, func() { killOwnedProcess(p) })
+		t.Cleanup(func() {
+			defer watchdog.Stop()
+			killOwnedProcess(p)
+			waitCtx, done := context.WithTimeout(context.Background(), time.Second)
+			defer done()
+			_ = p.Wait(waitCtx)
+		})
+		if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		defer close(release)
+		p.enumerate = func(int) ([]sessionProcess, error) {
+			<-release
+			return nil, nil
+		}
+		if err := closeProcess(p); !errors.Is(err, errCloseGuardTimeout) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("stuck close guard: %v", err)
+		}
 		waitCtx, done := context.WithTimeout(context.Background(), time.Second)
 		defer done()
 		_ = p.Wait(waitCtx)
+		if err := syscall.Kill(p.PID(), 0); err != syscall.ESRCH {
+			t.Fatal("guard left its shell alive or unreaped")
+		}
 	})
-	if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
-		t.Fatal(err)
-	}
-	release := make(chan struct{})
-	defer close(release)
-	p.enumerate = func(int) ([]sessionProcess, error) {
-		<-release
-		return nil, nil
-	}
-	if err := closeProcess(p); !errors.Is(err, errCloseGuardTimeout) || errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("stuck close guard: %v", err)
-	}
-	waitCtx, done := context.WithTimeout(context.Background(), time.Second)
-	defer done()
-	_ = p.Wait(waitCtx)
-	if err := syscall.Kill(p.PID(), 0); err != syscall.ESRCH {
-		t.Fatal("guard left its shell alive or unreaped")
-	}
 }
