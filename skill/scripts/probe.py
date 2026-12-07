@@ -237,7 +237,7 @@ def _wt_name(value):
 def _wt_path(text, base):
     if not text or any(ord(char) < 32 or ord(char) == 127 for char in text):
         raise ValueError("invalid location")
-    return os.path.normpath(text if os.path.isabs(text) else os.path.join(base, text))
+    return "/" + os.path.normpath(text if os.path.isabs(text) else os.path.join(base, text)).lstrip("/")
 
 
 def _wt_pointer(root):
@@ -314,12 +314,22 @@ def discover_worktrees(cwds, home=None):
             if len(roots) > 8 or any(not os.path.isabs(root) for root in roots):
                 raise ValueError("invalid roots")
             for root in roots:
-                root = _wt_path(root, "/")
-                for name in _wt_children(root):
+                try:
+                    root = _wt_path(root, "/")
+                    children = _wt_children(root)
+                except (OSError, ValueError, UnicodeError):
+                    continue
+                for name in children:
                     path = os.path.join(root, name)
-                    if _wt_name(name) and os.path.isdir(os.path.join(path, ".git")):
-                        clones.add(path)
-                        candidates.append((None, path, False))
+                    if not _wt_name(name):
+                        continue
+                    try:
+                        descriptor = _wt_dir(os.path.join(path, ".git"))
+                    except (OSError, ValueError):
+                        continue
+                    os.close(descriptor)
+                    clones.add(path)
+                    candidates.append((None, path, False))
         except (OSError, ValueError, UnicodeError):
             pass
     candidates = [(pid, path, True) for pid, path in cwds.items()] + candidates
@@ -375,7 +385,7 @@ def discover_worktrees(cwds, home=None):
                             continue
                         text, _ = _wt_read(os.path.join(linked_admin, "gitdir"))
                         marker = _wt_path(text, linked_admin)
-                        if not os.path.isabs(text) or os.path.basename(marker) != ".git":
+                        if os.path.basename(marker) != ".git":
                             continue
                         linked_root = os.path.dirname(marker)
                         try:

@@ -18,10 +18,10 @@ def data():
 def hostile_data():
     cases = []
     for key, values in {
-            "id": ("a" * 11, "g" * 12, 1, None),
-            "name": ("/private/name", "a@example.test", "..", "a..b", "a\x00b", "a\nb", "a\\b", "a" * 65, ""),
+            "id": ("a" * 11, "a" * 13, "A" * 12, "g" * 12, 1, None, [], {}),
+            "name": ("/private/name", "a@example.test", ".", "..", "a..b", "a\x00b", "a\nb", "a\\b", "a" * 65, "", None, [], {}),
             "kind": ("other", None, []),
-            "branch": ("a@example.test", "/private/name", "../name", "a..b", "a\x00b", "a\tb", "a" * 121, 7),
+            "branch": ("", "a@example.test", "/private/name", "../name", "a..b", "a\x00b", "a\tb", "a" * 121, 7, [], {}),
             "detached": ("z" * 7, "a" * 8, 7),
             "missing": (1, "false", None),
             "head_mtime": (True, "50", float("inf"), float("nan")),
@@ -30,7 +30,7 @@ def hostile_data():
             item = data()
             item["repos"][0]["worktrees"][0][key] = value
             cases.append(item)
-    for name in ("/private/name", "a@example.test", "..", "x\x01y", "x" * 65):
+    for name in ("", ".", "/private/name", "a@example.test", "..", "x\x01y", "x" * 65, None, [], {}):
         item = data()
         item["repos"][0]["repo"] = name
         cases.append(item)
@@ -55,6 +55,17 @@ def hostile_data():
     for branch, detached in ((None, None), ("main", "a" * 7)):
         item = data()
         item["repos"][0]["worktrees"][0].update(branch=branch, detached=detached)
+        cases.append(item)
+    for detached in ("A" * 7, "a" * 6, "a" * 8, "", [], {}, 7, "z" * 7):
+        item = data()
+        item["repos"][0]["worktrees"][0].update(branch=None, detached=detached)
+        cases.append(item)
+    for value in ("", {}, 1, True):
+        cases.append({"repos": value})
+        cases.append({"repos": [{"repo": "lab", "worktrees": value}]})
+    for key in ("repo", "worktrees"):
+        item = data()
+        del item["repos"][0][key]
         cases.append(item)
     for amount, separate in ((41, True), (201, False)):
         entries = []
@@ -91,12 +102,30 @@ class WireTests(CollectorCase):
         self.assertEqual(self.collector._clean_data("git.worktrees", boundary, "sampler"), boundary)
 
     def test_wt_in_host_sample_is_validated_before_string_capping(self):
-        for value in ("a" * 11, "a" * 13, "/private/name", True, 2, "g" * 12):
+        for value in ("", "a" * 11, "a" * 13, "A" * 12, "/private/name", True, 2, "g" * 12, [], {}):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.collector._clean_data("host.sample", {"procs": [{"wt": value}]}, "sampler")
         for value in (None, "a" * 12):
             sample = {"procs": [{"wt": value, "tool": "codex"}]}
             self.assertEqual(self.collector._clean_data("host.sample", sample, "sampler"), sample)
+
+    def test_exact_name_and_branch_maxima_and_optional_sample_links(self):
+        value = data()
+        value["repos"][0]["repo"] = "r"
+        value["repos"][0]["worktrees"][0].update(name="n", branch="b")
+        self.assertEqual(self.collector._clean_data("git.worktrees", value, "sampler"), value)
+        value["repos"][0]["repo"] = "r" * 64
+        value["repos"][0]["worktrees"][0].update(name="n" * 64, branch="b" * 120)
+        self.assertEqual(self.collector._clean_data("git.worktrees", value, "sampler"), value)
+        for mtime in (None, 0, -1, 0.5):
+            value["repos"][0]["worktrees"][0]["head_mtime"] = mtime
+            self.assertEqual(self.collector._clean_data("git.worktrees", value, "sampler"), value)
+        for sample in ({}, {"procs": None}, {"procs": {}}, {"procs": [None, {}, "legacy"]}):
+            self.assertEqual(self.collector._clean_data("host.sample", sample, "sampler"), sample)
+        value = {"repos": [{"repo": "lab", "worktrees": []}]}
+        self.assertEqual(self.collector._clean_data("git.worktrees", value, "sampler"), value)
+        self.assertEqual(self.collector._clean_data("heartbeat", {"procs": [{"wt": "invalid"}]},
+                                                   "collector"), {})
 
 
 class SamplingTests(CollectorCase):

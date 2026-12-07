@@ -1,5 +1,6 @@
 """PW2 hub validation, durable latest inventories and authenticated snapshots."""
 import ast
+import copy
 import json
 import sqlite3
 import unittest
@@ -45,6 +46,70 @@ class WorktreeStoreTests(unittest.TestCase):
         event = self.event(6, "host.sample", {"procs": [{"wt": "a" * 12}]})
         self.assertEqual(self.ingest(store, [event], self.header(last=6), since=5), (1, 0, False))
         self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["latest_sample"]["procs"][0]["wt"], "a" * 12)
+
+    def test_lowercase_links_null_links_and_null_head_time(self):
+        store = self.open_store()
+        for seq, wt in enumerate((None, "a" * 12, "A" * 12, [], {}, 1, "a" * 11, ""), 1):
+            event = self.event(seq, "host.sample", {"procs": [{"wt": wt}]})
+            expected = (1, 0, False) if seq <= 2 else (0, 1, False)
+            self.assertEqual(self.ingest(store, [event], self.header(last=seq), since=seq-1), expected)
+            if seq <= 2:
+                self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["latest_sample"], event["data"])
+        value = data()
+        value["repos"][0]["worktrees"][0].update(branch=None, detached="b" * 7, head_mtime=None)
+        self.assertEqual(self.ingest(store, [self.inventory(9, value)], self.header(last=9), since=8),
+                         (1, 0, False))
+        self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["worktrees"], value)
+
+    def test_exact_inventory_boundaries_are_accepted(self):
+        store = self.open_store()
+        value = {"repos": []}
+        for index in range(40):
+            repo = copy.deepcopy(data()["repos"][0])
+            repo["repo"] = "r" * 64
+            repo["worktrees"] = [dict(repo["worktrees"][0], id="%012x" % (index * 5 + n),
+                                      name="n" * 64, branch="b" * 120) for n in range(5)]
+            value["repos"].append(repo)
+        self.assertEqual(self.ingest(store, [self.inventory(value=value)]), (1, 0, False))
+        self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["worktrees"], value)
+
+    def test_minimum_names_branches_and_legacy_samples_remain_valid(self):
+        store = self.open_store()
+        value = data()
+        value["repos"][0]["repo"] = "r"
+        value["repos"][0]["worktrees"][0].update(name="n", branch="b")
+        self.assertEqual(self.ingest(store, [self.inventory(value=value)]), (1, 0, False))
+        self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["worktrees"], value)
+        for seq, sample in enumerate(({}, {"procs": None}, {"procs": {}},
+                                      {"procs": [None, {}, "legacy"]}), 2):
+            self.assertEqual(self.ingest(store, [self.event(seq, "host.sample", sample)],
+                                         self.header(last=seq), since=seq-1), (1, 0, False))
+            self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["latest_sample"], sample)
+        empty = {"repos": [{"repo": "lab", "worktrees": []}]}
+        self.assertEqual(self.ingest(store, [self.inventory(6, empty)], self.header(last=6), since=5),
+                         (1, 0, False))
+        self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["worktrees"], empty)
+
+    def test_duplicate_sequence_kind_swap_cannot_create_inventory(self):
+        store = self.open_store()
+        self.assertEqual(self.ingest(store, [self.event()]), (1, 0, False))
+        self.assertEqual(self.ingest(store, [self.inventory()]), (0, 0, False))
+        self.assertIsNone(store.snapshot(100, 3)["hosts"]["alpha"]["worktrees"])
+
+    def test_inventories_do_not_cross_hosts_with_unequal_sequences(self):
+        store = self.open_store()
+        self.assertEqual(self.ingest(store, [self.inventory()]), (1, 0, False))
+        header = dict(self.header(last=9), host_id="beta")
+        event = self.inventory(9, {"repos": []}, host="beta")
+        self.assertEqual(store.ingest("beta", header, [json.dumps(event)], 0, 100), (1, 0, False))
+        hosts = store.snapshot(100, 3)["hosts"]
+        self.assertEqual(hosts["alpha"]["worktrees"], data())
+        self.assertEqual(hosts["beta"]["worktrees"], {"repos": []})
+        reset = dict(self.header(epoch="b" * 32), host_id="beta")
+        self.assertEqual(store.ingest("beta", reset, [], 9, 100), (0, 0, True))
+        hosts = store.snapshot(100, 3)["hosts"]
+        self.assertEqual(hosts["alpha"]["worktrees"], data())
+        self.assertIsNone(hosts["beta"]["worktrees"])
 
     def test_latest_is_host_epoch_and_sequence_scoped_durable_and_independent_of_samples(self):
         store = self.open_store()

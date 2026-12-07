@@ -34,6 +34,13 @@ class DiscoveryTests(unittest.TestCase):
             self.stack.enter_context(patch.object(subprocess, name, side_effect=AssertionError("no subprocess")))
         self.home = self.temp / "home"
         self.home.mkdir()
+        original_open = os.open
+        def opened(path, flags, *args, **kwargs):
+            # Fail before a broken nonblocking control could hang on a FIFO.
+            if not flags & os.O_DIRECTORY:
+                self.assertTrue(flags & os.O_NONBLOCK, "metadata opens must not block")
+            return original_open(path, flags, *args, **kwargs)
+        self.stack.enter_context(patch.object(os, "open", side_effect=opened))
 
     def repo(self, name="lab", head="ref: refs/heads/p4/demo\n"):
         path = self.temp / name
@@ -117,7 +124,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(data["repos"][0]["worktrees"][0]["kind"], "clone")
         self.assertEqual(data["repos"][0]["worktrees"][0]["id"], identity(clone))
         # Agent-discovered standalone lane clones retain clone classification.
-        self.assertEqual(self.discover([clone], self.home)[0], data)
+        self.assertEqual(self.discover([clone], self.home), (data, {101: identity(clone)}))
 
     def test_roots_file_rejects_mode_owner_relative_overlimit_symlink_and_fifo(self):
         roots = self.temp / "clones"
@@ -143,6 +150,235 @@ class DiscoveryTests(unittest.TestCase):
         config.unlink()
         os.mkfifo(str(config), 0o600)
         self.assertEqual(self.discover(home=self.home), ({"repos": []}, {}))
+
+    def test_bad_root_skips_only_itself(self):
+        roots = self.temp / "clones"
+        roots.mkdir()
+        clone = self.repo("clones/lane-x")
+        denied = self.temp / "denied"
+        denied.mkdir()
+        denied.chmod(0)
+        self.addCleanup(denied.chmod, 0o700)
+        alias = self.temp / "alias"
+        alias.symlink_to(roots, target_is_directory=True)
+        config = self.home / "worktree-roots"
+        for bad in (self.temp / "missing", denied, alias):
+            with self.subTest(root=bad.name):
+                config.write_text(str(bad) + "\n" + str(roots) + "\n")
+                config.chmod(0o600)
+                data, links = self.discover(home=self.home)
+                self.assertEqual(links, {})
+                self.assertEqual([w["id"] for r in data["repos"] for w in r["worktrees"]],
+                                 [identity(clone)])
+
+    def test_clone_prefilter_never_follow_stats_symlinks(self):
+        roots = self.temp / "clones"
+        roots.mkdir()
+        clone = self.repo("clones/lane-x")
+        main = self.repo()
+        (roots / "alias").symlink_to(main, target_is_directory=True)
+        bad = roots / "bad-marker"
+        bad.mkdir()
+        (bad / ".git").symlink_to(main / ".git", target_is_directory=True)
+        config = self.home / "worktree-roots"
+        config.write_text(str(roots))
+        config.chmod(0o600)
+        original_open = os.open
+        def opened(path, flags, *args, **kwargs):
+            if flags & os.O_DIRECTORY and str(path) != "/":
+                self.assertTrue(flags & os.O_NOFOLLOW, "directory components must not follow links")
+            return original_open(path, flags, *args, **kwargs)
+        with patch.object(os, "open", side_effect=opened), patch.object(
+                os, "stat", side_effect=AssertionError("follow-stat forbidden")):
+            data, links = self.discover(home=self.home)
+        self.assertEqual(links, {})
+        self.assertEqual([w["id"] for r in data["repos"] for w in r["worktrees"]],
+                         [identity(clone)])
+
+    def test_relative_admin_backlink_is_consistent_from_main_and_linked(self):
+        main = self.repo()
+        linked, admin = self.linked(main)
+        (admin / "gitdir").write_text(os.path.relpath(str(linked / ".git"), str(admin)) + "\n")
+        for start in (main, linked):
+            with self.subTest(start=start.name):
+                data, links = self.discover([start])
+                self.assertEqual({w["id"] for r in data["repos"] for w in r["worktrees"]},
+                                 {identity(main), identity(linked)})
+                self.assertEqual(links, {101: identity(start)})
+
+    def test_double_leading_slash_has_one_identity(self):
+        main = self.repo()
+        linked, admin = self.linked(main)
+        (linked / ".git").write_text("gitdir: /" + str(admin) + "\n")
+        (admin / "gitdir").write_text("/" + str(linked / ".git") + "\n")
+        data, links = self.probe.discover_worktrees({101: str(main), 102: "/" + str(main),
+                                                   103: str(linked)})
+        self.assertEqual(links, {101: identity(main), 102: identity(main), 103: identity(linked)})
+        self.assertEqual([w["id"] for r in data["repos"] for w in r["worktrees"]],
+                         [identity(main), identity(linked)])
+
+    def test_main_enumeration_rechecks_common_backlink_and_marker_basename(self):
+        main = self.repo()
+        linked, admin = self.linked(main)
+        baseline = self.discover([main])[0]["repos"][0]["worktrees"][:1]
+        for filename, contents in (("commondir", "../../other"),
+                                   ("gitdir", str(self.temp / "missing/not-git"))):
+            target = admin / filename
+            before = target.read_text()
+            target.write_text(contents)
+            self.assertEqual(self.discover([main])[0]["repos"][0]["worktrees"], baseline)
+            target.write_text(before)
+        marker = linked / ".git"
+        before = marker.read_text()
+        for contents in (None, "gitdir: " + str(main / ".git/worktrees/other")):
+            if marker.exists():
+                marker.unlink()
+            if contents is not None:
+                marker.write_text(contents)
+            self.assertEqual(self.discover([main])[0]["repos"][0]["worktrees"], baseline)
+        marker.write_text(before)
+
+    def test_linked_admin_must_be_in_worktrees_with_a_valid_entry_name(self):
+        main = self.repo()
+        linked, admin = self.linked(main)
+        original_read = self.probe._wt_read
+        for location in (main / ".git/other/entry", main / ".git/worktrees/bad@entry",
+                         main / ".git/worktrees/a..b"):
+            location.parent.mkdir(exist_ok=True)
+            admin.rename(location)
+            (linked / ".git").write_text("gitdir: " + str(location))
+            def read(path, *args, **kwargs):
+                self.assertFalse(str(path).startswith(str(location) + "/"),
+                                 "invalid admin must be refused before reading it")
+                return original_read(path, *args, **kwargs)
+            with patch.object(self.probe, "_wt_read", side_effect=read):
+                self.assertEqual(self.discover([linked]), ({"repos": []}, {}))
+                self.assertEqual(len(self.discover([main])[0]["repos"][0]["worktrees"]), 1)
+            location.rename(admin)
+
+    def test_roots_exclude_linked_markers_and_keep_later_real_clones(self):
+        main = self.repo()
+        clone = self.repo("clones/lane-x")
+        linked, admin = self.linked(main, "lane-linked")
+        moved = self.temp / "clones/linked"
+        linked.rename(moved)
+        (admin / "gitdir").write_text(str(moved / ".git"))
+        config = self.home / "worktree-roots"
+        config.write_text(str(self.temp / "clones"))
+        config.chmod(0o600)
+        data, links = self.discover(home=self.home)
+        self.assertEqual(links, {})
+        self.assertEqual([w["id"] for r in data["repos"] for w in r["worktrees"]], [identity(clone)])
+
+    def test_file_growth_after_read_is_refused(self):
+        main = self.repo()
+        head = main / ".git/HEAD"
+        original_read = os.read
+        def growing(descriptor, size):
+            self.assertLessEqual(size, 4096)
+            content = original_read(descriptor, size)
+            with head.open("wb") as stream:
+                stream.write(b"x" * 4097)
+            return content
+        with patch.object(os, "read", side_effect=growing):
+            with self.assertRaises(ValueError):
+                self.probe._wt_read(str(head))
+
+    def test_duplicate_missing_backlinks_emit_one_id(self):
+        main = self.repo()
+        missing, admin = self.linked(main, "lane-gone", True)
+        _, other = self.linked(main, "lane-other", True)
+        (other / "gitdir").write_text(str(missing / ".git"))
+        data, _ = self.discover([main])
+        self.assertEqual([w["id"] for w in data["repos"][0]["worktrees"]],
+                         [identity(main), identity(missing)])
+
+    def test_exact_file_name_branch_and_roots_boundaries(self):
+        minimum = self.repo("a", "ref: refs/heads/b")
+        self.assertEqual(self.discover([minimum])[1], {101: identity(minimum)})
+        main = self.repo("a" * 64, "ref: refs/heads/" + "b" * 120)
+        self.assertEqual(self.discover([main])[1], {101: identity(main)})
+        head = main / ".git/HEAD"
+        for size in (4096, 4097):
+            head.write_text("x" * size)
+            if size == 4096:
+                self.assertEqual(self.probe._wt_read(str(head))[0], "x" * size)
+            else:
+                with self.assertRaises(ValueError):
+                    self.probe._wt_read(str(head))
+        roots = []
+        for index in range(9):
+            self.repo("clones-%d/lane-x" % index)
+            roots.append(str(self.temp / ("clones-%d" % index)))
+        config = self.home / "worktree-roots"
+        for amount, expected in ((8, 8), (9, 0)):
+            config.write_text("\n".join(roots[:amount]))
+            config.chmod(0o600)
+            self.assertEqual(len(self.discover(home=self.home)[0]["repos"]), expected)
+
+    def test_empty_branch_41_hex_empty_names_and_invalid_pointer_prefix_are_refused(self):
+        main = self.repo()
+        for content in ("ref: refs/heads/", "a" * 41):
+            (main / ".git/HEAD").write_text(content)
+            self.assertEqual(self.discover([main]), ({"repos": []}, {}))
+        self.assertFalse(self.probe._wt_name(""))
+        (main / ".git/HEAD").write_text("ref: refs/heads/main")
+        linked, admin = self.linked(main)
+        (linked / ".git").write_text("notgit: " + str(admin))
+        self.assertEqual(self.discover([linked]), ({"repos": []}, {}))
+
+    def test_location_helpers_refuse_relative_directories_and_control_bytes(self):
+        with patch.object(os, "open", side_effect=AssertionError("relative directory must not open")):
+            with self.assertRaises(ValueError):
+                self.probe._wt_dir(str(self.temp).lstrip("/"))
+        for suffix in ("/.", "/.."):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                self.probe._wt_dir(str(self.temp) + suffix)
+        for location in ("", "a\x00b", "a\x1fb", "a\x7fb"):
+            with self.subTest(location=repr(location)), self.assertRaises(ValueError):
+                self.probe._wt_path(location, str(self.temp))
+        self.assertEqual(self.probe._wt_path("a b", str(self.temp)), str(self.temp / "a b"))
+        self.assertEqual(self.probe._wt_path("a\u0080b", str(self.temp)), str(self.temp / "a\u0080b"))
+
+    def test_bad_cwd_types_and_relative_paths_do_not_disrupt_valid_agents(self):
+        main = self.repo()
+        data, links = self.probe.discover_worktrees({101: None, 102: 1,
+            103: str(main).lstrip("/"), 104: str(main)})
+        self.assertEqual(links, {104: identity(main)})
+        self.assertEqual(len(data["repos"]), 1)
+
+    def test_worktree_cap_never_leaves_dangling_agent_links(self):
+        main = self.repo()
+        paths = [self.linked(main, "lane-%03d" % i)[0] for i in range(200)]
+        data, links = self.discover(paths[-1:] + [main] + paths[:1])
+        ids = {w["id"] for r in data["repos"] for w in r["worktrees"]}
+        self.assertEqual(len(ids), 200)
+        self.assertEqual(links, {102: identity(main), 103: identity(paths[0])})
+        self.assertTrue(set(links.values()) <= ids)
+
+    def test_last_worktree_slot_can_belong_to_a_second_repo(self):
+        main = self.repo()
+        for index in range(198):
+            self.linked(main, "lane-%03d" % index, True)
+        last = self.repo("last")
+        data, links = self.discover([main, last])
+        self.assertEqual(sum(len(r["worktrees"]) for r in data["repos"]), 200)
+        self.assertEqual(links, {101: identity(main), 102: identity(last)})
+
+    def test_failed_enumeration_keeps_one_consistent_inventory_per_repo(self):
+        main = self.repo()
+        linked, _ = self.linked(main)
+        original = self.probe._wt_children
+        failures = [True]
+        def children(path):
+            if failures:
+                failures.pop()
+                raise OSError("invented enumeration failure")
+            return original(path)
+        with patch.object(self.probe, "_wt_children", side_effect=children):
+            data, links = self.discover([main, linked])
+        self.assertEqual(links, {101: identity(main)})
+        self.assertEqual([w["id"] for r in data["repos"] for w in r["worktrees"]], [identity(main)])
 
     def test_hostile_heads_and_folder_names_are_skipped_not_repaired(self):
         main = self.repo()
