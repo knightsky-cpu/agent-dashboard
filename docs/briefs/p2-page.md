@@ -33,4 +33,8 @@ The builder stopped correctly at item 1. Findings: on main the hub accepts hook 
 - **State after a reload comes from history.** The store rebuilds edges, current tools, approval waits, task and turn state by replaying the events it receives from `/history` and then `/events`, the same way the existing logs rebuild. Nothing is read from `/snapshot` for hook state. State older than the history window is not shown; say so in the page's own notes where it matters (for example, an edge whose start is older than the history window is not drawn).
 - Item 1 is now: confirm the hub sends each hook kind by name on `/events` and in `/history` (it does, generically), and pin that assumption with a page-side test using the real event names.
 
+## P2b stop 2, lead resolution (2026-12-07)
+
+When an approval wait closes. An `approval.wait` opens a wait for its session and agent (and tool, when named). It closes at the first later event from the same session and agent that shows the harness moved on: `tool.start`, `tool.end` (approved or denied: a denied tool reports `ok: false`), `turn.stop`, `subagent.start`, `subagent.stop`, `message.send`, `task.create`, `task.done`, or the session's end (`session.end`). A second `approval.wait` keeps the wait open and updates its tool. Nothing closes it by time alone; if no event ever follows, the wait stays open and the card shows how long it has waited. A history window that starts after the wait opened shows no wait, as with edges. Test each closing kind and the stays-open case.
+
 Report to `.tmp/lane-p2b/report-p2b.md`.
