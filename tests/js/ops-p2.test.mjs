@@ -279,10 +279,10 @@ test('P2 repeated hand-offs on one edge each produce a comet when delivered in o
   assert.deepEqual(comets.map(c => c.id), [2, 3]);
 });
 
-test('P2 only a matching tool end clears an unmatched start; session/turn completion does not invent one', () => {
+test('P2 session completion clears an unmatched start without inventing a tool outcome', () => {
   let s = ev(seed(), event(1, 'tool.start', { tool_name: 'Read', tool_use_id: 'use-1' }));
   s = ev(s, event(2, 'turn.stop', { ok: true }));
   s = ev(s, event(3, 'session.end'));
-  assert.equal(root(s).currentTool, 'Read');
+  assert.equal(root(s).currentTool, null);
   assert.equal(root(s).lastToolOk, null);
 });

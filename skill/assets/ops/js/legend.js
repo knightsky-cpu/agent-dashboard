@@ -1,11 +1,12 @@
 // The page legend (prototype #lgCard), collapsible with L or its tab (contract §5, §8).
 // Link notes follow the observed edges; empty history retains the P1 explanation.
 import { shapeSVG } from './inspector.js';
+import { drawnHookEdges } from './store.js';
 
 const shape = h => shapeSVG(h, '#c9d0f0', false);
 
 export function legendHTML(state) {
-  const links = !!state?.edges?.length;
+  const links = drawnHookEdges(state).length > 0;
   const html = '<div class="legend">'
     + '<div class="grp"><b>Status</b><span><i class="sw-busy"></i>busy, in its machine colour</span>'
     + '<span><i class="sw-review"></i>in review</span><span><i class="sw-wait"></i>waiting</span>'
@@ -61,7 +62,7 @@ export function mount(el, ctx) {
   render();
   return {
     render(state, dirty) {
-      const next = !!state?.edges?.length;
+      const next = drawnHookEdges(state).length > 0;
       if (next !== links) { links = next; el.querySelector('.legend').innerHTML = legendHTML(state).replace(/^<div class="legend">|<\/div>$/g, ''); last = null; }
       if (!dirty || dirty.has('ui') || dirty.has('agents') || dirty.has('log')) render();
     },

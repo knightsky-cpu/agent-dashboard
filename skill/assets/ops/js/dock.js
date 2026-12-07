@@ -214,6 +214,9 @@ export function mount(el, ctx) {
   const doc = el.ownerDocument, win = doc.defaultView, html = doc.documentElement;
   const esc = ctx.esc || escape;
   const fill = ctx.view === 'graph' || !!(ctx.opts && ctx.opts.fill);
+  const description = links => (links ? DESC.replace('Routes between agents arrive with P2.',
+    'Observed delegate links (cyan) and message hand-offs (amber). Retained history window only; starts outside it are not drawn.') : DESC)
+    + (fill ? 'F maximise, ' : 'G collapse, F maximise, ') + 'L shows or hides the legends, Escape back.';
   el.classList.add('dock');
   el.classList.toggle('fill', fill);
   el.setAttribute('aria-describedby', 'dkDesc');
@@ -234,8 +237,7 @@ export function mount(el, ctx) {
     + '<button class="dk-btn dk-max" type="button" aria-pressed="false"><span class="ic mx" aria-hidden="true">⤢</span><span class="t">Max</span><kbd>F</kbd></button>'
     + '<button class="dk-btn dk-col" type="button" aria-expanded="true" aria-controls="dkBody"><span class="ic" aria-hidden="true">▾</span><span class="t">Hide</span><kbd>G</kbd></button>'
     + '</div></div>'
-    + '<p id="dkDesc" class="vh">' + DESC + (fill ? 'F maximise, ' : 'G collapse, F maximise, ')
-    + 'L shows or hides the legends, Escape back.</p>'
+    + '<p id="dkDesc" class="vh">' + description(false) + '</p>'
     + '<div class="dk-body" id="dkBody"><p class="dk-note" role="status" hidden></p>'
     + '<div class="dk-view" data-v="holo"></div><div class="dk-view" data-v="ring" hidden></div></div>'
     + '<div class="dk-ft">'
@@ -361,12 +363,12 @@ export function mount(el, ctx) {
     const le = lastEvent(st, esc);
     if (R.last.innerHTML !== le.html) R.last.innerHTML = le.html;
     R.last.title = le.text;
-    const links = !!st?.edges?.length;
+    const links = model.edges.length > 0;
     R.sub.textContent = SUB[mode()] + (links ? ' · observed links' : '');
     if (links && mode() === 'ring') R.sub.textContent = 'every agent on a ring of machine arcs · observed links';
     R.sum.textContent = summary(mode(), state(), c, links);
     if (q('.dk-cts')) q('.dk-cts').title = links ? 'Observed links in the retained history window' : NO_FLIGHT;
-    if (q('[id="dkDesc"]')) q('[id="dkDesc"]').textContent = links ? 'Observed delegate links (cyan) and message hand-offs (amber). Retained history window only; starts outside it are not drawn. Enter opens details. H Holo, R Ring, F maximise, Escape back.' : DESC;
+    if (q('[id="dkDesc"]')) q('[id="dkDesc"]').textContent = description(links);
     const holoKey = q('[data-for="holo"]'), ringKey = q('[data-for="ring"]');
     if (holoKey) holoKey.textContent = links ? '↕ stage · ↔ observed idle time · size CPU · ≈ inferred · delegate cyan · message amber · retained history only' : '↕ stage · ↔ observed idle time · size CPU · ≈ inferred · no links until P2';
     if (ringKey) ringKey.innerHTML = links ? FOOT_RING.replace('no chords until P2', 'observed delegate and message chords · retained history only') : FOOT_RING;

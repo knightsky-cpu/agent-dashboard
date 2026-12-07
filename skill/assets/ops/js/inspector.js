@@ -72,7 +72,7 @@ const hookBlock = (c, a, deps) => hookLines(a, typeof deps?.now === 'function' ?
 const linksBlock = (c, state, m, a) => {
   const keys = a.hookKeys || [];
   const edges = (state.edges || []).filter(e => keys.includes(e.from) || keys.includes(e.to));
-  return '<h4>Observed links</h4><div class="gl">' + (edges.length ? edges.map(e => c.e(e.type + ' · observed')).join('<br>') : (state.edges?.length ? 'No observed links for this identifier in the retained history window' : 'Links arrive with P2; no links in this history window')) + '</div>';
+  return '<h4>Observed links</h4><div class="gl">' + (edges.length ? edges.map(e => c.e(e.type + ' · observed')).join('<br>') : (state.edges?.length ? 'No observed links for this identifier in the retained history window' : 'Links arrive with P2; no links in this history window')) + '. Older state is outside the history window.</div>';
 };
 const head = (c, glyph, name, badge, cls) => '<div class="ih">' + glyph + '<h2>' + c.e(name) + '</h2>' + (badge || '')
   + '<button type="button" class="x" data-close aria-label="Close inspector">×</button></div>' + (cls ? '<div class="ik">' + cls + '</div>' : '');
@@ -96,7 +96,6 @@ function agentHTML(c, state, m, a, ref, deps) {
     + c.row('Harness', c.e(HARN[harness]))
     + hookBlock(c, a, deps)
     + c.row('Task', c.e(a.title || 'none recorded'))
-    + ((state.tasks || []).filter(t => (a.hookKeys || []).includes(t.agent)).map(t => c.row('Hook task id', c.e(t.id) + (t.done ? ' · done' : ' · created'))).join(''))
     + (a.desc ? c.row('Notes', c.e(a.desc)) : '')
     + c.row('Process', harness === 'person' ? 'none (a person)' : ps.length ? c.e(Math.round(cpu) + '% CPU · ' + MB(rss) + ' · ' + n + ' processes')
       : 'no matching process')

@@ -138,6 +138,7 @@ export function cardHTML(c, esc = escape, nowMs) {
     + (c.badge.title ? ' title="' + esc(c.badge.title) + '"' : '') + '>' + esc(c.badge.text) + '</span></div>'
     + (c.inferred ? '<div class="tt dsh">≈ inferred, not in records</div>' : '<div class="tt">' + esc(c.title) + '</div>')
     + hookLines(c, nowMs).map(line => '<div class="tt hook-meta">' + esc(line) + '</div>').join('')
+    + '<div class="tt">Hook state: older state is outside the history window.</div>'
     + '<div class="r4"><span class="pr">' + esc(c.procText) + '</span></div>'
     + (c.stale ? '<div class="tags"><span class="tg tst">' + esc(c.staleText) + '</span></div>' : '')
     + '</div>';

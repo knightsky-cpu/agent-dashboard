@@ -225,10 +225,11 @@ test('mount: renders each part, never rewrites the shell or the accounts slot', 
   assert.equal(h.slot, slot);
 });
 
-test('mount: only dirty parts are rebuilt', () => {
+test('mount: log changes refresh dispatch link notes and leave token panels alone', () => {
   const el = fakeEl(), h = mount(el, ctxOf()), s = full();
   h.render(s, new Set(['log']));
-  assert.equal(el.parts['[data-part="disp"]'].innerHTML, '');
+  assert.match(el.parts['[data-part="disp"]'].innerHTML, /Status counts only/);
+  assert.equal(el.parts['[data-part="tok"]'].innerHTML, '');
   const before = el.parts['[data-part="log"]'].innerHTML;
   el.parts['[data-part="log"]'].innerHTML = 'kept';
   h.render(s, new Set(['agents']));

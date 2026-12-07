@@ -2071,3 +2071,139 @@ test('P2 mounted inspector uses the page clock for elapsed approval waits', asyn
   inspector.render(x.s);
   assert.match(host.textContent, /Waiting for approval.*60 s/);
 });
+
+for (const reduced of [false, true]) test(`P2c Event order keeps its warning with hook links, reduced=${reduced}`, t => {
+  const x = setup({ reduced }); t.after(() => x.handle.destroy());
+  x.s = p2State(x); x.render();
+  click(x, '[data-action="order"]');
+  assert.equal(x.q('[data-action="order"]').getAttribute('aria-pressed'), 'true');
+  assert.match(x.q('.hv-caption').textContent, /event order, not a message between agents/);
+  click(x, '[data-links]');
+  assert.match(x.q('.hv-caption').textContent, /event order, not a message between agents/);
+  click(x, '[data-action="order"]');
+  assert.doesNotMatch(x.q('.hv-caption').textContent, /event order, not a message between agents/);
+});
+
+for (const view of ['ops', 'graph']) test(`P2c ${view} dock description keeps complete shortcuts through link changes`, t => {
+  const x = setup({ view, docked: true, initialRender: false, reduced: true }); t.after(() => x.handle.destroy());
+  const before = x.q('#dkDesc').textContent;
+  x.render();
+  assert.equal(x.q('#dkDesc').textContent, before);
+  for (const linked of [true, false]) {
+    x.s = p2State(x); if (!linked) x.s = { ...x.s, edges: [] }; x.render();
+    const text = x.q('#dkDesc').textContent;
+    assert.match(text, /H Holo \(T alias\), R ring/);
+    assert.match(text, /F maximise, L shows or hides the legends, Escape back\./);
+    if (view === 'ops') assert.match(text, /G collapse/); else assert.doesNotMatch(text, /G collapse/);
+    if (linked) assert.match(text, /Observed delegate links/); else assert.match(text, /arrive with P2/);
+  }
+});
+
+test('P2c mounted dock legend and dispatch follow mapped edges on arrival and removal', async t => {
+  const { mount: mountPanels } = await import('../../skill/assets/ops/js/panels.js');
+  const x = setup({ docked: true, reduced: true }); t.after(() => x.handle.destroy());
+  const legendEl = x.doc.createElement('div'), panelEl = x.doc.createElement('div');
+  x.doc.body.append(legendEl, panelEl);
+  const legend = mountLegend(legendEl, x.ctx), panels = mountPanels(panelEl, x.ctx);
+  t.after(() => { legend.destroy(); panels.destroy(); });
+  const mapped = p2State(x);
+  for (const s of [mapped, { ...mapped, hostMap: {} }, mapped, { ...mapped, edges: [] }]) {
+    x.s = s; x.render();
+    const dirty = new Set(['log']); legend.render(s, dirty); panels.render(s, dirty);
+    const drawn = layoutHolo(s, NOW).edges.length > 0;
+    assert.equal(/observed links/.test(x.q('.dk-sub').textContent), drawn);
+    assert.equal(/Observed delegate and message links/.test(x.q('.dk-sum').textContent), drawn);
+    assert.equal(/observed delegate links/.test(legendEl.textContent), drawn);
+    assert.equal(/Observed links cover/.test(panelEl.textContent), drawn);
+    assert.equal(/until P2/.test(x.q('.dk-ft').textContent), !drawn);
+    assert.equal(/P1 records no hand-off/.test(panelEl.textContent), !drawn);
+    assert.equal(/Observed links/.test(x.q('.dk-cts').title), drawn);
+  }
+});
+
+test('P2c no-link Holo and Ring notes disclose older state outside the history window', t => {
+  const x = setup({ docked: true, reduced: true }); t.after(() => x.handle.destroy());
+  assert.match(x.q('.hv-caption').textContent, /older.*outside.*history window/i);
+  x.ctx.ui.mode = 'ring'; x.render();
+  assert.match(x.q('[data-link-note]').textContent, /older.*outside.*history window/i);
+});
+
+test('P2c moving Holo handoff starts at the sender and Links off suppresses its comet', t => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  x.s = p2State(x); x.render();
+  const scene = layoutHolo(x.s, NOW), cam = holo.fitOverview(scene, camera(), { width: 382, height: 382 });
+  const msg = scene.comets.find(c => c.type === 'message'); assert.ok(msg);
+  const sender = project(scene.byId[msg.fromNode].position, cam, { width: 382, height: 382 });
+  const moves = x.draws.filter(d => d.op === 'moveTo' && d.width === 1.5);
+  assert.equal(moves.length, 28);
+  assert.ok(Math.abs(moves[14].args[0] - sender.x) < 1e-7 && Math.abs(moves[14].args[1] - sender.y) < 1e-7, 'message trail starts on the sender node');
+  x.draws.length = 0; click(x, '[data-links]'); x.tick();
+  assert.equal(x.q('[data-links]').getAttribute('aria-pressed'), 'false');
+  assert.equal(x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5).length, 14, 'only the non-message core comet remains');
+  x.draws.length = 0; click(x, '[data-links]'); x.tick();
+  assert.equal(x.draws.filter(d => d.op === 'lineTo' && d.width === 1.5).length, 28);
+});
+
+test('P2c Holo dims stale endpoint links to alpha .2', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  x.s = p2State(x); x.s.hosts = { alpha: { stale: true } }; x.draws.length = 0; x.render();
+  const lines = x.draws.filter(d => d.op === 'lineTo' && [1.2, 2.2].includes(d.width));
+  assert.equal(lines.length, 2); assert.ok(lines.every(d => d.alpha === .2));
+});
+
+const ringSetup = t => {
+  const x = setup({ reduced: true, docked: true }); t.after(() => x.handle.destroy());
+  x.ctx.ui.mode = 'ring';
+  const host = x.q('.dk-view[data-v="ring"]'); host.clientWidth = 704; host.clientHeight = 440;
+  return x;
+};
+
+test('P2c Ring readout includes unmapped and inferred approval waits', t => {
+  const x = ringSetup(t); x.s = p2State(x);
+  x.s = reduce(x.s, { type: 'event', id: 3, now: NOW, env: { kind: 'approval.wait', host_id: 'unmapped-1', ts: NOW / 1000, provenance: 'observed', data: { harness: 'claude', session_id: 'session-2', hook_pid: 202 } } });
+  x.render();
+  assert.match(x.q('.rg-core').textContent, /01waiting/);
+  x.s = { ...x.s, machines: [{ ...x.s.machines[0], agents: [], unrecorded: [{ name: 'scratch', tool: 'claude', proc: { pids: [42] }, provenance: 'inferred' }] }] };
+  x.s = reduce(x.s, { type: 'event', id: 4, now: NOW, env: { kind: 'approval.wait', host_id: 'source-1', ts: NOW / 1000, provenance: 'observed', data: { harness: 'claude', session_id: 'session-1', hook_pid: 42 } } });
+  x.render(); assert.match(x.q('.rg-core').textContent, /02waiting/);
+});
+
+test('P2c Ring keys link note direction arrows and stale chord alpha follow drawn edges', t => {
+  const x = ringSetup(t); x.s = p2State(x); x.draws.length = 0; x.render();
+  assert.match(x.q('.rg-side .sgk').textContent, /observed delegate.*message.*chords/);
+  assert.doesNotMatch(x.q('.rg-side .sgk').textContent, /until P2/);
+  assert.match(x.q('[data-link-note]').textContent, /Observed hand-offs only/);
+  assert.doesNotMatch(x.q('[data-link-note]').textContent, /until P2/);
+  const lines = x.draws.filter(d => d.op === 'lineTo' && d.width === 2.2 && d.stroke === '#00e5ff');
+  assert.ok(lines.length > 2);
+  assert.deepEqual(lines.at(-1).args, lines.at(-2).args, 'both arrow wings meet at the recipient');
+  assert.deepEqual(lines.at(-1).args, lines.at(-3).args, 'arrow points to the end of the chord');
+  x.s = { ...x.s, hosts: { alpha: { stale: true } } }; x.draws.length = 0; x.render();
+  const stale = x.draws.filter(d => d.op === 'lineTo' && [1.2, 2.2].includes(d.width));
+  assert.ok(stale.length > 0); assert.ok(stale.every(d => d.alpha === .2));
+  x.s = { ...x.s, edges: [] }; x.render();
+  assert.match(x.q('.rg-side .sgk').textContent, /no chords until P2/);
+  assert.match(x.q('[data-link-note]').textContent, /No traffic until P2/);
+});
+
+test('P2c Ring redraws chords on an edges-only history change and erases them on removal', t => {
+  const x = ringSetup(t), linked = { ...p2State(x), pulses: [] };
+  x.s = { ...linked, edges: [] }; x.render(); x.draws.length = 0;
+  x.s = linked; x.render();
+  assert.ok(x.draws.some(d => d.op === 'lineTo' && d.width === 2.2 && d.stroke === '#00e5ff'));
+  x.draws.length = 0; x.s = { ...linked, edges: [] }; x.render();
+  assert.ok(x.draws.some(d => d.op === 'clearRect'));
+  assert.equal(x.draws.some(d => d.op === 'lineTo' && d.width === 2.2 && d.stroke === '#00e5ff'), false);
+});
+
+test('P2c mounted pipeline passes its render clock to elapsed wait lines', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  x.s = p2State(x);
+  x.s = reduce(x.s, { type: 'event', id: 3, now: NOW, env: { kind: 'approval.wait', host_id: 'source-1', ts: NOW / 1000, ts_ingest: NOW / 1000, provenance: 'observed', data: { harness: 'claude', session_id: 'session-1', hook_pid: 42 } } });
+  x.now = NOW + 60000;
+  const el = x.doc.createElement('div'); x.doc.body.append(el);
+  const pipeline = mountPipeline(el, { ...x.ctx, view: 'pipeline' }); t.after(() => pipeline.destroy());
+  pipeline.render(x.s);
+  assert.match(el.textContent, /Waiting for approval · 60 s/);
+  assert.doesNotMatch(el.textContent, /Waiting for approval · time unknown/);
+});

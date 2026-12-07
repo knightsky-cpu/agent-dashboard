@@ -415,7 +415,8 @@ export function mount(el, ctx) {
     const key = q('.sgk');
     const keyHTML = (links ? KEY_RING.replace('no chords until P2: routes between agents are not recorded yet', 'observed delegate (cyan) and message (amber) chords; retained history window only') : KEY_RING).replace(/^<div class="sgk">|<\/div>$/g, '');
     if (key && key.innerHTML !== keyHTML) key.innerHTML = keyHTML;
-    q('[data-link-note]').textContent = links ? 'Observed hand-offs only; no message content. Links leave with their start event in the retained history window.' : TALKERS;
+    q('[data-link-note]').textContent = (links ? 'Observed hand-offs only; no message content. Links leave with their start event in the retained history window.' : TALKERS)
+      + ' Older state is outside the history window.';
     const bs = [JSON.stringify(model.edges), layoutSig, model.agents.map(a => a.id + a.status + a.fill + a.stale).join(','), model.machines.map(m => m.id + m.color + m.stale + m.staleText + m.breaks + m.name).join(','),
       JSON.stringify(LV), hov, sel, G && G.hub].join('|');
     if (bs !== baseSig) {

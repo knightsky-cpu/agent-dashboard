@@ -6,6 +6,7 @@ import { esc, hex } from './fmt.js';
 import { norm } from './provenance.js';
 import { emptyText, dispatch, tokens, contexts } from './derive.js';
 import { machineOf, hostOf } from './views.js';
+import { drawnHookEdges } from './store.js';
 
 export const LOG_ROWS = 120;
 const CTX_ROWS = 6;
@@ -117,7 +118,7 @@ export function dispatchHTML(state) {
       + '<span class="bar"><i data-w="' + (r.n ? Math.round((r.par * 100) / r.n) : 0) + '"></i></span></div>';
   });
   return rows.join('') + '<p class="note"><b>' + d.par + '</b> busy now (par), <b>' + d.ser
-    + '</b> in review or waiting (ser). Status counts only. ' + (state.edges?.length ? 'Observed links cover the retained history window only; a missing start draws no edge.' : 'P1 records no hand-off order. Hook state covers the retained history window only.') + '</p>';
+    + '</b> in review or waiting (ser). Status counts only. ' + (drawnHookEdges(state).length ? 'Observed links cover the retained history window only; a missing start draws no edge.' : 'P1 records no hand-off order. Hook state covers the retained history window only.') + '</p>';
 }
 
 // ---------- tokens and context ----------
@@ -193,7 +194,7 @@ export function shellHTML(opts = {}) {
 }
 
 const LOG_KEYS = ['log', 'machines', 'hosts', 'ui'];
-const DISP_KEYS = ['machines', 'agents', 'hosts'];
+const DISP_KEYS = ['machines', 'agents', 'hosts', 'log'];
 const TOK_KEYS = ['machines', 'agents'];
 
 export function mount(el, ctx = {}) {

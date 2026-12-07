@@ -145,13 +145,23 @@ const strings = (d, keys) => Object.fromEntries(keys.filter(k => idOk(own(d, k))
 function hookData(kind, d) {
   if (![...HOOK_KINDS, 'session.end', 'turn.start', 'turn.end'].includes(kind)
     || !['claude', 'codex', 'agy'].includes(d.harness) || !idOk(d.session_id)) return null;
+  const lab = strings(d.lab, ['agent_id', 'role', 'task_id', 'parent']);
   return { ...strings(d, ['harness', 'session_id', 'agent_id', 'parent', 'tool_name', 'tool_use_id', 'recipient', 'task_id']),
     ...(Number.isInteger(d.hook_pid) && d.hook_pid > 0 ? { hook_pid: d.hook_pid } : {}),
     ...(typeof d.ok === 'boolean' ? { ok: d.ok } : {}),
-    ...(isObj(d.lab) ? { lab: strings(d.lab, ['agent_id', 'role', 'task_id', 'parent']) } : {}) };
+    ...(Object.keys(lab).length ? { lab } : {}) };
 }
 function replayHooks(log, lastId) {
   const agents = new Map(), edges = new Map(), tasks = new Map();
+  // Terminal ids belong to this replay/window only. A late start cannot undo
+  // an end already received for that identifier, regardless of arrival order.
+  const endedTools = new Map(), endedDelegates = new Set(), endedSessions = new Set();
+  const closers = new Map(), waits = new Map();
+  const later = (a, b) => !b || (fin(a.ts) !== null && fin(b.ts) !== null && a.ts !== b.ts ? a.ts > b.ts : a.id > b.id);
+  const closeWait = (a, e) => {
+    if (later(e, closers.get(a.key))) closers.set(a.key, e);
+    if (later(e, waits.get(a.key))) a.wait = null;
+  };
   const agent = (e, d, session = d.session_id, id = actorId(d)) => {
     const key = scope(e.hostId, d.harness, session, id);
     if (!agents.has(key)) agents.set(key, { key, hostId: e.hostId, harness: d.harness, sessionId: session, agentId: id || null,
@@ -170,25 +180,30 @@ function replayHooks(log, lastId) {
     if (!d || e.provenance !== 'observed') continue;
     // P1 telemetry alone does not create a hook agent. It can update an existing one.
     const key = scope(e.hostId, d.harness, d.session_id, actorId(d));
+    const sessionKey = scope(e.hostId, d.harness, d.session_id);
     if (e.kind === 'session.end') {
+      endedSessions.add(sessionKey);
       for (const b of agents.values()) if (b.hostId === e.hostId && b.harness === d.harness && b.sessionId === d.session_id) {
-        b.wait = null;
+        b.wait = null; b.openTools = {}; b.currentTool = null;
       }
     }
     if (!HOOK_KINDS.includes(e.kind) && !agents.has(key)) continue;
     const a = agent(e, d);
     // Subagent events identify the child; an absent parent denotes the enclosing
     // session. Its hook pid belongs to that session, never to the child.
-    if (Number.isInteger(d.hook_pid) && !e.kind.startsWith('subagent.')) a.pid = d.hook_pid;
+    if (!a.agentId && Number.isInteger(d.hook_pid) && !e.kind.startsWith('subagent.')) a.pid = d.hook_pid;
     if (d.lab) a.lab = { ...d.lab }; // declared only; never used to join or draw edges
-    if (e.kind === 'approval.wait') {
+    if (e.kind === 'approval.wait' && !endedSessions.has(sessionKey) && later(e, closers.get(key)) && later(e, waits.get(key))) {
       a.wait = { key, tool: d.tool_name || null, since: a.wait ? a.wait.since : fin(e.ts_ingest) ?? fin(e.ts), id: e.id };
-    } else if (CLOSE_WAIT.has(e.kind)) a.wait = null;
+      waits.set(key, e);
+    } else if (CLOSE_WAIT.has(e.kind)) closeWait(a, e);
     if (e.kind === 'tool.start' && d.tool_use_id && d.tool_name) {
-      a.openTools = { ...a.openTools, [d.tool_use_id]: d.tool_name };
+      if (!endedSessions.has(sessionKey) && !endedTools.get(key)?.has(d.tool_use_id)) a.openTools = { ...a.openTools, [d.tool_use_id]: d.tool_name };
       if (d.harness === 'codex') a.lastTurnResult = 'unknown';
     }
     if (e.kind === 'tool.end') {
+      if (!endedTools.has(key)) endedTools.set(key, new Set());
+      endedTools.get(key).add(d.tool_use_id);
       const { [d.tool_use_id]: ended, ...rest } = a.openTools;
       a.openTools = rest;
       a.lastToolOk = typeof d.ok === 'boolean' ? d.ok : null;
@@ -200,8 +215,13 @@ function replayHooks(log, lastId) {
     if (e.kind.startsWith('subagent.') && d.agent_id) {
       const parent = agent(e, d, d.parent || d.session_id, '');
       if (!d.parent && Number.isInteger(d.hook_pid)) parent.pid = d.hook_pid;
-      if (e.kind === 'subagent.start') link(e, 'delegate', parent, a);
-      else for (const [k, edge] of edges) if (edge.type === 'delegate' && edge.to === a.key) edges.delete(k);
+      closeWait(parent, e);
+      if (e.kind === 'subagent.start') {
+        if (!endedDelegates.has(a.key)) link(e, 'delegate', parent, a);
+      } else {
+        endedDelegates.add(a.key);
+        for (const [k, edge] of edges) if (edge.type === 'delegate' && edge.to === a.key) edges.delete(k);
+      }
     }
     if (e.kind === 'message.send' && d.recipient) {
       const recipient = agent(e, d, d.session_id, d.recipient === d.session_id ? '' : d.recipient);
@@ -209,7 +229,7 @@ function replayHooks(log, lastId) {
     }
     if ((e.kind === 'task.create' || e.kind === 'task.done') && d.task_id) {
       const k = scope(e.hostId, d.harness, d.session_id, d.task_id), prev = tasks.get(k);
-      tasks.set(k, { key: k, id: d.task_id, agent: a.key, done: e.kind === 'task.done',
+      tasks.set(k, { key: k, id: d.task_id, agent: a.key, done: prev?.done || e.kind === 'task.done',
         first: prev ? prev.first : fin(e.ts), last: fin(e.ts) });
     }
   }
@@ -256,6 +276,13 @@ export function hookEdges(state, nodes) {
     const from = byKey.get(e.from), to = byKey.get(e.to);
     return from && to && from.id !== to.id ? [{ ...e, from: from.id, to: to.id }] : [];
   });
+}
+// Notes use the same endpoint and ambiguity guards as both graph renderers.
+// These logical card ids need no canvas geometry or scene layout.
+export function drawnHookEdges(state) {
+  const nodes = hookMachines(state).flatMap(m => ['agents', 'unrecorded'].flatMap(group =>
+    (m[group] || []).map(a => ({ id: JSON.stringify([m.id, group, a.name]), hookKeys: a.hookKeys }))));
+  return hookEdges(state, nodes);
 }
 export function hookLines(a, nowMs) {
   return [...(a.hookTasks || []).map(t => 'Task id: ' + t.id + (t.done ? ' · done' : ' · created')), ...(a.hooks || (a.hook ? [a.hook] : [])).flatMap(h => [

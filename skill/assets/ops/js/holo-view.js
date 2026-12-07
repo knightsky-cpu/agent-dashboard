@@ -265,13 +265,13 @@ export function mount(el, ctx) {
       q('[data-action="auto"]').disabled = rm();
       q('[data-action="order"]').setAttribute('aria-pressed', String(mem.order));
       replace(q('.hv-links'), scene.edges.length ? '<button type="button" data-links data-action="links" aria-pressed="' + (mem.links !== false) + '">Links</button>' : '');
-      q('.hv-caption').textContent = scene.edges.length
+      q('.hv-caption').textContent = (scene.edges.length
         ? 'Observed delegate links (cyan) and message hand-offs (amber). ' + (rm() ? 'Static highlights.' : 'Hand-offs send comets between their endpoints.') + ' Links cover the retained history window only; a missing start draws no edge.'
         : rm()
         ? 'Observed events receive a static highlight. No links between agents are recorded.'
-        : mem.order
-        ? 'Observed event order, not a message between agents. Ribbons fade after each event.'
-        : 'Observed events send a comet from the machine core. No links between agents are recorded.';
+        : 'Observed events send a comet from the machine core. No links between agents are recorded.')
+        + (mem.order ? ' Observed event order, not a message between agents. Ribbons fade after each event.' : '')
+        + ' Older state is outside the history window.';
     }
     const degrees = v => Math.round(v * 180 / Math.PI);
     output.textContent = 'CAM θ ' + String((degrees(mem.cam.azimuth) + 360) % 360).padStart(3, '0') + '° · φ '
