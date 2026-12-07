@@ -26,4 +26,11 @@ Branch `p2/page`, base main as the lead names it. Built on the Bravo in a lane c
 - **Memory rule:** run every node command as `bash -c 'ulimit -v 6000000; exec timeout 600 node --max-old-space-size=2048 --test --test-timeout=120000 <files>'`, at most two at a time, mutants one after another.
 - Files: `skill/assets/ops/` (JS and CSS) and `tests/js/`. Never change `live.py`, `hub_store.py`, routes, ports or host checks. The lead does the browser check at the Duo sizes before review.
 
+## P2b stop 1, lead resolution (2026-12-07)
+
+The builder stopped correctly at item 1. Findings: on main the hub accepts hook events from `claude` only (Codex and agy acceptance arrives with K2, under review), and `/snapshot` carries no hook state, while `/events` sends every stored kind by name and `/history` returns stored events. Resolution, no server change:
+- **Harness is generic on the page.** Build and test the page for `claude`, `codex` and `agy` events alike, from synthetic events. Do not depend on the hub accepting Codex or agy today; the page simply shows whatever arrives.
+- **State after a reload comes from history.** The store rebuilds edges, current tools, approval waits, task and turn state by replaying the events it receives from `/history` and then `/events`, the same way the existing logs rebuild. Nothing is read from `/snapshot` for hook state. State older than the history window is not shown; say so in the page's own notes where it matters (for example, an edge whose start is older than the history window is not drawn).
+- Item 1 is now: confirm the hub sends each hook kind by name on `/events` and in `/history` (it does, generically), and pin that assumption with a page-side test using the real event names.
+
 Report to `.tmp/lane-p2b/report-p2b.md`.
