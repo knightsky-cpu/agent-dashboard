@@ -177,3 +177,97 @@ func TestEndNotificationSurvivesAuditPanic(t *testing.T) {
 		})
 	}
 }
+
+// Lazy expiry and timer expiry have the same notification contract as explicit
+// revocation. Keep timers pending so the selected wrapper discovers expiry;
+// the timer case invokes only the captured session callback, not ticket timers.
+func TestExpiryNotificationSurvivesSeamPanic(t *testing.T) {
+	for _, operation := range []string{"Allowed", "Touch", "Get", "MintTicket", "UseTicket", "Timer"} {
+		for _, seam := range []string{"audit", "session-stop", "ticket-stop"} {
+			t.Run(operation+"/"+seam, func(t *testing.T) {
+				table, clock := newTable(t)
+				item, err := table.Create("device-1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				grant, err := table.MintTicket(item.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// UseTicket consumes its own grant before discovering expiry.
+				// A second grant exercises Stop after the session is deleted.
+				pending, err := table.MintTicket(item.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantPanic := "injected Stop failure"
+				if seam == "audit" {
+					log, err := audit.New(panicAuditWriter{}, clock.Now, bytes.NewReader(make([]byte, 32)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					table.config.Audit = log
+					wantPanic = "injected audit failure"
+				} else {
+					table.with(func(s *tableState) {
+						if seam == "session-stop" {
+							s.sessions[item.ID].timer = panicStopTimer{}
+						} else {
+							s.tickets[pending].timer = panicStopTimer{}
+						}
+					})
+				}
+				var notifications atomic.Int32
+				table.OnEnd(func(id string) {
+					if id != item.ID || table.Allowed(id) {
+						t.Error("expiry callback did not observe invalidation")
+					}
+					notifications.Add(1)
+				})
+				clock.mu.Lock()
+				clock.now = clock.now.Add(11 * time.Minute)
+				expireSession := clock.timers[0].call
+				clock.mu.Unlock()
+				recovered := make(chan any, 1)
+				go func() {
+					defer func() { recovered <- recover() }()
+					switch operation {
+					case "Allowed":
+						table.Allowed(item.ID)
+					case "Touch":
+						table.Touch(item.ID)
+					case "Get":
+						table.Get(item.ID)
+					case "MintTicket":
+						table.MintTicket(item.ID)
+					case "UseTicket":
+						table.UseTicket(item.ID, grant)
+					case "Timer":
+						expireSession()
+					}
+				}()
+				select {
+				case value := <-recovered:
+					if value != wantPanic {
+						t.Fatalf("panic=%v, want %s", value, wantPanic)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("expiry or reentrant notification hung during seam panic")
+				}
+				checked := make(chan bool, 1)
+				go func() { checked <- table.Allowed(item.ID) || table.Touch(item.ID) }()
+				select {
+				case allowed := <-checked:
+					if allowed {
+						t.Error("expired session survived seam panic")
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("table lock not released after expiry panic")
+				}
+				if got := notifications.Load(); got != 1 {
+					t.Errorf("OnEnd notifications=%d, want 1", got)
+				}
+			})
+		}
+	}
+}

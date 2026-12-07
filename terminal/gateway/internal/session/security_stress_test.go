@@ -32,17 +32,20 @@ func TestConcurrentKillLeavesNoAuthority(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			for round := 0; round < 2048; round++ {
 				table := contentionTable(t)
+				table.config.Now = func() time.Time { runtime.Gosched(); return time.Unix(100, 0) }
 				old, err := table.Create("device-1")
 				if err != nil {
 					t.Fatal(err)
 				}
 				start := make(chan struct{})
+				ready := make(chan struct{}, 9)
 				var workers sync.WaitGroup
 				values := make([]string, 8)
 				for i := range values {
 					workers.Add(1)
 					go func() {
 						defer workers.Done()
+						ready <- struct{}{}
 						<-start
 						if operation == "Rotate" {
 							next, _ := table.Rotate(old.ID, PairingRotation)
@@ -56,7 +59,10 @@ func TestConcurrentKillLeavesNoAuthority(t *testing.T) {
 					}()
 				}
 				workers.Add(1)
-				go func() { defer workers.Done(); <-start; table.Kill() }()
+				go func() { defer workers.Done(); ready <- struct{}{}; <-start; table.Kill() }()
+				for range 9 {
+					waitForSignal(t, ready)
+				}
 				close(start)
 				joinContenders(t, &workers)
 				for _, value := range values {
@@ -83,15 +89,18 @@ func TestConcurrentKillLeavesNoAuthority(t *testing.T) {
 
 // Splitting validation from consumption can admit the same credential twice.
 // Reuse a clean table, but mint a different credential for every joined round.
+// This is bounded stress: readiness and yielding Now raise contention, while
+// the larger round budget also covers short helper transactions under load.
 func TestContendedCredentialsHaveOneWinner(t *testing.T) {
 	for _, kind := range []string{"bootstrap", "ticket"} {
 		t.Run(kind, func(t *testing.T) {
 			table := contentionTable(t)
+			table.config.Now = func() time.Time { runtime.Gosched(); return time.Unix(100, 0) }
 			item, err := table.Create("device-1")
 			if err != nil {
 				t.Fatal(err)
 			}
-			for round := 0; round < 2048; round++ {
+			for round := 0; round < 16384; round++ {
 				var value string
 				if kind == "bootstrap" {
 					value, err = table.NewBootstrap()
@@ -102,12 +111,14 @@ func TestContendedCredentialsHaveOneWinner(t *testing.T) {
 					t.Fatal(err)
 				}
 				start := make(chan struct{})
+				ready := make(chan struct{}, 8)
 				var workers sync.WaitGroup
 				var winners atomic.Int32
 				for range 8 {
 					workers.Add(1)
 					go func() {
 						defer workers.Done()
+						ready <- struct{}{}
 						<-start
 						ok := false
 						if kind == "bootstrap" {
@@ -119,6 +130,9 @@ func TestContendedCredentialsHaveOneWinner(t *testing.T) {
 							winners.Add(1)
 						}
 					}()
+				}
+				for range 8 {
+					waitForSignal(t, ready)
 				}
 				close(start)
 				joinContenders(t, &workers)
@@ -336,12 +350,22 @@ func TestDeviceRevokeCallbacksSeeNoRotatableSession(t *testing.T) {
 	}
 }
 
-// The scan-only phase of a split RevokeDevice has no clock/entropy/audit seam,
+// The scan-only phase of a split RevokeDevice (or Kill without a bootstrap)
+// has no clock/entropy/audit seam,
 // so no existing pause can select its unlock. Bound the search instead: eight
 // live rotation chains contend with revoke in every joined round. Yielding at
 // the existing Now seam keeps lock contenders active without production hooks.
 // A replacement made between scan and end must be refused after revoke returns.
 func TestDeviceRevokeAgainstRotationChains(t *testing.T) {
+	testEndAgainstRotationChains(t, false)
+}
+
+func TestKillAgainstRotationChains(t *testing.T) {
+	testEndAgainstRotationChains(t, true)
+}
+
+func testEndAgainstRotationChains(t *testing.T, kill bool) {
+	t.Helper()
 	for round := 0; round < 2048; round++ {
 		table := contentionTable(t)
 		table.config.Now = func() time.Time { runtime.Gosched(); return time.Unix(100, 0) }
@@ -381,7 +405,16 @@ func TestDeviceRevokeAgainstRotationChains(t *testing.T) {
 			}()
 		}
 		workers.Add(1)
-		go func() { defer workers.Done(); ready <- struct{}{}; <-start; table.RevokeDevice("device-1") }()
+		go func() {
+			defer workers.Done()
+			ready <- struct{}{}
+			<-start
+			if kill {
+				table.Kill()
+			} else {
+				table.RevokeDevice("device-1")
+			}
+		}()
 		for range 9 {
 			waitForSignal(t, ready)
 		}
@@ -390,14 +423,21 @@ func TestDeviceRevokeAgainstRotationChains(t *testing.T) {
 		for i, original := range originals {
 			for _, item := range append([]Session{original}, replacements[i]...) {
 				if table.Allowed(item.ID) {
-					t.Fatalf("rotated device session survived RevokeDevice, round %d", round)
+					t.Fatalf("rotated session survived completed end (Kill=%v), round %d", kill, round)
 				}
 				if ended[item.ID] != 1 {
 					t.Fatalf("device end callbacks=%d, want 1, round %d", ended[item.ID], round)
 				}
 			}
 		}
-		if ended[other.ID] != 0 || !table.Allowed(other.ID) {
+		if kill {
+			if ended[other.ID] != 1 || table.Allowed(other.ID) {
+				t.Fatal("Kill missed unrelated device")
+			}
+			if _, err := table.Create("device-1"); err == nil {
+				t.Fatal("Kill permitted new authority")
+			}
+		} else if ended[other.ID] != 0 || !table.Allowed(other.ID) {
 			t.Fatal("unrelated device revoked")
 		}
 	}
