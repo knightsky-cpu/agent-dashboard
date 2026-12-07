@@ -664,6 +664,21 @@ class HooksTests(CollectorCase):
         self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "adapter.unsupported"])
         self.assertEqual(list(self.inbox.iterdir()), [])
 
+    def test_quiet_anchor_moves_on_rename_without_restarting_adapter(self):
+        self.path.write_bytes(self.line() + b'{"v":1,')
+        writer, adapter = self.spool(), self.adapter()
+        adapter.poll(writer, 1000)
+        self.clock.elapsed = 60
+        with patch.object(writer, "emit", side_effect=OSError("synthetic spool failure")):
+            adapter.poll(writer, 1060)
+        private, = self.inbox.iterdir()
+        self.assertTrue(private.name.startswith(".draining-"))
+        self.assertEqual([event["kind"] for event in self.events()], ["tool.start"])
+        self.clock.elapsed = 61
+        adapter.poll(writer, 1061)
+        self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "adapter.unsupported"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
     def test_tail_growth_during_quiet_check_restarts_wait_for_both_names(self):
         writer, adapter = self.spool(), self.adapter()
         for private in (False, True):
@@ -1092,6 +1107,12 @@ class HooksTests(CollectorCase):
                 self.assertEqual(list(self.inbox.iterdir()), [])
 
     def test_real_parallel_hooks_deliver_exactly_once_during_frequent_retirement(self):
+        self.check_parallel_hooks((2, 5))
+
+    def test_real_fifty_way_hooks_deliver_exactly_once_during_frequent_retirement(self):
+        self.check_parallel_hooks((50,))
+
+    def check_parallel_hooks(self, concurrencies):
         writer, adapter = self.spool(), self.adapter()
         expected = {}
 
@@ -1103,7 +1124,7 @@ class HooksTests(CollectorCase):
                                     env={"LAB_COLLECTOR_HOME": str(self.home), "HOME": str(self.home)}, timeout=120)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
 
-        for concurrency in (2, 5, 50):
+        for concurrency in concurrencies:
             for sessions in (1, 4):
                 with self.subTest(concurrency=concurrency, sessions=sessions):
                     with ThreadPoolExecutor(max_workers=concurrency) as pool:

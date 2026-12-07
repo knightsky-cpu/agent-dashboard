@@ -14,6 +14,8 @@ MAX_INPUT_BYTES = 1048576
 MAX_LINE_BYTES = 4096
 MAX_FILE_BYTES = 1048576
 APPEND_WAIT = 0.100
+APPEND_ATTEMPTS = 201
+APPEND_CEILING = 1.0
 RETRY_SLEEP = 0.0005
 
 
@@ -24,7 +26,16 @@ def _address_free(value):
     number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
     if re.search(number + r"(?:\." + number + r"){3}", value):
         return False
-    if re.search(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}(?![A-Za-z0-9])", value):
+    if "ipv6-literal" in value.lower():
+        return False
+    # Scan maximal numeric chains so five-part version labels stay allowed.
+    for match in re.finditer(r"[0-9]+(?:[-_][0-9]+)+", value):
+        parts = re.split(r"[-_]", match.group())
+        if len(parts) == 4 and all(int(part) <= 255 for part in parts):
+            return False
+    # Glued letters cannot be distinguished from ordinary hyphenated words;
+    # e.g. gaa-bb-cc-dd-ee-ff stays allowed, as does release-1-2-3-4-5.
+    if re.search(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{1,2}-){5}[0-9A-Fa-f]{1,2}(?![A-Za-z0-9])", value):
         return False
     # Every run is scanned, even glued to letters; a following %zone is
     # outside the run. Windows include empty tokens so :: is preserved.
@@ -171,20 +182,23 @@ def _append(home, session, raw):
             if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
                 return
             name = "claude-%s.jsonl" % session
-            # Contention and retirement share a 100 ms elapsed wait budget.
-            # After it expires, one final nonblocking attempt checks readiness;
-            # a scheduler oversleep must not discard an already available file.
-            deadline = time.monotonic() + APPEND_WAIT
-            first_attempt = True
-            expired = False
+            # Both floors precede one final nonblocking readiness attempt.
+            # Keep yielding to a delayed writer, reserving the final 100 ms
+            # for remaining attempts if scheduler oversleeps used the budget.
+            started = time.monotonic()
+            attempts = 0
+            final_attempt = False
             while True:
-                if not first_attempt:
-                    if expired:
-                        return
-                    if time.monotonic() < deadline:
+                elapsed = time.monotonic() - started
+                if final_attempt or elapsed >= APPEND_CEILING:
+                    return
+                final_attempt = attempts >= APPEND_ATTEMPTS and elapsed >= APPEND_WAIT
+                if attempts and not final_attempt:
+                    if elapsed < APPEND_CEILING - APPEND_WAIT:
                         time.sleep(RETRY_SLEEP)
-                    expired = time.monotonic() >= deadline
-                first_attempt = False
+                    if time.monotonic() - started >= APPEND_CEILING:
+                        return
+                attempts += 1
                 try:
                     descriptor = os.open(name, os.O_RDWR | os.O_APPEND | os.O_CREAT |
                                          os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=inbox)

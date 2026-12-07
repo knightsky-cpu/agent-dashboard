@@ -46,14 +46,19 @@ HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invali
                     "host-aa:bb:cc:dd:ee:ff", "host_aa:bb:cc:dd:ee:ff", "x:aa:bb:cc:dd:ee:ff",
                     "eth0.aa:bb:cc:dd:ee:ff", "host-aa-bb-cc-dd-ee-ff", "host-aabb.ccdd.eeff",
                     "aabb.ccdd.eeff.local", "nic_00-1b-63-84-45-e6",
-                    "host-2001:db8::1.:8080", "host_2001:db8::1.%zone", "host_aabb.ccdd.eeff:22.")
+                    "host-2001:db8::1.:8080", "host_2001:db8::1.%zone", "host_aabb.ccdd.eeff:22.",
+                    "2001:db8:1234:5678:9abc:def0:1111:2222",
+                    "host-2001:db8:1234:5678:9abc:def0:1111:2222.dev",
+                    "cafe2001:db8:1234:5678:9abc:def0:1111:2222beef",
+                    "0-1b-63-84-45-e6", "ip-192-0-2-1", "192_0_2_1",
+                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net")
 PLAIN_METADATA = ("lane-2", "alpha", "v1.2:x", "release-1.2.3", "167772161", "10.1", "127.1",
                   "0xc0a80001", "1.2.3", "toolu_01ABCdef", "mcp__srv__do_thing", "aabbccddeeff",
                   "a" * 64, "release-1-2-3-4-5", "codex:lane-1", "mcp__srv__tool", "cafe-bead-face",
-                  "::", "0-1b-63-84-45-e6",
+                  "::", ":aa:bb:cc:dd:ee", "aa:bb:cc:dd:ee:", "aabb.ccd.eeff",
+                  "ip-256-0-2-1", "ip-192-0-2-256", "release-1_2_3_4_5",
                   "abc-01-02-03-04-05-def", "aa-bb-cc-dd-ee-ffg", "gaa-bb-cc-dd-ee-ff")
-# K1f's supplied resolution keeps only bare ::, with no hex digits,
-# and only treats padded, alphanumeric-delimited dash octets as a MAC.
+# Bare :: remains allowed; dash MACs require alphanumeric boundaries.
 EVIDENCE_ADDRESSES = (
     "2001:db8::1.com", "2001:db8::1.dev", "fe80::1.arpa", "aabb.ccdd.eeff.com",
     "aabb.ccdd.eeff:dev", "aa:bb:cc:dd:ee:ff.dev", "0:1b:63:84:45:e6.com",
@@ -66,16 +71,22 @@ EVIDENCE_ADDRESSES = (
     "beef.aa:bb:cc:dd:ee:ff", "cafe:aa:bb:cc:dd:ee:ff", "beef:aabb.ccdd.eeff",
     "a.aabb.ccdd.eeff", "a.2001:db8:0:0:0:0:0:1", "cafe:2001:db8:0:0:0:0:0:1",
     "cafe2001:db8:0:0:0:0:0:1beef", "cafeaabb.ccdd.eeffbeef",
-    "2001:db8:0:0:0:0:0:1:8080%en0", "::1", "g::1", "x::1", "::1.ad", "[::1]:22", "mod::add")
+    "2001:db8:0:0:0:0:0:1:8080%en0", "::1", "g::1", "x::1", "::1.ad", "[::1]:22", "mod::add",
+    "2001:db8:1234:5678:9abc:def0:1111:2222",
+    "cafe:2001:db8:1234:5678:9abc:def0:1111:2222.dev",
+    "cafe2001:db8:1234:5678:9abc:def0:1111:2222beef")
 
 
 def generated_address_matrix():
     rng = random.Random(731)
     addresses = ("192.0.2.1", "0xc0.0x00.0x02.0x01", "0300.0.02.01",
                  "2001:db8:0:0:0:0:0:1", "2001:db8::1", "2001:DB8::ABCD",
+                 "2001:db8:1234:5678:9abc:def0:1111:2222",
+                 "2001:0db8:0000:0000:0000:0000:0000:0001",
                  "::1", "::ffff:192.0.2.1", "::ffff:c000:201", "fe80::1%zone",
                  "aa:bb:cc:dd:ee:ff", "AA:BB:CC:DD:EE:FF", "0:1b:63:84:45:e6",
-                 "a:b:c:d:e:f", "aabb.ccdd.eeff", "AABB.CCDD.EEFF", "aa-bb-cc-dd-ee-ff")
+                 "a:b:c:d:e:f", "aabb.ccdd.eeff", "AABB.CCDD.EEFF", "aa-bb-cc-dd-ee-ff",
+                 "0-1b-63-84-45-e6")
     words = ("com", "dev", "lan", "cafe", "ad", "beef", "12")
     hostile = set()
     while len(hostile) < 6000:
@@ -372,59 +383,144 @@ class HookTests(unittest.TestCase):
 
     def test_busy_sibling_lock_is_retried_instead_of_dropping_event(self):
         flock = self.hook.fcntl.flock
-        attempts = []
+        attempts, elapsed = [], [0.0]
 
         def busy(descriptor, operation):
             attempts.append(operation)
-            if len(attempts) <= 50:
+            if len(attempts) < 150:
                 raise BlockingIOError("synthetic sibling writer")
             return flock(descriptor, operation)
 
-        with patch.object(self.hook.fcntl, "flock", side_effect=busy):
-            self.call(dict(hook_event_name="Stop", session_id="session-1"))
+        def sleep(seconds):
+            elapsed[0] += 0.010  # Every requested sleep overshoots to 10 ms.
+
+        with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+            with patch.object(self.hook.time, "sleep", side_effect=sleep):
+                with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+                    self.call(dict(hook_event_name="Stop", session_id="session-1"))
         self.assertEqual(len(self.lines()), 1)
-        self.assertEqual(len(attempts), 51)
+        self.assertEqual(len(attempts), 150)
+        self.assertLess(elapsed[0], 1.0)
+
+    def test_slow_sibling_gets_retry_time_after_the_time_floor(self):
+        # A loaded writer may still be scheduled out at 100 ms. Exhausting
+        # all remaining attempts in one tight burst recreates the event loss.
+        for failure in ("lock", "open"):
+            with self.subTest(failure=failure):
+                elapsed = [0.0]
+                flock, open_file = self.hook.fcntl.flock, os.open
+
+                def sleep(seconds):
+                    elapsed[0] += 0.010
+
+                def busy(descriptor, operation):
+                    if failure == "lock" and elapsed[0] < 0.250:
+                        raise BlockingIOError("synthetic delayed writer")
+                    return flock(descriptor, operation)
+
+                def absent(name, *args, **kwargs):
+                    if name == "claude-session-1.jsonl" and failure == "open" and elapsed[0] < 0.250:
+                        raise FileNotFoundError("synthetic delayed retirement")
+                    return open_file(name, *args, **kwargs)
+
+                before = len(self.lines())
+                with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+                    with patch.object(self.hook.time, "sleep", side_effect=sleep):
+                        with patch.object(self.hook.os, "open", side_effect=absent):
+                            with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+                                self.call(dict(hook_event_name="Stop", session_id="session-1"))
+                self.assertEqual(len(self.lines()), before + 1)
+                self.assertLess(elapsed[0], 1.0)
 
     def test_persistent_contention_has_a_small_bounded_wait(self):
-        with patch.object(self.hook.fcntl, "flock", side_effect=BlockingIOError):
-            with patch.object(self.hook.time, "sleep", wraps=time.sleep) as sleep:
-                started = time.monotonic()
-                self.call(dict(hook_event_name="Stop", session_id="session-1"))
-        self.assertEqual(self.lines(), [])
-        self.assertGreater(sleep.call_count, 1)
-        self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 0.101)
-        self.assertLess(time.monotonic() - started, 0.5)
+        for sleep_step in (0.0001, 0.010):
+            with self.subTest(sleep_step=sleep_step):
+                elapsed, attempt_times = [0.0], []
 
-    def test_retry_deadline_counts_elapsed_time_for_contention_and_enoent(self):
-        # Oversleeping simulates OS granularity: counted requested sleeps
-        # would wait about four seconds instead of the 100 ms deadline.
+                def sleep(seconds):
+                    self.assertGreater(seconds, 0)
+                    elapsed[0] += sleep_step
+
+                def busy(*args):
+                    attempt_times.append(elapsed[0])
+                    raise BlockingIOError("synthetic contention")
+
+                with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+                    with patch.object(self.hook.time, "sleep", side_effect=sleep):
+                        with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+                            self.call(dict(hook_event_name="Stop", session_id="session-1"))
+                self.assertEqual(self.lines(), [])
+                self.assertGreaterEqual(len(attempt_times), 202)  # 201 plus final readiness.
+                self.assertGreaterEqual(attempt_times[-2], 0.100)
+                self.assertLessEqual(elapsed[0], 1.0)
+                if sleep_step == 0.010:
+                    self.assertEqual(len(attempt_times), 202)
+
+    def test_retry_ceiling_counts_elapsed_time_for_contention_and_enoent(self):
         for failure in ("lock", "open"):
             with self.subTest(failure=failure):
                 elapsed, attempts = [0.0], []
                 open_file = os.open
 
-                def slow_sleep(seconds):
-                    elapsed[0] += 0.021
-
                 def busy(*args):
-                    attempts.append(True)
+                    attempts.append(elapsed[0])
+                    elapsed[0] += 0.2  # Syscalls/scheduling consume the ceiling.
                     raise BlockingIOError("synthetic contention")
 
                 def absent(name, *args, **kwargs):
                     if name == "claude-session-1.jsonl" and failure == "open":
-                        attempts.append(True)
+                        attempts.append(elapsed[0])
+                        elapsed[0] += 0.2
                         raise FileNotFoundError("synthetic rename")
                     return open_file(name, *args, **kwargs)
 
-                with patch.object(self.hook.time, "monotonic", side_effect=lambda: 100 + elapsed[0]):
-                    with patch.object(self.hook.time, "sleep", side_effect=slow_sleep):
+                with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+                    with patch.object(self.hook.time, "sleep"):
                         with patch.object(self.hook.os, "open", side_effect=absent):
                             with patch.object(self.hook.fcntl, "flock", side_effect=busy):
                                 self.call(dict(hook_event_name="Stop", session_id="session-1"))
-                self.assertGreater(len(attempts), 1)
-                self.assertLessEqual(elapsed[0], 0.121)
-                self.assertLessEqual(len(attempts), 6)
+                self.assertEqual(len(attempts), 5)
+                self.assertLess(max(attempts), 1.0)
                 self.assertEqual(self.lines(), [])
+
+    def test_retry_ceiling_is_rechecked_after_an_oversleep(self):
+        elapsed, attempts = [0.0], []
+
+        def sleep(seconds):
+            elapsed[0] = 1.1
+
+        def busy(*args):
+            attempts.append(elapsed[0])
+            raise BlockingIOError("synthetic contention")
+
+        with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+            with patch.object(self.hook.time, "sleep", side_effect=sleep):
+                with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+                    self.call(dict(hook_event_name="Stop", session_id="session-1"))
+        self.assertEqual(attempts, [0.0])
+        self.assertEqual(self.lines(), [])
+
+    def test_final_nonblocking_attempt_after_both_retry_floors(self):
+        elapsed, attempts = [0.0], []
+        flock = self.hook.fcntl.flock
+
+        def sleep(seconds):
+            elapsed[0] += 0.010
+
+        def busy(descriptor, operation):
+            attempts.append(elapsed[0])
+            if len(attempts) <= 201:
+                raise BlockingIOError("synthetic sibling writer")
+            return flock(descriptor, operation)
+
+        with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+            with patch.object(self.hook.time, "sleep", side_effect=sleep):
+                with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+                    self.call(dict(hook_event_name="Stop", session_id="session-1"))
+        self.assertEqual(len(attempts), 202)
+        self.assertGreaterEqual(attempts[-2], 0.100)
+        self.assertEqual(attempts[-1], attempts[-2])  # Final attempt never sleeps.
+        self.assertEqual(len(self.lines()), 1)
 
     def test_retry_checks_readiness_once_after_sleep_crosses_deadline(self):
         # A scheduler pause may overshoot the sleep budget after the other
@@ -475,6 +571,27 @@ class HookTests(unittest.TestCase):
         with patch.object(self.hook.os, "open", side_effect=open_race):
             self.call(dict(hook_event_name="Stop", session_id="session-1"))
         self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_retirement_retries_keep_attempt_floor_with_slow_sleeps(self):
+        open_file = os.open
+        elapsed, attempts = [0.0], []
+
+        def sleep(seconds):
+            elapsed[0] += 0.010
+
+        def absent(name, *args, **kwargs):
+            if name == "claude-session-1.jsonl":
+                attempts.append(elapsed[0])
+                if len(attempts) < 150:
+                    raise FileNotFoundError("synthetic retirement")
+            return open_file(name, *args, **kwargs)
+
+        with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+            with patch.object(self.hook.time, "sleep", side_effect=sleep):
+                with patch.object(self.hook.os, "open", side_effect=absent):
+                    self.call(dict(hook_event_name="Stop", session_id="session-1"))
+        self.assertEqual(len(attempts), 150)
         self.assertEqual(len(self.lines()), 1)
 
     def test_rollback_refreshes_size_under_lock_preserving_sibling_commit(self):

@@ -115,7 +115,16 @@ def _address_free(value):
     number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
     if re.search(number + r"(?:\." + number + r"){3}", value):
         return False
-    if re.search(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}(?![A-Za-z0-9])", value):
+    if "ipv6-literal" in value.lower():
+        return False
+    # Scan maximal numeric chains so five-part version labels stay allowed.
+    for match in re.finditer(r"[0-9]+(?:[-_][0-9]+)+", value):
+        parts = re.split(r"[-_]", match.group())
+        if len(parts) == 4 and all(int(part) <= 255 for part in parts):
+            return False
+    # Glued letters cannot be distinguished from ordinary hyphenated words;
+    # e.g. gaa-bb-cc-dd-ee-ff stays allowed, as does release-1-2-3-4-5.
+    if re.search(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{1,2}-){5}[0-9A-Fa-f]{1,2}(?![A-Za-z0-9])", value):
         return False
     # Every run is scanned, even glued to letters; a following %zone is
     # outside the run. Windows include empty tokens so :: is preserved.

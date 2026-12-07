@@ -80,6 +80,19 @@ class HubHooksTests(unittest.TestCase):
                 if isinstance(node, ast.FunctionDef) and node.name == "_address_free")))
         self.assertEqual(trees, [trees[0]] * 3)
 
+    def test_hostname_address_forms_and_numeric_near_misses_at_every_layer(self):
+        hostile = ("ip-192-0-2-1", "192_0_2_1", "192-0-2-1", "host_0_0_0_0",
+                   "ip-255-255-255-255", "192-0_2-1", "255_255_255_255",
+                   "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net",
+                   "IPV6-LITERAL", "prefixipv6-literalsuffix")
+        benign = ("release-1-2-3-4-5", "1_2_3_4_5", "192-0-2", "192_0_2",
+                  "ip-256-0-2-1", "ip-192-256-2-1", "192_0_256_1", "192_0_2_256",
+                  "1192-0-2-1", "192-0-2-1256", "lane-2", "v1.2:x")
+        for module in self.layers():
+            with self.subTest(layer=module.__name__):
+                self.assertEqual([value for value in hostile if module._address_free(value)], [])
+                self.assertEqual([value for value in benign if not module._address_free(value)], [])
+
     def test_address_worst_case_128_char_values_under_two_ms(self):
         # Dense separators, oversized groups and almost-addresses force full
         # rejection scans; process time excludes unrelated scheduler stalls.
