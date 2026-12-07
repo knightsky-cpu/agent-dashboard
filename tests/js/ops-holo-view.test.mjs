@@ -737,6 +737,23 @@ for (const perfAhead of [3, at => Math.floor(at / (1000 / 60) + .01) % 2 ? 1 : 5
   });
 }
 
+test('LH2d 120Hz frame pre-check uses rAF time before updating the camera', t => {
+  const reference = setup(), ahead = setup({ perfAhead: 7 });
+  t.after(() => { reference.handle.destroy(); ahead.handle.destroy(); });
+  for (const x of [reference, ahead]) {
+    x.draws.length = 0;
+    x.tick(1000 / 120);
+    assert.equal(x.draws.length, 0, 'the half-budget tick does not draw');
+    x.tick(1000 / 120);
+    assert.equal(x.draws.filter(d => d.op === 'clearRect').length, 1);
+  }
+  // A premature camera update can survive draw()'s own gate. The next drawn
+  // floor point must be independent of performance.now() running ahead.
+  assert.deepEqual(ahead.draws.find(d => d.op === 'moveTo').args,
+    reference.draws.find(d => d.op === 'moveTo').args,
+    'the skipped tick must not advance the camera before the accepted frame');
+});
+
 test('LH2c a changed bitmap is redrawn immediately before another rAF', t => {
   const x = setup(); t.after(() => x.handle.destroy());
   for (let i = 0; i < 5; i++) x.tick(1000 / 60);
@@ -757,18 +774,23 @@ test('LH2c agent label placement respects HUD and plate reservations and overvie
   assert.deepEqual(holo.placeLabels(pts, view, { focus: null, node: 'lane-1' }, s => s.length * 7).map(l => l.id), ['lane-1']);
 });
 
-test('LH2c hostile status names rank like unknown status, not inherited properties', () => {
-  const pts = [labelPoint('off',100,150,'off'), labelPoint('hostile',100,150,'constructor'), labelPoint('busy')];
-  assert.deepEqual(holo.placeLabels(pts, { width:382,height:382 }, {focus:'alpha'}, s => s.length * 7).map(l => l.id), ['busy','hostile','off']);
+for (const status of ['constructor', 'toString', '__proto__']) test(`LH2d hostile status ${status} ranks like unknown status`, () => {
+  // Alphabetical order puts the hostile ID before busy, opposite to status priority.
+  const pts = [labelPoint('off',100,150,'off'), labelPoint('aaa-hostile',100,150,status), labelPoint('busy')];
+  assert.deepEqual(holo.placeLabels(pts, { width:382,height:382 }, {focus:'alpha'}, s => s.length * 7).map(l => l.id), ['busy','aaa-hostile','off']);
 });
 
-test('LH2c labels retain a still-free slot instead of returning to the first slot', () => {
+test('LH2d labels retain a still-free slot after the three-draw residence hold', () => {
   const memory = new Map(), view = {width:382,height:382}, focus = {focus:'alpha'};
   const p = labelPoint('lane-1'), reserved = [{x:110,y:138,width:100,height:24}];
   const first = holo.placeLabels([p], view, focus, s=>s.length*7, reserved, memory);
   assert.equal(first.length,1);
-  const next = holo.placeLabels([p], view, focus, s=>s.length*7, [], memory);
-  assert.deepEqual(next, first, 'previous free slot wins');
+  assert.equal(first[0].slot, '-11:-1', 'the reservation forces the left slot');
+  assert.equal(holo.placeLabels([p], view, focus, s=>s.length*7)[0].slot, '-11:1', 'the right slot is preferred without an incumbent');
+  for (let draw = 2; draw <= 6; draw++) {
+    const next = holo.placeLabels([p], view, focus, s=>s.length*7, [], memory);
+    assert.deepEqual(next, first, `previous free slot wins on draw ${draw}`);
+  }
 });
 
 for (const width of [382,1440]) test(`LH2c slow orbit has no one-frame name blinks at ${width}px`, t => {
