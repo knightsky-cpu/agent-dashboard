@@ -143,3 +143,16 @@ Base K2 as committed (720d4a7, on branch `p2/k2`). Tests only. Evidence: `.tmp/l
 6. **Minors:** F6's defence-in-depth guards where reachable; record F7 (versions such as `1.2.3-1` or `python-3.9.6-1` are refused, fail closed) as a known limit with one pinning test.
 
 **Memory rule:** run every test command inside `bash -c 'ulimit -v 6000000; exec timeout 600 python3 -I -B -m unittest ...'`, at most two at a time, mutants one after another. Report to `.tmp/lane-k2/report-k2b.md`.
+
+## Pass K2c · the last K2 gaps before the merge (lane K2, Charlie; lead, 2026-12-07)
+
+Base K2b as committed and rebased on main (the lead names the hash). Review 79 passed K2+K2b; these come from the lead's K2 cross-check and review 79's minors. Evidence: `.tmp/lane-k2/evidence/agy-79.md`. Tests first; production changes only where an item says so. Same files as K2, plus `docs/p1-design.md` for item 4.
+
+1. **The mixed-separator refusal through each hook (blocking; cross-check X1).** Today only a parity check ties the hooks to `lab_address`. For each of `lab_hook.py`, `codex_hook.py` and `agy_hook.py`, a behaviour test runs the hook's `main()` (or the script under `python3 -I`) with a payload whose otherwise-allowed field carries a mixed-separator address (for example `10.0-0_1` forms) and asserts the field never reaches the inbox, while a benign label in the same field still does. Each test must fail when that hook's call to the shared rule is bypassed.
+2. **The collector drops a Claude-only `agent_id` for Codex and agy (blocking; cross-check X2).** The hub side is tested (review 77 F4). Add the collector side: a Codex and an agy inbox line carrying `agent_id` reach the spool without it. The test must fail when the collector lets it through.
+3. **Review 79 minors.** M1: `error_type: "NO_TOOL_CALL"` on an agy Stop survives the collector and the hub (assert it, in both). M2: a `claude-*.jsonl` inbox line with an unknown kind is dropped without an exception and the next good line still arrives; if it raises today (a `KeyError` in `ClaudeHooks.poll()`), that is a production fix: drop the line, RED first.
+4. **The install text (cross-check X4).** `collector.py` and `hub_store.py` now import `lab_address.py` from their own folder. Update the install and deploy text in `docs/p1-design.md` so `lab_address.py` is copied beside `collector.py` and beside each hook script. Docs only.
+
+Not in scope: review 79's M3 false positives (fail-closed, metadata dropped, nothing leaked) and N1. Note them in the report as known.
+
+Report to `.tmp/lane-k2/report-k2c.md`.
