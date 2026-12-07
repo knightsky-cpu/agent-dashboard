@@ -54,6 +54,8 @@ Branch `p4/account-info`, base main as the lead names it. Python standard librar
    - Readings: mask defence, each signed-in and signed-out state, timeouts, stale cache, an account switch (a new identity must invalidate the old usage pairing, or be marked uncertain), multiple machines, and unknown meters.
    - **Memory rule:** run every test command under `bash -c 'ulimit -v 6000000; exec timeout 600 …'`, at most two at a time.
 
+**AI1 addendum (owner, 2026-12-07): read soon after a session starts.** When the collector sees a new agent session start on its machine (a `session.start`, or a hook `turn`/`tool` event from a session it has not seen), the reader schedules an account and usage reading for that harness within about a minute, instead of waiting for its next slot. At most one triggered reading per harness per minute, never more often than that, and never a process per agent; the hooks themselves stay untouched observers. Tests: a burst of session starts gives one reading; the floor holds; a trigger never blocks the collector loop. (Added while AI1 was building: it lands in AI1's review fix pass if not already in AI1.)
+
 Report to `.tmp/lane-ai/report-ai1.md`.
 
 ## Pass AI2 · the Settings page (after P2b merges; written later)
