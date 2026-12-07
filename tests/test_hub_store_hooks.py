@@ -9,6 +9,7 @@ import unittest
 
 from tests.test_lab_hook import (CONTENT, HOSTILE_METADATA, PLAIN_METADATA,
                                  EVIDENCE_ADDRESSES, HOSTNAME_ADDRESSES, HOSTNAME_NEIGHBOURS,
+                                 MULTIRUN_ADDRESSES, TRAILING_ADDRESSES, PORT_ADDRESSES, K1K_BENIGN,
                                  generated_address_matrix)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +113,35 @@ class HubHooksTests(unittest.TestCase):
                     lambda value: module._hook_check(value, "recipient"))
                 self.assertEqual([case[-1] for case in HOSTNAME_NEIGHBOURS
                                   if case[-2] and check(case[-1] + " [abcd]")], [])
+
+    def assert_hostname_forms(self, hostile, benign=()):
+        for module in self.layers():
+            checks = {"address": module._address_free}
+            for form in ("id", "name", "recipient", "error"):
+                if hasattr(module, "_text"):
+                    pattern = {"id": r"[A-Za-z0-9._:-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
+                               "recipient": r"[A-Za-z0-9._:-]{1,64}(?: \[[A-Fa-f0-9]{4,16}\])?",
+                               "error": r"[A-Za-z0-9_-]{1,64}"}[form]
+                    checks[form] = lambda value, pattern=pattern: module._text(value, pattern)
+                else:
+                    checks[form] = lambda value, form=form: module._hook_check(value, form)
+            for form, check in checks.items():
+                with self.subTest(layer=module.__name__, form=form):
+                    self.assertEqual([value for value in hostile if check(value)], [])
+                    # All benign controls use characters allowed by every form.
+                    self.assertEqual([value for value in benign if not check(value)], [])
+            check = checks["recipient"]
+            with self.subTest(layer=module.__name__, form="recipient reference"):
+                self.assertEqual([value for value in hostile if check(value + " [abcd]")], [])
+
+    def test_every_numeric_run_is_scanned_at_every_layer(self):
+        self.assert_hostname_forms(MULTIRUN_ADDRESSES)
+
+    def test_left_edge_uses_trailing_digits_at_every_layer(self):
+        self.assert_hostname_forms(TRAILING_ADDRESSES, ("1lan-192-0-2", "p2a-1-2-3", "v1a-2-3-4"))
+
+    def test_above_octet_numbers_split_runs_at_every_layer(self):
+        self.assert_hostname_forms(PORT_ADDRESSES, K1K_BENIGN)
 
     def test_address_worst_case_128_char_values_under_two_ms(self):
         # Dense separators, oversized groups and almost-addresses force full

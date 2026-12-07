@@ -22,6 +22,27 @@ HOSTNAME_ADDRESSES = (
     "v4-10-0-0-1x", "node12-10-0-0-5", "ec20-192-0-2-1", "host10-192-0-2-1",
     "vm10_192_0_2_1", "lane2-10-0-1", "x.192-0-2-1", "x:192-0-2-1",
     "build 192-0-2-1", "a.10-0-0-5.b", "n_.192-0-2-1", "x 192-0-2-1 y")
+MULTIRUN_ADDRESSES = (
+    "lane-1-ip-192-0-2-1", "2026-12-07-ec2-192-0-2-1",
+    "build-42-host-10-0-0-5", "task-1-host192_0_2_1",
+    "1-2-3-4-5-ip-192-0-2-1", "lane-1-x.192-0-2-1", "lane-1-build 192-0-2-1")
+TRAILING_ADDRESSES = (
+    "x1y192-0-2-1", "2026.192-0-2-1", "port8080:10-0-0-5",
+    "build1000 192-0-2-1", "v999.10-0-0-1")
+PORT_ADDRESSES = (
+    "ip-10-0-0-1-8080", "10-0-0-1-443", "10_0_0_1_8080",
+    "256-192-0-2-1", "192-0-2-1-256", "0256-192-0-2-1-0256",
+    "2026-192-0-2-1",
+    "256-1000-192-0-2-1-8080-999", "lane-1-8080-ip192-0-2-1x-443",
+    "10-0-0-1-8080-2-3-4", "1-2-3-8080-10-0-0-1")
+K1K_ADDRESSES = MULTIRUN_ADDRESSES + TRAILING_ADDRESSES + PORT_ADDRESSES
+K1K_BENIGN = (
+    "1lan-192-0-2", "p2a-1-2-3", "v1a-2-3-4",
+    "release-1-2-3-4-5", "1192-0-2-1", "192-0-2-1256",
+    "2026-12-07", "2026-12-07-1030", "ip-10-0-0-1-22",
+    "256-1-2-3", "1-2-3-256", "192-0-256-2-1", "192-0-2-256-1",
+    "256-1-2-3-4-5-8080", "ip1192-0-2-1-8080", "8080-192-0-2-1256x",
+    "2026-12-07-192-0-2-1")
 
 
 def hostname_neighbour_cases():
@@ -88,7 +109,7 @@ HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invali
                     "ipv4-192-0-2-1", "host1-192-0-2-1", "eth0-192-0-2-1",
                     "vm0_192_0_2_1", "v4-10-0-0-1x", "192-0-2-1-2a", "192-0-2-1-1st",
                     "10-0-0-1-2host", "ip-192-0-2-1", "192_0_2_1",
-                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net") + HOSTNAME_ADDRESSES + tuple(sorted(
+                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net") + HOSTNAME_ADDRESSES + K1K_ADDRESSES + tuple(sorted(
                         {case[-1] for case in HOSTNAME_NEIGHBOURS if case[-2]}))
 PLAIN_METADATA = ("lane-2", "alpha", "v1.2:x", "release-1.2.3", "167772161", "10.1", "127.1",
                   "0xc0a80001", "1.2.3", "toolu_01ABCdef", "mcp__srv__do_thing", "aabbccddeeff",
@@ -142,6 +163,7 @@ def generated_address_matrix():
     # Exercise each hostname edge independently and together, including glued
     # digit prefixes whose whole value must survive tokenization (no suffix cuts).
     hostile.update(HOSTNAME_ADDRESSES)
+    hostile.update(K1K_ADDRESSES)
     hostile.update(case[-1] for case in HOSTNAME_NEIGHBOURS if case[-2])
     for separator in ("-", "_"):
         for parts in (("192", "0", "2", "1"), ("10", "0", "0", "5"),
@@ -150,6 +172,14 @@ def generated_address_matrix():
             for left in ("", "ip", "x", "host", "rc", "node12" + separator):
                 for right in ("", "x", "rc", ".lan", ":x", separator + "999host"):
                     hostile.add(left + address + right)
+            # Whole numbers over 255 separate pieces; they are never glued
+            # edges. Low-number fifth parts remain version-like controls.
+            for boundary in ("256", "443", "8080", "000256"):
+                for left, right in ((boundary + separator, ""),
+                                    ("", separator + boundary),
+                                    (boundary + separator, separator + boundary)):
+                    for prefix in ("", "lane-1-host-", "build-42-host-"):
+                        hostile.add(prefix + left + address + right)
     benign = set(PLAIN_METADATA)
     while len(benign) < 2200:
         digits = "".join(rng.choice("0123456789abcdef") for _ in range(rng.randint(7, 40)))
@@ -157,6 +187,7 @@ def generated_address_matrix():
                                "version-%d.%d.%d" % tuple(rng.randrange(100) for _ in range(3)),
                                "worker [" + digits[:rng.randint(4, 16)] + "]")))
     # Add controls after generation so every earlier seeded case is retained.
+    benign.update(K1K_BENIGN)
     benign.update(case[-1] for case in HOSTNAME_NEIGHBOURS if not case[-2])
     return sorted(hostile), sorted(benign)
 CASES = [
@@ -570,6 +601,8 @@ class HookTests(unittest.TestCase):
 
         def busy(*args):
             attempts.append(elapsed[0])
+            if len(attempts) > 3000:
+                raise RuntimeError("retry loop failed to yield")
             raise BlockingIOError("synthetic contention")
 
         with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):

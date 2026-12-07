@@ -117,20 +117,24 @@ def _address_free(value):
         return False
     if "ipv6-literal" in value.lower():
         return False
-    # Extend each maximal numeric run symmetrically with glued edge digits.
+    # Whole numbers above 255 end a run, exposing adjacent address pieces.
+    # Extend each piece symmetrically with glued edge digits; a whole boundary
+    # token is never a glued edge. Full five-part low-number labels stay valid.
     # A left edge uses all trailing digits, even after punctuation or a space.
-    # Only glued edges may be dropped: full five-part version labels stay valid.
     parts = re.split(r"[-_]", value)
     start = 0
     while start < len(parts):
-        if re.fullmatch(r"[0-9]+", parts[start]) is None:
+        if re.fullmatch(r"[0-9]+", parts[start]) is None or int(parts[start]) > 255:
             start += 1
             continue
         stop = start + 1
-        while stop < len(parts) and re.fullmatch(r"[0-9]+", parts[stop]) is not None:
+        while (stop < len(parts) and re.fullmatch(r"[0-9]+", parts[stop]) is not None
+               and int(parts[stop]) <= 255):
             stop += 1
-        left = re.search(r"([0-9]+)$", parts[start - 1]) if start else None
-        right = re.match(r"[0-9]+", parts[stop]) if stop < len(parts) else None
+        left = (re.search(r"([0-9]+)$", parts[start - 1])
+                if start and re.fullmatch(r"[0-9]+", parts[start - 1]) is None else None)
+        right = (re.match(r"[0-9]+", parts[stop])
+                 if stop < len(parts) and re.fullmatch(r"[0-9]+", parts[stop]) is None else None)
         extended = parts[start:stop]
         if left is not None:
             extended = [left.group(1)] + extended
