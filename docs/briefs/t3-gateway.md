@@ -365,6 +365,18 @@ Branch `t3/t2c-pty`, base T2c-h as committed (8c0656b). Same files as T2c. Evide
 
 Report to `.tmp/lane-w/report-t2c-i.md`.
 
+### Pass T2b-m · split Kill and split single-use credentials fail every run; the seam matrix widened (lead, 2026-12-07)
+
+Branch `t3/t2b-gate`, base T2b-l as committed (517aa85). Tests only. Evidence: `.tmp/lane-g/evidence-t2b-m/`, holding `agy-60.md` (Echo review 60 of T2b-i to T2b-l: FAIL on F1 and F2; vet, full suite, -race x5, -count=500, loaded runs and three builds all pass) and `crosscheck-t2b-l.json` (no blocking; XC60-1, -2, -T1, -T2 minor). Production is correct. Each item is a test that does not yet fail reliably on a behaviour-changing mutant, under the owner's T2b-k standard.
+
+1. **A split Kill fails a test every run (blocking; review 60 F1).** The mutant: phase 1 sets `killed`, drops the bootstrap and collects the ids in one `with`; phase 2 ends them in a second `with` (inline and through a package helper). A Rotate between the phases leaves a live session after Kill returns. Today it fails plain `go test` about 2 times in 30 (only `-race` catches it, and Linux without cgo cannot run `-race`). Make it fail 10 of 10 under plain `go test`, idle and loaded. Prefer a deterministic order through an existing seam (the audit writer, Now, Random or AfterFunc), with a ready barrier, as T2b-l item 1 asked.
+2. **A split UseTicket and a split UseBootstrap fail every run (blocking; review 60 F2).** The mutants are in the review (check and consume in two `with` calls). Today they fail plain `go test` 5 and 7 times in 10, because `TestContendedCredentialsHaveOneWinner` closes `start` without a ready barrier. Make each fail 10 of 10 under plain `go test`, idle and loaded, without weakening what the test proves (exactly one winner).
+3. **The seam-panic matrix covers every wrapper that ends a session (minor; review 60 F3, XC60-1, XC60-T2).** Add the lazy-expiry paths (Allowed, Touch, Get, MintTicket, UseTicket) and the session timer callback. Removing `defer` from `ended.finish()` or `s.snapshot(&ended)` in any of them must fail a test. The cross-check's `TestXC60LazyExpiryAuditPanic` (in its scratch tree) shows one shape; write your own.
+4. **Reliability on one CPU (minor; XC60-T1).** Every split-mutant test in items 1, 2 and T2b-l item 1 also fails 10 of 10 at `GOMAXPROCS=1`, or the report says why that is impossible for a given test.
+5. **Known limit, recorded, no change (XC60-2).** A seam panic part way through a multi-session Kill or RevokeDevice leaves the unreached sessions live until the operation is run again; every deleted session is notified exactly once, and a killed table still refuses Create. Note it in the report.
+
+Report the failure rate of every mutant over 10 plain runs, idle and under 8 CPU burners you start and stop by exact pid. Run the session package `-count=200`; your 120 s command limit means the lead runs the long gates if they do not fit. Report to `.tmp/lane-g/report-t2b-m.md`.
+
 ### Pass T2c-j · the changing-group test survives a recycled group; the drain failure explained (lead, 2026-12-07)
 
 Branch `t3/t2c-pty`, base T2c-i as committed (39a79b1). Same files as T2c. Evidence: `.tmp/lane-w/evidence-t2c-i/leadrun-d1.log`, the lead's real-process run of T2c-i on macOS under heavy load. Tests only, unless item 2 proves a production cause.
