@@ -16,3 +16,9 @@ For: the Codex builder of lane P. Branch `p4/lane-p`, worktree `.worktrees/lane-
 2. **Document it** in `docs/p4-design.md`: native anchoring is preferred, the JS correction is the fallback for WebKit, and the known WebKit limits are listed (cross-check X32-place-1 to X32-place-4).
 
 Keep everything else unchanged. Report to `.tmp/lane-p/report-lp10e.md`. Verification as in `docs/briefs/p4-lane-p.md`. The lead re-checks it in a browser with native anchoring both on and off before merging and deploying.
+
+## Owner decision after the lead's browser check (2026-12-07)
+
+LP10e was built but is not shipped. The lead checked it in Chromium, where native anchoring is on: a reader at the Run Log at the bottom of `/view/pipeline` was pushed down 509 px at 846 wide and 377 px at 1440 wide when the Plan role grew. It held at 382 wide. With native anchoring off, LP10c held at every width. Native anchoring has no rule for staying at the bottom.
+
+The owner chose to ship LP10c on every browser: `:root{overflow-anchor:none}` stays, and `keepPlace` corrects on every browser. X32-place-1 to X32-place-4 are accepted limits on every browser. LP10d stays parked. The LP10e diff and report are kept in the lead's evidence and are not on any branch.
