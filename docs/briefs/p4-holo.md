@@ -91,6 +91,26 @@ Branch `p4/holo`, base LH2d as committed (the lead names the hash). Same files a
 3. **A mouse double-click flies in (blocking; XC21-M3).** On the graph view and narrow `/ops` the first click opens the card at once and its overlay takes the second click, so double-click near a node opens and closes a card instead of flying in. Give mouse clicks on the canvas the same short double-click window as touch (Enter on a focused node and clicks on list rows stay immediate), and test both.
 4. **Nits:** XC21-M4 reduced-motion draws do not advance the frame budget; XC21-C2 a last-resort cap so a future corrected time without ingest or receipt never reads as just now; document in `docs/p4-design.md` that ages and comets assume the browser clock is roughly in step with the hub (XC21-C1), as a known assumption.
 
+### LH2f · the guards LH2e added get tests; resume, still-scene and clock-cap edges (lead, 2026-12-06)
+Base LH2e as committed (the lead names the hash). Same files as LH2e. Evidence: `.tmp/lane-h/evidence-lh2e/` (`agy-33.md` is Echo review 33, FAIL; `crosscheck-lh2e.json` is the lead's cross-check). Review 33 found LH2e's production code sound and cheap, at about 0.01 ms per draw. Six questions and RED first. For tests-only items, show each mutant in a scratch copy.
+1. **The refit guards fail without themselves (blocking, tests only; review 33 F1, the lead confirmed both mutants pass 839/839).**
+   - Without `!flight`, Reset after a fly-in snaps to the overview instead of easing. A test must catch that: R must ease, for example 430 then 443 then 616 then 802, never jump to the end at the first frame.
+   - Without `!mem.focus`, pressing Auto rotate while focused on a machine leaves the focus for the overview. A test must catch that too.
+   - Also add a test that fails when `clusterSlots` is dropped from `labelsSettling()` (review 33 F2). On a 12-machine still overview, one ArrowRight press must leave the cluster plates settled after the following renders.
+2. **Resuming Auto rotate eases back (minor; XC24-L1).** After a manual zoom, pan or drag, pressing Auto rotate now snaps the camera to the fitted overview in one frame. Fly there instead, with the same easing as Reset, then keep refitting per draw. A test: zoom in four times, press Auto rotate, and R never jumps by more than a flight frame's step.
+3. **No endless loop with no drawable area (minor; XC24-L2).** When the stage is 0×0, `labelsSettling()` is false, or the slot maps are cleared, so a still scene with a pending label stops requesting frames. A test covers the 0×0 resize with a pending focus label: no frames are requested, and settling resumes once the stage has a size again.
+4. **The last-resort clock cap holds while the event stays in the log (minor; XC24-L3, L4).**
+   - Key the cap by the event alone (its id), never by a value derived from the host offset, so an ordinary change of offset does not reset it.
+   - Keep the cap while the event is in the log, even through a layout where its node cannot be resolved, for example a sample without that pid.
+   - Also store the cap when the time was capped at a pulse receipt and the event has no ingest time, so the cap survives the pulse being pruned after 5 s.
+   - Tests for each, plus the existing reset and eviction tests. This path only affects malformed or foreign events; the hub always stamps an ingest time.
+5. **Mouse double-click and Escape (minor; XC24-I1, I2; review 33 F3).**
+   - A second mouse press that starts inside the 330 ms window holds the pending open until its release, and decides there: a second click flies in, and a drag opens nothing.
+   - Escape during the window cancels the pending open.
+   - A right-click or other non-primary press during the window cancels it.
+   - Tests for each, including a double-click whose release-to-release time is about 400 ms with a 100 ms press.
+6. **The HUD keeps its plates (nit; XC24-F1).** Reserve the top-left HUD box in the overview fit's top margin, so that at 382 wide with 2 machines no cluster plate is hidden for seconds each half-turn. Keep every disc on the canvas, as LH2e requires. A test at 382×562 with 2 machines over a full turn: every cluster plate is placed in at least 95% of frames.
+
 ### LH3 · wiring and retiring the Tree
 Files: `dock.js`, `views.js`, `main.js` (keys), `ui-state.js` (the `tree` to `holo` migration only), `index.html` only if a stylesheet must be listed, the help text, their tests, and removing `tree-view.js`, `tree-layout.js` and their tests. The switch reads Holo | Ring everywhere; T becomes H for Holo (T kept as an alias); `/ops` and `/view/graph` both work in every dock state, including LP8's expanded view.
 
