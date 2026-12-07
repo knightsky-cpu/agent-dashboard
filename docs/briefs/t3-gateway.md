@@ -241,6 +241,24 @@ The rules stay as they are: rules 6 and 14, T2c-c item 3, and T2c-d item 4. Only
 
 Report to `.tmp/lane-w/report-t2c-g.md`.
 
+### Pass T2c-h · keep killing what each fresh scan finds; empty means repeatedly empty (lead, 2026-12-06)
+Branch `t3/t2c-pty`, base T2c-g as committed (the lead names the hash). Same files as T2c. Evidence: `.tmp/lane-w/evidence-t2c-g/`, holding `agy-44.md` (Echo review 44, FAIL) and `crosscheck-t2c-g.json`. T2c-g's sequence holds: TERM always comes before KILL, with grace, and no step runs early. But a job that keeps forking escapes the confirmed-empty rule and the single KILL round:
+- XC36-CLOSE-1 and XC36-1: a hopper that forks into a new process group each time made Close return nil before any TERM or KILL, 4 times in 10 on macOS. Two non-atomic scans both missed it mid-fork, and the probe of its old, emptied group answered ESRCH.
+- Review 44 F3: after the one KILL round, nothing is sent until `finishDeadline`.
+Six questions and RED first.
+1. **Kill what each fresh scan finds, from killAt to the end (blocking; review 44 F3, XC36-CLOSE-1, XC36-1).** From the moment the KILL round is due, every pass of the loop that scans and finds members sends SIGKILL to each group in that fresh scan. Only groups the scan found are signalled, never a recorded group. This continues until Close is done or the deadline. A process that received SIGKILL cannot fork, so a hopper converges. The deadline branch still makes its own fresh-scan KILL.
+2. **Empty means repeatedly empty (blocking; XC36-CLOSE-1, XC36-4).** A group probe answering ESRCH is no longer proof that the session is empty. Close is done only after three consecutive empty scans spanning at least 20 ms, taken after child and reader are done. Every Close that ends before its KILL round also ends with one final fresh scan-and-KILL. That way a member that a non-atomic scan missed during HUP or TERM is killed, not left. Rules 6 and 14 already require that nothing in the session survives Close. Remove `lastGroups` and the probe if nothing else needs them, and say what you removed.
+3. **Tests.**
+   - A seam test where a member changes group every scan and a scan misses it at random. It must fail on T2c-g.
+   - The lead-run real hoppers: the cross-check's group hopper (`set -m` inside the hop) and T2c-g's hopper. Each runs 20 times out of 20 on macOS and on Linux, and leaves no live session member in 50 later scans.
+   - The deadline guards fail without themselves (review 44 F1, F2, F4; XC36-3): the loop-top check before the scan, the post-probe and confirm checks, and the cap below the limit in `afterRound`.
+4. **Test hygiene (minor; review 44 F5, F6, XC36-2).**
+   - `closeProcess`'s own hang guard returns a distinct error, never `context.DeadlineExceeded`, so a hung Close cannot pass as an allowed deadline.
+   - `TestDefaultJobControlSignalsStayDefault` uses a handshake between its stop signals and cannot race on an oversubscribed CPU. It never cancels or signals after the helper is reaped. It retries `Wait4` on EINTR.
+5. **State the limit in `terminal/docs/decisions-t2.md` (rule 14 note).** Without kernel containment, such as Linux cgroups, Close is best-effort against a deliberately evasive process tree. It repeats kill-and-rescan until the deadline. Containment is a separate owner decision.
+
+Report to `.tmp/lane-w/report-t2c-h.md`.
+
 **Next pass for lane W (proposal only, not started):** the tmux lifecycle (D35, D51: `lab-term-*` names, list, end, idle limit, cap per machine, D53 take-over), which needs its own brief.
 
 ## After both passes (lead)
