@@ -262,11 +262,7 @@ func (p *Process) Close() error {
 	p.closeOnce.Do(func() {
 		defer close(p.closeDone)
 		limit := time.Now().Add(p.closeLimit)
-		terminate := time.NewTimer(p.closeLimit / 4)
-		kill := time.NewTimer(p.closeLimit / 2)
 		deadline := time.NewTimer(time.Until(limit))
-		defer terminate.Stop()
-		defer kill.Stop()
 		defer deadline.Stop()
 		groups := make(map[int]bool)
 		finishDeadline := func() {
@@ -297,9 +293,19 @@ func (p *Process) Close() error {
 			return
 		}
 		p.signalJob(syscall.SIGHUP, groups, limit)
+		// Keep the hard deadline at entry, but give HUP a drain grace from
+		// the budget left after its round, even when that round was slow.
+		remaining := time.Until(limit)
+		terminate := time.NewTimer(remaining / 4)
+		kill := time.NewTimer(remaining / 2)
+		defer terminate.Stop()
+		defer kill.Stop()
+		// Both timers can be ready after a scheduling delay. Enable the KILL
+		// round only after TERM; an exhausted budget uses finishDeadline.
+		var killRound <-chan time.Time
 		poll := time.NewTicker(5 * time.Millisecond)
 		defer poll.Stop()
-		for child != nil || reader != nil || p.sessionAlive() {
+		for child != nil || reader != nil || (time.Now().Before(limit) && p.sessionAlive()) {
 			if !time.Now().Before(limit) {
 				finishDeadline()
 				return
@@ -311,7 +317,8 @@ func (p *Process) Close() error {
 				reader = nil
 			case <-terminate.C:
 				p.signalJob(syscall.SIGTERM, groups, limit)
-			case <-kill.C:
+				killRound = kill.C
+			case <-killRound:
 				p.signalJob(syscall.SIGKILL, groups, limit)
 			case <-poll.C:
 			case <-deadline.C:
