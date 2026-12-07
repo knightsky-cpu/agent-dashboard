@@ -1132,8 +1132,11 @@ for (const view of ['machines', 'ops']) test(`FX1: independent machine columns s
   let tracks = '300px 300px';
   doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: tracks });
   let changed = 0, disconnected = false;
+  const targets = [];
   doc.defaultView.ResizeObserver = class {
-    constructor(fn) { changed = fn; } observe() {} disconnect() { disconnected = true; }
+    constructor(fn) { changed = fn; }
+    observe(target) { targets.push(target); }
+    disconnect() { disconnected = true; }
   };
   const handle = machines(el, { view });
   const s = { machines: ['alpha','bravo','charlie','delta'].map(id => ({ id, agents: [] })) };
@@ -1147,6 +1150,7 @@ for (const view of ['machines', 'ops']) test(`FX1: independent machine columns s
   s.machines.reverse(); handle.render(s, new Set(['machines']));
   assert.deepEqual(groups(), [['alpha','charlie'],['bravo','delta']], 'refresh keeps column and reading order');
   assert.equal(el.querySelector('[data-m="alpha"]').getAttribute('aria-expanded'), 'true');
+  assert.ok(targets.includes(el), 'FX1c F3: observe the machines container before firing its resize callback');
   tracks = '600px'; changed();
   assert.deepEqual(groups(), [['alpha','bravo','charlie','delta']], 'one column restores original reading order');
   tracks = '300px 300px'; changed();
@@ -1378,5 +1382,87 @@ for (const [key, className] of [['m', 'mc-column'], ['id', 'ag-column'], ['role'
       assert.equal(el.children.length, before.length);
       before.forEach((col, index) => assert.ok(el.children[index] === col, 'column wrapper is retained'));
     }
+  });
+}
+
+// FX1c F1 / M-spare-min: shrinking buckets to the live card count remaps retained ordinals.
+const removalCases = [
+  { count: 5, ids: ['alpha', 'bravo', 'charlie', 'delta', 'echo'], removed: ['bravo'],
+    before: [['alpha'], ['bravo'], ['charlie'], ['delta'], ['echo']],
+    after: [['alpha'], ['charlie'], ['delta'], ['echo']] },
+  { count: 3, ids: ['alpha', 'bravo', 'charlie'], removed: ['bravo'],
+    before: [['alpha'], ['bravo'], ['charlie']], after: [['alpha'], ['charlie']] },
+  { count: 3, ids: ['alpha', 'bravo', 'charlie', 'delta'], removed: ['bravo', 'charlie'],
+    before: [['alpha', 'delta'], ['bravo'], ['charlie']], after: [['alpha', 'delta']] },
+];
+for (const view of ['machines', 'ops']) for (const c of removalCases) {
+  test(`FX1c F1: machine stacks stay intact on ${view}, ${c.ids.length} cards/${c.count} tracks minus ${c.removed}`, () => {
+    const { doc, el } = dom();
+    doc.querySelector = () => true;
+    doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: Array(c.count).fill('200px').join(' ') });
+    const handle = machines(el, { view });
+    const s = { machines: c.ids.map(id => ({ id, agents: [] })) };
+    try {
+      handle.render(s);
+      assert.deepEqual(columnGroups(el, 'm'), c.before);
+      s.machines = s.machines.filter(m => !c.removed.includes(m.id)).reverse();
+      handle.render(s, new Set(['machines']));
+      assert.deepEqual(columnGroups(el, 'm'), c.after, 'removal only drops empty buckets; surviving stacks never split or merge');
+      s.machines.reverse(); handle.render(s, new Set(['machines']));
+      assert.deepEqual(columnGroups(el, 'm'), c.after, 'subsequent refresh keeps the compact stacks');
+      s.machines = c.ids.map(id => ({ id, agents: [] }));
+      handle.render(s, new Set(['machines']));
+      assert.deepEqual(columnGroups(el, 'm'), c.before, 'returning cards retain their original buckets');
+    } finally { handle.destroy(); }
+  });
+}
+for (const view of ['pipeline', 'ops']) for (const c of removalCases) {
+  test(`FX1c F1: agent stacks stay intact on ${view}, ${c.ids.length} cards/${c.count} tracks minus ${c.removed}`, () => {
+    const { doc, el } = dom();
+    doc.defaultView.innerWidth = 1440; el.clientWidth = 1200;
+    doc.defaultView.getComputedStyle = () => ({ fontSize: '16px', gridTemplateColumns: Array(c.count).fill('160px').join(' ') });
+    const s = state();
+    s.machines[0].unrecorded = [];
+    const agents = c.ids.map(name => ({ name, kind: 'build', status: 'idle', procs: [] }));
+    s.machines[0].agents = agents;
+    const handle = pipeline(el, { view, ui: defaults(), now: () => 1000000 });
+    const cards = el.querySelector('.sg[data-role="build"] [data-cards]');
+    const agentIds = groups => groups.map(col => col.map(name => 'alpha|agent|' + name));
+    try {
+      handle.render(s);
+      assert.deepEqual(columnGroups(cards, 'id'), agentIds(c.before));
+      s.machines[0].agents = agents.filter(a => !c.removed.includes(a.name)).reverse();
+      handle.render(s, new Set(['agents']));
+      assert.deepEqual(columnGroups(cards, 'id'), agentIds(c.after), 'removal only drops empty buckets; surviving stacks never split or merge');
+      s.machines[0].agents.reverse(); handle.render(s, new Set(['agents']));
+      assert.deepEqual(columnGroups(cards, 'id'), agentIds(c.after), 'subsequent refresh keeps the compact stacks');
+      s.machines[0].agents = agents;
+      handle.render(s, new Set(['agents']));
+      assert.deepEqual(columnGroups(cards, 'id'), agentIds(c.before), 'returning cards retain their original buckets');
+    } finally { handle.destroy(); }
+  });
+}
+
+// FX1c F2 / M-focus-roles: hidden roles must not create a spare column above the focused role.
+for (const view of ['pipeline', 'ops']) for (const width of [704, 786]) {
+  test(`FX1c F2: focusing each band role uses one container on ${view} at ${width}`, () => {
+    const x = setup(view);
+    x.doc.defaultView.innerWidth = width;
+    x.doc.defaultView.getComputedStyle = () => ({ fontSize: '16px', gridTemplateColumns: '200px 400px' });
+    const cols = x.el.querySelector('.pl-cols');
+    const band = [['plan', 'review', 'merge', 'approval'], ['build']];
+    try {
+      x.handle.resize(width, 786);
+      assert.equal(x.el.querySelector('.pl').dataset.mode, 'band');
+      assert.deepEqual(columnGroups(cols, 'role'), band);
+      for (const role of ['plan', 'build', 'review', 'merge', 'approval']) {
+        fire(x.el.querySelector('[data-role-focus="' + role + '"]'), 'click'); x.render();
+        assert.equal(cols.children.length, 1, 'focused role has no spare column of hidden roles');
+        assert.deepEqual(columnGroups(cols, 'role'), [['plan', 'build', 'review', 'merge', 'approval']]);
+        assert.deepEqual(cols.querySelectorAll('.sg').filter(n => !n.hidden).map(n => n.dataset.role), [role]);
+        fire(x.el.querySelector('[data-all-roles]'), 'click'); x.render();
+        assert.deepEqual(columnGroups(cols, 'role'), band, 'All roles restores the band columns');
+      }
+    } finally { x.handle.destroy(); }
   });
 }

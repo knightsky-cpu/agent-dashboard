@@ -215,3 +215,10 @@ test('FX1b F6: band roles use two tracks with a double-width Build lane', () => 
 test('FX1b F6: role columns start at natural height rather than stretching', () => {
   assert.match(rule(sheet('pipeline'), '.pl-cols'), /(?:^|;)\s*align-items:\s*start\s*(?:;|$)/);
 });
+
+// FX1c F4 / M-css-stack-cols: flex with align-self:start would shrink the role stack horizontally.
+test('FX1c F4: stack mode keeps role columns in a single grid track', () => {
+  const stack = rule(sheet('pipeline'), '.pl[data-mode="stack"] .pl-cols');
+  assert.match(stack, /(?:^|;)\s*display:\s*grid\s*(?:;|$)/);
+  assert.match(stack, /(?:^|;)\s*grid-template-columns:\s*minmax\(0,1fr\)\s*(?:;|$)/);
+});
