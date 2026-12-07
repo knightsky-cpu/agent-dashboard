@@ -205,3 +205,12 @@ Base K1j as committed (a3c1223). Same files as K1j. Evidence: `.tmp/lane-k/evide
 5. **Note for later (no change here).** `codex_hook.py` and `agy_hook.py` (lanes C and A) copy this rule. K2 will move it into one shared module, so all five copies stay identical.
 
 Report to `.tmp/lane-k/report-k1k.md`.
+
+## Pass K1l · the 255 bound on glued edges pinned (lead, 2026-12-07)
+
+Branch `p2/hooks`, base K1k as committed (fad1c39 before the rebase). Tests only. Evidence: `.tmp/lane-k/evidence-k1l/agy-56.md` (Echo review 56: FAIL on F1 only; production sound, 0 bypasses, 10/10 full suite and loaded 50-way runs). The lead reproduced F1.
+
+1. **The 255 bound on glued edges fails a test (blocking; review 56 F1).** Since K1k, whole tokens above 255 end a run before the four-part check, so the old 256 controls no longer reach the `all(int(part) <= 255 for part in chain)` check. The mutant `<= 256` (and anything up to `<= 1191`) survives all 102 hook tests in all three layers, yet it refuses ordinary labels such as `sha256-1-2-3`, `ip256-0-2-1`, `192-0-2-256x` and `1-2-3-256.lan`. Add benign glued-256 controls on both edges, at least those four, asserted allowed in `lab_hook`, the collector and the hub store. Show the mutant fails on both edges in each layer, and that `<= 254` also fails a test.
+2. **Known limits, recorded, no change (review 56 F2 and F3, minor, fail closed).** A label whose number run after a token above 255 has four parts of 255 or less is refused, for example `2026-12-07-10-30` or `pr-1024-1-2-3-4`; and a five-part low label with a glued suffix, such as `release-1-2-3-4-5 [3fa9c1]`, is refused. Both fail closed: the field is left out, nothing leaks. Telling a timestamp from an address is not possible in general, so this stays. Add one test that pins each as refused, so a later change to it is deliberate.
+
+Run the hook suites, the full Python suite on both Mac interpreters (`/usr/bin/python3` and `/opt/homebrew/bin/python3`) and Node. Report to `.tmp/lane-k/report-k1l.md`.
