@@ -365,6 +365,18 @@ Branch `t3/t2c-pty`, base T2c-h as committed (8c0656b). Same files as T2c. Evide
 
 Report to `.tmp/lane-w/report-t2c-i.md`.
 
+### Pass T2c-m · Close keeps its phase order and never signals a freed group (lead, 2026-12-07)
+
+Branch `t3/t2c-pty`, base T2c-l as committed (ff419bc, the lead names the rebased hash). Built on the Alpha (it has zsh, dash and bash); Linux runs are lead-run on the Delta. Evidence: `.tmp/lane-w/evidence-t2c-m/agy-78.md` (review 78 of T2c-i to T2c-l: FAIL; the lead read `term.go` and confirmed F1 to F3). **Production fixes are authorized for F1 to F3** (they restore the designed rules, decisions-t0 and the T2c-h/T2c-i briefs); answer the six questions for each, RED first.
+
+1. **The final sweep keeps the phase order (blocking; F1).** A member found by the final fresh scan is escalated only as far as the current phase allows: HUP grace first, TERM no earlier than `termAt`, KILL no earlier than `killAt`. Never TERM before the HUP grace or KILL before `killAt` because a sweep ran.
+2. **The own-group step keeps the order and the budget (blocking; F2).** Never TERM after KILL; never KILL the own group before `killAt`; never cut the grace promised before `killAt`; a session already dead before the limit returns nil, not `DeadlineExceeded`.
+3. **Never signal a freed group (blocking; F3).** Signal `-PID` (the session's own group) only while that group is known to exist: before the leader is reaped, or while a fresh enumeration shows members in that group. Once the leader is reaped and no member remains, latch the group as gone and never signal `-PID` again, in the loop or in `finishDeadline`, matching `snapshotGroups`' existing rule (`TestFallbackNeverSignalsReapedPID`). A clean Close after a natural or HUP exit returns as soon as the confirmation scans allow, with no fixed 5/16 wait.
+4. **Every guard fails a test (blocking; F4 to F9):** the post-final-scan and post-final-kill deadline checks, the `!ownGone` latch, each own-group guard (with an observing `ownGroupSignal` fake, not a silent ESRCH stub), `child==nil` and `reader==nil` in the empty-confirmation count, the post-scan deadline check, and the strict same-group hopper test must not accept `DeadlineExceeded` nor let its watchdog fire mid-trial.
+5. **Minors (F10, F11):** zombie members of the own group on Linux (treat them as gone, as `parseProcStat` does); a seam test for the `foreground()` `group > 1` guard (never `kill(0)` or `kill(-1)`; run such a mutant only in a child process so it cannot signal the test runner).
+
+Shell matrix from T2c-l (sh, dash, bash, zsh login) for every Close test. Report the 10-run idle and loaded rates per shell. Run Go with the section 5 environment; the lead runs real enumeration and Linux. Report to `.tmp/lane-w/report-t2c-m.md`.
+
 ### Pass T2c-l · the dash drain on macOS explained; zsh joins every shell test (lead, 2026-12-07)
 
 Branch `t3/t2c-pty`, base T2c-k as committed and rebased on main (the lead names the hash). Built on the **Charlie** (Linux) in a lane clone, with Go 1.27.4 at `~/sdk/go1.27.4/bin` (put it first on PATH) and the AGENTS.md section 5 environment. The macOS runs are lead-run. Evidence: `.tmp/lane-w/evidence-t2c-l/` holds the lead's real-process run of T2c-k on the Alpha (`w-leadrun.log`; race run 1 in `go-w-d1.log` FAILED `TestCloseDrainSlowDashWriter` 10 of 10 at load about 2, race run 2 in `go-w-d2.log` passed all 119) and the T2c-k report.
