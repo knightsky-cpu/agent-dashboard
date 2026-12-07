@@ -1023,3 +1023,125 @@ test('LH2e reduced-motion paints do not consume future animation frame budgets',
   for(let i=0;i<60;i++) x.tick(1000/60);
   assert.equal(x.draws.filter(d=>d.op==='clearRect').length,60);
 });
+
+// LH2f drives the mounted view so guard removal changes observable camera/plates.
+const radiusOf = x => Number(readout(x).match(/R (\d+)/)[1]);
+function idleClouds(x, count) {
+  x.s.machines = Array.from({ length: count }, (_, i) => ({ id: `cloud-${i}`, name: `Cloud-${i}`, color: '#00e5ff',
+    unrecorded: [], agents: ['plan', 'build', 'review', 'merge', 'human'].map((kind, j) =>
+      ({ id: `n${i}-${j}`, name: `lane-${i}-${j}`, kind, status: 'idle' })) }));
+}
+const settle = x => { for (let i = 0; i < 70; i++) x.tick(20); };
+const lastPlates = x => x.draws.slice(x.draws.findLastIndex(d => d.op === 'clearRect'))
+  .filter(d => d.op === 'fillText' && /^Cloud-/.test(d.args[0])).map(d => d.args);
+
+test('LH2f Reset flight eases from a focused cloud without per-draw refit', t => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  idleClouds(x, 5); x.render(); click(x, '[data-machine="cloud-0"]'); settle(x);
+  assert.equal(radiusOf(x), 430);
+  click(x, '[data-action="reset"]');
+  const samples = [radiusOf(x)];
+  for (const dt of [100, 350, 450]) { x.tick(dt); samples.push(radiusOf(x)); }
+  const [start, early, middle, end] = samples;
+  assert.equal(start, 430); assert.ok(end > start + 100);
+  assert.ok(early > start && early < start + (end - start) * .1, JSON.stringify(samples));
+  assert.ok(middle > early && middle < end, JSON.stringify(samples));
+});
+
+test('LH2f focused Auto rotate keeps the machine camera instead of fitting overview', t => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  idleClouds(x, 5); x.render(); click(x, '[data-machine="cloud-0"]'); settle(x);
+  click(x, '[data-action="auto"]');
+  for (let i = 0; i < 60; i++) { x.tick(20); assert.equal(radiusOf(x), 430); }
+  assert.equal(x.q('[data-machine="cloud-0"]').getAttribute('aria-pressed'), 'true');
+});
+
+test('LH2f cluster plates settle after one still-overview key without extra renders', t => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  idleClouds(x, 12); x.render(); click(x, '[data-action="auto"]'); settle(x);
+  fire(x.q('.hv-scene'), 'keydown', { key: 'ArrowRight' }); settle(x);
+  assert.equal(x.queue.size, 0);
+  const settled = lastPlates(x); assert.ok(settled.length > 0);
+  // Force four more real draws; settled rectangles must already be final.
+  for (let i = 0; i < 4; i++) { x.draws.length = 0; x.render(); x.tick(20); }
+  assert.deepEqual(lastPlates(x), settled);
+});
+
+test('LH2f resuming Auto rotate after four zooms follows the Reset flight easing', t => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  idleClouds(x, 2); x.render(); x.tick(20);
+  const fitted = radiusOf(x);
+  for (let i = 0; i < 4; i++) click(x, '[data-action="in"]');
+  x.tick(20); const start = radiusOf(x); assert.ok(start < fitted * .5);
+  click(x, '[data-action="auto"]');
+  let previous = start;
+  for (let frame = 1; frame <= 54; frame++) {
+    x.tick(1000 / 60); const current = radiusOf(x);
+    // Smoothstep's maximum slope is 1.5; include integer HUD rounding.
+    assert.ok(Math.abs(current - previous) <= (fitted - start) * 1.5 / 54 + 2,
+      `frame ${frame}: ${previous} -> ${current}`);
+    previous = current;
+  }
+  assert.ok(Math.abs(previous - fitted) <= 2);
+  assert.equal(x.q('[data-action="auto"]').getAttribute('aria-pressed'), 'true');
+});
+
+test('LH2f zero-area still stage stops pending focus settling and resumes on resize', t => {
+  const x = setup({ width: 786, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].unrecorded = []; x.s.machines[0].agents.forEach(a => a.status = 'idle');
+  x.render(); click(x, '[data-action="auto"]'); settle(x);
+  const row = x.q('[data-node="two"]'); row.focus(); fire(row, 'focusin'); x.tick(20);
+  const stage = x.q('.hv-scene'); stage.clientWidth = 0; stage.clientHeight = 0; x.handle.resize();
+  assert.equal(x.queue.size, 0, 'no queued frame when there is no drawable area');
+  for (let i = 0; i < 30; i++) x.tick(20);
+  assert.equal(x.queue.size, 0);
+  stage.clientWidth = 786; stage.clientHeight = 786 * 10 / 16;
+  x.draws.length = 0; x.handle.resize(); settle(x);
+  assert.ok(x.draws.some(d => d.op === 'fillText' && d.args[0] === 'lane-002'));
+  assert.equal(x.queue.size, 0);
+});
+
+for (const [view, width] of [['graph', 382], ['ops', 704], ['ops', 1440]]) {
+  for (const ending of ['click', 'drag']) test(`LH2f second mouse press holds open through 400ms then ${ending}, ${view} ${width}`, t => {
+    const x = setup({ view, width, reduced: true }); t.after(() => x.handle.destroy());
+    const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x),
+      { width, height: x.q('.hv-scene').clientHeight });
+    const e = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: p.x, clientY: p.y }, cv = x.q('canvas');
+    tapAt(x, p, 'mouse'); x.tick(300); fire(cv, 'pointerdown', e); x.tick(100);
+    assert.equal(x.q('.hv-pop').hidden, true); assert.equal(x.picked.length, 0, 'timer cannot open during second press');
+    if (ending === 'drag') fire(cv, 'pointermove', { ...e, clientX: p.x + 12 });
+    fire(cv, 'pointerup', ending === 'drag' ? { ...e, clientX: p.x + 12 } : e); x.tick(500);
+    assert.equal(x.q('.hv-pop').hidden, true); assert.equal(x.picked.length, 0);
+    assert.equal(x.timers.size, 0);
+    assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), String(ending === 'click'));
+  });
+  for (const cancel of ['Escape', 'right', 'middle']) test(`LH2f pending mouse open cancels on ${cancel}, ${view} ${width}`, t => {
+    const x = setup({ view, width, reduced: true }); t.after(() => x.handle.destroy());
+    const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width, height: x.q('.hv-scene').clientHeight });
+    tapAt(x, p, 'mouse'); x.tick(100);
+    if (cancel === 'Escape') fire(x.q('.hv-scene'), 'keydown', { key: 'Escape' });
+    else {
+      const e = { pointerId: 2, pointerType: 'mouse', button: cancel === 'right' ? 2 : 1, clientX: p.x, clientY: p.y };
+      fire(x.q('canvas'), 'pointerdown', e); fire(x.q('canvas'), 'pointerup', e);
+    }
+    x.tick(500); assert.equal(x.q('.hv-pop').hidden, true); assert.equal(x.picked.length, 0); assert.equal(x.timers.size, 0);
+    assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false', 'cancellation cannot fly in');
+  });
+}
+
+test('LH2f phone overview reserves HUD space and shows each cluster plate in 95 percent of a full turn', t => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  idleClouds(x, 2); x.q('.hv-scene').clientHeight = 562; x.render();
+  const visible = new Map([['Cloud-0', 0], ['Cloud-1', 0]]);
+  const frames = Math.ceil(2 * Math.PI / (.000035 * 1000 / 60));
+  for (let i = 0; i < frames; i++) {
+    x.draws.length = 0; x.tick(1000 / 60);
+    assert.ok(x.draws.some(d => d.op === 'clearRect'));
+    for (const name of new Set(lastPlates(x).map(args => args[0]))) visible.set(name, visible.get(name) + 1);
+    for (const disc of x.draws.filter(d => d.op === 'arc')) {
+      const [px, py, r] = disc.args;
+      assert.ok(px - r >= 0 && px + r <= 382 && py - r >= 74 && py + r <= 562, 'occupied discs clear the reserved HUD top margin');
+    }
+  }
+  for (const [name, count] of visible) assert.ok(count / frames >= .95, `${name}: ${count}/${frames}`);
+});

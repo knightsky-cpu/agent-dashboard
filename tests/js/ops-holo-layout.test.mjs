@@ -620,3 +620,28 @@ test('LH2b reset option retains slots but neither frozen distance nor historical
   assert.equal(next.nodes[0].slot, prior.nodes[0].slot);
   assert.equal(next.nodes[0].lastObserved, null); assert.equal(next.nodes[0].observed, false); assert.equal(next.nodes[0].distance, 118);
 });
+
+for (const transition of ['offset', 'sample gap', 'pruned receipt']) test(`LH2f malformed future event cap survives ${transition} while retained`, () => {
+  const event = { ...envelope(1, 42, NOW + 3600000), ts_ingest: null };
+  let s = transition === 'pruned receipt' ? liveEvent(reducerState(), event, NOW)
+    : reduce(reducerState(), { type: 'history', body: { events: [event] }, now: NOW });
+  const first = holo.layoutHolo(s, NOW);
+  assert.equal(first.nodes[0].lastObserved, NOW);
+  let previous = first;
+  if (transition === 'offset') s.hosts.alpha.offset = .01;
+  if (transition === 'sample gap') {
+    const missing = { ...s, hosts: { alpha: { ...s.hosts.alpha, sample: { procs: [] } } } };
+    previous = holo.layoutHolo(missing, NOW + 30000, first);
+    assert.equal(missing.log.length, 1);
+    assert.equal(previous.clockCaps.size, 1, 'unresolved pid does not discard retained event cap');
+  }
+  if (transition === 'pruned receipt') {
+    s = liveEvent(s, envelope(2, 43, NOW + 30000), NOW + 30000);
+    assert.ok(s.log.some(e => e.id === 1)); assert.ok(!s.pulses.some(p => p.id === 1));
+  }
+  const later = holo.layoutHolo(s, NOW + 600000, previous);
+  assert.equal(later.nodes[0].lastObserved, NOW, 'same event never becomes newly observed again');
+  assert.equal(later.nodes[0].distance, 100);
+  assert.equal(later.comets.length, 0);
+  assert.equal(later.clockCaps.size, 1);
+});

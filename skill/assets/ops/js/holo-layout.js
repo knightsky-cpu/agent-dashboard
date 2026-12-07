@@ -120,7 +120,10 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
   }
   const events = new Map(list(state?.log).filter(e => e && typeof e === 'object').map(e => [e.id, e]));
   const receipts = new Map(list(state?.pulses).filter(p => p && number(p.at)).map(p => [p.id, p.at]));
-  const joins = new Map(), attributed = new Map(), eventTimes = new Map(), clockCaps = new Map();
+  // Caps belong to retained events, independent of attribution or host offset.
+  // Preserve them through missing samples, but bound memory to this log/epoch.
+  const clockCaps = new Map(!resetEvidence ? [...(previous?.clockCaps || [])].filter(([id]) => events.has(id)) : []);
+  const joins = new Map(), attributed = new Map(), eventTimes = new Map();
   for (const event of events.values()) {
     const key = event.joinKey, host = own(state?.hostMap, key?.hostId);
     if (event.provenance !== 'observed' || key?.harness !== 'claude' || !number(key.pid) || typeof host !== 'string'
@@ -150,11 +153,10 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
     const ms = number(event.ts) ? (event.ts + (number(offset) ? offset : 0)) * 1000 : ingest;
     // Remember a last-resort cap while this malformed event remains in the log;
     // recapping it at each new `now` would keep it reading as just observed.
-    const keyCap = JSON.stringify([event.id, node.id, node.machine, node.name, ms]);
-    const priorCap = !resetEvidence ? previous?.clockCaps?.get(keyCap) : null;
-    const cap = receipt ?? (number(priorCap) ? priorCap : number(now) ? now : null);
+    const priorCap = clockCaps.get(event.id);
+    const cap = number(priorCap) ? priorCap : receipt ?? (number(now) ? now : null);
     const time = number(ms) ? (number(cap) ? Math.min(ms, cap) : ms) : null;
-    if (receipt === null && number(time) && (number(priorCap) || time < ms)) clockCaps.set(keyCap, time);
+    if (ingest === null && number(time) && (number(priorCap) || time < ms)) clockCaps.set(event.id, cap);
     eventTimes.set(event.id, time);
     if (cluster.stale && cluster.staleSince !== null && time !== null && time > cluster.staleSince) continue;
     attributed.set(event.id, node);

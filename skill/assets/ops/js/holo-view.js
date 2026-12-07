@@ -48,10 +48,16 @@ export function fitOverview(scene, cam, view) {
     Math.min(...points.map(p => p.xyz[axis] - p.radius - slope * (p.xyz[2] + p.radius))),
   ];
   const sx = tangent * view.width / view.height * .9, sy = tangent * .86;
-  const [left, right] = bounds(0, sx), [top, bottom] = bounds(1, sy);
+  const [left, right] = bounds(0, sx);
+  // Reserve the top-left HUD's 74px height in the occupied fit, keeping plates
+  // near the far cloud clear of it as the overview rotates.
+  const topMargin = Math.min(view.height * .35, Math.max(74, view.height * .07));
+  const upper = tangent * (1 - 2 * topMargin / view.height);
+  const top = Math.max(...points.map(p => p.xyz[1] + p.radius + upper * (p.xyz[2] + p.radius)));
+  const bottom = Math.min(...points.map(p => p.xyz[1] - p.radius - sy * (p.xyz[2] + p.radius)));
   const z = (Math.min(...points.map(p => p.xyz[2])) + Math.max(...points.map(p => p.xyz[2]))) / 2;
-  const radius = Math.max(150, (left - right) / (2 * sx) - z, (top - bottom) / (2 * sy) - z);
-  const target = [(left + right) / 2, (top + bottom) / 2, z];
+  const radius = Math.max(150, (left - right) / (2 * sx) - z, (top - bottom) / (upper + sy) - z);
+  const target = [(left + right) / 2, (top + bottom + (sy - upper) * (radius + z)) / 2, z];
   const pan = [0, 1, 2].map(i => target.reduce((n, v, k) => n + v * matrix[k * 3 + i], 0));
   return camera({ ...cam, pan, radius });
 }
@@ -165,7 +171,7 @@ export function mount(el, ctx) {
   let width = 0, height = 0, dpr = 1, touched = false, pointers = new Map(), gesture = null, lastTap = null;
   const bindings = [], marks = new Map(), nameSlots = new Map(), clusterSlots = new Map();
   let effects = [], previousEvent = null;
-  const labelsSettling = () => [nameSlots, clusterSlots].some(slots => [...slots.values()].some(p =>
+  const labelsSettling = () => width > 0 && height > 0 && [nameSlots, clusterSlots].some(slots => [...slots.values()].some(p =>
     (p.pending !== undefined && p.stable < 3) || (p.visible && p.shown < 3)));
   const now = () => ctx.now ? ctx.now() : Date.now();
   const perf = () => win.performance ? win.performance.now() : now();
@@ -177,6 +183,7 @@ export function mount(el, ctx) {
   function measure() {
     const r = stage.getBoundingClientRect();
     width = Math.max(0, r.width); height = Math.max(0, r.height);
+    if (!width || !height) drawWanted = false;
     dpr = Math.min(1.5, Math.max(1, ctx.dpr ? ctx.dpr() : win.devicePixelRatio || 1));
     const w = Math.round(width * dpr), h = Math.round(height * dpr);
     if (cv.width !== w) { cv.width = w; lastDrawAt = -Infinity; }
@@ -432,7 +439,13 @@ export function mount(el, ctx) {
   function action(name) {
     cancelTap();
     if (name === 'reset' || name === 'all') { overview(name === 'reset'); return; }
-    if (name === 'auto') { mem.auto = !rotating(); touched = false; refresh(); return; }
+    if (name === 'auto') {
+      mem.auto = !rotating();
+      // Resume a manually moved overview along Reset's flight path. Focused
+      // rotation keeps the machine target and radius.
+      if (mem.auto && touched && !mem.focus) move(fitOverview(mem.scene, mem.cam, viewport()));
+      touched = false; refresh(); return;
+    }
     if (name === 'order') { mem.order = !mem.order; effects = []; previousEvent = null; refresh(); return; }
     const delta = { left: { azimuth: 0.26 }, right: { azimuth: -0.26 }, up: { elevation: 0.16 }, down: { elevation: -0.16 },
       in: { radius: -mem.cam.radius * 0.2 }, out: { radius: mem.cam.radius * 0.25 } }[name];
@@ -501,6 +514,7 @@ export function mount(el, ctx) {
   });
   // Modal keyboard ownership is checked before page shortcuts (LP8b).
   on(doc, 'keydown', e => {
+    if (e.key === 'Escape') cancelTap();
     if (!popId) return;
     if (e.key === 'Escape') { e.preventDefault(); closeCard(); }
     else if (e.key === 'Tab') {
@@ -519,10 +533,15 @@ export function mount(el, ctx) {
   }
   on(cv, 'pointerdown', e => {
     const p = point(e);
-    if (lastTap && (perf() - lastTap.at >= 330 || Math.hypot(p.x - lastTap.x, p.y - lastTap.y) >= 34)) cancelTap();
+    const primary = e.button === undefined || e.button === 0;
+    if (!primary || (lastTap && (perf() - lastTap.at >= 330 || Math.hypot(p.x - lastTap.x, p.y - lastTap.y) >= 34))) cancelTap();
+    // The second press owns the decision until release, even across the timer's
+    // original deadline. Movement/cancel still discards both pending clicks.
+    const double = primary && !!lastTap;
+    if (double) { win.clearTimeout(tapTimer); tapTimer = 0; }
     interact(); stage.focus({ preventScroll: true });
     cv.setPointerCapture(e.pointerId); pointers.set(e.pointerId, point(e));
-    if (pointers.size === 1) gesture = { pan: e.button === 2, moved: 0, multi: false, at: perf(), start: perf(), last: perf() };
+    if (pointers.size === 1) gesture = { primary, double, pan: e.button === 2, moved: 0, multi: false, at: perf(), start: perf(), last: perf() };
     else {
       const [a, b] = [...pointers.values()];
       cancelTap(); gesture.multi = true; gesture.pinch = Math.hypot(a.x - b.x, a.y - b.y) || 1;
@@ -553,9 +572,9 @@ export function mount(el, ctx) {
     if (cv.hasPointerCapture?.(e.pointerId)) cv.releasePointerCapture(e.pointerId);
     if (e.type !== 'pointerup') { velocity = {}; cancelTap(); }
     if (!pointers.size && gesture) {
-      if (e.type === 'pointerup' && !gesture.multi && gesture.moved < 8 && perf() - gesture.start < 450 && !gesture.pan) {
+      if (e.type === 'pointerup' && gesture.primary && !gesture.multi && gesture.moved < 8 && perf() - gesture.start < 450 && !gesture.pan) {
         velocity = {}; const p = point(e), at = perf();
-        if (lastTap && at - lastTap.at < 330 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 34) {
+        if (gesture.double && lastTap && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 34) {
           cancelTap();
           const clouds = (mem.scene?.clusters || []).flatMap(m => {
             const sc = project(m.centre, mem.cam, viewport()); return sc ? [{ ...sc, id: m.id, radius: m.radius * sc.scale }] : [];

@@ -299,7 +299,11 @@ sparks, plus a margin, to the canvas aspect. Camera-space bounds centre the
 perspective silhouette; empty never-observed shells are not reserved. The overview
 refits the occupied silhouette on every draw as it turns or nodes age, including
 when Auto rotate resumes, so a full turn keeps every cloud on canvas while
-retaining the occupied-extent framing. Manual camera choices and in-progress
+retaining the occupied-extent framing. Resuming from a manual overview camera
+uses the same 900 ms eased flight as Reset before per-draw fitting resumes;
+resuming a focused machine preserves its target and radius. The fit reserves
+the top HUD height as an asymmetric top margin while keeping occupied discs
+inside the canvas. Manual camera choices and in-progress
 flights keep their own camera paths. A resize
 or roster change refits an untouched overview; manual camera choices and
 fly-in stay transient across remounts. Camera-facing cluster plates show names,
@@ -313,8 +317,9 @@ then busy, review, waiting, idle and not running. Status ranks use an own-key
 map, and equal-status names use stable ids. A free prior slot is retained;
 three-draw visibility/slot decisions and entry clearance steady labels while
 orbiting. A still scene requests the few extra frames needed to settle pending
-plate decisions and their short residence, then stops rendering. Reduced motion
-applies placements immediately because no animation
+plate decisions and their short residence, then stops rendering. A zero-area
+stage suspends pending plate settling and resumes it on the next sized resize.
+Reduced motion applies placements immediately because no animation
 frames run to settle visibility. HUD and stage-caption space remains reserved. The complete list remains
 in DOM. Focus readout markup changes only when its content changes.
 
@@ -322,9 +327,11 @@ Drag orbits with inertia; pinch/wheel zooms; right drag or two fingers pan. An
 unfocused wheel scrolls the page; focus/touch engages scene zoom. Double-tapping a
 cloud or choosing its machine chip flies the camera in and filters the real DOM
 agent list. Canvas mouse and touch card opens wait 330 ms for a second click/tap;
-a second click/tap, drag,
-multitouch, pointer cancellation and destruction clear that pending open. A new
-pointer down elsewhere, fly-in, overview, controls or another card also cancel it.
+a second primary press begun inside that window holds the pending open until
+release, even if release crosses the original deadline. Its click flies in;
+its drag opens nothing. Escape and non-primary presses cancel the pending open.
+A second click/tap, drag, multitouch, pointer cancellation and destruction clear
+that pending open. A new pointer down elsewhere, fly-in, overview, controls or another card also cancel it.
 Enter and clicks on agent list rows open immediately; a mouse double-click on a
 cloud flies in before any card overlay can intercept the second click.
 Reset view and 0 return to all machines.
@@ -336,11 +343,14 @@ is independently reachable by Tab without using the canvas.
 Each newly observed, attributed live event gets a core-to-node comet, deduplicated
 by event id. Age uses the event's own time plus the host offset (hub minus host
 seconds) when available. Future corrected times cap at receipt (ingest time for
-history, or the first layout time as a last resort when both are absent). That
-last-resort cap is retained for the same attributed event while it remains in the
-log, cleared on a store reset, and then ages through the historical scene evidence;
-repeated layout never advances the cap. A missing numeric event timestamp uses ingest time. With neither numeric
-clock the age stays unknown. Animation eligibility requires corrected observation
+history, or the first layout time as a last resort when both are absent). When
+ingest is absent, that cap is retained by event id while the event remains in the
+log, including
+through host-offset changes, missing process attribution, and pruning of a live
+receipt without an ingest timestamp. Store reset clears it; log eviction removes
+its cache entry while historical node evidence continues to age. Repeated layout
+never advances the cap. A missing numeric event timestamp uses ingest time.
+With neither numeric clock the age stays unknown. Animation eligibility requires corrected observation
 time no more than 15 seconds before receipt and a live receipt inside the existing
 five-second pulse window. Both motion modes use that same rule. The animation
 clock starts at receipt: a comet delivered 0.2, 1, 3, 5 or 10 seconds late plays its
