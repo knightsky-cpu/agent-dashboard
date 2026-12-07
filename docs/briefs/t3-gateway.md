@@ -257,6 +257,8 @@ Six questions and RED first.
    - `TestDefaultJobControlSignalsStayDefault` uses a handshake between its stop signals and cannot race on an oversubscribed CPU. It never cancels or signals after the helper is reaped. It retries `Wait4` on EINTR.
 5. **State the limit in `terminal/docs/decisions-t2.md` (rule 14 note).** Without kernel containment, such as Linux cgroups, Close is best-effort against a deliberately evasive process tree. It repeats kill-and-rescan until the deadline. Containment is a separate owner decision.
 
+**Owner decision (2026-12-07): best-effort cleanup is accepted.** The gateway gets no cgroup containment. After T2c-h, a deliberately fast-forking job that moves to a new process group on every hop survives Close on Linux in about 3 runs out of 20; on macOS it survived none of 40 runs. That is the documented limit, not a defect. The changing-group hopper test therefore must not fail when such a member survives. It asserts that Close returns within its limit plus scheduling slack and never hangs, logs the survival count, and cleans up what is left. The same-group hopper test (T2c-g's) keeps its 20 out of 20 bar on both systems. Rule 14's note records the decision.
+
 Report to `.tmp/lane-w/report-t2c-h.md`.
 
 **Next pass for lane W (proposal only, not started):** the tmux lifecycle (D35, D51: `lab-term-*` names, list, end, idle limit, cap per machine, D53 take-over), which needs its own brief.
