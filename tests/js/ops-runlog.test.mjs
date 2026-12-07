@@ -76,20 +76,30 @@ test('RL1: runlog plan streams in a viewport frame with inspector; Pipeline has 
 for (const [view, other, label] of [['pipeline', 'runlog', 'Run Log'], ['runlog', 'pipeline', 'Pipeline']]) {
   test(`RL1 control: ${view} header navigates in place to keyed ${other}`, () => {
     assert.equal(typeof views.viewLinkHTML, 'function');
-    for (const search of ['?k=a%2Bb%20c', '']) {
+    // RL1b M3b: unrelated query parameters must not travel with either peer link.
+    for (const [search, suffix] of [['?k=a%2Bb%20c', '?k=a%2Bb%20c'], ['', ''],
+      ['?x=1&k=a%2Bb%20c', '?k=a%2Bb%20c'], ['?k=a%2Bb%20c&x=1', '?k=a%2Bb%20c'], ['?x=1', '']]) {
       const hdrEl = { innerHTML: '', insertAdjacentHTML(where, html) { assert.equal(where, 'beforeend'); this.innerHTML += html; } };
       const sandbox = { hdrEl, chrome: [], hdr: null, plan: views.planFor(view), search,
         shared: { withKey: path => withKey(path, search) }, ctxFor() {}, mountChip() {}, viewLinkHTML: views.viewLinkHTML,
         header: { mount(el) { el.innerHTML = '<span>strip</span>'; return {}; } } };
       const begin = main.indexOf('if (hdrEl) {'), end = main.indexOf('\nconst lgEl', begin);
       vm.runInNewContext(main.slice(begin, end), sandbox);
-      const href = withKey('/view/' + other, search);
+      const href = '/view/' + other + suffix;
       assert.ok(hdrEl.innerHTML.includes('href="' + href + '"'), hdrEl.innerHTML);
       assert.ok(hdrEl.innerHTML.includes('>' + label + '</a>'));
       assert.doesNotMatch(hdrEl.innerHTML, /target=|onclick=/);
     }
   });
 }
+
+test('RL1b M3g: other focused views have no Pipeline or Run Log peer link', () => {
+  for (const view of ['machines', 'graph', 'terminal', 'accounts', 'ops']) {
+    const calls = [];
+    assert.equal(views.viewLinkHTML(view, path => { calls.push(path); return withKey(path, '?k=synthetic'); }), '', view);
+    assert.deepEqual(calls, [], view);
+  }
+});
 
 test('RL1: focused shell has no Hide toggle and ignores saved collapse', () => {
   assert.doesNotMatch(shellHTML({ only: ['log'], fill: true }), /data-log-toggle/);
@@ -100,13 +110,17 @@ test('RL1: focused shell has no Hide toggle and ignores saved collapse', () => {
 
 for (const view of ['runlog', 'ops']) {
   test(`RL1 ${view}: a partially visible row stays at the same offset with new and break rows`, () => {
-    const x = scroller(view), s = state(range(30)); x.render(s); x.scroll(132);
-    const before = x.anchor();
-    const next = state(range(33)); next.log.at(-1).kind = 'collector.reset';
-    x.render(next); assert.deepEqual(x.anchor(), before);
-    x.render(next, ['machines', 'hosts', 'ui']); assert.deepEqual(x.anchor(), before);
-    assert.equal(x.parts['log-new'].hidden, false); assert.equal(x.parts['log-new'].textContent, '3 new');
-    assert.match(x.parts['log-new'].attrs['aria-label'], /3 new.*newest/i);
+    // RL1b M5d: both kinds of break preserve the held window and count.
+    for (const kind of ['collector.reset', 'gap']) {
+      const x = scroller(view); x.render(state(range(30))); x.scroll(132);
+      const before = x.anchor();
+      const next = state(range(33)); next.log.at(-1).kind = kind;
+      next.breaks = [{ id: 33, kind, from_seq: 8, to_seq: 10 }];
+      x.render(next); assert.deepEqual(x.anchor(), before, kind);
+      x.render(next, ['machines', 'hosts', 'ui']); assert.deepEqual(x.anchor(), before, kind);
+      assert.equal(x.parts['log-new'].hidden, false); assert.equal(x.parts['log-new'].textContent, '3 new');
+      assert.match(x.parts['log-new'].attrs['aria-label'], /3 new.*newest/i);
+    }
   });
   test(`RL1 ${view}: newest stays live, including near-zero scroll`, () => {
     const x = scroller(view); x.render(state(range(30))); x.scroll(1);
@@ -123,19 +137,30 @@ for (const view of ['runlog', 'ops']) {
     x.render(state(range(36))); assert.equal(x.parts['log-new'].hidden, true); assert.equal(x.log.scrollTop, 0);
     x.click('[data-ev]', 36); assert.deepEqual(x.opened, [{ type: 'event', id: 36 }]);
   });
-  test(`RL1 ${view}: manually returning to newest clears the count`, () => {
+  test(`RL1b M4f ${view}: manually returning to newest renders held arrivals and clears the count`, () => {
     const x = scroller(view); x.render(state(range(30))); x.scroll(132); x.render(state(range(32)));
+    assert.doesNotMatch(x.log.innerHTML, /data-ev="32"/);
     x.scroll(0); assert.equal(x.parts['log-new'].hidden, true);
+    assert.equal(x.parts['log-new'].textContent, '0 new');
+    assert.match(x.log.innerHTML, /data-ev="32"/);
+    x.render(state(range(33))); assert.match(x.log.innerHTML, /data-ev="33"/);
   });
-  test(`RL1 ${view}: reset and empty intermediate renders preserve surviving anchor through replay`, () => {
+  test(`RL1b M5f/M5c ${view}: replay preserves count and anchor, then live eviction still holds`, () => {
     const x = scroller(view); x.render(state(range(30))); x.scroll(132); x.render(state(range(32)));
     const before = x.anchor();
+    assert.equal(x.parts['log-new'].textContent, '2 new');
     x.replay({ generation: 1, pending: true }); x.render(state([]));
     assert.deepEqual(x.anchor(), before);
+    assert.equal(x.parts['log-new'].textContent, '2 new'); assert.equal(x.parts['log-new'].hidden, false);
     x.render(state([]), ['hosts']); assert.deepEqual(x.anchor(), before);
+    assert.equal(x.parts['log-new'].textContent, '2 new');
     x.replay({ generation: 1, pending: false }); x.render(state(range(34)));
     assert.deepEqual(x.anchor(), before);
+    assert.equal(x.parts['log-new'].textContent, '4 new'); assert.equal(x.parts['log-new'].hidden, false);
     assert.doesNotMatch(x.parts['log-status'].textContent, /no longer/);
+    x.render(state(range(140, 141))); assert.deepEqual(x.anchor(), before);
+    assert.equal(x.parts['log-new'].textContent, '144 new');
+    assert.equal(x.parts['log-status'].textContent, '');
   });
   test(`RL1 ${view}: reset without anchor goes newest and announces it, including empty history`, () => {
     for (const ids of [range(10, 100), []]) {
@@ -144,6 +169,10 @@ for (const view of ['runlog', 'ops']) {
       x.replay({ generation: 1, pending: false }); x.render(state(ids));
       assert.equal(x.log.scrollTop, 0); assert.equal(x.parts['log-new'].hidden, true);
       assert.match(x.parts['log-status'].textContent, /no longer.*newest/i);
+      // RL1b M5j: a later ordinary render clears the obsolete reset announcement.
+      x.render(state([...ids, 110]));
+      assert.match(x.log.innerHTML, /data-ev="110"/);
+      assert.equal(x.parts['log-status'].textContent, '');
     }
   });
   test(`RL1 ${view}: reset coalesced with replay checks row identity, not recycled id alone`, () => {
@@ -158,6 +187,54 @@ for (const view of ['runlog', 'ops']) {
     assert.equal(x.parts['log-new'].textContent, '140 new');
     x.click('[data-log-new]'); assert.equal(x.log.scrollTop, 0); assert.match(x.log.innerHTML, /data-ev="280"/);
   });
+  test(`RL1b M4g ${view}: replay keeps a partly visible row even when the next fully visible row is gone`, () => {
+    const x = scroller(view); x.render(state(range(30))); x.scroll(132);
+    const before = x.anchor(), top = x.log.getBoundingClientRect().top + x.log.clientTop;
+    const partial = x.log.querySelectorAll().find(r => r.id === before[0]);
+    assert.ok(partial.getBoundingClientRect().top < top);
+    assert.ok(partial.getBoundingClientRect().bottom > top);
+    const full = x.log.querySelectorAll().find(r => r.getBoundingClientRect().top >= top);
+    assert.notEqual(full.id, partial.id);
+    x.replay({ generation: 1, pending: false });
+    x.render(state([partial.id]));
+    assert.deepEqual(x.anchor(), before);
+    assert.equal(x.parts['log-status'].textContent, '');
+  });
+  test(`RL1b M5i ${view}: restarted lower ids count new arrivals after returning to newest`, () => {
+    const x = scroller(view); x.render(state(range(140))); x.scroll(400);
+    x.replay({ generation: 1, pending: true }); x.render(state([]));
+    x.replay({ generation: 1, pending: false }); x.render(state(range(30)));
+    assert.equal(x.log.scrollTop, 0); assert.match(x.parts['log-status'].textContent, /no longer/);
+    x.scroll(132); const before = x.anchor();
+    x.render(state(range(32))); x.render(state(range(32)));
+    assert.deepEqual(x.anchor(), before);
+    assert.equal(x.parts['log-new'].textContent, '2 new'); assert.equal(x.parts['log-new'].hidden, false);
+    x.render(state(range(33))); assert.equal(x.parts['log-new'].textContent, '3 new');
+  });
+  test(`RL1b M4o ${view}: event total updates while the rendered window is held`, () => {
+    const x = scroller(view); x.render(state(range(30))); x.scroll(132);
+    const before = x.anchor(), html = x.log.innerHTML;
+    assert.equal(x.parts.logn.textContent, '30 events · newest first');
+    x.render(state(range(32)));
+    assert.equal(x.parts.logn.textContent, '32 events · newest first');
+    x.render(state(range(140)));
+    assert.equal(x.parts.logn.textContent, '120 of 140 · newest first');
+    assert.equal(x.log.innerHTML, html); assert.deepEqual(x.anchor(), before);
+  });
+  for (const pending of [false, true]) {
+    test(`RL1b M4k/M4l ${view}: collector off replaces held rows with replay pending=${pending}`, () => {
+      const x = scroller(view); x.render(state(range(30))); x.scroll(132); x.render(state(range(32)));
+      assert.equal(x.parts['log-new'].textContent, '2 new');
+      const generation = pending ? 1 : 0;
+      x.replay({ generation, pending }); x.render({ ...state(range(32)), collector: false });
+      assert.match(x.log.innerHTML, /Event feed not enabled/); assert.doesNotMatch(x.log.innerHTML, /data-ev=/);
+      assert.equal(x.log.scrollTop, 0); assert.equal(x.parts['log-new'].hidden, true);
+      assert.equal(x.parts['log-new'].textContent, '0 new');
+      assert.equal(x.parts.logn.textContent, '32 events · feed off');
+      x.replay({ generation, pending: false }); x.render(state(range(34)));
+      assert.match(x.log.innerHTML, /data-ev="34"/); assert.equal(x.parts['log-new'].hidden, true);
+    });
+  }
   test(`RL1 ${view}: collector-off and empty states remain available; destroy removes scroll listener`, () => {
     const x = scroller(view); x.render(state([])); assert.match(x.log.innerHTML, /No recent events/);
     x.render({ ...state([]), collector: false }); assert.match(x.log.innerHTML, /Event feed not enabled/);
@@ -177,6 +254,19 @@ test('RL1: the real dispatch exposes reset generation and history completion eve
   api.dispatch({ type: 'snapshot', next: { lastId: 0, storeId: 'two' } });
   assert.equal(api.replay().generation, 2); assert.equal(api.replay().pending, true);
   assert.match(main.slice(main.indexOf('const shared = {'), main.indexOf('// ---------- the page frame')), /logReplay:\s*\(\) => logReplay/);
+});
+
+test('RL1b M5g: a snapshot changing only storeId starts replay even with unchanged lastId', () => {
+  const sandbox = { initial: () => ({ lastId: 30, storeId: 'one' }), DIRTY: [], dirtyOf: () => [],
+    deps: {}, reduce: (s, a) => a.next || s, loop: { request() {} } };
+  const start = main.indexOf('// ---------- state ----------'), end = main.indexOf('const fetchJSON', start);
+  const api = vm.runInNewContext(main.slice(start, end) + '\n({dispatch, replay: () => logReplay})', sandbox);
+  api.dispatch({ type: 'snapshot', next: { lastId: 30, storeId: 'one' } });
+  assert.equal(api.replay().generation, 0); assert.equal(api.replay().pending, false);
+  api.dispatch({ type: 'snapshot', next: { lastId: 30, storeId: 'two' } });
+  assert.equal(api.replay().generation, 1); assert.equal(api.replay().pending, true);
+  api.dispatch({ type: 'history', next: { lastId: 30, storeId: 'two' } });
+  assert.equal(api.replay().generation, 1); assert.equal(api.replay().pending, false);
 });
 
 
