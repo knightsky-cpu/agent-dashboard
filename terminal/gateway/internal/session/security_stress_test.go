@@ -136,62 +136,80 @@ func TestRevocationBarrierForFrameCalls(t *testing.T) {
 	for _, end := range []string{"Revoke", "RevokeDevice"} {
 		for _, operation := range []string{"Allowed", "Touch", "MintTicket", "UseTicket"} {
 			t.Run(end+"/"+operation, func(t *testing.T) {
-				table := contentionTable(t)
-				item, err := table.Create("device-1")
-				if err != nil {
-					t.Fatal(err)
-				}
-				other, err := table.Create("device-2")
-				if err != nil {
-					t.Fatal(err)
-				}
-				grant, err := table.MintTicket(item.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				invoke := func() bool {
-					switch operation {
-					case "Allowed":
-						return table.Allowed(item.ID)
-					case "Touch":
-						return table.Touch(item.ID)
-					case "MintTicket":
-						_, err := table.MintTicket(item.ID)
-						return err == nil
-					default:
-						return table.UseTicket(item.ID, grant)
-					}
-				}
-				start, revoked := make(chan struct{}), make(chan struct{})
-				var workers sync.WaitGroup
-				for range 8 {
-					workers.Add(1)
-					go func() {
-						defer workers.Done()
-						<-start
-						invoke()
-						<-revoked
-						for range 32 {
-							if invoke() {
-								t.Error("frame call admitted after revocation returned")
-								return
+				for round := 0; round < 16; round++ {
+					func() {
+						table := contentionTable(t)
+						item, err := table.Create("device-1")
+						if err != nil {
+							t.Fatal(err)
+						}
+						other, err := table.Create("device-2")
+						if err != nil {
+							t.Fatal(err)
+						}
+						grant, err := table.MintTicket(item.ID)
+						if err != nil {
+							t.Fatal(err)
+						}
+						invoke := func() bool {
+							switch operation {
+							case "Allowed":
+								return table.Allowed(item.ID)
+							case "Touch":
+								return table.Touch(item.ID)
+							case "MintTicket":
+								_, err := table.MintTicket(item.ID)
+								return err == nil
+							default:
+								return table.UseTicket(item.ID, grant)
 							}
 						}
+						pause := newTablePause()
+						defer pause.unblock()
+						table.config.Now = func() time.Time { pause.wait(); return time.Unix(100, 0) }
+						pause.armed.Store(true)
+						start, revoked := make(chan struct{}), make(chan struct{})
+						ready := make(chan struct{}, 8)
+						var workers sync.WaitGroup
+						for range 8 {
+							workers.Add(1)
+							go func() {
+								defer workers.Done()
+								ready <- struct{}{}
+								<-start
+								invoke()
+								<-revoked
+								for range 32 {
+									if invoke() {
+										t.Error("frame call admitted after revocation returned")
+										return
+									}
+								}
+							}()
+						}
+						for range 8 {
+							waitForSignal(t, ready)
+						}
+						close(start)
+						waitForSignal(t, pause.entered)
+						go func() {
+							if end == "Revoke" {
+								table.Revoke(item.ID)
+							} else {
+								table.RevokeDevice(item.DeviceID)
+							}
+							close(revoked)
+						}()
+						assertContenderBlocked(t, end, revoked)
+						pause.unblock()
+						joinContenders(t, &workers)
+						if table.Allowed(item.ID) || table.Touch(item.ID) || table.UseTicket(item.ID, grant) {
+							t.Fatal("revoked authority survived")
+						}
+						if !table.Allowed(other.ID) {
+							t.Fatal("unrelated device revoked")
+						}
 					}()
-				}
-				close(start)
-				if end == "Revoke" {
-					table.Revoke(item.ID)
-				} else {
-					table.RevokeDevice(item.DeviceID)
-				}
-				close(revoked)
-				joinContenders(t, &workers)
-				if table.Allowed(item.ID) || table.Touch(item.ID) || table.UseTicket(item.ID, grant) {
-					t.Fatal("revoked authority survived")
-				}
-				if !table.Allowed(other.ID) {
-					t.Fatal("unrelated device revoked")
 				}
 			})
 		}
@@ -315,5 +333,72 @@ func TestDeviceRevokeCallbacksSeeNoRotatableSession(t *testing.T) {
 	}
 	if !table.Allowed(other.ID) {
 		t.Fatal("unrelated device revoked")
+	}
+}
+
+// The scan-only phase of a split RevokeDevice has no clock/entropy/audit seam,
+// so no existing pause can select its unlock. Bound the search instead: eight
+// live rotation chains contend with revoke in every joined round. Yielding at
+// the existing Now seam keeps lock contenders active without production hooks.
+// A replacement made between scan and end must be refused after revoke returns.
+func TestDeviceRevokeAgainstRotationChains(t *testing.T) {
+	for round := 0; round < 2048; round++ {
+		table := contentionTable(t)
+		table.config.Now = func() time.Time { runtime.Gosched(); return time.Unix(100, 0) }
+		var originals [8]Session
+		for i := range originals {
+			item, err := table.Create("device-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			originals[i] = item
+		}
+		other, err := table.Create("device-2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		ended := make(map[string]int)
+		table.OnEnd(func(id string) { mu.Lock(); ended[id]++; mu.Unlock() })
+		start := make(chan struct{})
+		ready := make(chan struct{}, 9)
+		var workers sync.WaitGroup
+		var replacements [8][]Session
+		for i, old := range originals {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				ready <- struct{}{}
+				<-start
+				for step := 0; step < 8; step++ {
+					next, err := table.Rotate(old.ID, Rotation(step%2))
+					if err != nil {
+						return
+					}
+					replacements[i] = append(replacements[i], next)
+					old = next
+				}
+			}()
+		}
+		workers.Add(1)
+		go func() { defer workers.Done(); ready <- struct{}{}; <-start; table.RevokeDevice("device-1") }()
+		for range 9 {
+			waitForSignal(t, ready)
+		}
+		close(start)
+		joinContenders(t, &workers)
+		for i, original := range originals {
+			for _, item := range append([]Session{original}, replacements[i]...) {
+				if table.Allowed(item.ID) {
+					t.Fatalf("rotated device session survived RevokeDevice, round %d", round)
+				}
+				if ended[item.ID] != 1 {
+					t.Fatalf("device end callbacks=%d, want 1, round %d", ended[item.ID], round)
+				}
+			}
+		}
+		if ended[other.ID] != 0 || !table.Allowed(other.ID) {
+			t.Fatal("unrelated device revoked")
+		}
 	}
 }

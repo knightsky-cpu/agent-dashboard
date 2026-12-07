@@ -65,6 +65,21 @@ func stateStructureProblems(fset *token.FileSet, files []*ast.File) (problems []
 				if selection == nil {
 					return true
 				}
+				if isType(selection.Recv(), "tableState") {
+					for p := parents[sel]; p != nil; p = parents[p] {
+						if lit, ok := p.(*ast.FuncLit); ok {
+							if isBorrow(lit) {
+								break
+							}
+							if call, ok := parents[lit].(*ast.CallExpr); ok {
+								if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "AfterFunc" {
+									reject("timer state access outside with")
+									break
+								}
+							}
+						}
+					}
+				}
 				if isType(selection.Recv(), "Table") {
 					if (sel.Sel.Name == "state" || sel.Sel.Name == "mu") && (with == nil || sel.Pos() < with.Pos() || sel.End() > with.End()) {
 						reject("Table state and mutex are reached only through with")
@@ -95,6 +110,9 @@ func stateStructureProblems(fset *token.FileSet, files []*ast.File) (problems []
 				for p := parents[n]; p != nil; p = parents[p] {
 					if lit, ok := p.(*ast.FuncLit); ok && isBorrow(lit) {
 						reject("goroutine inside with")
+					}
+					if fn, ok := p.(*ast.FuncDecl); ok && fn.Recv != nil && isType(info.TypeOf(fn.Recv.List[0].Type), "tableState") {
+						reject("goroutine in state method")
 					}
 				}
 			}

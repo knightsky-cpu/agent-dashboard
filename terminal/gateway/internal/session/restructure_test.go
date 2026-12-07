@@ -118,7 +118,11 @@ func TestGetTouchOverlap(t *testing.T) {
 	close(start)
 	done := make(chan struct{})
 	go func() { workers.Wait(); close(done) }()
-	waitForSignal(t, done)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Get/Touch workers hung")
+	}
 	table.Kill()
 }
 

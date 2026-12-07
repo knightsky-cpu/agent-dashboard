@@ -258,6 +258,7 @@ func (s *tableState) endLocked(t *Table, id string, reason audit.Reason, ended *
 		return
 	}
 	delete(s.sessions, id)
+	ended.ids = append(ended.ids, id)
 	for value, grant := range s.tickets {
 		if grant.sessionID == id {
 			s.dropTicketLocked(t, value)
@@ -267,7 +268,6 @@ func (s *tableState) endLocked(t *Table, id string, reason audit.Reason, ended *
 		item.timer.Stop()
 	}
 	s.recordLocked(t, audit.SessionEnded, item.Session, audit.SessionRoute, reason)
-	ended.ids = append(ended.ids, id)
 }
 
 func (s *tableState) validLocked(t *Table, id string, now time.Time, ended *endings) *entry {

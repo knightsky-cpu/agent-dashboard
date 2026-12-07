@@ -13,7 +13,8 @@ import (
 func TestSmallStateRule(t *testing.T) {
 	const shape = `package session
  import "sync"
- type Table struct { mu sync.Mutex; state *tableState; config int }
+ type Config struct { AfterFunc func(func()) }
+ type Table struct { mu sync.Mutex; state *tableState; config Config }
  type tableState struct { killed bool; sessions map[string]int }
  func(t *Table) with(fn func(*tableState)){t.mu.Lock();defer t.mu.Unlock();fn(t.state)}
  func(t *Table) Clear(){t.with(func(s *tableState){s.killed=false})}
@@ -29,6 +30,9 @@ func TestSmallStateRule(t *testing.T) {
 		{"unrelated-with-goroutine", `type other struct{};func(other) with(fn func()){fn()};func(t *Table) harmless(){other{}.with(func(){go func(){}()})}`, true},
 		{"state-method-reentry", `func(s *tableState) bad(t *Table){t.Clear()}`, false},
 		{"goroutine", `func(t *Table) bad(){t.with(func(s *tableState){go func(){s.killed=false}()})}`, false},
+		{"state-method-goroutine", `func(s *tableState) bad(){go func(){_=len(s.sessions)}()}`, false},
+		{"timer-bypass", `func(s *tableState) bad(t *Table){t.config.AfterFunc(func(){s.killed=false})}`, false},
+		{"timer-with-borrow", `func(s *tableState) timer(t *Table){t.config.AfterFunc(func(){t.with(func(state *tableState){state.killed=false})})}`, true},
 		{"split", `func(t *Table) split(){t.with(func(s *tableState){});t.with(func(s *tableState){})}`, true},
 		{"pure-helper", `func identity(v bool)bool{return v};func(t *Table) pure(){t.with(func(s *tableState){s.killed=identity(false)})}`, true},
 		{"pure-closure", `func(s *tableState) pure(){check:=func()bool{return false};s.killed=check()}`, true},
