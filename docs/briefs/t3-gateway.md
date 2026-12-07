@@ -112,6 +112,8 @@ Branch `t3/t2b-gate`, base T2b-g as committed (the lead names the hash). Tests o
 
 **Lead note on the standard.** After this pass, the lead grades a surviving mutant that only deliberate obfuscation reaches as a nit, unless it also survives the behavioural tests. Examples are reflection, `unsafe`, and code generation. The owner is asked to confirm this for later passes.
 
+**Lead resolution of the T2b-h stop (2026-12-06).** An instantaneous Unlock/Lock window (Unlock immediately followed by Lock, with no call in between) has no point where a behavioural test can pause, so no behavioural test can make it fail without a production hook. Those six windows (Create, NewBootstrap, Rotate before entropy, UseBootstrap, UseTicket, RevokeDevice) are accepted as pinned by `TestControlMethodsKeepUnlockDeferred` alone, which kills each of them. Every window that contains a call (Now, Random, the audit write, `grant.timer.Stop`) must still fail behaviourally.
+
 Report to `.tmp/lane-g/report-t2b-h.md`.
 
 ## Lane W · pass T2c: PTY, terminal process and WebSocket
