@@ -1,0 +1,61 @@
+# Account Info · per-machine accounts, usage and resets (lead, 2026-12-07)
+
+Owner decisions, 2026-12-07 (from the Account Info workshop and the AI Panel research):
+
+- **Placement.** Settings › Account Info: one panel per provider (Claude, ChatGPT/Codex, agy) with every meter and its reset countdown, plus a "signed in, by machine" table. This applies to the web app now and to the native app later.
+- **Per machine.** Each machine reports its own signed-in accounts and usage. This amends P4b's D-A3, which allowed hub accounts only.
+- **Codex.** Usage only, from Codex's own session data, which P1 already turns into `token.usage.rate_limits` events. The account shows "Account unavailable from this source". D-A2 stands: no app-server.
+- **Status-line observers for agy and Claude.** Metadata only. The email is masked before anything is saved. The observer composes with the owner's existing Claude status line and never replaces it. Installing it is a separate step, machine by machine, with the owner's OK, like the hooks.
+- **Unchanged:** D-A1, emails are masked and never revealed, with masking done at the source. D-A4's cadence applies: usage every 5 min, accounts every 30 min, jittered.
+
+The research is in `.tmp/evidence/account-info/research-report.md`; the lead gives the lane a copy. Its sections 1 to 6 are the factual basis. Read the whole report, especially section 4 (the per-machine design) and section 6 (risks).
+
+## Pass AI1 · collection: collectors, observers, hub (lane AI, Charlie)
+
+Branch `p4/account-info`, base main as the lead names it. Python standard library, `python3 -I`, 3.9 syntax. Files:
+
+- `skill/scripts/collector.py`;
+- new `skill/scripts/account_reader.py`, the per-machine reader that runs the fixed commands;
+- new `skill/scripts/statusline_observer.py`;
+- `skill/scripts/hub_store.py`;
+- `skill/scripts/accounts_feed.py`, only to share its parsers and mask;
+- their tests;
+- `docs/p1-design.md`, the contract amendment below.
+
+1. **The contract (blocking).** Add one collector kind, `accounts.reading`, to `docs/p1-design.md` §4 and to the collector's `DATA_KEYS`. Its data:
+   - `provider` (`claude`, `codex` or `agy`);
+   - `source` (`command` or `statusline`);
+   - `account`: `{state: signed_in | signed_out | unknown, email_masked?, plan?}`, where `plan` is an allow-listed tier word;
+   - `meters[]`: each `{group, label, window, used_percent?, resets_at?}`;
+   - `read_at` (when the reading succeeded);
+   - `attempt_at`;
+   - `error?`, a fixed category word only.
+   Never raw output, account ids, organisation names, paths or conversations. The P1 privacy text gains one sentence: masked email and plan are allowed in this kind only.
+2. **The reader (blocking).** It runs on each machine inside the collector, on its own worker thread, so it never blocks the sampler, the adapters or the heartbeat.
+   - Commands: the existing fixed argv from `accounts_feed.py`, with the same parsers and the same mask.
+   - Cadence: usage every 5 min, accounts every 30 min, jittered. Each command has a timeout, no stdin and its own working folder.
+   - Output: completed readings become `accounts.reading` events through the collector loop, the only spool writer.
+   - States: a confirmed signed-out result is `signed_out`, using Claude's documented `loggedIn: false` and exit code. Anything else uncertain is `unknown`. Never treat every non-zero exit as signed out.
+   - Off by default per machine, through a config flag. The lead turns it on machine by machine.
+   - Tag its own processes so they are left out of Agent Activity (AGENTS.md §7).
+3. **The status-line observer (blocking).**
+   - A tiny program the status line calls with its JSON on stdin. It writes one masked `accounts.reading` line to the inbox under the same rules as the hooks: 0700 inbox, 0600 file, `O_NOFOLLOW`, one write, a size cap, silent, exit 0. Then it gets out of the way.
+   - For Claude it keeps `rate_limits.five_hour` and `seven_day` (used percent and reset). For agy it keeps `email` (masked at once), `plan_tier` and the `quota` buckets.
+   - It never prints to the status line, never follows a path, and keeps nothing else.
+   - The collector adapts these inbox lines like the hook lines.
+   - Composing with an existing status line is the installer's job (lead, later), not this pass. The observer must simply be callable alongside it.
+4. **The hub (blocking).**
+   - Accept `accounts.reading`; re-validate the mask, the allow-lists and every meter.
+   - Keep the latest reading per machine, provider and source.
+   - Include those latest readings in `/snapshot`, so a page that loads late sees them without waiting for the next event.
+   - Codex readings come from the existing `token.usage.rate_limits`. Show them per machine as `source: session`, account `unknown`.
+5. **Tests.** RED first for every behaviour, with synthetic, invented values only. Every control gets a test that fails when it is broken. Mutation-sweep them yourself before handing off, and list them in the report.
+   - Privacy: content and raw output never reach the inbox, spool or hub.
+   - Readings: mask defence, each signed-in and signed-out state, timeouts, stale cache, an account switch (a new identity must invalidate the old usage pairing, or be marked uncertain), multiple machines, and unknown meters.
+   - **Memory rule:** run every test command under `bash -c 'ulimit -v 6000000; exec timeout 600 …'`, at most two at a time.
+
+Report to `.tmp/lane-ai/report-ai1.md`.
+
+## Pass AI2 · the Settings page (after P2b merges; written later)
+
+Settings › Account Info as chosen in the workshop: provider panels with machine rows, every meter with percent used, reset countdown and absolute local time, reading ages, and the states from research §5 (pending, off, signed out, unknown identity, failure with the last good reading, unsupported, offline or stale, no plan limits). Plus the signed-in-by-machine table. The lead writes it once P2b lands.
