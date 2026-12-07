@@ -365,6 +365,15 @@ Branch `t3/t2c-pty`, base T2c-h as committed (8c0656b). Same files as T2c. Evide
 
 Report to `.tmp/lane-w/report-t2c-i.md`.
 
+### Pass T2c-n · the own-group TERM-after-KILL rule fails a test (lead, 2026-12-07)
+
+Branch `t3/t2c-pty`, base T2c-m as committed (d4c08de, rebased on main; the lead names the hash). Built on the Alpha. **Tests only.** Evidence: `.tmp/lane-w/evidence-t2c-n/agy-85.md` (review 85: production clean; FAIL only on F1). Owner bar (2026-12-07): close cleanup at the Continuity level; rare-case findings are minor.
+
+1. **TERM never follows KILL in the own-group step (blocking; F1).** Add a test where a hidden own-group member survives after the leader dies on the scheduled SIGKILL, so the own-group step runs after KILL. Reverting the shared `termed[p.PID()]` history to a separate own-group TERM timer (review 85 mutant M2a) must fail it.
+2. **The per-group TERM grace in the own-group step (minor; F2).** If cheap in the same test file: a hidden own-group member first TERMed at or after `killAt` keeps its grace; mutant M2d (`>= 0`) must fail.
+
+Show each mutant in a scratch copy and the test that kills it. F3 to F5 stay minor; no other work. Run Go with the section 5 environment. Report to `.tmp/lane-w/report-t2c-n.md`.
+
 ### Pass T2c-m · Close keeps its phase order and never signals a freed group (lead, 2026-12-07)
 
 Branch `t3/t2c-pty`, base T2c-l as committed (ff419bc, the lead names the rebased hash). Built on the Alpha (it has zsh, dash and bash); Linux runs are lead-run on the Delta. Evidence: `.tmp/lane-w/evidence-t2c-m/agy-78.md` (review 78 of T2c-i to T2c-l: FAIL; the lead read `term.go` and confirmed F1 to F3). **Production fixes are authorized for F1 to F3** (they restore the designed rules, decisions-t0 and the T2c-h/T2c-i briefs); answer the six questions for each, RED first.
