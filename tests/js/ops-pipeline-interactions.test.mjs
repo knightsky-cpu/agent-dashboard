@@ -76,7 +76,7 @@ class Element {
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
   addEventListener(k, fn, capture = false) { ((capture ? this.captureHandlers : this.handlers)[k] ||= new Set()).add(fn); }
   removeEventListener(k, fn, capture = false) { (capture ? this.captureHandlers : this.handlers)[k]?.delete(fn); }
-  focus() { this.ownerDocument.activeElement = this; }
+  focus(options) { this.ownerDocument.activeElement = this; this.focusOptions = options; }
 }
 function dom() {
   const doc = new Element('document', null); doc.ownerDocument = doc;
@@ -126,6 +126,33 @@ function setup(view = 'pipeline', geometry = null) {
   }
   handle.render(s);
   return { doc, el, handle, ctx, storage, s, render: () => handle.render(s, new Set(['ui'])) };
+}
+
+for (const view of ['pipeline', 'ops']) for (const [width, height] of [[382, 562], [1440, 900]]) {
+  test(`LP9: role-card refresh restores focus without scrolling on ${view} at ${width}x${height}`, () => {
+    const x = setup(view);
+    x.doc.defaultView.innerWidth = width; x.doc.defaultView.innerHeight = height;
+    try {
+      for (const card of x.el.querySelectorAll('.ag')) {
+        const id = card.dataset.id;
+        const opener = x.el.querySelectorAll('.ag').find(c => c.dataset.id === id);
+        opener.focus();
+        if (view === 'pipeline' || width <= 1180) {
+          fire(opener, 'click');
+          fire(x.el.querySelector('.pl-pop-card [data-close]'), 'click');
+          assert.equal(x.doc.activeElement, opener, 'closing the pop-out returns focus to its opener');
+        }
+        // A live update changes both recorded and inferred card HTML, replacing the focused node.
+        for (const agent of x.s.machines[0].agents) agent.title += ' updated';
+        x.s.machines[0].unrecorded[0].proc.cpu++;
+        x.handle.render(x.s, new Set(['agents']));
+        const replacement = x.el.querySelectorAll('.ag').find(c => c.dataset.id === id);
+        assert.notEqual(replacement, opener, 'the refresh must actually replace the focused card');
+        assert.equal(x.doc.activeElement, replacement, 'keyboard focus stays on the same agent');
+        assert.equal(replacement.focusOptions?.preventScroll, true, 'a data refresh must not scroll to the restored card');
+      }
+    } finally { x.handle.destroy(); }
+  });
 }
 
 test('LP6: every role header is a keyboard button; focus shows one full-width role, All roles and Escape restore', () => {

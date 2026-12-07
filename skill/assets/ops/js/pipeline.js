@@ -514,7 +514,7 @@ export function mount(el, ctx) {
       if (ref.strip.innerHTML !== strip) ref.strip.innerHTML = strip;
       ref.el.setAttribute('aria-label', 'Role ' + (ROLES.findIndex(x => x.id === r.id) + 1) + ', ' + r.label + ': ' + r.n + ' agents, ' + busy + ' busy (' + CAPTION + ')');
     }
-    if (focusId) { const f = root.querySelector('.ag[data-id="' + cssEsc(focusId) + '"]'); if (f && f !== active) f.focus(); }
+    if (focusId) { const f = root.querySelector('.ag[data-id="' + cssEsc(focusId) + '"]'); if (f && f !== active) f.focus({ preventScroll: true }); }
     const sel = selectedId(ctx.selected ? ctx.selected() : null);
     root.querySelectorAll('.ag').forEach(a => a.classList.toggle('sel', a.dataset.id === sel));
   }
