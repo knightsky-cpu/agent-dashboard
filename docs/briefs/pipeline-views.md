@@ -168,3 +168,13 @@ Tests: RED first.
 - Geometry at the four sizes.
 
 Lead visual check in the Duo simulator before review. Page bar. Report to `.tmp/lane-pw-b/report-pw3.md`.
+
+### Pass PW3b · unknown links are not orphans (lead simulator check, 2026-12-07)
+
+Base PW3 as committed. The lead checked the app on the Duo at 669 × 951 with the dev fixtures.
+
+1. **Unknown links (blocking).** When a machine's latest sample has no `wt` key at all (an older collector, or the live fixture events), its agent-to-worktree links are unknown. Do not put that machine's worktrees in the dry dock, and do not mark them orphaned. Show the bays neutral, with "links not reported" on the row. Only a sample that carries `wt` (a value or null) makes a worktree with no linked agent an orphan.
+2. **Fixtures.** Give the `host.sample` events in `tests/fixtures/p4/events-basic.jsonl` invented `wt` links matching the snapshot inventory ids, so the dev server shows links and real orphans. Keep one machine with no `wt` key, to show item 1.
+3. **The needs-you tile wait time.** With no known wait start, show "waiting", never "?".
+
+Tests: RED first for items 1 and 3; the fixture change is covered by an existing-or-new loader test. Report to `.tmp/lane-pw-b/report-pw3b.md`.
