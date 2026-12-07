@@ -101,6 +101,12 @@ Next pass (proposal only): <...>
   Learn formats only from `skill/scripts` and your brief.
 - **One exception (owner, 2026-12-06):** you may read the skill files of your own installed Codex plugins, under `~/.codex/plugins/cache/**/skills/`, when your setup tells you to load them. Read nothing else under `~/.codex`: no sessions, auth, config or logs. Name any plugin skill you read in your report.
 - **Never run the real probe.** Do not call `probe.main()`, `processes()`, `metrics_*()` or `system_detail()` unpatched. Never execute `probe.py` or import it without the `__main__` guard. Never paste real probe output anywhere.
+- **Hook settings exception, for the lead only (owner, 2026-12-07).** For the owner-approved P2 hook rollout, the lead may open each lab machine's harness user-settings file: `~/.claude/settings.json`, the Codex user config under `~/.codex`, and the agy user-settings file. The lead may only add, change or remove the P2 hook entries the owner approved, using a script.
+  - The script first saves a backup copy beside the file (mode 0600).
+  - It changes only the hook entries and leaves every other key as it was.
+  - It prints only the hook entries. No other part of the file is ever printed, copied, logged or quoted, in reports, chat or the repository.
+  - Nothing else under those folders may be read: no sessions, auth, credentials, logs or history.
+  - Builders and reviewers never get this exception.
 - **Never start, stop or signal** the live dashboard server, `agent-dash`, the Claude, Codex or agy apps, or any process you did not start. Stop your own processes by exact pid only.
 - **Never SSH, never use the network**, and never add dependencies (no pip, npm or brew, and no downloads).
   - **One exception (owner, 2026-12-06):** the Go module `github.com/coder/websocket` v1.8.15, vendored by the lead under `terminal/gateway/vendor/` and pinned by its checksum in `terminal/gateway/go.sum`. Builders use it only through the vendor folder, offline, and never change, upgrade or add to it.
