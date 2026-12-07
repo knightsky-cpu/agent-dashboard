@@ -444,5 +444,5 @@ func startForTest(t *testing.T, ctx context.Context, args []string, options Opti
 }
 
 func cpuTime(r syscall.Rusage) int64 {
-	return (r.Utime.Sec+r.Stime.Sec)*1000000 + int64(r.Utime.Usec+r.Stime.Usec)
+	return (int64(r.Utime.Sec)+int64(r.Stime.Sec))*1000000 + int64(r.Utime.Usec) + int64(r.Stime.Usec)
 }

@@ -61,6 +61,9 @@ func defaultChildSignals() error {
 		// The runtime does not record inherited SIG_IGN for these default
 		// job-control signals. Query their dispositions directly, so an
 		// originally default gateway disposition is left alone.
+		// The gateway runs as a service with no controlling tty, never as a
+		// background terminal job: catching inherited-ignored TTIN/TTOU can
+		// otherwise restart background tty reads/writes forever under tostop.
 		for _, sig := range []syscall.Signal{syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU} {
 			ignored, err := jobControlIgnored(sig)
 			if err != nil {

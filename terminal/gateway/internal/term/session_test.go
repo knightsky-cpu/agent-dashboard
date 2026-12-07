@@ -155,9 +155,12 @@ func TestLeadRunLinuxLingeringSlaveHolder(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "tail")
 	jobFile := filepath.Join(t.TempDir(), "job")
 	cleanupJobFile(t, jobFile)
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	p, err := Start(ctx, []string{"/bin/sh", "-c", `trap '(trap "" HUP; sleep 0.1; printf late || exit 3; printf held > "$1") & printf "%s\n" "$!" > "$2"; exit 0' HUP; printf ready; read value`, "shell", marker, jobFile}, Options{Rows: 24, Cols: 80, CloseTimeout: 2 * time.Second})
+	// Ignore HUP before forking so the holder inherits SIG_IGN: otherwise the
+	// kernel's controlling-tty hang-up at leader exit can beat its own trap.
+	// Its 100 ms sleep has 900 ms of margin before the first TERM at 4 s / 4.
+	p, err := Start(ctx, []string{"/bin/sh", "-c", `trap 'trap "" HUP; (sleep 0.1; printf late || exit 3; printf held > "$1") & printf "%s\n" "$!" > "$2"; exit 0' HUP; printf ready; read value`, "shell", marker, jobFile}, Options{Rows: 24, Cols: 80, CloseTimeout: 4 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
