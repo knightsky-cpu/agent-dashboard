@@ -3,6 +3,9 @@ package session
 import (
 	"agentdashboard/terminal/gateway/internal/audit"
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"testing"
@@ -175,5 +178,49 @@ func TestSessionAuditRoutesAndEndReasons(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("event %d=%v want=%v", i, got[i], want[i])
 		}
+	}
+}
+
+// Omitting an identifier or tagging a rotation with the old ID breaks event
+// correlation. Derive expected tags independently with the synthetic log key.
+func TestSessionAuditTagsFollowEventIdentifiers(t *testing.T) {
+	table, _ := newTable(t)
+	defer table.Kill()
+	var out bytes.Buffer
+	attachAudit(t, table, &out)
+	old, err := table.Create("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := table.MintTicket(old.ID)
+	if err != nil || !table.UseTicket(old.ID, grant) {
+		t.Fatal("ticket setup failed")
+	}
+	next, err := table.Rotate(old.ID, PairingRotation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table.Revoke(next.ID)
+	expectedTag := func(domain, value string) string {
+		mac := hmac.New(sha256.New, bytes.Repeat([]byte{5}, 32))
+		mac.Write([]byte(domain + "\x00" + value))
+		return hex.EncodeToString(mac.Sum(nil)[:12])
+	}
+	decoder := json.NewDecoder(&out)
+	for i, want := range []struct{ kind, id string }{
+		{"session_created", old.ID}, {"ticket_minted", old.ID}, {"ticket_used", old.ID},
+		{"session_ended", old.ID}, {"session_rotated", next.ID}, {"session_ended", next.ID},
+	} {
+		var event struct{ Kind, Session, Device string }
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Kind != want.kind || event.Session != expectedTag("session", want.id) || event.Device != expectedTag("device", "device-1") {
+			t.Fatalf("event %d has incorrect kind or identifier tags", i)
+		}
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		t.Fatal("unexpected extra audit event")
 	}
 }

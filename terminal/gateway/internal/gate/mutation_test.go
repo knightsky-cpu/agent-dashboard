@@ -46,22 +46,37 @@ func TestChunkedBodyReadIsBounded(t *testing.T) {
 
 func TestEveryStateChangingMethodRequiresExactOrigin(t *testing.T) {
 	for _, method := range []string{"POST", "DELETE", "PUT", "PATCH", "OPTIONS", "PURGE"} {
-		for _, supplied := range []string{"", "https://beta.invalid:8843", "https://ALPHA.invalid:8843", origin} {
-			t.Run(method+"/"+supplied, func(t *testing.T) {
+		for _, supplied := range []struct {
+			name, value string
+			present     bool
+		}{
+			{name: "absent"},
+			{name: "empty", present: true},
+			{name: "null", value: "null", present: true},
+			{name: "default-port", value: "https://alpha.invalid", present: true},
+			{name: "short-port", value: "https://alpha.invalid:88", present: true},
+			{name: "port-prefix", value: "https://alpha.invalid:884", present: true},
+			{name: "wrong-host", value: "https://beta.invalid:8843", present: true},
+			{name: "wrong-case", value: "https://ALPHA.invalid:8843", present: true},
+			{name: "exact", value: origin, present: true},
+		} {
+			t.Run(method+"/"+supplied.name, func(t *testing.T) {
 				called := false
 				handler, err := New(Config{Hosts: []string{"alpha.invalid:8843"}, Origin: origin, Routes: map[string][]string{"/session": {method}}, MaxBodyBytes: 32}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { called = true; w.WriteHeader(204) }))
 				if err != nil {
 					t.Fatal(err)
 				}
 				request := httptest.NewRequest(method, origin+"/session", strings.NewReader("{}"))
-				if supplied != "" {
-					request.Header.Set("Origin", supplied)
+				if supplied.present {
+					// Preserve a present-but-empty value; an absent header is
+					// a separate rejection case above.
+					request.Header["Origin"] = []string{supplied.value}
 				}
 				request.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 				want := 403
-				if supplied == origin {
+				if supplied.present && supplied.value == origin {
 					want = 204
 				}
 				if response.Code != want || called != (want == 204) {

@@ -36,6 +36,16 @@ func TestBootstrapHasNoInputComparisonBeforeConstantTime(t *testing.T) {
 			}
 			switch fn.Name.Name {
 			case "UseBootstrap":
+				if use != nil {
+					t.Fatal("multiple UseBootstrap declarations")
+				}
+				if fn.Recv == nil || len(fn.Recv.List) != 1 {
+					t.Fatal("UseBootstrap must belong to *Table")
+				}
+				receiver, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
+				if !ok || !named(receiver.X, "Table") {
+					t.Fatal("UseBootstrap must belong to *Table")
+				}
 				use, useFile = fn, file
 			case "codeDigest":
 				hash, hashFile = fn, file
@@ -128,14 +138,18 @@ func TestBootstrapHasNoInputComparisonBeforeConstantTime(t *testing.T) {
 		for i, arg := range call.Args {
 			supplied := false
 			if id, ok := arg.(*ast.Ident); ok && digests[id.Obj] {
-				allowed[id] = true
 				supplied = true
 			}
 			if c, ok := arg.(*ast.CallExpr); ok && named(c.Fun, "codeDigest") && len(c.Args) == 1 && sameObject(c.Args[0], input) {
 				supplied = true
 			}
 			if supplied && storedBootstrapDigest(call.Args[1-i], use) {
+				if id, ok := arg.(*ast.Ident); ok {
+					allowed[id] = true
+				}
 				comparisons++
+			} else if supplied {
+				t.Error("input digest compared against something other than stored bootstrap digest")
 			}
 		}
 		return true
@@ -204,15 +218,24 @@ func storedBootstrapDigest(expr ast.Expr, use *ast.FuncDecl) bool {
 	if !ok || field.Sel.Name != "digest" {
 		return false
 	}
-	local, ok := field.X.(*ast.Ident)
-	if !ok || local.Obj == nil {
-		return false
+	var source ast.Expr = field.X
+	if local, ok := source.(*ast.Ident); ok && local.Obj != nil {
+		switch declaration := local.Obj.Decl.(type) {
+		case *ast.AssignStmt:
+			if len(declaration.Rhs) != 1 {
+				return false
+			}
+			source = declaration.Rhs[0]
+		case *ast.ValueSpec:
+			if len(declaration.Names) != 1 || len(declaration.Values) != 1 {
+				return false
+			}
+			source = declaration.Values[0]
+		default:
+			return false
+		}
 	}
-	assignment, ok := local.Obj.Decl.(*ast.AssignStmt)
-	if !ok || len(assignment.Rhs) != 1 {
-		return false
-	}
-	stored, ok := assignment.Rhs[0].(*ast.SelectorExpr)
+	stored, ok := source.(*ast.SelectorExpr)
 	if !ok || stored.Sel.Name != "bootstrap" || use.Recv == nil {
 		return false
 	}

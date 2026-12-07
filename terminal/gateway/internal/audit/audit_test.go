@@ -58,14 +58,21 @@ func TestTagsAreStableWithinLogAndUnlinkableAcrossLogs(t *testing.T) {
 	two, _ := New(&b, time.Now, bytes.NewReader(bytes.Repeat([]byte{2}, 32)))
 	one.Record(SessionEnded, "same", "same", RootRoute, Expired)
 	one.Record(SessionEnded, "same", "same", RootRoute, Expired)
+	one.Record(SessionEnded, "different", "different", RootRoute, Expired)
 	two.Record(SessionEnded, "same", "same", RootRoute, Expired)
-	var first, second, third map[string]any
+	var first, second, third, different map[string]any
 	decoder := json.NewDecoder(&a)
 	decoder.Decode(&first)
 	decoder.Decode(&second)
+	if err := decoder.Decode(&different); err != nil {
+		t.Fatal(err)
+	}
 	json.NewDecoder(&b).Decode(&third)
 	if first["session"] != second["session"] || first["session"] == third["session"] || first["session"] == first["device"] {
 		t.Fatal("tags lack stability, key separation, or domain separation")
+	}
+	if first["session"] == different["session"] || first["device"] == different["device"] {
+		t.Fatal("different identifiers collapsed to the same tag")
 	}
 }
 

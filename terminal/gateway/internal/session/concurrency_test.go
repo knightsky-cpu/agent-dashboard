@@ -17,12 +17,14 @@ import (
 // Removing a lock or releasing it before the protected work must fail.
 type tablePause struct {
 	armed            atomic.Bool
+	releaseOnce      sync.Once
 	entered, release chan struct{}
 }
 
 func newTablePause() *tablePause {
 	return &tablePause{entered: make(chan struct{}), release: make(chan struct{})}
 }
+func (p *tablePause) unblock() { p.releaseOnce.Do(func() { close(p.release) }) }
 func (p *tablePause) wait() {
 	if p.armed.CompareAndSwap(true, false) {
 		close(p.entered)
@@ -33,7 +35,7 @@ func (p *tablePause) Write(data []byte) (int, error) { p.wait(); return len(data
 func assertTableLocked(t *testing.T, table *Table) {
 	t.Helper()
 	if table.mu.TryLock() {
-		table.mu.Unlock()
+		defer table.mu.Unlock()
 		t.Error("table lock released before protected operation completed")
 	}
 }
@@ -53,22 +55,59 @@ func assertContenderBlocked(t *testing.T, method string, done <-chan struct{}) {
 		default:
 		}
 		stack := make([]byte, 64*1024)
-		n := runtime.Stack(stack, true)
-		if n == len(stack) {
-			t.Fatal("stack-state buffer too small")
+		var n int
+		for {
+			n = runtime.Stack(stack, true)
+			if n < len(stack) {
+				break
+			}
+			stack = make([]byte, len(stack)*2)
 		}
 		for _, goroutine := range strings.Split(string(stack[:n]), "\n\n") {
-			if strings.Contains(goroutine, "[sync.Mutex.Lock") && strings.Contains(goroutine, "session.(*Table)."+method+"(") {
-				return
+			if !strings.Contains(goroutine, "[sync.Mutex.Lock") || !strings.Contains(goroutine, "session.(*Table)."+method+"(") {
+				continue
 			}
+			if !tableMutexWait(goroutine, method) {
+				t.Error("contender blocked outside table mutex")
+			}
+			return
 		}
 		runtime.Gosched()
 	}
 	t.Fatal("contender neither blocked on mutex nor completed")
 }
 
+// The table method must directly call sync.Mutex.Lock. Merely appearing lower
+// on a stack parked in audit.Log.Record proves nothing about table.mu.
+func tableMutexWait(stack, method string) bool {
+	lines := strings.Split(stack, "\n")
+	for i := 0; i+2 < len(lines); i++ {
+		if strings.HasPrefix(lines[i], "sync.(*Mutex).Lock(") && strings.Contains(lines[i+2], "session.(*Table)."+method+"(") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTableMutexWaitRequiresDirectCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name, stack string
+		want        bool
+	}{
+		{"table", "sync.(*Mutex).Lock(...)\n source\nsession.(*Table).Revoke(...)\n source", true},
+		{"audit", "sync.(*Mutex).Lock(...)\n source\naudit.(*Log).Record(...)\n source\nsession.(*Table).Revoke(...)\n source", false},
+		{"other-method", "sync.(*Mutex).Lock(...)\n source\nsession.(*Table).Kill(...)\n source", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tableMutexWait(tc.stack, "Revoke") != tc.want {
+				t.Fatal("wrong mutex caller classification")
+			}
+		})
+	}
+}
+
 func TestPerFrameCallsSerialiseWithSessionEnd(t *testing.T) {
-	for _, caller := range []string{"Allowed", "Get", "MintTicket", "RevokeDevice"} {
+	for _, caller := range []string{"Allowed", "Get", "MintTicket", "RevokeDevice", "UseTicket", "Kill", "Rotate", "Touch", "Revoke", "NewBootstrap", "ClearKill"} {
 		for _, end := range []string{"Revoke", "Kill", "Rotate", "expiry"} {
 			t.Run(caller+"/"+end, func(t *testing.T) {
 				func() {
@@ -81,8 +120,13 @@ func TestPerFrameCallsSerialiseWithSessionEnd(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					grant, err := table.MintTicket(first.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
 					pause := newTablePause()
-					if caller == "RevokeDevice" {
+					defer pause.unblock()
+					if caller == "RevokeDevice" || caller == "Revoke" || caller == "Kill" || caller == "ClearKill" {
 						log, err := audit.New(pause, clock.Now, bytes.NewReader(bytes.Repeat([]byte{8}, 32)))
 						if err != nil {
 							t.Fatal(err)
@@ -107,6 +151,20 @@ func TestPerFrameCallsSerialiseWithSessionEnd(t *testing.T) {
 							table.MintTicket(first.ID)
 						case "RevokeDevice":
 							table.RevokeDevice(first.DeviceID)
+						case "UseTicket":
+							table.UseTicket(first.ID, grant)
+						case "Kill":
+							table.Kill()
+						case "Rotate":
+							table.Rotate(first.ID, PairingRotation)
+						case "Touch":
+							table.Touch(first.ID)
+						case "Revoke":
+							table.Revoke(first.ID)
+						case "NewBootstrap":
+							table.NewBootstrap()
+						case "ClearKill":
+							table.ClearKill()
 						}
 					}()
 					waitForSignal(t, pause.entered)
@@ -134,9 +192,9 @@ func TestPerFrameCallsSerialiseWithSessionEnd(t *testing.T) {
 						method = "armLocked.func1"
 					}
 					assertContenderBlocked(t, method, endDone)
-					close(pause.release)
-					<-firstDone
-					<-endDone
+					pause.unblock()
+					waitForSignal(t, firstDone)
+					waitForSignal(t, endDone)
 					table.Kill()
 					if table.Allowed(first.ID) || table.Allowed(second.ID) {
 						t.Error("ended ID still allowed")
@@ -165,6 +223,9 @@ func TestTableControlCallsWaitForLock(t *testing.T) {
 			func() {
 				table, _ := newTable(t)
 				table.mu.Lock()
+				var unlock sync.Once
+				release := func() { unlock.Do(table.mu.Unlock) }
+				defer release()
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
@@ -178,8 +239,8 @@ func TestTableControlCallsWaitForLock(t *testing.T) {
 					}
 				}()
 				assertContenderBlocked(t, caller, done)
-				table.mu.Unlock()
-				<-done
+				release()
+				waitForSignal(t, done)
 				table.Kill()
 			}()
 		})
@@ -201,19 +262,24 @@ func realTimerTable(t *testing.T, ttl time.Duration) *Table {
 func TestTimerCallbacksWaitForTableLock(t *testing.T) {
 	for _, kind := range []string{"session", "ticket", "bootstrap"} {
 		t.Run(kind, func(t *testing.T) {
-			table := realTimerTable(t, time.Second)
-			entered, done := make(chan struct{}), make(chan struct{})
+			table := realTimerTable(t, time.Minute)
+			ready, entered, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var readyOnce sync.Once
+			releaseTimer := func() { readyOnce.Do(func() { close(ready) }) }
+			defer releaseTimer()
 			table.config.AfterFunc = func(d time.Duration, f func()) Timer {
 				return time.AfterFunc(d, func() {
-					// Session deadlines subtract Now, so their duration is
-					// slightly shorter than the configured ten milliseconds.
+					<-ready
 					if d < 100*time.Millisecond {
 						close(entered)
+						// f includes finish's post-unlock OnEnd callbacks.
 						defer close(done)
 					}
 					f()
 				})
 			}
+			var ended atomic.Int32
+			table.OnEnd(func(string) { ended.Add(1) })
 			method := "armLocked.func1"
 			switch kind {
 			case "session":
@@ -239,20 +305,19 @@ func TestTimerCallbacksWaitForTableLock(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var ended atomic.Int32
-			table.OnEnd(func(string) { ended.Add(1) })
 			func() {
 				table.mu.Lock()
 				defer table.mu.Unlock()
+				releaseTimer()
 				waitForSignal(t, entered)
 				assertContenderBlocked(t, method, done)
-				// All state reads below use the same lock as production.
 				if len(table.sessions) != 1 || (kind == "ticket" && len(table.tickets) != 1) || (kind == "bootstrap" && table.bootstrap == nil) || ended.Load() != 0 {
 					t.Error("timer callback changed state through held table lock")
 				}
 			}()
 			waitForSignal(t, done)
 			table.mu.Lock()
+			defer table.mu.Unlock()
 			switch kind {
 			case "session":
 				if len(table.sessions) != 0 || ended.Load() != 1 {
@@ -267,7 +332,6 @@ func TestTimerCallbacksWaitForTableLock(t *testing.T) {
 					t.Error("bootstrap callback did not expire")
 				}
 			}
-			table.mu.Unlock()
 		})
 	}
 }
@@ -283,30 +347,120 @@ func waitForSignal(t *testing.T, signal <-chan struct{}) {
 // L13 releases the callback lock after acquiring it, so the held-lock test
 // alone is insufficient. Pause its Now read after entry, then try Kill.
 func TestSessionTimerSerialisesWithKill(t *testing.T) {
+	table := realTimerTable(t, 10*time.Millisecond)
+	pause := newTablePause()
+	defer pause.unblock()
+	ready, timerDone := make(chan struct{}), make(chan struct{})
+	var readyOnce sync.Once
+	releaseTimer := func() { readyOnce.Do(func() { close(ready) }) }
+	defer releaseTimer()
+	table.config.AfterFunc = func(d time.Duration, f func()) Timer {
+		return time.AfterFunc(d, func() {
+			<-ready
+			defer close(timerDone)
+			f()
+		})
+	}
+	table.config.Now = func() time.Time { pause.wait(); return time.Now() }
+	var ended atomic.Int32
+	table.OnEnd(func(string) { ended.Add(1) })
+	item, err := table.Create("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	func() {
-		table := realTimerTable(t, 10*time.Millisecond)
-		pause := newTablePause()
-		table.config.Now = func() time.Time { pause.wait(); return time.Now() }
-		item, err := table.Create("device-1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ended atomic.Int32
-		table.OnEnd(func(string) { ended.Add(1) })
+		table.mu.Lock()
+		defer table.mu.Unlock()
 		pause.armed.Store(true)
-		time.Sleep(20 * time.Millisecond)
-		waitForSignal(t, pause.entered)
-		assertTableLocked(t, table)
-		done := make(chan struct{})
-		go func() { table.Kill(); close(done) }()
-		assertContenderBlocked(t, "Kill", done)
-		close(pause.release)
-		<-done
-
-		if ended.Load() != 1 || table.Allowed(item.ID) {
-			t.Error("timer/kill did not end session exactly once")
-		}
+		releaseTimer()
 	}()
+	waitForSignal(t, pause.entered)
+	assertTableLocked(t, table)
+	done := make(chan struct{})
+	go func() { table.Kill(); close(done) }()
+	assertContenderBlocked(t, "Kill", done)
+	pause.unblock()
+	waitForSignal(t, done)
+	waitForSignal(t, timerDone)
+	if ended.Load() != 1 || table.Allowed(item.ID) {
+		t.Error("timer/kill did not end session exactly once")
+	}
+}
+
+type pausedStopTimer struct {
+	Timer
+	pause *tablePause
+}
+
+func (timer *pausedStopTimer) Stop() bool {
+	timer.pause.wait()
+	return timer.Timer.Stop()
+}
+
+// A timer that enters Lock then immediately Unlock still passes an entry-only
+// test. Pause the real ticket/bootstrap callback inside its cleanup's Stop,
+// while Kill competes, to prove the lock covers the protected work as well.
+func TestGrantTimerSerialisesWithKill(t *testing.T) {
+	for _, kind := range []string{"ticket", "bootstrap"} {
+		t.Run(kind, func(t *testing.T) {
+			table := realTimerTable(t, time.Minute)
+			pause := newTablePause()
+			defer pause.unblock()
+			ready, timerDone := make(chan struct{}), make(chan struct{})
+			var readyOnce sync.Once
+			releaseTimer := func() { readyOnce.Do(func() { close(ready) }) }
+			defer releaseTimer()
+			table.config.AfterFunc = func(d time.Duration, f func()) Timer {
+				timer := time.AfterFunc(d, func() {
+					<-ready
+					if d < 100*time.Millisecond {
+						defer close(timerDone)
+					}
+					f()
+				})
+				if d >= 100*time.Millisecond {
+					return timer
+				}
+				return &pausedStopTimer{Timer: timer, pause: pause}
+			}
+			var ended atomic.Int32
+			table.OnEnd(func(string) { ended.Add(1) })
+			item, err := table.Create("device-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "ticket" {
+				table.config.TicketTTL = 10 * time.Millisecond
+				if _, err := table.MintTicket(item.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				table.config.BootstrapTTL = 10 * time.Millisecond
+				if _, err := table.NewBootstrap(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			func() {
+				table.mu.Lock()
+				defer table.mu.Unlock()
+				pause.armed.Store(true)
+				releaseTimer()
+			}()
+			waitForSignal(t, pause.entered)
+			assertTableLocked(t, table)
+			done := make(chan struct{})
+			go func() { table.Kill(); close(done) }()
+			assertContenderBlocked(t, "Kill", done)
+			pause.unblock()
+			waitForSignal(t, timerDone)
+			waitForSignal(t, done)
+			table.mu.Lock()
+			defer table.mu.Unlock()
+			if ended.Load() != 1 || len(table.sessions) != 0 || len(table.tickets) != 0 || table.bootstrap != nil {
+				t.Error("grant timer/kill did not clean up exactly once")
+			}
+		})
+	}
 }
 
 // Also exercise the default timer factory without the handshake wrapper.
@@ -347,9 +501,11 @@ func TestRealTimerCallbacksExpireWithoutTraffic(t *testing.T) {
 				case <-deadline.C:
 					t.Fatal("timer callback failed to clean state")
 				case <-poll.C:
-					table.mu.Lock()
-					expired := (kind == "session" && len(table.sessions) == 0) || (kind == "ticket" && len(table.tickets) == 0) || (kind == "bootstrap" && table.bootstrap == nil)
-					table.mu.Unlock()
+					expired := func() bool {
+						table.mu.Lock()
+						defer table.mu.Unlock()
+						return (kind == "session" && len(table.sessions) == 0) || (kind == "ticket" && len(table.tickets) == 0) || (kind == "bootstrap" && table.bootstrap == nil)
+					}()
 					if expired {
 						return
 					}
