@@ -131,6 +131,13 @@ Branch `t3/t2c-pty`, base T2c-d as committed (the lead names the hash). Same fil
 
 Report to `.tmp/lane-w/report-t2c-e.md`.
 
+### Pass T2c-f · SIGTERM always comes before SIGKILL, and no scan after the deadline (lead, 2026-12-06)
+Branch `t3/t2c-pty`, base T2c-e as committed (the lead names the hash). Same files as T2c. Echo review 31 of T2c-d (`.tmp/lane-w/evidence-t2c-d/agy-31.md`) found two production issues in `Close`, both from T2c-d item 4. When T2c-d moved the timers ahead of the first HUP round, it moved the TERM and KILL timers along with the deadline. Six questions and RED first.
+1. **TERM before KILL, with its drain grace (blocking; review 31 F2).** Keep `limit` and the deadline timer anchored at `Close` entry, as T2c-d requires. Arm the TERM and KILL rounds only after the first HUP round returns, from the budget that remains. TERM must always be sent before KILL, and a job must get some drain time after HUP before TERM. If the remaining budget is too small for both, the deadline branch decides, as today. A test with a seam that makes the HUP round take more than closeLimit/4, and another that takes more than closeLimit/2, both under closeLimit, must observe HUP, then TERM, then KILL in that order, never KILL without TERM. Both fail on T2c-e. Review 31 reproduced the bug as 12 of 20 runs sending SIGKILL straight after HUP, with a 100 ms limit and a 60 ms scan.
+2. **No enumeration after the deadline (minor; review 31 F3).** Check `limit` before `p.sessionAlive()` in the loop condition, so a round that ran out of budget does not start one more scan before `finishDeadline()`. A seam test counts the enumerations after the limit. Keep T2c-e's test for the post-loop overrun check.
+
+Report to `.tmp/lane-w/report-t2c-f.md`.
+
 **Next pass for lane W (proposal only, not started):** the tmux lifecycle (D35, D51: `lab-term-*` names, list, end, idle limit, cap per machine, D53 take-over), which needs its own brief.
 
 ## After both passes (lead)
