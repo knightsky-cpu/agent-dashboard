@@ -377,6 +377,11 @@ Branch `t3/t2c-pty`, base T2c-k as committed and rebased on main (the lead names
 
 Report the rates over 10 runs per shell, idle and under 8 CPU burners you start and stop by exact pid. Report to `.tmp/lane-w/report-t2c-l.md`.
 
+**T2c-l stop 1, lead resolution (2026-12-07).** Item 1 is answered and accepted: the logs show HUP at once, TERM at a quarter and KILL at half of CloseTimeout, as `term.go` designs. dash lost its marker because the fixture's delayed 1 MiB write cannot finish through macOS's paced PTY reads before the scheduled KILL. The 64 KiB writer (still above the PTY queue) is the fixture fix; keep it. The stop on the foreground test was caused by the builder's own edit, which removed the fake enumerator seam that forces the foreground fallback. Resume:
+- restore that seam exactly as it was at the base, and keep the file-based PID handoff (job-control notices may share the PTY);
+- for zsh, if its foreground setup still differs, start it with the options that keep job control on and its notices off the PID path, and say which; never weaken what the test proves (the foreground group is signalled and reaped);
+- then finish item 2 across every Close test, the mutation checks (the disabled drain must still fail), the 10-run idle and loaded rates per shell, and item 3's lead-run list.
+
 ### Pass T2b-m · split Kill and split single-use credentials fail every run; the seam matrix widened (lead, 2026-12-07)
 
 Branch `t3/t2b-gate`, base T2b-l as committed (517aa85). Tests only. Evidence: `.tmp/lane-g/evidence-t2b-m/`, holding `agy-60.md` (Echo review 60 of T2b-i to T2b-l: FAIL on F1 and F2; vet, full suite, -race x5, -count=500, loaded runs and three builds all pass) and `crosscheck-t2b-l.json` (no blocking; XC60-1, -2, -T1, -T2 minor). Production is correct. Each item is a test that does not yet fail reliably on a behaviour-changing mutant, under the owner's T2b-k standard.
