@@ -1,0 +1,98 @@
+# Pipeline views and card behaviour (lanes PW-P and PW-C)
+
+Owner decisions, 2026-12-07, after the Pipeline workshop:
+- The Pipeline page becomes one fixed-size drawn region with three views: **Board** (the default), **Systems** and **Circuit**. Buttons in the Pipeline header, beside the existing Run Log button, switch between them.
+- The views replace the stage cards and the Agent Activity bus. The Run Log keeps its own page.
+- Cards open at the top centre of the screen.
+- A card opens only on a real tap, never at the end of a scroll.
+- Branch and worktree data is collected so the views can show which agent is on which branch, and which worktrees have no agent.
+
+The plan has four passes:
+- PW1, card behaviour: page-only.
+- PW2, worktree collection: security and server code.
+- PW3, Board: written after PW1 and PW2 land.
+- PW4, Systems and Circuit: also written after PW1 and PW2 land.
+
+The prototype lives in the lead's private workshop. Its pictures guide the layout; it is not code to copy.
+
+## Pass PW1 · cards open on a real tap, at the top centre (lane PW-P; page bar)
+
+Branch `p4/card-taps`, base main as the lead names it. Files:
+- `skill/assets/ops/js/tap.js` (new: one shared tap guard);
+- the card openers in `machines.js`, `pipeline.js`, `panels.js`, `ring-view.js`, `holo-view.js` and `dock.js`;
+- `inspector.js`, `main.js` (wiring only), `chrome.css`, `holo.css`;
+- their tests under `tests/js/`.
+
+No server change.
+
+1. **A shared tap guard (blocking).** A card opens only when all of these hold:
+   - it is a primary-pointer press that starts and ends on the same card target;
+   - it moves less than 10 CSS px;
+   - it lasts under 700 ms;
+   - no scroll happened during the press, of the page or of any scroll container around the target;
+   - it does not come within 300 ms after a scroll ended. A tap that stops a momentum scroll is not a card tap.
+   
+   Keyboard activation (Enter or Space, or a click with `detail === 0`) still opens cards. Use it for every card opener:
+   - Machines agent cards;
+   - Pipeline cards;
+   - Run Log rows;
+   - Ring nodes and side chips;
+   - Holo chips and plot taps (the canvas already uses pointer events; add the scroll rules);
+   - the dock, where it opens a card.
+   
+   Buttons and links that do not open a card are unchanged.
+2. **Cards open at the top centre on phones (blocking).** Below 900 CSS px wide, the shared inspector and the Holo card open fixed in the visible screen, horizontally centred, with the top just below the page header and the safe area. Their height ends above the tab bar and the bottom safe area, with their own scroll. Opening a card never needs a page scroll. At 900 px and wider, the inspector keeps today's side panel.
+3. HP1b's outside-tap dismissal and close button stay as they are.
+
+Tests: RED first.
+- Simulate a scroll gesture in the test DOM (pointer down, move, scroll events, up), a momentum stop (a scroll that ends just before a tap), and a real tap. Assert each opener ignores the first two and opens on the third.
+- Assert placement with computed geometry at 382 × 562, 669 × 951 and 786 × 669, and at 1440 × 900 for the side panel.
+
+Lead visual check in the Duo simulator before review. Report to `.tmp/lane-pw-p/report-pw1.md`.
+
+## Pass PW2 · branch and worktree collection (lane PW-C; full security bar)
+
+Branch `p4/pipeline-git`, base main as the lead names it. Files:
+- `skill/scripts/probe.py`, `skill/scripts/collector.py`, `skill/scripts/hub_store.py`;
+- the snapshot assembly in `skill/scripts/live.py` (no route, port, bind or check change);
+- `docs/p1-design.md` §4 and §7;
+- their tests.
+
+Read first: `probe.py` (`cwd_names`, `processes`), `collector.py` (`DATA_KEYS`, `_clean_data`, `sample_once`), `hub_store.py` (`latest_sample`, `snapshot`), and `docs/p1-design.md` §2 to §7, including the "Never copied" list.
+
+1. **Find each agent's worktree, by reading files only (blocking).**
+   - **Starting point:** the folder the probe already resolves for each agent group (`cwd_names`).
+   - **Root:** walk up at most 12 levels to the first directory holding `.git`, which may be a directory or a file.
+   - **Linked worktrees:** for a `.git` file, read `gitdir: <path>`; then read `commondir` in that gitdir to find the shared git directory.
+   - **Branch:** read `HEAD`. `ref: refs/heads/<name>` gives the branch; a 40-hex value is a detached head, kept as its first 7 characters.
+   - **All worktrees of the repo:** list `<common git dir>/worktrees/*/gitdir` and read each one's `HEAD`. Mark a worktree whose folder no longer exists as missing.
+   - **Never execute `git`** or any other program for this. Never read `config`, objects, the index, refs other than `HEAD`, logs, or any file outside the repo's git directories.
+   - **Limits:** every file read is at most 4 KiB; at most 40 repos and 200 worktrees per machine; symlink loops and unreadable paths are skipped.
+   - **Linux and macOS** both work.
+2. **Standalone clones (blocking).** Lane and review clones are separate clones, not worktrees.
+   - An optional roots file, `<collector home>/worktree-roots` (one absolute path per line, at most 8 roots, owned by the user with mode 0600), names folders whose direct subfolders holding `.git` are listed as clones.
+   - With no file, nothing extra is scanned.
+   - Tests use temporary homes only.
+3. **New collector kind `git.worktrees` (blocking).**
+   - **Sending:** from the `sampler` adapter, every 60 s and whenever the set changes.
+   - **Data:** `{"repos": [{"repo": <repo folder name>, "worktrees": [{"id": <first 12 hex of sha1 of the full worktree path>, "name": <worktree folder name>, "kind": "main"|"linked"|"clone", "branch": str|null, "detached": <7 hex>|null, "missing": bool, "head_mtime": number|null}]}]}`.
+   - **Names:** folder names only, never a path. Names must contain no `/` and are at most 64 characters; branches are at most 120 characters, from `[A-Za-z0-9._/-]`. Anything else is dropped, not repaired.
+   - **Agent link:** each `host.sample` procs group gains `"wt": <id>|null`.
+   - **Contract:** add the kind and the `wt` key to p1-design §4, with this carve-out. Worktree and branch data appears only in this kind and in `wt`. It carries folder names and branch names, never a full path, cwd, remote URL or config value.
+   - **Not collected:** uncommitted changes (that needs git's index), until the owner decides otherwise.
+4. **Hub and snapshot (blocking).**
+   - The hub keeps the latest `git.worktrees` per host, the same way as `latest_sample`.
+   - It re-validates every field against the rules above, refusing rather than repairing.
+   - `/snapshot` carries it per host as `worktrees`.
+   - No new route. The Host and `?k=` checks are unchanged.
+5. **Privacy (blocking).**
+   - Fixtures use invented repos and branches under temporary folders: `lab/`, `lane-x`, `p4/demo`.
+   - Hostile tests: emails or paths in branch names, `..`, NUL and control characters, very long names, symlinked `.git`, a `gitdir` pointing outside, a huge `HEAD`, a FIFO, and a `.git` folder with no permission.
+   - Each one is refused or skipped, with no exception and no leak.
+
+Tests: RED first for every control; mutants under the full bar (AGENTS.md section 9). Patch `subprocess` so any call during worktree discovery fails the test. Python 3.9 syntax, run on 3.9 and current Python. Report to `.tmp/lane-pw-c/report-pw2.md`.
+
+## Pass PW3 and PW4 (written after PW1 and PW2 merge)
+
+- **PW3 · Board:** the default view. A fixed canvas replaces the stage cards and the bus. The header gets Board, Systems and Circuit beside Run Log. It has the needs-you rail, machines × stages, branch bays and the dry dock.
+- **PW4 · Systems and Circuit:** the other two views, on the same data.
