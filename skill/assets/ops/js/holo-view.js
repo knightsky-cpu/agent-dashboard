@@ -3,7 +3,7 @@ import { esc, hex } from './fmt.js';
 import { layoutHolo, foldHoloEvidence } from './holo-layout.js';
 import { camera, cameraMatrix, orbit, inertia, flyTo, project, hitTest } from './holo-math.js';
 import { activityHTML } from './ring-view.js';
-import { inspectorHTML, lockCardScroll } from './inspector.js';
+import { inspectorHTML, lockCardScroll, bindOutsideCard } from './inspector.js';
 
 const TAU = Math.PI * 2;
 const memories = new WeakMap(); // One graph per document; transient, never persisted.
@@ -504,11 +504,9 @@ export function mount(el, ctx) {
     }
   });
   on(pop, 'click', e => { if (e.target.closest('[data-close]')) closeCard(); });
-  // Capture before page controls (including the dock) can act on an outside tap.
-  on(doc, 'click', e => {
-    if (!popId || dialog.contains(e.target)) return;
-    e.preventDefault(); e.stopImmediatePropagation(); closeCard();
-  }, true);
+  // Window capture gives this upper card priority over the shared inspector
+  // beneath it, regardless of their mount order, and blocks page controls.
+  bindings.push(bindOutsideCard(dialog, () => !!popId, closeCard, win));
   on(agents, 'focusin', e => { if (e.target.dataset.node) { mem.node = e.target.dataset.node; refresh(); } });
   on(stage, 'keydown', e => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.repeat || e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;

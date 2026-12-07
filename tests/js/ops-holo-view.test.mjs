@@ -9,6 +9,7 @@ import { defaults } from '../../skill/assets/ops/js/ui-state.js';
 import { reduce } from '../../skill/assets/ops/js/store.js';
 import { mount as mountPipeline } from '../../skill/assets/ops/js/pipeline.js';
 import { mount as mountLegend } from '../../skill/assets/ops/js/legend.js';
+import { mount as mountInspector } from '../../skill/assets/ops/js/inspector.js';
 const holo = await import('../../skill/assets/ops/js/holo-view.js').catch(e => {
   if (e.code === 'ERR_MODULE_NOT_FOUND' && /holo-view/.test(e.message)) return {};
   throw e;
@@ -142,10 +143,10 @@ test('LH3c DOM dispatch uses window before document, registration order and imme
 // the server-generated status module are supplied here; no page wiring is cut
 // out or reconstructed. In particular, main owns the shared context and keys.
 let pageSequence = 0;
-async function mountedPage(t) {
+async function mountedPage(t, { view = 'ops', width = 704, height = 786 } = {}) {
   const { doc } = dom(), win = doc.defaultView;
   doc.head = doc.createElement('head'); doc.documentElement.append(doc.head);
-  doc.body.dataset.view = 'ops';
+  doc.body.dataset.view = view;
   const index = readFileSync(new URL('../../skill/assets/ops/index.html', import.meta.url), 'utf8');
   doc.body.innerHTML = index.slice(index.indexOf('<main '), index.indexOf('</main>') + 7);
   doc.getElementById = id => doc.querySelector('#' + id);
@@ -153,7 +154,7 @@ async function mountedPage(t) {
   const frames = new Map(), timers = new Map(), saved = [];
   let serial = 0;
   Object.assign(win, {
-    innerWidth: 704, innerHeight: 786, scrollY: 0, devicePixelRatio: 1,
+    innerWidth: width, innerHeight: height, scrollY: 0, devicePixelRatio: 1,
     performance: { now: () => 0 },
     localStorage: { getItem: () => null, setItem: (key, value) => saved.push(JSON.parse(value)) },
     matchMedia: () => ({ matches: true, addEventListener() {} }),
@@ -173,7 +174,7 @@ async function mountedPage(t) {
     agents: [{ name: 'lane-1', kind: 'build', status: 'busy' }] }] };
   const globals = {
     window: win, document: doc, location: { search: '', hash: '#graph=holo&state=expanded' },
-    innerWidth: 704, innerHeight: 786,
+    innerWidth: width, innerHeight: height,
     addEventListener: win.addEventListener.bind(win),
     requestAnimationFrame: win.requestAnimationFrame,
     setTimeout: win.setTimeout, clearTimeout: win.clearTimeout, setInterval: win.setInterval,
@@ -203,7 +204,7 @@ async function mountedPage(t) {
   // server, EventSource or network are involved.
   for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
   const flush = () => {
-    for (const scene of doc.querySelectorAll('.hv-scene')) { scene.clientWidth = 704; scene.clientHeight = 440; }
+    for (const scene of doc.querySelectorAll('.hv-scene')) { scene.clientWidth = width; scene.clientHeight = width * 10 / 16; }
     for (let i = 0; i < 4 && frames.size; i++) {
       const pending = [...frames.values()]; frames.clear(); pending.forEach(fn => fn(0));
     }
@@ -2367,4 +2368,161 @@ test('HP1 Holo chip close restores its current control after selection redraw', 
   assert.equal(x.q('.hv-pop').hidden, false);
   click(x, '[data-close]');
   assert.ok(x.doc.activeElement === x.q('.hv-info [data-go]'), 'focus returns to the current chip');
+});
+
+// iOS supplies pointer events on plain elements without a compatibility click.
+// Clickable controls can still produce a click; send it even after preventDefault
+// so a dismissing release cannot accidentally activate a control underneath.
+const touch = { pointerId: 31, pointerType: 'touch', button: 0, clientX: 2, clientY: 750 };
+function iosTap(target, point = touch) {
+  const events = [fire(target, 'pointerdown', point), fire(target, 'pointerup', point)];
+  let clickable = false;
+  for (let n = target; n && n !== target.ownerDocument; n = n.parentElement) {
+    if (n.matches('button,a,input,select,textarea') || n.handlers.click?.size) clickable = true;
+  }
+  if (clickable) events.push(fire(target, 'click', { ...point, detail: 1 }));
+  return events;
+}
+
+test('HP1b iOS tap model emits no click for a plain strip', () => {
+  const { doc, el } = dom();
+  const clicks = []; doc.addEventListener('click', e => clicks.push(e));
+  assert.deepEqual(iosTap(el).map(e => e.type), ['pointerdown', 'pointerup']);
+  assert.deepEqual(clicks, []);
+});
+
+for (const view of ['graph', 'ops']) for (const mode of ['holo', 'ring'])
+  for (const maximised of [false, true]) for (const [width, height] of [[669, 951], [704, 786]])
+    test(`HP1b iOS outside taps dismiss ${view} ${mode} max=${maximised} ${width}x${height}`, async t => {
+      const { doc, flush } = await mountedPage(t, { view, width, height });
+      const dock = doc.getElementById('dock');
+      fire(dock.querySelector('[data-mode="' + mode + '"]'), 'click'); flush();
+      if (maximised) { fire(dock.querySelector('.dk-max'), 'click'); flush(); }
+      const strip = doc.createElement('div'); doc.body.append(strip);
+      const tab = doc.createElement('nav'); doc.body.append(tab);
+      for (const area of ['strip', 'safe area', 'tab bar', 'padding', 'control']) {
+        const opener = dock.querySelector(mode === 'holo' ? '[data-node]' : '.rg-n');
+        iosTap(opener); flush();
+        const pop = doc.querySelector('.hv-pop'), card = mode === 'holo' ? pop : doc.getElementById('insp');
+        assert.equal(card.hidden, false);
+        const target = area === 'control' ? dock.querySelector('.dk-max')
+          : area === 'padding' && mode === 'holo' ? pop : area === 'tab bar' ? tab : strip;
+        let acted = 0;
+        const under = () => acted++;
+        target.addEventListener('pointerdown', under); target.addEventListener('pointerup', under);
+        const point = { ...touch, clientY: height - (area === 'safe area' ? 1 : 30) };
+        const events = iosTap(target, point); flush();
+        target.removeEventListener('pointerdown', under); target.removeEventListener('pointerup', under);
+        assert.equal(card.hidden, true, area + ' pointer-only tap dismisses');
+        assert.ok(events.every(e => e.defaultPrevented && e.stopped), area + ' consumes defaults and propagation');
+        assert.equal(acted, 0, area + ' does not receive the dismissing pointer events');
+        assert.equal(dock.dataset.state, maximised ? 'max' : 'expanded', area + ' preserves dock state');
+      }
+    });
+
+function inspectorSetup(t, width = 704) {
+  const { doc, el } = dom(), win = doc.defaultView;
+  win.innerWidth = width;
+  const s = state(); let selected = { type: 'agent', machine: 'alpha', name: 'lane-001' }, closes = 0;
+  const ctx = { selected: () => selected, openInspector: () => { selected = null; closes++; } };
+  const handle = mountInspector(el, ctx); t.after(() => handle.destroy());
+  const render = () => handle.render(s);
+  const open = () => { selected = { type: 'agent', machine: 'alpha', name: 'lane-001' }; render(); };
+  render();
+  const outside = doc.createElement('div'); doc.body.append(outside);
+  return { doc, win, card: el, outside, handle, render, open, get closes() { return closes; } };
+}
+
+for (const kind of ['holo', 'inspector']) for (const gesture of ['drag', 'return drag', 'release movement', 'scroll', 'cancel', 'multi', 'multi primary first', 'inside start', 'inside end'])
+  test(`HP1b ${kind} ignores outside ${gesture} and blocks click through`, t => {
+    const x = kind === 'holo' ? setup({ width: 704, reduced: true }) : inspectorSetup(t);
+    if (kind === 'holo') { t.after(() => x.handle.destroy()); click(x, '[data-node="one"]'); }
+    const card = kind === 'holo' ? x.q('.hv-pop') : x.card;
+    const content = card.querySelector('h2');
+    const outside = kind === 'holo' ? x.doc.createElement('button') : x.outside;
+    if (!outside.parentNode) x.doc.body.append(outside);
+    let acted = 0; outside.addEventListener('click', () => acted++);
+    fire(gesture === 'inside start' ? content : outside, 'pointerdown', touch);
+    if (gesture === 'drag' || gesture === 'return drag') fire(outside, 'pointermove', { ...touch, clientY: 800 });
+    if (gesture === 'scroll') fire(outside, 'scroll');
+    if (gesture === 'multi') {
+      fire(outside, 'pointerdown', { ...touch, pointerId: 32 });
+      fire(outside, 'pointerup', { ...touch, pointerId: 32 });
+    }
+    if (gesture === 'multi primary first') fire(outside, 'pointerdown', { ...touch, pointerId: 32 });
+    fire(gesture === 'inside end' ? content : outside, gesture === 'cancel' ? 'pointercancel' : 'pointerup', {
+      ...touch, clientY: gesture === 'drag' || gesture === 'release movement' ? 800 : touch.clientY,
+    });
+    fire(outside, 'click', { ...touch, detail: 1 });
+    if (gesture === 'multi primary first') {
+      fire(outside, 'pointerup', { ...touch, pointerId: 32 });
+      fire(outside, 'click', { ...touch, pointerId: 32, detail: 1 });
+    }
+    x.render();
+    assert.equal(card.hidden, false, 'only a stationary outside-to-outside tap dismisses');
+    assert.equal(acted, 0, 'a rejected gesture cannot activate the page');
+    iosTap(content); x.render(); assert.equal(card.hidden, false, 'content taps remain usable');
+    iosTap(outside); x.render(); assert.equal(card.hidden, true, 'a fresh outside tap still dismisses');
+    assert.equal(acted, 0);
+  });
+
+test('HP1b inspector only dismisses as an overlay, follows resize and becomes inert on destroy', t => {
+  const x = inspectorSetup(t, 1440);
+  iosTap(x.outside); x.render(); assert.equal(x.closes, 0, 'desktop side panel stays open');
+  x.win.innerWidth = 704; fire(x.win, 'resize');
+  iosTap(x.outside); x.render(); assert.equal(x.closes, 1); assert.equal(x.card.hidden, true);
+  x.open(); x.win.innerWidth = 1440; fire(x.win, 'resize');
+  iosTap(x.outside); x.render(); assert.equal(x.closes, 1);
+  x.win.innerWidth = 704; fire(x.win, 'resize');
+  x.handle.destroy();
+  const events = iosTap(x.outside);
+  assert.equal(events.some(e => e.defaultPrevented || e.stopped), false);
+  assert.equal(x.closes, 1);
+});
+
+// Additional coverage of the shared pointer path and the existing modal stack.
+for (const pointerType of ['mouse', 'pen']) for (const kind of ['holo', 'inspector'])
+  test(`HP1b ${kind} dismisses once for ${pointerType} and preserves the next keyboard click`, t => {
+    const x = kind === 'holo' ? setup({ width: 704, reduced: true }) : inspectorSetup(t);
+    if (kind === 'holo') { t.after(() => x.handle.destroy()); click(x, '[data-node="one"]'); }
+    const outside = x.doc.createElement('button'); x.doc.body.append(outside);
+    let acted = 0; outside.addEventListener('click', () => acted++);
+    iosTap(outside, { ...touch, pointerType }); x.render();
+    const card = kind === 'holo' ? x.q('.hv-pop') : x.card;
+    assert.equal(card.hidden, true); assert.equal(acted, 0);
+    fire(outside, 'click', { detail: 0 }); assert.equal(acted, 1);
+  });
+
+test('HP1b closing the upper Holo card leaves a lower inspector and its scroll lock intact', t => {
+  const x = setup({ width: 704, reduced: true }); t.after(() => x.handle.destroy());
+  const el = x.doc.createElement('aside'); x.doc.body.append(el);
+  let selected = { type: 'agent', machine: 'alpha', name: 'lane-001' };
+  const inspector = mountInspector(el, { selected: () => selected, openInspector: () => { selected = null; } });
+  t.after(() => inspector.destroy()); inspector.render(x.s);
+  fire(x.q('.hv-scene'), 'keydown', { key: 'Enter' });
+  assert.equal(x.q('.hv-pop').hidden, false); assert.equal(el.hidden, false);
+  iosTap(x.q('.hv-backdrop')); inspector.render(x.s);
+  assert.equal(x.q('.hv-pop').hidden, true); assert.equal(el.hidden, false);
+  assert.equal(x.doc.documentElement.classList.contains('card-open'), true);
+  iosTap(x.q('.hv-scene')); inspector.render(x.s);
+  assert.equal(el.hidden, true);
+  assert.equal(x.doc.documentElement.classList.contains('card-open'), false);
+});
+
+test('HP1b inspector does not steal a tap from an upper pipeline card', t => {
+  const x = setup({ view: 'ops', width: 704, reduced: true }); t.after(() => x.handle.destroy());
+  const host = x.doc.createElement('div'); x.doc.body.append(host);
+  const pipeline = mountPipeline(host, x.ctx); t.after(() => pipeline.destroy()); pipeline.render(x.s);
+  fire(host.querySelector('[data-port]'), 'click');
+  const pop = host.querySelector('.pl-popover'); assert.equal(pop.hidden, false);
+  const el = x.doc.createElement('aside'); x.doc.body.append(el);
+  let selected = { type: 'machine', id: 'alpha' };
+  const inspector = mountInspector(el, { selected: () => selected, openInspector: () => { selected = null; } });
+  t.after(() => inspector.destroy()); inspector.render(x.s);
+  iosTap(pop.querySelector('[data-close]')); inspector.render(x.s);
+  assert.equal(pop.hidden, true, 'the upper close button gets the tap');
+  assert.equal(el.hidden, false, 'the lower inspector stays open');
+  assert.equal(x.doc.documentElement.classList.contains('card-open'), true);
+  iosTap(x.q('.hv-scene')); inspector.render(x.s);
+  assert.equal(el.hidden, true, 'outside dismissal resumes once the upper card closes');
 });

@@ -198,6 +198,54 @@ export function lockCardScroll(doc) {
   };
 }
 
+// iOS need not synthesize click on plain backdrops. Own an outside pointer
+// gesture from press through release, and consume its later compatibility click.
+// A scroll, cancellation, second finger or excursion of 8px disqualifies a tap.
+export function bindOutsideCard(card, isOpen, close, target = card.ownerDocument) {
+  let press = null, suppressClick = false;
+  const consume = e => { e.preventDefault(); e.stopImmediatePropagation(); };
+  const outside = e => !card.contains(e.target);
+  const moved = e => Math.hypot(e.clientX - press.x, e.clientY - press.y) >= 8;
+  const down = e => {
+    suppressClick = false;
+    if (!isOpen()) { press = null; return; }
+    if (press) {
+      press.cancelled = true;
+      press.ids.add(e.pointerId);
+      if (press.outside || outside(e)) consume(e);
+      return;
+    }
+    if (e.button !== undefined && e.button !== 0) return;
+    press = { ids: new Set([e.pointerId]), x: e.clientX, y: e.clientY, outside: outside(e), cancelled: false };
+    if (press.outside) consume(e);
+  };
+  const move = e => {
+    if (!press || !press.ids.has(e.pointerId)) return;
+    if (moved(e)) press.cancelled = true;
+    if (press.outside) consume(e);
+  };
+  const end = e => {
+    if (!press || !press.ids.has(e.pointerId)) return;
+    const tap = e.type === 'pointerup' && !press.cancelled && !moved(e) && press.outside && outside(e);
+    suppressClick = press.outside || outside(e);
+    if (press.outside || outside(e)) consume(e);
+    press.ids.delete(e.pointerId);
+    if (!press.ids.size) press = null;
+    if (tap && isOpen()) close();
+  };
+  const scroll = () => { if (press) press.cancelled = true; };
+  const click = e => {
+    // Keyboard/assistive clicks have detail 0 and do not belong to a pointer.
+    if (suppressClick && e.detail !== 0) { suppressClick = false; consume(e); return; }
+    if (isOpen() && outside(e)) { consume(e); close(); }
+  };
+  const bindings = [['pointerdown', down], ['pointermove', move], ['pointerup', end],
+    ['pointercancel', end], ['scroll', scroll], ['click', click]];
+  const options = { capture: true, passive: false };
+  for (const [name, handler] of bindings) target.addEventListener(name, handler, options);
+  return () => { for (const [name, handler] of bindings) target.removeEventListener(name, handler, options); };
+}
+
 // DOM: el is #insp (role dialog). ctx.selected() is the open ref; ctx.openInspector(null) closes it.
 export function mount(el, ctx) {
   const doc = el.ownerDocument, win = doc.defaultView;
@@ -215,6 +263,13 @@ export function mount(el, ctx) {
   win.addEventListener('resize', syncLock);
   const onClick = ev => { if (ev.target.closest('[data-close]')) ctx.openInspector(null); };
   el.addEventListener('click', onClick);
+  const ownsOverlay = () => !el.hidden && el.getAttribute('aria-modal') === 'true'
+    && ![...doc.querySelectorAll('[aria-modal="true"]')].some(other => {
+      if (other === el) return false;
+      for (let node = other; node; node = node.parentElement) if (node.hidden) return false;
+      return true; // Pop-outs own their input above the inspector sheet.
+    });
+  const unbindOutside = bindOutsideCard(el, ownsOverlay, () => ctx.openInspector(null));
   return {
     render(state) {
       const ref = ctx.selected();
@@ -240,6 +295,7 @@ export function mount(el, ctx) {
     },
     resize() {},
     destroy() {
+      unbindOutside();
       if (unlock) { unlock(); unlock = null; }
       el.removeAttribute('aria-modal');
       win.removeEventListener('resize', syncLock);

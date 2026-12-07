@@ -799,8 +799,10 @@ for (const how of ['button', 'escape', 'roster', 'unmount', 'resize']) {
 
 test('LP7: overlapping sheet and pop-out keep one page position until both close', () => {
   const x = setup(), root = x.doc.documentElement, win = x.doc.defaultView;
-  const y = win.scrollY, ins = sheetInspector(x);
+  const y = win.scrollY;
+  // Establish both layers without clicking through an existing modal sheet.
   fire(x.el.querySelector('[data-port]'), 'click');
+  const ins = sheetInspector(x);
   win.scrollY = 0;
   fire(x.doc.body, 'keydown', { key: 'Escape' });
   assert.equal(root.classList.contains('card-open'), true);
