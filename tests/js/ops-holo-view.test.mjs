@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { layoutHolo } from '../../skill/assets/ops/js/holo-layout.js';
 import { camera, project } from '../../skill/assets/ops/js/holo-math.js';
 import { mount as mountDock } from '../../skill/assets/ops/js/dock.js';
@@ -80,9 +81,19 @@ class Element {
   get innerHTML() { return this._html || ''; }
   set textContent(v) { this._text = String(v); this.children = []; }
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
-  addEventListener(k, fn, capture = false) { ((capture ? this.captureHandlers : this.handlers)[k] ||= new Set()).add(fn); }
-  removeEventListener(k, fn, capture = false) { (capture ? this.captureHandlers : this.handlers)[k]?.delete(fn); }
-  focus() { this.ownerDocument.activeElement = this; }
+  addEventListener(k, fn, options = false) {
+    const capture = typeof options === 'boolean' ? options : !!options.capture;
+    ((capture ? this.captureHandlers : this.handlers)[k] ||= new Set()).add(fn);
+  }
+  removeEventListener(k, fn, options = false) {
+    const capture = typeof options === 'boolean' ? options : !!options.capture;
+    (capture ? this.captureHandlers : this.handlers)[k]?.delete(fn);
+  }
+  focus() {
+    if (this.ownerDocument.activeElement === this) return;
+    this.ownerDocument.activeElement = this;
+    fire(this, 'focusin');
+  }
 }
 function dom() {
   const doc = new Element('document', null); doc.ownerDocument = doc;
@@ -110,6 +121,122 @@ function fire(target, type, extra = {}) {
   return e;
 }
 const NOW = 2000000;
+
+test('LH3c DOM dispatch uses window before document, registration order and immediate stopping', () => {
+  const { doc, el } = dom(), win = doc.defaultView, calls = [];
+  doc.addEventListener('keydown', () => calls.push('document capture'), true);
+  win.addEventListener('keydown', () => calls.push('window first'), { capture: true });
+  const stop = e => { calls.push('window second'); e.stopImmediatePropagation(); };
+  win.addEventListener('keydown', stop, true);
+  win.addEventListener('keydown', () => calls.push('window third'), true);
+  el.addEventListener('keydown', () => calls.push('target'));
+  fire(el, 'keydown');
+  assert.deepEqual(calls, ['window first', 'window second']);
+  calls.length = 0;
+  win.removeEventListener('keydown', stop, { capture: true });
+  fire(el, 'keydown');
+  assert.deepEqual(calls, ['window first', 'window third', 'document capture', 'target']);
+});
+
+// Run the whole entry module and its real region imports. Only browser IO and
+// the server-generated status module are supplied here; no page wiring is cut
+// out or reconstructed. In particular, main owns the shared context and keys.
+async function mountedPage(t) {
+  const { doc } = dom(), win = doc.defaultView;
+  doc.head = doc.createElement('head'); doc.documentElement.append(doc.head);
+  doc.body.dataset.view = 'ops';
+  const index = readFileSync(new URL('../../skill/assets/ops/index.html', import.meta.url), 'utf8');
+  doc.body.innerHTML = index.slice(index.indexOf('<main '), index.indexOf('</main>') + 7);
+  doc.getElementById = id => doc.querySelector('#' + id);
+  doc.activeElement = doc.body;
+  const frames = new Map(), timers = new Map(), saved = [];
+  let serial = 0;
+  Object.assign(win, {
+    innerWidth: 704, innerHeight: 786, scrollY: 0, devicePixelRatio: 1,
+    performance: { now: () => 0 },
+    localStorage: { getItem: () => null, setItem: (key, value) => saved.push(JSON.parse(value)) },
+    matchMedia: () => ({ matches: true, addEventListener() {} }),
+    requestAnimationFrame: fn => { frames.set(++serial, fn); return serial; },
+    cancelAnimationFrame: id => frames.delete(id),
+    setTimeout: fn => { timers.set(++serial, fn); return serial; },
+    clearTimeout: id => timers.delete(id), setInterval: () => ++serial,
+  });
+  const paint = new Proxy({ measureText: text => ({ width: String(text).length * 7 }),
+    createRadialGradient: () => ({ addColorStop() {} }) }, {
+    get: (object, key) => key in object ? object[key] : () => {},
+  });
+  const oldContext = Element.prototype.getContext;
+  Element.prototype.getContext = () => paint;
+  t.after(() => { Element.prototype.getContext = oldContext; });
+  const live = { machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff',
+    agents: [{ name: 'lane-1', kind: 'build', status: 'busy' }] }] };
+  const globals = {
+    window: win, document: doc, location: { search: '', hash: '#graph=holo&state=expanded' },
+    innerWidth: 704, innerHeight: 786,
+    addEventListener: win.addEventListener.bind(win),
+    requestAnimationFrame: win.requestAnimationFrame,
+    setTimeout: win.setTimeout, clearTimeout: win.clearTimeout, setInterval: win.setInterval,
+    getComputedStyle: win.getComputedStyle,
+    fetch: async path => ({ ok: true, json: async () => path.startsWith('/live.json') ? live
+      : path.startsWith('/snapshot') ? { hosts: {}, last_id: 0 } : { events: [] } }),
+  };
+  const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  Object.assign(globalThis, globals);
+  t.after(() => { for (const [key, descriptor] of previous) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
+  } });
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === './status.js') return { url: 'synthetic:lh3c-status', shortCircuit: true };
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url === 'synthetic:lh3c-status') return { format: 'module', shortCircuit: true, source:
+        "export const liveStatus = a => a.status; export const liveBasis = () => ({basis:'reported'}); export const badgeParts = text => ({text});" };
+      return next(url, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  await import('../../skill/assets/ops/js/main.js?lh3c');
+  // Dynamic imports and feed promises settle before rendering; no real timers,
+  // server, EventSource or network are involved.
+  for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
+  const flush = () => {
+    for (const scene of doc.querySelectorAll('.hv-scene')) { scene.clientWidth = 704; scene.clientHeight = 440; }
+    for (let i = 0; i < 4 && frames.size; i++) {
+      const pending = [...frames.values()]; frames.clear(); pending.forEach(fn => fn(0));
+    }
+  };
+  flush();
+  assert.equal(doc.querySelectorAll('.mod-missing').length, 0, 'every real region mounts');
+  return { doc, win, saved, flush };
+}
+
+test('LH3c real page Escape closes the Holo card before clearing its remembered role', async t => {
+  const { doc, win, saved, flush } = await mountedPage(t);
+  const role = doc.querySelector('[data-role-focus="plan"]');
+  assert.ok(role, 'real pipeline role control is mounted');
+  fire(role, 'click', { detail: 1 }); flush();
+  assert.equal(saved.at(-1).role, 'plan');
+  const row = doc.querySelector('.hv-node');
+  assert.ok(row, 'feed and real dock render the Holo agent list');
+  fire(row, 'click', { detail: 1 });
+  const pop = doc.querySelector('.hv-pop');
+  assert.equal(pop.hidden, false);
+  assert.equal(doc.activeElement.getAttribute('data-close'), '');
+  const later = [];
+  win.addEventListener('keydown', () => later.push('window'), true);
+  doc.addEventListener('keydown', () => later.push('document'), true);
+  const first = fire(doc.activeElement, 'keydown', { key: 'Escape' });
+  assert.equal(pop.hidden, true, 'first Escape closes the card');
+  assert.equal(first.defaultPrevented, true);
+  assert.equal(saved.at(-1).role, 'plan', 'first Escape must preserve role focus');
+  assert.deepEqual(later, [], 'Holo consumes Escape before later window and document listeners');
+  assert.equal(doc.activeElement, row);
+  fire(row, 'keydown', { key: 'Escape' }); flush();
+  assert.equal(saved.at(-1).role, null, 'second Escape clears the remembered role');
+});
+
 const state = () => ({ machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff',
   agents: [{ id: 'one', name: 'lane-001', kind: 'build', status: 'busy', provenance: 'reported', procs: [] },
     { id: 'two', name: 'lane-002', kind: 'review', status: 'off', provenance: 'reported', procs: [] }],
