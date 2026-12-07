@@ -336,3 +336,31 @@ Branch `t3/t2b-gate`, base T2b-j as committed (e777fd0). Same files as T2b-i. Ev
 3. **Flakes:** run the session package `-count=200`, and `-race -count=20` with 8 CPU burners (stopped after). Stress tests must fail reliably on their mutants: report the failure rate over 10 runs per mutant.
 
 Report to `.tmp/lane-g/report-t2b-k.md`.
+
+### Pass T2c-i · nothing in the session's own group survives a nil Close; the last guards tested (lead, 2026-12-07)
+
+Branch `t3/t2c-pty`, base T2c-h as committed (8c0656b). Same files as T2c. Evidence: `.tmp/lane-w/evidence-t2c-h/`, holding `agy-47.md` (Echo review 47, FAIL) and `crosscheck-t2c-h.json`. The cross-check's harnesses are under `.tmp/xcheck47/`: read them, but write your own tests. Fixes get the six questions and RED first. For tests-only items, show each mutant in a scratch copy and name the test that fails on it. The owner's decisions stand:
+- best-effort cleanup, without cgroups;
+- a process that keeps moving to new groups may escape;
+- **a process that stays in the session's own group must never survive a Close that returns nil**;
+- the mutation standard of 2026-12-07.
+
+1. **The same-group escape (blocking, a fix; XC47-CLOSE-1).** On the early-completion path, the leader dies on HUP, then three confirming scans and the final sweep all miss a same-group hopper under load. Close returns nil without ever sending KILL. It reproduced 15 to 78 times in 400 runs with 10 parallel sessions.
+   - Fix it so that a nil Close means the session's own process group (the leader's pid) has been sent KILL, and confirmed gone, after the leader exited. Confirm it with an `ESRCH` from `kill(-sid, 0)` or the equivalent. A non-atomic scan is not enough.
+   - Explain why this cannot signal an unrelated group, given that pids are not reused while a group with that id exists. Answer the six questions.
+   - Add a lead-run real-process test with a leader that dies on HUP and a strict same-group hopper, run in parallel sessions (10 × 40 at least). It must leave zero survivors with nil Close, and fail on T2c-h.
+2. **No fallback kill from a failed final scan (blocking, a fix; review F3, F2, XC47-MUT-6, T2c-h-M04d).**
+   - A final sweep whose scan fails never signals the foreground group or the shell pid, and never ends Close with nil. It invalidates the confirmation instead, and Close keeps escalating.
+   - Never send KILL before TERM outside the deadline branch (review F3a).
+   - If a missed member persists, the phase moves on correctly (review F3b).
+   - Test each case with seams.
+3. **TERM before KILL for groups found late (blocking; XC47-ORDER-1).** A group first seen after the TERM round still gets TERM, with grace, before KILL, unless the deadline branch applies. Test it with seams.
+4. **Guards each fail a test (blocking, tests):**
+   - the final-sweep KILL budget (review F1, XC47-MUT-3), with a slow 400-group sweep against the limit;
+   - the `emptySince` and `emptyScans` resets after a failed sweep (review F4, XC47-MUT-4 and MUT-5, T2c-h-M09b);
+   - the reaped-child pid guard in the fallback (review F5);
+   - the `member.group > 1` guard (review F6). Test it with seams only: a fake enumerator that returns 0 and 1. Never signal 0 or 1 for real.
+   - `phase = deadlinePhase` (review F7): no busy spin after `killAt`.
+5. **Minors and nits.** Review F8 and F10, review F9 (the measuring hopper test also requires the session leader gone), and the cross-check nits, where cheap. List the rest.
+
+Report to `.tmp/lane-w/report-t2c-i.md`.
