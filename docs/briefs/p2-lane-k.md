@@ -71,3 +71,40 @@ Branch `p2/hooks`, base K1d as committed (the lead names the hash). Same files a
 3. **The concurrency test cannot fail because the machine is busy (blocking; the lead reproduced it on unchanged K1d code at load average about 130).** Keep its exactly-once, no-loss and no-corruption checks, but replace the 100-second wall-clock bound with a bound that does not depend on machine load (for example an outer subprocess timeout well above any realistic run, with the event counts as the real assertion), and say what bounds the run time.
 4. **A dead writer's tail at the cap cannot block a session for good (minor; cross-check K1d-X18-1, X18-3).** When a separator is needed and the event does not fit under the cap, append the separator alone, so the torn line becomes one `adapter.unsupported` and the file can be retired; and when a file's incomplete tail has not grown for a while and no writer holds its lock (including a `.draining-*` file), the collector treats the tail as torn: one `adapter.unsupported`, then retire. Tests for both.
 5. **IPv6 and MAC addresses joined to text (minor; review M2, cross-check ADDR-1).** Also refuse an IPv6 or MAC address that appears inside a value joined by `-`, `_`, `.` or `:` (for example `host-2001:db8::1`, `host_aa:bb:cc:dd:ee:ff`, `aabb.ccdd.eeff.local`, `0-1b-63-84-45-e6`), by scanning runs of hex digits, colons and dots (with an optional `%zone`) anywhere in the value, with the same stripping rules, in all three layers. Plain names, references and version-like labels from K1d item 4 must still pass.
+
+## Pass K1f · one complete address check instead of a list of clauses; the quiet-tail clock (lead, 2026-12-06)
+
+Base K1e as committed (the lead names the hash). Same files as K1e. Evidence: `.tmp/lane-k/evidence-k1e/` (`agy-34.md` is Echo review 34, FAIL; `crosscheck-k1e.json` is the lead's cross-check). Six questions and RED first.
+
+**Lead resolution: replace, not patch.** This is the fourth round of address fixes, and each round has found new forms that get through. Together, review 34 and the cross-check found 635 accepted joined forms, plus addresses glued straight onto letters. The lead confirmed `2001:db8::1.com`, `fe80::1.arpa`, `aabb.ccdd.eeff.com`, `aa:bb:cc:dd:ee:ff.dev` and `aa:bb:cc:dd:ee:ff:cafe`, all accepted. The cause is structural. Runs only start after a join character, the greedy run takes in a trailing hex or decimal word, and candidates are only ever cut from the left. So `_address_free` is rewritten as one complete check, identical in all three layers. The privacy rule itself does not change: no IPv4, IPv6 or MAC address in any field. The owner chose metadata only.
+
+1. **The address check (blocking; review 34 B1, B2; cross-check ADDR-K1e-1, ADDR-K1e-2, A11/A12, FP).** A value is refused if any of these holds:
+   - (a) It contains four dot-separated numeric parts anywhere (the existing rule, kept).
+   - (b) Inside any maximal run of the characters `[0-9A-Fa-f:.]`, wherever the run starts, with no join character required, some window of the run is an address. Cut the run into tokens at every `.` and `:`, keeping the separators. A window is any sequence of 1 to 10 consecutive tokens, with its separators. The window's first token may also be cut to any suffix of its last 4 characters, and its last token to any prefix of its first 4 characters. A window is an address when:
+     - it parses as `ipaddress.IPv6Address` with at least two non-empty hex groups (so a bare `::` or `::1` is not refused);
+     - it is a colon MAC: six groups of 1 or 2 hex digits;
+     - it is a Cisco dotted MAC: three groups of 4 hex digits;
+     - or it is an IPv4-mapped form that (a) misses.
+     A `%zone` that follows a run is ignored, never part of the window.
+   - (c) It contains a dash MAC: six groups of 2 hex digits joined by `-`, with no letter or digit directly before or after.
+   - Bound the work: windows of at most 10 tokens, and each value is at most 128 characters by the field patterns. Measure the worst case, which must be under 2 ms per value on 3.9.
+   - Remove every clause the new check makes redundant, including the dead dash clause from review 34 B2. Keep the AST-parity test that proves the three copies are identical.
+   - **Tests.** First, a seeded generated matrix of at least 5,000 hostile values, refused in every layer. Generate:
+     - addresses: IPv4 dotted; IPv6 full, compressed, with embedded IPv4, with a zone, upper and lower case; MAC colon, padded and unpadded; dash; Cisco dotted;
+     - on each side: nothing, a join character (`-`, `_`, `.`, `:`) with a word, or letters glued on;
+     - words: plain (`com`, `dev`, `lan`), all hex (`cafe`, `ad`, `beef`) and all decimal (`12`).
+     Second, every value review 34 and the cross-check list, refused in every layer. Third, a seeded generated matrix of at least 2,000 benign values, accepted in every layer, plus the kept forms: `lane-2`, `alpha`, `v1.2:x`, `release-1.2.3`, `release-1-2-3-4-5`, `worker [3fa9c1]`, `worker [0123456789ab]`, plain integers, `1.2.3`, `codex:lane-1`, `mcp__srv__tool`, `cafe-bead-face`, and hex digests of 7 to 40 characters.
+     Report every mutant you apply to the new check and which test kills it.
+
+2. **The 60-second quiet window cannot be fooled by the clock (blocking; review 34 B3, cross-check QT-CLOCK-1).** Measure a tail's quiet age with `time.monotonic()` inside one collector run. A collector restart starts the window again, which costs at most 60 s. Never use a stored wall-clock time for this. Tests cover a backward and a forward wall-clock step, and a restart.
+
+3. **Untested checks get tests (blocking, tests only; review 34 B4, M2; cross-check H3c).**
+   - The `st_mtime_ns` recheck in `_lock_quiet_tail` and in `poll`: a test with a same-size change, such as a write and rollback or `os.utime`, fails without each one.
+   - A restart between the torn-tail `adapter.unsupported` emit and the unlink reports the tail exactly once.
+   - The `not separator_needed` half of the cap guard: a clean file 1 to 10 bytes under the cap stays byte-identical after a hook runs, and no `adapter.unsupported` is emitted.
+
+4. **Smaller points.**
+   - `_drain(..., torn=True)` stops when the offset does not advance (review 34 M1); add a test.
+   - The hook's retry loop is bounded by a `time.monotonic()` deadline of 100 ms, not by a count of sleeps (review 34 N2). Its worst case under persistent contention is then about 100 ms plus one sleep. Keep the existing contention tests.
+
+Report to `.tmp/lane-k/report-k1f.md`.
