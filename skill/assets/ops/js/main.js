@@ -40,6 +40,8 @@ addSheet('chrome');
 let state = initial();
 const dirty = new Set(DIRTY);
 const subs = new Set();
+// User-driven layout changes keep their existing scroll behavior, even if data arrives before the frame.
+let userRender = false;
 function dispatch(action) {
   const next = reduce(state, action, deps);
   if (next === state) return;
@@ -74,6 +76,7 @@ function applyUi() {
 function setUi(patch) {
   const next = pageUi({ ...ui, ...patch });
   if (JSON.stringify(next) === JSON.stringify(ui)) return;
+  userRender = true;
   ui = next;
   if (store) save(store, ui);
   applyUi();
@@ -94,11 +97,12 @@ if (mq) {
 // ---------- selection and the inspector ----------
 let open = null;
 function openInspector(ref) {
+  userRender = true;
   open = !ref || inspector.sameRef(open, ref) ? null : ref;
   dirty.add('ui');
   loop.request();
 }
-const select = ref => { open = ref || null; dirty.add('ui'); loop.request(); };
+const select = ref => { userRender = true; open = ref || null; dirty.add('ui'); loop.request(); };
 const selected = () => open;
 
 // ---------- the shared ctx (contract §5) ----------
@@ -152,6 +156,23 @@ if (inspEl && plan.inspector) chrome.push(inspector.mount(inspEl, ctxFor(null)))
 
 // ---------- the single rAF loop ----------
 let regions = [];
+const pageLocked = () => root.classList.contains('card-open') || ui.state === 'max';
+function readerAnchor() {
+  if (window.scrollY <= 0 || pageLocked()) return null;
+  const top = Math.max(0, hdrEl ? hdrEl.getBoundingClientRect().bottom : 0);
+  // These containers survive normal renders. Cards, ports and log rows can be replaced by innerHTML.
+  const candidates = new Set([...regions.map(r => r.el), ...app.querySelectorAll('.pl-bus, .sg, .pn')]);
+  if (lgEl) candidates.add(lgEl);
+  let best = null, distance = Infinity;
+  for (const el of candidates) {
+    if (getComputedStyle(el).position === 'fixed') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= top || rect.top >= innerHeight) continue;
+    const gap = Math.abs(rect.top - top);
+    if (gap < distance) { best = { el, top: rect.top }; distance = gap; }
+  }
+  return best;
+}
 const pulsing = () => !rm && state.pulses.some(p => Date.now() - p.at < PULSE_MS);
 const loop = createLoop({
   raf: f => requestAnimationFrame(f),
@@ -160,6 +181,8 @@ const loop = createLoop({
     if (pulsing()) dirty.add('pulses');
     const d = new Set(dirty);
     dirty.clear();
+    const anchor = d.size && !userRender ? readerAnchor() : null;
+    userRender = false;
     // The header redraws every frame (clock, data age: cheap text updates); everything else only when something changed.
     for (const c of chrome) {
       if (c !== hdr && !d.size) continue;
@@ -170,6 +193,10 @@ const loop = createLoop({
         r.render(state, d);
         if (fitGraph(r)) r.resize(r.el.clientWidth, r.el.clientHeight);
       } catch (e) { /* one region never stops the others */ }
+    }
+    if (anchor && anchor.el.isConnected && !pageLocked()) {
+      const dy = anchor.el.getBoundingClientRect().top - anchor.top;
+      if (dy) window.scrollBy({ top: dy, left: 0, behavior: 'instant' });
     }
     if (pulsing()) loop.request();
   },

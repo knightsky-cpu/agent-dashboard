@@ -98,6 +98,17 @@ Relative module imports do not carry `?k=`, and live.py answers a request withou
 
 The dock also exposes `frame(width, rem)`, bound to its mount handle by `mountRegions`, so the focused graph can measure its current tree model without reading a previously assigned DOM width.
 
+LP10 keeps the reader's place during data renders in the shared frame loop. Before rendering, it
+measures the visible persistent region, bus, role column or panel nearest the viewport top below
+the header. After chrome, all regions and graph sizing finish, one non-animated window scroll
+corrects that same element's displacement. The root disables native `overflow-anchor` to avoid
+a second correction in browsers that implement it. Top-of-page, header-only, modal scroll-locked
+and maximised-dock frames do not correct; user UI/selection changes skip their next frame so
+opening details, collapsing content or choosing a role retains its existing behavior. Removed or
+unchanged anchors cause no scroll call. LP9's focus restoration with `preventScroll` remains
+separate. Fake-layout tests cover the frame contract; rendered browser and WebKit checks remain
+the lead's responsibility.
+
 `main.js` (wires feed → store → render, one rAF loop with dirty flags, nothing drawn while hidden, DPR capped at 1.5, live `matchMedia('(prefers-reduced-motion: reduce)')`, stops the feed while hidden), `header.js` (its links to other views use `ctx.withKey`), `machines.js`, `pipeline.js` (Agent Activity column + role columns), `panels.js`, `dock.js` (Tree | Ring controller), `tree-view.js`, `ring-view.js`, `inspector.js`, `legend.js`, `views.js` (per-area plan and mounting), `terminal-view.js`, `accounts-slot.js` (dynamic `import('./accounts-panel.js')`; on failure an empty state "Accounts panel not installed").
 
 **`terminal-view.js`** is permanently a static link to the terminal's own origin (D44 a): a bare `https://` origin set at deploy time, rendered as a plain `<a href>` without the page key; when none is configured, an empty state saying so. It never hosts, frames or connects to a terminal, and nothing on this page reads or runs a shell (D46 b).

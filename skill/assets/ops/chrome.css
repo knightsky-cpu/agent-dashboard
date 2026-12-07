@@ -2,7 +2,7 @@
    Ported from proposal-2026-12-06/workshop/option-d-tree-ring.html. Region interiors belong to their modules' sheets. */
 
 /* ---------- /ops frame ---------- */
-:root{--dock-h:0px}
+:root{--dock-h:0px;overflow-anchor:none}
 body{padding-bottom:calc(var(--dock-h) + .9rem);overflow-x:hidden}
 html{scroll-padding-bottom:calc(var(--dock-h) + .5rem)}
 .app{display:grid;grid-template-columns:minmax(0,1fr);gap:.875rem;
