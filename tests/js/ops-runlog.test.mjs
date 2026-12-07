@@ -145,6 +145,29 @@ for (const view of ['runlog', 'ops']) {
     assert.match(x.log.innerHTML, /data-ev="32"/);
     x.render(state(range(33))); assert.match(x.log.innerHTML, /data-ev="33"/);
   });
+  for (const offset of [1, 2]) {
+    test(`RL1c R1 ${view}: returning to scroll(${offset}) renders held rows and clears the new button`, () => {
+      const x = scroller(view); x.render(state(range(30))); x.scroll(132); x.render(state(range(32)));
+      assert.doesNotMatch(x.log.innerHTML, /data-ev="32"/);
+      assert.equal(x.parts['log-new'].textContent, '2 new'); assert.equal(x.parts['log-new'].hidden, false);
+      x.scroll(offset);
+      assert.match(x.log.innerHTML, /data-ev="32"/);
+      assert.equal(x.log.scrollTop, 0);
+      assert.equal(x.parts['log-new'].textContent, '0 new'); assert.equal(x.parts['log-new'].hidden, true);
+      x.render(state(range(33))); assert.match(x.log.innerHTML, /data-ev="33"/);
+      assert.equal(x.parts['log-new'].hidden, true);
+    });
+  }
+  test(`RL1c R1 ${view}: scroll(3) keeps holding rows and counting new arrivals`, () => {
+    const x = scroller(view); x.render(state(range(30))); x.scroll(132); x.render(state(range(32)));
+    const html = x.log.innerHTML, writes = x.writes;
+    x.scroll(3);
+    assert.equal(x.log.scrollTop, 3); assert.equal(x.log.innerHTML, html); assert.equal(x.writes, writes);
+    assert.equal(x.parts['log-new'].textContent, '2 new'); assert.equal(x.parts['log-new'].hidden, false);
+    const before = x.anchor(); x.render(state(range(33)));
+    assert.deepEqual(x.anchor(), before); assert.equal(x.log.innerHTML, html);
+    assert.equal(x.parts['log-new'].textContent, '3 new'); assert.equal(x.parts['log-new'].hidden, false);
+  });
   test(`RL1b M5f/M5c ${view}: replay preserves count and anchor, then live eviction still holds`, () => {
     const x = scroller(view); x.render(state(range(30))); x.scroll(132); x.render(state(range(32)));
     const before = x.anchor();
@@ -211,6 +234,21 @@ for (const view of ['runlog', 'ops']) {
     assert.equal(x.parts['log-new'].textContent, '2 new'); assert.equal(x.parts['log-new'].hidden, false);
     x.render(state(range(33))); assert.equal(x.parts['log-new'].textContent, '3 new');
   });
+  test(`RL1c R4 ${view}: first lower-id batch after empty replay highlights only pulsed rows once`, () => {
+    const x = scroller(view); x.render(state(range(140))); x.scroll(400);
+    const before = x.anchor();
+    x.replay({ generation: 1, pending: true }); x.render(state([]));
+    assert.deepEqual(x.anchor(), before);
+    x.replay({ generation: 1, pending: false }); x.render(state([]));
+    assert.equal(x.log.scrollTop, 0); assert.match(x.log.innerHTML, /No recent events/);
+    assert.match(x.parts['log-status'].textContent, /no longer.*newest/i);
+    const next = state(range(3)); next.pulses = [{ id: 1 }, { id: 3 }];
+    x.render(next);
+    for (const id of [1, 3]) assert.match(x.log.innerHTML, new RegExp('class="lr nw" data-ev="' + id + '"'));
+    assert.match(x.log.innerHTML, /class="lr" data-ev="2"/);
+    assert.equal(x.parts['log-new'].hidden, true);
+    x.render(next); assert.doesNotMatch(x.log.innerHTML, /class="lr nw"/);
+  });
   test(`RL1b M4o ${view}: event total updates while the rendered window is held`, () => {
     const x = scroller(view); x.render(state(range(30))); x.scroll(132);
     const before = x.anchor(), html = x.log.innerHTML;
@@ -268,6 +306,37 @@ test('RL1b M5g: a snapshot changing only storeId starts replay even with unchang
   api.dispatch({ type: 'history', next: { lastId: 30, storeId: 'two' } });
   assert.equal(api.replay().generation, 1); assert.equal(api.replay().pending, false);
 });
+
+for (const storeId of ['synthetic-store', null]) {
+  test(`RL1c R2: lowered snapshot lastId starts replay with unchanged storeId=${storeId}`, () => {
+    const sandbox = { initial: () => ({ lastId: 30, storeId }), DIRTY: [], dirtyOf: () => [],
+      deps: {}, reduce: (s, a) => a.next || s, loop: { request() {} } };
+    const start = main.indexOf('// ---------- state ----------'), end = main.indexOf('const fetchJSON', start);
+    const api = vm.runInNewContext(main.slice(start, end) + '\n({dispatch, replay: () => logReplay})', sandbox);
+    assert.equal(api.replay().generation, 0); assert.equal(api.replay().pending, false);
+    api.dispatch({ type: 'snapshot', next: { lastId: 10, storeId } });
+    assert.equal(api.replay().generation, 1); assert.equal(api.replay().pending, true);
+    api.dispatch({ type: 'history', next: { lastId: 10, storeId } });
+    assert.equal(api.replay().generation, 1); assert.equal(api.replay().pending, false);
+    api.dispatch({ type: 'snapshot', next: { lastId: 10, storeId } });
+    assert.equal(api.replay().generation, 1); assert.equal(api.replay().pending, false);
+    api.dispatch({ type: 'snapshot', next: { lastId: 0, storeId } });
+    assert.equal(api.replay().generation, 2); assert.equal(api.replay().pending, true);
+  });
+}
+
+for (const lastId of [0, 30]) {
+  test(`RL1c R3: first snapshot establishing storeId at lastId=${lastId} does not start replay`, () => {
+    const sandbox = { initial: () => ({ lastId: 0, storeId: null }), DIRTY: [], dirtyOf: () => [],
+      deps: {}, reduce: (s, a) => a.next || s, loop: { request() {} } };
+    const start = main.indexOf('// ---------- state ----------'), end = main.indexOf('const fetchJSON', start);
+    const api = vm.runInNewContext(main.slice(start, end) + '\n({dispatch, replay: () => logReplay})', sandbox);
+    api.dispatch({ type: 'snapshot', next: { lastId, storeId: 'synthetic-store' } });
+    assert.equal(api.replay().generation, 0); assert.equal(api.replay().pending, false);
+    api.dispatch({ type: 'history', next: { lastId, storeId: 'synthetic-store' } });
+    assert.equal(api.replay().generation, 0); assert.equal(api.replay().pending, false);
+  });
+}
 
 
 test('RL1: a held row keeps its own inspector data after live retention evicts it', () => {
