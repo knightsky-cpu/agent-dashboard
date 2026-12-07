@@ -28,15 +28,32 @@ def _address_free(value):
         return False
     if "ipv6-literal" in value.lower():
         return False
-    # A word's final digit is not the start of a numeric chain. Keep full
-    # five-part version labels, but refuse a four-part address with a glued
-    # suffix too: its final digits may be an octet or the next word's prefix.
-    for match in re.finditer(r"(?<![A-Za-z0-9])[0-9]+(?:[-_][0-9]+)+", value):
-        parts = re.split(r"[-_]", match.group())
-        chains = (parts, parts[:-1]) if match.end() < len(value) and value[match.end()].isalnum() else (parts,)
-        for chain in chains:
-            if len(chain) == 4 and all(int(part) <= 255 for part in chain):
-                return False
+    # Extend each maximal numeric run symmetrically with glued edge digits.
+    # Only glued edges may be dropped: full five-part version labels stay valid.
+    parts = re.split(r"[-_]", value)
+    start = 0
+    while start < len(parts):
+        if re.fullmatch(r"[0-9]+", parts[start]) is None:
+            start += 1
+            continue
+        stop = start + 1
+        while stop < len(parts) and re.fullmatch(r"[0-9]+", parts[stop]) is not None:
+            stop += 1
+        left = re.search(r"[A-Za-z]([0-9]+)$", parts[start - 1]) if start else None
+        right = re.match(r"[0-9]+", parts[stop]) if stop < len(parts) else None
+        extended = parts[start:stop]
+        if left is not None:
+            extended = [left.group(1)] + extended
+        if right is not None:
+            extended = extended + [right.group()]
+        starts = (0, 1) if left is not None else (0,)
+        ends = (len(extended), len(extended) - 1) if right is not None else (len(extended),)
+        for first in starts:
+            for last in ends:
+                chain = extended[first:last]
+                if len(chain) == 4 and all(int(part) <= 255 for part in chain):
+                    return False
+        start = stop
     # Glued letters cannot be distinguished from ordinary hyphenated words;
     # e.g. gaa-bb-cc-dd-ee-ff stays allowed, as does release-1-2-3-4-5.
     if re.search(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{1,2}-){5}[0-9A-Fa-f]{1,2}(?![A-Za-z0-9])", value):

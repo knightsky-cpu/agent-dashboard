@@ -761,6 +761,76 @@ class HooksTests(CollectorCase):
                          ["tool.start", "adapter.unsupported", "turn.stop"])
         self.assertEqual(list(self.inbox.iterdir()), [])
 
+    def test_quiet_tail_rename_keeps_lock_until_canonical_name_changes(self):
+        hook = self.hook_module()
+        self.path.write_bytes(self.line() + b'{"v":1,')
+        writer, adapter = self.spool(), self.adapter()
+        adapter.poll(writer, 1000)
+        checked, release = threading.Event(), threading.Event()
+        results, lock_outcomes = [], []
+        flock, rename, write, drain = self.collector.fcntl.flock, os.rename, os.write, adapter._drain
+        payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+
+        def run_hook():
+            results.append(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}))
+
+        thread = threading.Thread(target=run_hook)
+
+        def observe_hook_lock(descriptor, operation):
+            if threading.current_thread() is thread and not checked.is_set():
+                try:
+                    result = flock(descriptor, operation)
+                except BlockingIOError:
+                    lock_outcomes.append("busy")
+                    checked.set()
+                    if not release.wait(5):
+                        raise RuntimeError("synthetic lock wait expired")
+                    raise
+                lock_outcomes.append("acquired")
+                return result  # Signal at write, after the canonical check.
+            return flock(descriptor, operation)
+
+        def pause_hook_write(descriptor, raw):
+            if threading.current_thread() is thread:
+                checked.set()
+                if not release.wait(5):
+                    raise RuntimeError("synthetic append wait expired")
+            return write(descriptor, raw)
+
+        def race_rename(*args, **kwargs):
+            thread.start()
+            self.assertTrue(checked.wait(5), "writer did not reach its first lock check")
+            return rename(*args, **kwargs)
+
+        def resume_after_size_snapshot(*args, **kwargs):
+            if kwargs.get("torn"):
+                # poll already sampled the retired size; a writer holding the
+                # old inode would now add a separator beyond that snapshot.
+                release.set()
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+            return drain(*args, **kwargs)
+
+        with patch.object(self.collector.fcntl, "flock", side_effect=observe_hook_lock):
+            with patch.object(os, "write", side_effect=pause_hook_write):
+                with patch.object(os, "rename", side_effect=race_rename):
+                    with patch.object(adapter, "_drain", side_effect=resume_after_size_snapshot):
+                        try:
+                            self.clock.elapsed = 60
+                            adapter.poll(writer, 1060)
+                        finally:
+                            release.set()
+                            if thread.ident is not None:
+                                thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, [0])
+        for moment in (1061, 1062):
+            adapter.poll(writer, moment)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["tool.start", "adapter.unsupported", "turn.stop"])
+        self.assertEqual(lock_outcomes, ["busy"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
     def test_quiet_age_uses_monotonic_time_despite_forward_and_backward_wall_steps(self):
         writer = self.spool()
         for private in (False, True):
@@ -831,6 +901,69 @@ class HooksTests(CollectorCase):
                 self.assertTrue(path.exists())
                 self.clock.elapsed = 120
                 adapter.poll(writer, 1120)
+                self.assertEqual(len(self.events()), before + 1)
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_size_growth_with_unchanged_mtime_restarts_quiet_window(self):
+        writer, adapter = self.spool(), self.adapter()
+        for private in (False, True):
+            with self.subTest(private=private):
+                before = len(self.events())
+                name = (".draining-0123456789abcdef-" if private else "") + self.path.name
+                path = self.inbox / name
+                path.write_bytes(b'{"v":1,')
+                self.clock.elapsed = 0
+                adapter.poll(writer, 1000)
+                info = path.stat()
+                with path.open("ab") as stream:
+                    stream.write(b" ")
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+                self.clock.elapsed = 60
+                adapter.poll(writer, 1060)
+                self.assertEqual(writer.state["claude_hooks"][name]["size"], info.st_size + 1)
+                self.assertEqual(adapter.quiet_since[name], self.clock.mono())
+                self.clock.elapsed = 119
+                adapter.poll(writer, 1119)
+                self.assertEqual(len(self.events()), before)
+                self.clock.elapsed = 120
+                adapter.poll(writer, 1120)
+                self.assertEqual(len(self.events()), before + 1)
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_size_growth_with_unchanged_mtime_during_lock_defers_retirement(self):
+        writer, adapter = self.spool(), self.adapter()
+        for private in (False, True):
+            with self.subTest(private=private):
+                before = len(self.events())
+                name = (".draining-0123456789abcdef-" if private else "") + self.path.name
+                path = self.inbox / name
+                path.write_bytes(b'{"v":1,')
+                self.clock.elapsed = 0
+                adapter.poll(writer, 1000)
+                flock, changed = self.collector.fcntl.flock, []
+
+                def grow_before_lock(descriptor, operation):
+                    if operation == self.collector.fcntl.LOCK_EX | self.collector.fcntl.LOCK_NB and not changed:
+                        changed.append(True)
+                        info = path.stat()
+                        with path.open("ab") as stream:
+                            stream.write(b" ")
+                        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    return flock(descriptor, operation)
+
+                self.clock.elapsed = 60
+                with patch.object(self.collector.fcntl, "flock", side_effect=grow_before_lock):
+                    adapter.poll(writer, 1060)
+                self.assertTrue(changed)
+                self.assertTrue(path.exists())
+                self.assertEqual(len(self.events()), before)
+                self.clock.elapsed = 61
+                adapter.poll(writer, 1061)
+                self.clock.elapsed = 120
+                adapter.poll(writer, 1120)
+                self.assertEqual(len(self.events()), before)
+                self.clock.elapsed = 121
+                adapter.poll(writer, 1121)
                 self.assertEqual(len(self.events()), before + 1)
                 self.assertEqual(list(self.inbox.iterdir()), [])
 

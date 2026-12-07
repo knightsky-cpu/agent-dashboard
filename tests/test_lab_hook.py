@@ -15,6 +15,12 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+HOSTNAME_ADDRESSES = (
+    "ip192-0-2-1", "v10-0-0-1", "x192-0-2-1", "ip10-0-0-5", "host192_0_2_1",
+    "ip192-0-2-1.lan", "node1-10-0-0-5", "ec2-192-0-2-1", "ip192-0-2-1x",
+    "ip192-0-2-1-999host", "v1-2-3-4", "rc1-2-3-4", "1-2-3-4rc", "192-0-2-1x",
+    "v4-10-0-0-1x", "node12-10-0-0-5", "ec20-192-0-2-1", "host10-192-0-2-1",
+    "vm10_192_0_2_1", "lane2-10-0-1")
 CONTENT = {key: "private-%s-marker" % key for key in (
     "prompt", "tool_input", "tool_response", "error", "message", "last_assistant_message",
     "compact_summary", "custom_instructions", "task_subject", "task_description", "content",
@@ -55,13 +61,15 @@ HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invali
                     "ipv4-192-0-2-1", "host1-192-0-2-1", "eth0-192-0-2-1",
                     "vm0_192_0_2_1", "v4-10-0-0-1x", "192-0-2-1-2a", "192-0-2-1-1st",
                     "10-0-0-1-2host", "ip-192-0-2-1", "192_0_2_1",
-                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net")
+                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net") + HOSTNAME_ADDRESSES
 PLAIN_METADATA = ("lane-2", "alpha", "v1.2:x", "release-1.2.3", "167772161", "10.1", "127.1",
                   "0xc0a80001", "1.2.3", "toolu_01ABCdef", "mcp__srv__do_thing", "aabbccddeeff",
                   "a" * 64, "release-1-2-3-4-5", "codex:lane-1", "mcp__srv__tool", "cafe-bead-face",
                   "::", ":aa:bb:cc:dd:ee", "aa:bb:cc:dd:ee:", "aabb.ccd.eeff",
                   "aabb.ccdde.eeff", "aab.ccdd.eeff", "aabb.ccdd.eef",
-                  "v1-2-3", "lane2-10-0-1",
+                  "v1-2-3", "1192-0-2-1", "192-0-2-1256", "ip1192-0-2-1", "192-0-2-1256x",
+                  "v1..2", "lane..2", "build.1..3", "a.b.c.d.e.f.a.b",
+                  "1-2.lan-3-4", "1-2:x-3-4", "1-2--3-4", "1-2__3-4", "192-0-2-lan1",
                   "ip-256-0-2-1", "ip-192-0-2-256", "release-1_2_3_4_5",
                   "abc-01-02-03-04-05-def", "aa-bb-cc-dd-ee-ffg", "gaa-bb-cc-dd-ee-ff")
 # Bare :: remains allowed; dash MACs require alphanumeric boundaries.
@@ -103,6 +111,16 @@ def generated_address_matrix():
         left = rng.choice(("", rng.choice(words) + rng.choice(joins)))
         right = rng.choice(("", rng.choice(joins) + rng.choice(words)))
         hostile.add(left + address + right)
+    # Exercise each hostname edge independently and together, including glued
+    # digit prefixes whose whole value must survive tokenization (no suffix cuts).
+    hostile.update(HOSTNAME_ADDRESSES)
+    for separator in ("-", "_"):
+        for parts in (("192", "0", "2", "1"), ("10", "0", "0", "5"),
+                      ("1", "2", "3", "4"), ("255",) * 4, ("0",) * 4):
+            address = separator.join(parts)
+            for left in ("", "ip", "x", "host", "rc", "node12" + separator):
+                for right in ("", "x", "rc", ".lan", ":x", separator + "999host"):
+                    hostile.add(left + address + right)
     benign = set(PLAIN_METADATA)
     while len(benign) < 2200:
         digits = "".join(rng.choice("0123456789abcdef") for _ in range(rng.randint(7, 40)))
@@ -232,6 +250,18 @@ class HookTests(unittest.TestCase):
         with patch.object(self.hook, "MAX_LINE_BYTES", 32):
             self.call(good)
         self.assertEqual(self.lines(), [])
+
+    def test_cap_includes_dead_writer_separator_at_exact_event_boundary(self):
+        self.home.mkdir()
+        inbox = self.home / "inbox"
+        inbox.mkdir(mode=0o700)
+        path = inbox / "claude-session-1.jsonl"
+        raw = b'{"synthetic":true}\n'
+        tail = b"x" * (self.hook.MAX_FILE_BYTES - len(raw))
+        path.write_bytes(tail)
+        self.hook._append(str(self.home), "session-1", raw)
+        self.assertEqual(path.read_bytes(), tail + b"\n")
+        self.assertLessEqual(path.stat().st_size, self.hook.MAX_FILE_BYTES)
 
     def test_nonfinite_json_constant_drops_even_otherwise_valid_event(self):
         for constant in (b"NaN", b"Infinity", b"-Infinity"):
@@ -413,19 +443,26 @@ class HookTests(unittest.TestCase):
         # all remaining attempts in one tight burst recreates the event loss.
         for failure in ("lock", "open"):
             with self.subTest(failure=failure):
-                elapsed = [0.0]
+                elapsed, attempts = [0.0], []
                 flock, open_file = self.hook.fcntl.flock, os.open
+
+                def attempt():
+                    attempts.append(elapsed[0])
+                    if len(attempts) > 3000:
+                        raise RuntimeError("synthetic no-pacing safety bound")
 
                 def sleep(seconds):
                     elapsed[0] += 0.010
 
                 def busy(descriptor, operation):
                     if failure == "lock" and elapsed[0] < 0.250:
+                        attempt()
                         raise BlockingIOError("synthetic delayed writer")
                     return flock(descriptor, operation)
 
                 def absent(name, *args, **kwargs):
                     if name == "claude-session-1.jsonl" and failure == "open" and elapsed[0] < 0.250:
+                        attempt()
                         raise FileNotFoundError("synthetic delayed retirement")
                     return open_file(name, *args, **kwargs)
 
@@ -449,6 +486,8 @@ class HookTests(unittest.TestCase):
 
                 def busy(*args):
                     attempt_times.append(elapsed[0])
+                    if len(attempt_times) > 3000:
+                        raise RuntimeError("synthetic no-pacing safety bound")
                     raise BlockingIOError("synthetic contention")
 
                 with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
@@ -609,6 +648,32 @@ class HookTests(unittest.TestCase):
                 self.assertEqual(len(trace), 2)
                 self.assertEqual(trace[1][:2], ("sleep", 0.9998))
                 self.assertEqual(trace[1][2], 1.0 - 0.9998)
+
+    def test_exact_ceiling_exits_without_sleep_or_another_attempt(self):
+        for failure in ("lock", "open"):
+            with self.subTest(failure=failure):
+                elapsed, trace, attempts, delivered = self.trace_retries(
+                    failure, delayed_attempt=(1, 1.0))
+                self.assertEqual((elapsed, attempts, delivered), (1.0, [0.0], 0))
+                self.assertEqual(trace, [("attempt", 0.0)])
+
+    def test_exact_time_floor_allows_final_attempt_without_sleep(self):
+        elapsed, attempts = [0.0], []
+
+        def busy(*args):
+            attempts.append(elapsed[0])
+            elapsed[0] = 0.100
+            if len(attempts) > 3000:
+                raise RuntimeError("synthetic retry safety bound")
+            raise BlockingIOError("synthetic contention")
+
+        with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+            with patch.object(self.hook.time, "sleep") as sleep:
+                with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+                    self.call(dict(hook_event_name="Stop", session_id="session-1"))
+        self.assertEqual(len(attempts), 202)
+        self.assertEqual(sleep.call_count, 200)
+        self.assertEqual(self.lines(), [])
 
     def test_ceiling_is_rechecked_when_last_floor_attempt_crosses_it(self):
         for failure in ("lock", "open"):

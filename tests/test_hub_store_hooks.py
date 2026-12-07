@@ -8,7 +8,7 @@ import time
 import unittest
 
 from tests.test_lab_hook import (CONTENT, HOSTILE_METADATA, PLAIN_METADATA,
-                                 EVIDENCE_ADDRESSES, generated_address_matrix)
+                                 EVIDENCE_ADDRESSES, HOSTNAME_ADDRESSES, generated_address_matrix)
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
@@ -87,10 +87,11 @@ class HubHooksTests(unittest.TestCase):
                    "v4-10-0-0-1x", "192-0-2-1-2a", "192-0-2-1-1st", "10-0-0-1-2host",
                    "ip-255-255-255-255", "192-0_2-1", "255_255_255_255",
                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net",
-                   "IPV6-LITERAL", "prefixipv6-literalsuffix")
+                   "IPV6-LITERAL", "prefixipv6-literalsuffix") + HOSTNAME_ADDRESSES
         benign = ("release-1-2-3-4-5", "1_2_3_4_5", "192-0-2", "192_0_2",
                   "ip-256-0-2-1", "ip-192-256-2-1", "192_0_256_1", "192_0_2_256",
-                  "1192-0-2-1", "192-0-2-1256", "lane-2", "v1.2:x", "v1-2-3", "lane2-10-0-1")
+                  "1192-0-2-1", "192-0-2-1256", "ip1192-0-2-1", "192-0-2-1256x",
+                  "lane-2", "v1.2:x", "v1-2-3")
         for module in self.layers():
             with self.subTest(layer=module.__name__):
                 self.assertEqual([value for value in hostile if module._address_free(value)], [])
