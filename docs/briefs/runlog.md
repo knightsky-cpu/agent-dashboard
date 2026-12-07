@@ -50,3 +50,26 @@ Read first: `docs/p4-design.md` (the focused views and tiers), `ops_routes.py` a
 - No change to the Lab Ops app: the links above replace a native entry for now.
 
 Report to `.tmp/lane-rl/report-rl1.md`.
+
+## Pass RL1b (tests only): kill the review's surviving mutants
+
+Review 93 of RL1 (553b137) found the production code correct and complete; it failed only because tests let named-control mutants survive. RL1b changes **only `tests/js/ops-runlog.test.mjs`** (and, if a fixture is truly needed, other files under `tests/`). No production change: if a test cannot be made to fail against a mutant without changing production code, stop and report.
+
+For each mutant below, apply it in a scratch copy under `.tmp/lane-rl/`, show the full Node suite passing with it (the gap), add the assertion, then show the new test failing against the mutant and passing on the real code.
+
+Blocking:
+1. **Links carry only the key (control 3).**
+   - M3b: `main.js` passes `p => p + search` instead of `shared.withKey` to `viewLinkHTML`. Test with a search string holding other parameters (for example `?x=1&k=…` and `?x=1`): the link keeps `k` only.
+   - M3g: `views.js` also gives a peer link to a view other than pipeline/runlog. Test that machines, graph, terminal and accounts get no peer link.
+2. **Back at the newest, held rows render (control 4).** M4f: scrolling back to the top clears the count but never renders the held rows. Assert the held event's row is in the log after `scroll(0)`.
+3. **Count and hold across resets and replays (control 5).**
+   - M5f: the count resets to 0 when a replay generation changes. Assert the "N new" text during and after a replay.
+   - M5c: `resetPending` never clears after the replay finishes. Assert a later live eviction keeps the held position instead of jumping to the top.
+   - M5i: `flashAfter` keeps the old maximum after a reset whose ids restart lower. Assert new events after such a reset are counted.
+
+Minor (do them too):
+4. M5d: a `gap` break row is not treated like `collector.reset`. Add a gap row test. M4g: anchor on a partly visible top row (`bottom > top`), not the next fully visible one.
+5. M4k, M4l: collector off while scrolled away from the newest.
+6. M5g (storeId-only snapshot change, lastId unchanged), M4o (`logn` updates while held), M5j (the log status clears on later renders). M3f (`esc()` on the link) may stay as a note: `withKey` already encodes those characters.
+
+Report each mutant with its before and after results. Memory rule and tests rules as in RL1. Report to `.tmp/lane-rl/report-rl1b.md`.
