@@ -162,3 +162,5 @@ It removes `tree-view.js`, `tree-layout.js` and `tests/js/ops-tree-layout.test.m
 5. **Nothing else changes.** The store, the feed, the pipeline, machines and accounts views, and the scroll code stay as they are. The Run Log work is parked by the owner.
 
 The lead then checks it visually at 382×562, 704×786, 786×669 and 1440×900, on `/ops` and `/view/graph`, against the prototype. Report to `.tmp/lane-h/report-lh3.md`.
+
+**Lead resolution of the first LH3 stop (2026-12-07).** AGENTS.md forbids a builder to delete files it did not create, so the lead deletes them. Before the pass restarts, the lead removes `tree-view.js`, `tree-layout.js` and `tests/js/ops-tree-layout.test.mjs` from the worktree, without committing. The builder starts from that state, with the files missing and any imports of them broken. It does everything else the LH3 sections ask, deletes nothing, and the lead commits the deletions together with the pass. If any other file has to go, stop and report.
