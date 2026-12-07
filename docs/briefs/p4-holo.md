@@ -119,6 +119,8 @@ Base LH2f as committed (the lead names the hash). Same files as LH2f. Evidence: 
 4. **A clock cap applies only to the event it was made for (minor; XC29-2).** Apply a stored cap only to an event that still has neither a receipt nor an ingest time, and whose own corrected time is the one the cap was made for. Key by event id plus that time, never by anything that includes the host offset. A valid event that reuses an id after an undetected hub restart is never clamped. Test it.
 5. **Escape on a held second press (nit; XC29-I1).** Escape while the second press is down cancels both the pending open and that press's release: no card opens 330 ms later.
 
+**Lead resolution of the first LH2g stop (2026-12-06).** Item 2 supersedes item 1's guard. Once `animating()` is false at zero area, the `measure()` reset of `drawWanted` cannot be proven, and keeping it is harmless. Item 1's queue test, with a deferred draw pending, then becomes a test of item 2. The zero-area tests must fail when item 2's check in `animating()` is removed, in each of three cases: a deferred draw pending, a busy agent on a fresh machine, and Auto rotate on. The builder may remove the `measure()` line or keep it, and says which.
+
 ### LH3 · wiring and retiring the Tree
 Files: `dock.js`, `views.js`, `main.js` (keys), `ui-state.js` (the `tree` to `holo` migration only), `index.html` only if a stylesheet must be listed, the help text, their tests, and removing `tree-view.js`, `tree-layout.js` and their tests. The switch reads Holo | Ring everywhere; T becomes H for Holo (T kept as an alias); `/ops` and `/view/graph` both work in every dock state, including LP8's expanded view.
 
