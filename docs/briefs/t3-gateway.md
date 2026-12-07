@@ -382,6 +382,16 @@ The lead's run passed the new parallel test: 10 lanes × 40 trials, no same-grou
 
 Report to `.tmp/lane-w/report-t2c-j.md`.
 
+
+### Pass T2c-k · the lead's real-process run fails under load (lead, 2026-12-07)
+
+Branch `t3/t2c-pty`, base T2c-j as committed (921ad47). Evidence: `.tmp/lane-w/evidence-t2c-k/` holds the lead's run: `w-leadrun.log` (summary), `go-w-d1.log` (race run 1: all 116 pass) and `go-w-d2.log` (race run 2: FAIL). The machine was busy with other builders during run 2.
+
+1. **`TestCloseDrainsUnderParallelLoad` dash fails 10 of 10 in run 2 (blocking).** Every dash case reports `child could not finish its shutdown output: "" ... drained: no such file or directory; Wait: signal: killed`, while sh and bash pass and run 1 passed. T2c-j's fixture change (the trap ignores TERM before forking its writer) passed 240/240 in your sandbox. Find the real cause from the log and the code, and reproduce it under load (8 CPU burners you start and stop by exact pid, -race, the full parallel lane count). If the cause is the fixture, fix the fixture. If production Close kills the shell before the drain deadline the design promises, **stop and report**: that is a production change this pass does not authorize.
+2. **`TestLeadRunCloseParallelSameGroupLeaderDiesOnHUP` cleanup fails under load (blocking).** Subtests report `hopper cleanup did not confirm 50 empty scans` (phases_leadrun_test.go:113 and :117) while Close itself returned nil with no live member in 50 later scans. This is the test's own cleanup. Explain why its 50-scan confirmation misses its budget under load, and make it reliable without weakening what it proves (the session's group is gone). This test needs real process enumeration, which your sandbox refuses: write the change, run what you can, and mark it lead-run.
+3. **Reliability evidence.** Run the term package with -race under 8 CPU burners at least 10 times (the sandbox-safe tests), and report counts.
+
+Tests only unless item 1 stops. Report to `.tmp/lane-w/report-t2c-k.md`.
 ### Pass T2b-l · a split device revoke fails a test; OnEnd survives a seam panic (lead, 2026-12-07)
 
 Branch `t3/t2b-gate`, base T2b-k as committed (8307d5d). Same files as T2b-i. Evidence: `.tmp/lane-g/evidence-t2b-k/`, holding `agy-53.md` and `crosscheck-t2b-k.json`. The cross-check found base and HEAD behaviour identical over 400 seeds × 220 random operations, so production is correct. Tests only, under the owner's T2b-k standard.
