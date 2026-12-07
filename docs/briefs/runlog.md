@@ -73,3 +73,14 @@ Minor (do them too):
 6. M5g (storeId-only snapshot change, lastId unchanged), M4o (`logn` updates while held), M5j (the log status clears on later renders). M3f (`esc()` on the link) may stay as a note: `withKey` already encodes those characters.
 
 Report each mutant with its before and after results. Memory rule and tests rules as in RL1. Report to `.tmp/lane-rl/report-rl1b.md`.
+
+## Pass RL1c (tests only): review 94's last survivors
+
+Review 94 (RL1 + RL1b at 2e5a552) killed all of review 93's mutants and found production sound. Two blocking and two minor mutants survive. Same rules as RL1b, **only `tests/js/ops-runlog.test.mjs`**, before and after shown for each:
+
+1. **R1 (blocking)** `panels.js:254`: `scrollTop <= 2` weakened to `=== 0`. Return near the top (`scroll(1)` and `scroll(2)`) with held rows: the held rows render, the count clears and the button hides. Also assert `scroll(3)` keeps holding.
+2. **R2 (blocking)** `main.js:50`: drop `next.lastId < state.lastId`. A snapshot that lowers `lastId` with `storeId` unchanged (and with `storeId` null) starts a replay: the generation advances and the replay is pending.
+3. **R3 (minor)** `main.js:50`: drop `state.storeId !== null &&`. The first snapshot (`storeId` null to a value) does not start a replay.
+4. **R4 (minor)** `panels.js:247`: `flashAfter` falls back to 0 after an empty replay. Assert the first lower-id batch after an empty replay is highlighted as new.
+
+R5 (the unused `select` helper) stays a note. Report to `.tmp/lane-rl/report-rl1c.md`.
