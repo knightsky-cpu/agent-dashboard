@@ -31,3 +31,14 @@ The owner sent screenshots from the Lab Ops app on the Duo, inner screen portrai
 - Never change `live.py`, `hub_store.py`, routes, ports or host checks.
 
 Report to `.tmp/lane-fx/report-fx1.md`.
+
+## Pass FX1b · FX1 fixes from review 84 (lane FX, Bravo; lead, 2026-12-07)
+
+Base FX1 as committed (632c699, on `p4/web-fixes`; the lead names the rebased hash). Evidence: `.tmp/lane-fx/evidence/agy-84.md` (review 84: FAIL; scope, privacy and the core design passed). Same files as FX1.
+
+1. **No empty columns after a refresh (blocking; F1, production fix).** When every card assigned to a column leaves, no empty column container remains: the remaining cards keep their columns where possible, and a gap never shows as a blank strip. Choose the simplest stable rule (for example: drop empty groups, or reassign ordinals once a bucket empties), state it, and test both the machines page and the pipeline cards and role columns, RED first.
+2. **Track counts follow the CSS (blocking; F2, F3).** Tests with other track counts (1, 3, 4) for `.pl-cols` and `.cards`, so a hard-coded count fails.
+3. **Resizing re-columns (blocking; F4, F5).** A test that changes the computed tracks and fires the pipeline `ResizeObserver` without calling `resize()`, and one that calls the machines `handle.resize()` across a track change.
+4. **Minors (F6, F7):** source-contract assertions for the band tracks (1fr 2fr) and `.pl-cols` `align-items:start`; a test that repeated `columns()` calls keep the same column elements.
+
+Show each review 84 mutant (M3c, M3d, M7, M8, M9, M13, M14) and the test that kills it. Tests and rules as in FX1. Report to `.tmp/lane-fx/report-fx1b.md`.
