@@ -570,14 +570,18 @@ class HooksTests(CollectorCase):
                     name = ".draining-0123456789abcdef-" + self.path.name if private else self.path.name
                     path = self.inbox / name
                     path.write_bytes(self.line() + tail)
+                    self.clock.elapsed = 0
                     adapter.poll(writer, 1000)
+                    self.clock.elapsed = 59
                     adapter.poll(writer, 1059)
                     self.assertTrue(path.exists())
                     self.assertEqual(len(self.events()), before + 1)
                     writer.close()
                     writer = self.spool()
                     adapter = self.adapter()
+                    self.clock.elapsed = 60
                     adapter.poll(writer, 1060)
+                    self.clock.elapsed = 120
                     adapter.poll(writer, 1120)
                     self.assertEqual([event["kind"] for event in self.events()[before:]],
                                      ["tool.start", "adapter.unsupported"])
@@ -593,16 +597,20 @@ class HooksTests(CollectorCase):
         descriptor = os.open(self.path, os.O_WRONLY | os.O_APPEND)
         try:
             self.collector.fcntl.flock(descriptor, self.collector.fcntl.LOCK_EX)
+            self.clock.elapsed = 60
             adapter.poll(writer, 1060)
             self.assertEqual(len(self.events()), 1)
             self.assertTrue(self.path.exists())
             os.write(descriptor, b'"kind":')
         finally:
             os.close(descriptor)
+        self.clock.elapsed = 61
         adapter.poll(writer, 1061)
+        self.clock.elapsed = 120
         adapter.poll(writer, 1120)
         self.assertEqual(len(self.events()), 1)
         self.assertTrue(self.path.exists())
+        self.clock.elapsed = 121
         adapter.poll(writer, 1121)
         self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "adapter.unsupported"])
         self.assertEqual(list(self.inbox.iterdir()), [])
@@ -616,6 +624,7 @@ class HooksTests(CollectorCase):
                 path = self.inbox / name
                 raw = self.line()
                 path.write_bytes(raw[:-1])
+                self.clock.elapsed = 0
                 adapter.poll(writer, 1000)
                 flock = self.collector.fcntl.flock
                 committed = []
@@ -628,6 +637,7 @@ class HooksTests(CollectorCase):
                     return flock(descriptor, operation)
 
                 with patch.object(self.collector.fcntl, "flock", side_effect=complete_before_lock):
+                    self.clock.elapsed = 60
                     adapter.poll(writer, 1060)
                 adapter.poll(writer, 1061)
                 self.assertEqual([event["kind"] for event in self.events()[before:]], ["tool.start"] * 2)
@@ -640,13 +650,17 @@ class HooksTests(CollectorCase):
         writer, adapter = self.spool(), self.adapter()
         adapter.poll(writer, 1000)
         with patch.object(writer, "emit", side_effect=OSError("synthetic spool failure")):
+            self.clock.elapsed = 60
             adapter.poll(writer, 1060)
         self.assertEqual(len(self.events()), 1)
         self.assertEqual(len(list(self.inbox.iterdir())), 1)
         writer.close()
         writer = self.spool()
-        self.adapter().poll(writer, 1061)
-        self.adapter().poll(writer, 1121)
+        adapter = self.adapter()
+        self.clock.elapsed = 61
+        adapter.poll(writer, 1061)
+        self.clock.elapsed = 121
+        adapter.poll(writer, 1121)
         self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "adapter.unsupported"])
         self.assertEqual(list(self.inbox.iterdir()), [])
 
@@ -658,6 +672,7 @@ class HooksTests(CollectorCase):
                 name = ".draining-0123456789abcdef-" + self.path.name if private else self.path.name
                 path = self.inbox / name
                 path.write_bytes(self.line()[:-1])
+                self.clock.elapsed = 0
                 adapter.poll(writer, 1000)
                 flock = self.collector.fcntl.flock
                 grown = []
@@ -670,12 +685,16 @@ class HooksTests(CollectorCase):
                     return flock(descriptor, operation)
 
                 with patch.object(self.collector.fcntl, "flock", side_effect=grow_before_lock):
+                    self.clock.elapsed = 60
                     adapter.poll(writer, 1060)
                 self.assertTrue(path.exists())
                 self.assertEqual(len(self.events()), before)
+                self.clock.elapsed = 61
                 adapter.poll(writer, 1061)
+                self.clock.elapsed = 120
                 adapter.poll(writer, 1120)
                 self.assertEqual(len(self.events()), before)
+                self.clock.elapsed = 121
                 adapter.poll(writer, 1121)
                 self.assertEqual([event["kind"] for event in self.events()[before:]], ["adapter.unsupported"])
                 self.assertEqual(list(self.inbox.iterdir()), [])
@@ -711,6 +730,7 @@ class HooksTests(CollectorCase):
         with patch.object(hook.os, "write", side_effect=pause_before_write):
             with patch.object(writer, "save_state", side_effect=start_writer_before_retirement):
                 try:
+                    self.clock.elapsed = 60
                     adapter.poll(writer, 1060)
                     self.assertTrue(self.path.exists())
                     self.assertEqual(list(self.inbox.glob(".draining-*")), [])
@@ -725,6 +745,189 @@ class HooksTests(CollectorCase):
         self.assertEqual([event["kind"] for event in self.events()],
                          ["tool.start", "adapter.unsupported", "turn.stop"])
         self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_quiet_age_uses_monotonic_time_despite_forward_and_backward_wall_steps(self):
+        writer = self.spool()
+        for private in (False, True):
+            for step in (-3600, 3600):
+                with self.subTest(private=private, step=step):
+                    before = len(self.events())
+                    path = self.inbox / ((".draining-0123456789abcdef-" if private else "") + self.path.name)
+                    path.write_bytes(b'{"v":1,')
+                    adapter = self.adapter()
+                    self.clock.elapsed = 0
+                    adapter.poll(writer, 10000)
+                    self.clock.elapsed = 1
+                    adapter.poll(writer, 10001 + step)
+                    self.assertTrue(path.exists())
+                    self.assertEqual(len(self.events()), before)
+                    self.clock.elapsed = 59
+                    adapter.poll(writer, 10059 + step)
+                    self.assertTrue(path.exists())
+                    self.clock.elapsed = 60
+                    adapter.poll(writer, 10060 + step)
+                    self.assertEqual([e["kind"] for e in self.events()[before:]], ["adapter.unsupported"])
+                    self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_restart_restarts_quiet_window_without_trusting_persisted_wall_time(self):
+        writer = self.spool()
+        for private in (False, True):
+            with self.subTest(private=private):
+                adapter = self.adapter()
+                before = len(self.events())
+                path = self.inbox / ((".draining-0123456789abcdef-" if private else "") + self.path.name)
+                path.write_bytes(b'{"v":1,')
+                self.clock.elapsed = 0
+                adapter.poll(writer, 1000)
+                self.clock.elapsed = 59
+                adapter.poll(writer, 1059)
+                writer.close()
+                writer, adapter = self.spool(), self.adapter()
+                # A new collector has a new monotonic anchor, independent of
+                # both the persisted wall timestamp and the prior run's clock.
+                self.clock.elapsed = 0
+                adapter.poll(writer, 5000)
+                self.assertTrue(path.exists())
+                self.clock.elapsed = 59
+                adapter.poll(writer, 5059)
+                self.assertTrue(path.exists())
+                self.clock.elapsed = 60
+                adapter.poll(writer, 5060)
+                self.assertEqual(len(self.events()), before + 1)
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_same_size_mtime_change_in_poll_restarts_quiet_window(self):
+        writer, adapter = self.spool(), self.adapter()
+        for private in (False, True):
+            with self.subTest(private=private):
+                before = len(self.events())
+                path = self.inbox / ((".draining-0123456789abcdef-" if private else "") + self.path.name)
+                path.write_bytes(b'{"v":1,')
+                self.clock.elapsed = 0
+                adapter.poll(writer, 1000)
+                info = path.stat()
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1000000))
+                self.clock.elapsed = 60
+                adapter.poll(writer, 1060)
+                self.assertTrue(path.exists())
+                self.assertEqual(len(self.events()), before)
+                self.clock.elapsed = 119
+                adapter.poll(writer, 1119)
+                self.assertTrue(path.exists())
+                self.clock.elapsed = 120
+                adapter.poll(writer, 1120)
+                self.assertEqual(len(self.events()), before + 1)
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_same_size_mtime_change_during_exclusive_lock_defers_retirement(self):
+        writer, adapter = self.spool(), self.adapter()
+        for private in (False, True):
+            with self.subTest(private=private):
+                before = len(self.events())
+                path = self.inbox / ((".draining-0123456789abcdef-" if private else "") + self.path.name)
+                path.write_bytes(b'{"v":1,')
+                self.clock.elapsed = 0
+                adapter.poll(writer, 1000)
+                flock, changed = self.collector.fcntl.flock, []
+
+                def touch_before_lock(descriptor, operation):
+                    if operation == self.collector.fcntl.LOCK_EX | self.collector.fcntl.LOCK_NB and not changed:
+                        changed.append(True)
+                        info = path.stat()
+                        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1000000))
+                    return flock(descriptor, operation)
+
+                self.clock.elapsed = 60
+                with patch.object(self.collector.fcntl, "flock", side_effect=touch_before_lock):
+                    adapter.poll(writer, 1060)
+                self.assertTrue(path.exists())
+                self.assertEqual(len(self.events()), before)
+                self.clock.elapsed = 61
+                adapter.poll(writer, 1061)
+                self.clock.elapsed = 120
+                adapter.poll(writer, 1120)
+                self.assertTrue(path.exists())
+                self.clock.elapsed = 121
+                adapter.poll(writer, 1121)
+                self.assertEqual(len(self.events()), before + 1)
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_torn_tail_checkpoint_survives_crash_after_emit_before_unlink(self):
+        class Crash(BaseException):
+            pass
+
+        writer = self.spool()
+        for private in (False, True):
+            with self.subTest(private=private):
+                adapter = self.adapter()
+                before = len(self.events())
+                path = self.inbox / ((".draining-0123456789abcdef-" if private else "") + self.path.name)
+                tail = b'{"v":1, "content":"private-tail-marker"'
+                path.write_bytes(tail)
+                self.clock.elapsed = 0
+                adapter.poll(writer, 1000)
+                unlink, save, crashed = os.unlink, writer.save_state, []
+
+                def crash_before_unlink(name, *args, **kwargs):
+                    if str(name).startswith(".draining-"):
+                        crashed.append(True)
+                        raise Crash()
+                    return unlink(name, *args, **kwargs)
+
+                def save_before_crash_only():
+                    if not crashed:
+                        save()
+
+                self.clock.elapsed = 60
+                with patch.object(self.collector.os, "unlink", side_effect=crash_before_unlink):
+                    with patch.object(writer, "save_state", side_effect=save_before_crash_only):
+                        with self.assertRaises(Crash):
+                            adapter.poll(writer, 1060)
+                self.assertEqual([e["kind"] for e in self.events()[before:]], ["adapter.unsupported"])
+                writer.close()
+                writer, adapter = self.spool(), self.adapter()
+                adapter.poll(writer, 1061)
+                self.assertEqual([e["kind"] for e in self.events()[before:]], ["adapter.unsupported"])
+                self.assertNotIn("private-tail-marker", json.dumps(self.events()))
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_clean_files_one_to_ten_bytes_under_cap_remain_identical(self):
+        hook, writer, adapter = self.hook_module(), self.spool(), self.adapter()
+        raw = self.line()
+        payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+        for remaining in range(1, 11):
+            with self.subTest(remaining=remaining):
+                self.path.write_bytes(raw)
+                before = len(self.events())
+                with patch.object(hook, "MAX_FILE_BYTES", len(raw) + remaining):
+                    for _ in range(3):
+                        self.assertEqual(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}), 0)
+                self.assertEqual(self.path.read_bytes(), raw)
+                adapter.poll(writer, 1000)
+                self.assertEqual([e["kind"] for e in self.events()[before:]], ["tool.start"])
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_torn_drain_stops_without_emitting_if_file_shrinks_to_offset(self):
+        writer, adapter = self.spool(), self.adapter()
+        raw = self.line()
+        for offset in (0, len(raw)):
+            with self.subTest(offset=offset):
+                self.path.write_bytes(raw + b'{"v":1,')
+                old_size = self.path.stat().st_size
+                with self.path.open("r+b") as stream:
+                    stream.truncate(offset)
+                    state = {"offset": offset}
+                    emit, attempts = writer.emit, []
+
+                    def bounded_emit(*args, **kwargs):
+                        attempts.append(True)
+                        self.assertLess(len(attempts), 2, "torn drain repeatedly emitted without offset progress")
+                        return emit(*args, **kwargs)
+
+                    with patch.object(writer, "emit", side_effect=bounded_emit):
+                        adapter._drain(writer, stream.fileno(), old_size, self.path.name, state, 1000, torn=True)
+                self.assertEqual(self.events(), [])
+                self.assertEqual(state["offset"], offset)
 
     def test_draining_emit_failure_restarts_at_the_last_committed_offset(self):
         self.path.write_bytes(self.line())

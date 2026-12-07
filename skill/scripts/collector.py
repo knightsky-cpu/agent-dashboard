@@ -59,45 +59,58 @@ for _kind, _key in (("tool.end", "duration_ms"), ("approval.wait", "tool_name"),
 def _address_free(value):
     if not value.strip() or value != value.strip():
         return False
-    # Refuse four numeric parts anywhere, including hex and leading-zero forms.
-    # Bare integers and two/three-part numbers are valid task ids, intentionally.
+    # Bare integers and two/three-part numbers remain valid task ids.
     number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
     if re.search(number + r"(?:\." + number + r"){3}", value):
         return False
-    parts = re.split(r"[\s\[\]/]+", value)
-    for part in list(parts):
-        # Scan at label join boundaries; the split above handles whitespace,
-        # brackets and slashes. Do not backtrack to a shorter hex/colon run.
-        if re.search(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{1,2}-){5}[0-9A-Fa-f]{1,2}(?![0-9A-Fa-f])", part):
-            return False
-        for match in re.finditer(r"(?:^|[-_.:])([0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)"
-                                 r"(?![0-9A-Fa-f:.%])(?=$|[-_A-Za-z])", part):
-            run = match.group(1)
-            parts.append(run)
-            # A leading hex label may be joined by a dot or colon. Keep the
-            # full run too, since removing a leading colon can hide IPv6 ::.
-            parts.extend(run[index + 1:] for index, char in enumerate(run) if char in ".:")
-    for part in parts:
-        pending, checked = [part], set()
-        while pending:
-            candidate = pending.pop()
-            if not candidate or candidate in checked:
-                continue
-            checked.add(candidate)
-            if (re.fullmatch(r"(?:[0-9A-Fa-f]{1,2}:){5}[0-9A-Fa-f]{1,2}", candidate)
-                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", candidate)
-                    or re.fullmatch(r"[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}", candidate)):
-                return False
-            try:
-                ipaddress.IPv6Address(candidate)
-            except ValueError:
-                pass
-            else:
-                return False
-            # Check the original too: stripping a port from ::1 hides its address.
-            # Try each removal in any order, including a dangling port colon.
-            pending.extend((candidate.rstrip("."), candidate.split("%", 1)[0],
-                            re.sub(r":[0-9]*$", "", candidate)))
+    if re.search(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}(?![A-Za-z0-9])", value):
+        return False
+    # Every run is scanned, even glued to letters; a following %zone is
+    # outside the run. Windows include empty tokens so :: is preserved.
+    checked = set()
+    for match in re.finditer(r"[0-9A-Fa-f:.]+", value):
+        pieces = re.split(r"([.:])", match.group())
+        tokens, separators = pieces[::2], pieces[1::2]
+        # Count nonempty groups once: dense punctuation must not repeatedly
+        # rescan the same empty tokens in every bounded window.
+        counts = [0]
+        for token in tokens:
+            counts.append(counts[-1] + bool(token))
+        for start in range(len(tokens)):
+            for stop in range(start + 2, min(len(tokens), start + 10) + 1):
+                groups = counts[stop] - counts[start]
+                if not 1 <= groups <= 8:
+                    continue  # Only bare :: has no hex digits and remains allowed.
+                middle = tokens[start + 1:stop - 1]
+                joins = separators[start:stop - 1]
+                first, last = tokens[start], tokens[stop - 1]
+                # For MACs the existence of any endpoint cut is decided by
+                # lengths: choose 2 hex digits for colon, 4 for Cisco dots.
+                if (stop - start == 6 and all(join == ":" for join in joins)
+                        and first and last and all(1 <= len(token) <= 2 for token in middle)):
+                    return False
+                if (stop - start == 3 and joins == [".", "."]
+                        and len(first) >= 4 and len(last) >= 4 and len(middle[0]) == 4):
+                    return False
+                if (any(join != ":" for join in joins)
+                        or any(len(token) > 4 for token in middle)):
+                    continue
+                # Any 1..4 digit cut has the same IPv6 group validity. Thus
+                # the longest allowed cuts represent every endpoint variant.
+                candidate = ":".join([first[-4:]] + middle + [last[:4]])
+                if candidate in checked:
+                    continue
+                checked.add(candidate)
+                if (":::" in candidate or candidate.count("::") > 1
+                        or ("::" not in candidate and groups != 8)
+                        or ("::" in candidate and groups == 8)):
+                    continue
+                try:
+                    ipaddress.IPv6Address(candidate)
+                except ValueError:
+                    pass
+                else:
+                    return False
     return True
 
 
@@ -226,7 +239,8 @@ def _validate_state(state):
 
 
 def _valid_hook_state(name, entry):
-    # Keep the K1 state shape; quiet_since now also ages incomplete hook tails.
+    # Keep quiet_since for K1 state compatibility; only in-process monotonic
+    # observations age incomplete tails. A restart starts the quiet wait again.
     return (_hook_source_name(name) is not None
             and isinstance(entry, dict) and set(entry) == {"offset", "dev", "ino", "size", "mtime_ns", "quiet_since"}
             and all(type(entry[key]) is int and entry[key] >= 0
@@ -810,6 +824,7 @@ class ClaudeHooks:
     def __init__(self, inbox, mono=time.monotonic):
         self.inbox = Path(inbox)
         self.mono = mono
+        self.quiet_since = {}
 
     def _lock_quiet_tail(self, descriptor, state):
         # The caller releases this lock after retiring the canonical name. A
@@ -845,7 +860,7 @@ class ClaudeHooks:
                 oversized = length > 4096
             finally:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
-            if not complete and not torn:
+            if offset == before or (not complete and not torn):
                 break
             kind, data, timestamp = "adapter.unsupported", None, now
             reason = "line too long" if oversized else "missing or mistyped field"
@@ -901,13 +916,16 @@ class ClaudeHooks:
                             state = {"offset": 0, "dev": info.st_dev, "ino": info.st_ino,
                                      "size": info.st_size, "mtime_ns": info.st_mtime_ns, "quiet_since": now}
                             tracked[name] = state
+                            self.quiet_since[name] = self.mono()
                         elif (info.st_size, info.st_mtime_ns) != (state["size"], state["mtime_ns"]):
                             state.update(size=info.st_size, mtime_ns=info.st_mtime_ns, quiet_since=now)
+                            self.quiet_since[name] = self.mono()
+                        quiet_start = self.quiet_since.setdefault(name, self.mono())
                         self._drain(spool, descriptor, info.st_size, source, state, now)
                         torn = state["offset"] != info.st_size
                         # Allow a slow/live writer to finish; an unchanged tail
                         # after 60 seconds is recoverable only with no writer lock.
-                        if torn and now - state["quiet_since"] < 60:
+                        if torn and self.mono() - quiet_start < 60:
                             continue
                         if name == source:
                             latest = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -930,6 +948,7 @@ class ClaudeHooks:
                                 del tracked[private]
                                 raise
                             del tracked[name]
+                            self.quiet_since[private] = self.quiet_since.pop(name)
                             seen.discard(name)
                             name = private
                             seen.add(name)
@@ -955,6 +974,9 @@ class ClaudeHooks:
             for name in list(tracked):
                 if name not in seen:
                     del tracked[name]
+            for name in list(self.quiet_since):
+                if name not in seen:
+                    del self.quiet_since[name]
         finally:
             os.close(directory)
             spool.save_state()

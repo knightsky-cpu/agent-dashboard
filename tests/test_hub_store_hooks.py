@@ -1,11 +1,14 @@
 """Independent hub validation of synthetic hook envelopes."""
+import ast
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
 
-from tests.test_lab_hook import CONTENT, HOSTILE_METADATA, PLAIN_METADATA
+from tests.test_lab_hook import (CONTENT, HOSTILE_METADATA, PLAIN_METADATA,
+                                 EVIDENCE_ADDRESSES, generated_address_matrix)
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
@@ -30,6 +33,67 @@ class HubHooksTests(unittest.TestCase):
 
     def data(self, kind):
         return dict(harness="claude", session_id="session-1", hook_pid=101, **CASES[kind])
+
+    def layers(self):
+        modules = [self.hub]
+        for name in ("lab_hook", "collector"):
+            spec = importlib.util.spec_from_file_location("synthetic_" + name, ROOT / "skill/scripts" / (name + ".py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            modules.append(module)
+        return modules
+
+    def test_seeded_hostile_and_benign_address_matrices_at_every_layer(self):
+        hostile, benign = generated_address_matrix()
+        self.assertGreaterEqual(len(hostile), 5000)
+        self.assertGreaterEqual(len(benign), 2000)
+        for module in self.layers():
+            with self.subTest(layer=module.__name__):
+                accepted = [value for value in hostile if module._address_free(value)]
+                refused = [value for value in benign if not module._address_free(value)]
+                # Report a count and examples rather than constructing a large
+                # unittest diff when a privacy mutant admits thousands.
+                self.assertEqual(len(accepted), 0, accepted[:8])
+                self.assertEqual(len(refused), 0, refused[:8])
+
+    def test_all_review_address_examples_and_kept_forms_at_every_layer(self):
+        for module in self.layers():
+            with self.subTest(layer=module.__name__):
+                self.assertEqual([value for value in EVIDENCE_ADDRESSES if module._address_free(value)], [])
+                for value in (*EVIDENCE_ADDRESSES, ""):
+                    if hasattr(module, "_metadata"):
+                        self.assertIsNone(module._metadata(dict(hook_event_name="TaskCreated",
+                            session_id="session-1", task_id=value), {}))
+                        self.assertFalse(module._recipient(value))
+                    else:
+                        with self.assertRaises(ValueError, msg=value):
+                            clean = module._hook_data if hasattr(module, "_hook_data") else module._data
+                            clean("task.create", dict(self.data("task.create"), task_id=value))
+                for value in (*PLAIN_METADATA, "worker [3fa9c1]", "worker [0123456789ab]"):
+                    self.assertTrue(module._address_free(value), value)
+
+    def test_address_implementations_have_identical_ast(self):
+        trees = []
+        for name in ("lab_hook", "collector", "hub_store"):
+            module = ast.parse((ROOT / "skill/scripts" / (name + ".py")).read_text())
+            trees.append(ast.dump(next(node for node in module.body
+                if isinstance(node, ast.FunctionDef) and node.name == "_address_free")))
+        self.assertEqual(trees, [trees[0]] * 3)
+
+    def test_address_worst_case_128_char_values_under_two_ms(self):
+        # Dense separators, oversized groups and almost-addresses force full
+        # rejection scans; process time excludes unrelated scheduler stalls.
+        values = (":" * 128, ":." * 64, "a." * 64, "abcd:" * 25 + "abc",
+                  "a:b:c:d:e" + ":" * 119, "abcde:" * 21 + "ab",
+                  "aabb.ccd.eeff." * 9 + "xx", "f" * 128)
+        for module in self.layers():
+            for value in values:
+                self.assertLessEqual(len(value), 128)
+                started = time.process_time()
+                for _ in range(20):
+                    module._address_free(value)
+                self.assertLess((time.process_time() - started) / 20, 0.002,
+                                (module.__name__, value))
 
     def test_address_rule_matches_all_layers_and_preserves_plain_metadata(self):
         modules = [self.hub]

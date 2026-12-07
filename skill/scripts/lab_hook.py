@@ -13,52 +13,65 @@ import time
 MAX_INPUT_BYTES = 1048576
 MAX_LINE_BYTES = 4096
 MAX_FILE_BYTES = 1048576
-APPEND_ATTEMPTS = 201
+APPEND_WAIT = 0.100
 RETRY_SLEEP = 0.0005
 
 
 def _address_free(value):
     if not value.strip() or value != value.strip():
         return False
-    # Refuse four numeric parts anywhere, including hex and leading-zero forms.
-    # Bare integers and two/three-part numbers are valid task ids, intentionally.
+    # Bare integers and two/three-part numbers remain valid task ids.
     number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
     if re.search(number + r"(?:\." + number + r"){3}", value):
         return False
-    parts = re.split(r"[\s\[\]/]+", value)
-    for part in list(parts):
-        # Scan at label join boundaries; the split above handles whitespace,
-        # brackets and slashes. Do not backtrack to a shorter hex/colon run.
-        if re.search(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{1,2}-){5}[0-9A-Fa-f]{1,2}(?![0-9A-Fa-f])", part):
-            return False
-        for match in re.finditer(r"(?:^|[-_.:])([0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)"
-                                 r"(?![0-9A-Fa-f:.%])(?=$|[-_A-Za-z])", part):
-            run = match.group(1)
-            parts.append(run)
-            # A leading hex label may be joined by a dot or colon. Keep the
-            # full run too, since removing a leading colon can hide IPv6 ::.
-            parts.extend(run[index + 1:] for index, char in enumerate(run) if char in ".:")
-    for part in parts:
-        pending, checked = [part], set()
-        while pending:
-            candidate = pending.pop()
-            if not candidate or candidate in checked:
-                continue
-            checked.add(candidate)
-            if (re.fullmatch(r"(?:[0-9A-Fa-f]{1,2}:){5}[0-9A-Fa-f]{1,2}", candidate)
-                    or re.fullmatch(r"(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", candidate)
-                    or re.fullmatch(r"[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}", candidate)):
-                return False
-            try:
-                ipaddress.IPv6Address(candidate)
-            except ValueError:
-                pass
-            else:
-                return False
-            # Check the original too: stripping a port from ::1 hides its address.
-            # Try each removal in any order, including a dangling port colon.
-            pending.extend((candidate.rstrip("."), candidate.split("%", 1)[0],
-                            re.sub(r":[0-9]*$", "", candidate)))
+    if re.search(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}(?![A-Za-z0-9])", value):
+        return False
+    # Every run is scanned, even glued to letters; a following %zone is
+    # outside the run. Windows include empty tokens so :: is preserved.
+    checked = set()
+    for match in re.finditer(r"[0-9A-Fa-f:.]+", value):
+        pieces = re.split(r"([.:])", match.group())
+        tokens, separators = pieces[::2], pieces[1::2]
+        # Count nonempty groups once: dense punctuation must not repeatedly
+        # rescan the same empty tokens in every bounded window.
+        counts = [0]
+        for token in tokens:
+            counts.append(counts[-1] + bool(token))
+        for start in range(len(tokens)):
+            for stop in range(start + 2, min(len(tokens), start + 10) + 1):
+                groups = counts[stop] - counts[start]
+                if not 1 <= groups <= 8:
+                    continue  # Only bare :: has no hex digits and remains allowed.
+                middle = tokens[start + 1:stop - 1]
+                joins = separators[start:stop - 1]
+                first, last = tokens[start], tokens[stop - 1]
+                # For MACs the existence of any endpoint cut is decided by
+                # lengths: choose 2 hex digits for colon, 4 for Cisco dots.
+                if (stop - start == 6 and all(join == ":" for join in joins)
+                        and first and last and all(1 <= len(token) <= 2 for token in middle)):
+                    return False
+                if (stop - start == 3 and joins == [".", "."]
+                        and len(first) >= 4 and len(last) >= 4 and len(middle[0]) == 4):
+                    return False
+                if (any(join != ":" for join in joins)
+                        or any(len(token) > 4 for token in middle)):
+                    continue
+                # Any 1..4 digit cut has the same IPv6 group validity. Thus
+                # the longest allowed cuts represent every endpoint variant.
+                candidate = ":".join([first[-4:]] + middle + [last[:4]])
+                if candidate in checked:
+                    continue
+                checked.add(candidate)
+                if (":::" in candidate or candidate.count("::") > 1
+                        or ("::" not in candidate and groups != 8)
+                        or ("::" in candidate and groups == 8)):
+                    continue
+                try:
+                    ipaddress.IPv6Address(candidate)
+                except ValueError:
+                    pass
+                else:
+                    return False
     return True
 
 
@@ -158,11 +171,20 @@ def _append(home, session, raw):
             if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
                 return
             name = "claude-%s.jsonl" % session
-            # At most 200 half-ms sleeps (100 ms requested wait), for contention
-            # and retirement races alike. Never wait on a blocking flock.
-            for attempt in range(APPEND_ATTEMPTS):
-                if attempt:
-                    time.sleep(RETRY_SLEEP)
+            # Contention and retirement share a 100 ms elapsed wait budget.
+            # After it expires, one final nonblocking attempt checks readiness;
+            # a scheduler oversleep must not discard an already available file.
+            deadline = time.monotonic() + APPEND_WAIT
+            first_attempt = True
+            expired = False
+            while True:
+                if not first_attempt:
+                    if expired:
+                        return
+                    if time.monotonic() < deadline:
+                        time.sleep(RETRY_SLEEP)
+                    expired = time.monotonic() >= deadline
+                first_attempt = False
                 try:
                     descriptor = os.open(name, os.O_RDWR | os.O_APPEND | os.O_CREAT |
                                          os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=inbox)

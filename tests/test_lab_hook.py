@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import stat
 import subprocess
 import sys
@@ -19,7 +20,8 @@ CONTENT = {key: "private-%s-marker" % key for key in (
     "compact_summary", "custom_instructions", "task_subject", "task_description", "content",
     "cwd", "transcript_path", "path", "command")}
 HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invalid", "999.999.999.999",
-                    "192.0.2.1:8080", "2001:db8::1", "::1", "::ffff:192.0.2.1",
+                    "192.0.2.1:8080", "2001:db8::1", "::1", "x-::1", "g::1", "mod::add",
+                    "::ffff:192.0.2.1",
                     "aa:bb:cc:dd:ee:ff", "host 192.0.2.1", "192.0.2.1.", "   ",
                     " alpha", "alpha ", "192.0.2.1:8080 [abcd]", "2001:db8::1 [abcd]",
                     "host 2001:db8::1", "aa-bb-cc-dd-ee-ff",
@@ -40,14 +42,57 @@ HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invali
                     "2001:db8:0:0:0:0:0:1:8080%en0",
                     "host-2001:db8::1", "host_2001:db8::1", "host:2001:db8::1", "lane:2001:db8::1",
                     "x_2001:db8::1", "a.2001:db8::1", "2001:db8::1-x", "2001:db8::1.x",
-                    "x-::1", "x-::ffff:c000:201", "fe80::1.lan", "2001:db8::1-8080",
+                    "x-::ffff:c000:201", "fe80::1.lan", "2001:db8::1-8080",
                     "host-aa:bb:cc:dd:ee:ff", "host_aa:bb:cc:dd:ee:ff", "x:aa:bb:cc:dd:ee:ff",
                     "eth0.aa:bb:cc:dd:ee:ff", "host-aa-bb-cc-dd-ee-ff", "host-aabb.ccdd.eeff",
-                    "aabb.ccdd.eeff.local", "nic_00-1b-63-84-45-e6", "0-1b-63-84-45-e6",
+                    "aabb.ccdd.eeff.local", "nic_00-1b-63-84-45-e6",
                     "host-2001:db8::1.:8080", "host_2001:db8::1.%zone", "host_aabb.ccdd.eeff:22.")
 PLAIN_METADATA = ("lane-2", "alpha", "v1.2:x", "release-1.2.3", "167772161", "10.1", "127.1",
                   "0xc0a80001", "1.2.3", "toolu_01ABCdef", "mcp__srv__do_thing", "aabbccddeeff",
-                  "a" * 64)
+                  "a" * 64, "release-1-2-3-4-5", "codex:lane-1", "mcp__srv__tool", "cafe-bead-face",
+                  "::", "0-1b-63-84-45-e6",
+                  "abc-01-02-03-04-05-def", "aa-bb-cc-dd-ee-ffg", "gaa-bb-cc-dd-ee-ff")
+# K1f's supplied resolution keeps only bare ::, with no hex digits,
+# and only treats padded, alphanumeric-delimited dash octets as a MAC.
+EVIDENCE_ADDRESSES = (
+    "2001:db8::1.com", "2001:db8::1.dev", "fe80::1.arpa", "aabb.ccdd.eeff.com",
+    "aabb.ccdd.eeff:dev", "aa:bb:cc:dd:ee:ff.dev", "0:1b:63:84:45:e6.com",
+    "host-2001:db8::1.dev", "host_aabb.ccdd.eeff.com", "aa:bb:cc:dd:ee:ff:cafe",
+    "2001:db8::1.com [3fa9c1]", "host-2001:db8::1%eth0:8080", "2001:db8::1.cafe",
+    "fe80::1.12", "::1.ad", "aa:bb:cc:dd:ee:ff.cafe", "aa:bb:cc:dd:ee:ff:beef",
+    "aabb.ccdd.eeff.12", "aabb.ccdd.eeff:ad", "2001:db8::1..12", "host2001::1",
+    "x::ffff:c000:201", "hostaa:bb:cc:dd:ee:ff", "xaabb.ccdd.eeff", "hostfe80::1",
+    "portAA:BB:CC:DD:EE:FF", "gaa:bb:cc:dd:ee:ff", "cafe.fe80::1",
+    "beef.aa:bb:cc:dd:ee:ff", "cafe:aa:bb:cc:dd:ee:ff", "beef:aabb.ccdd.eeff",
+    "a.aabb.ccdd.eeff", "a.2001:db8:0:0:0:0:0:1", "cafe:2001:db8:0:0:0:0:0:1",
+    "cafe2001:db8:0:0:0:0:0:1beef", "cafeaabb.ccdd.eeffbeef",
+    "2001:db8:0:0:0:0:0:1:8080%en0", "::1", "g::1", "x::1", "::1.ad", "[::1]:22", "mod::add")
+
+
+def generated_address_matrix():
+    rng = random.Random(731)
+    addresses = ("192.0.2.1", "0xc0.0x00.0x02.0x01", "0300.0.02.01",
+                 "2001:db8:0:0:0:0:0:1", "2001:db8::1", "2001:DB8::ABCD",
+                 "::1", "::ffff:192.0.2.1", "::ffff:c000:201", "fe80::1%zone",
+                 "aa:bb:cc:dd:ee:ff", "AA:BB:CC:DD:EE:FF", "0:1b:63:84:45:e6",
+                 "a:b:c:d:e:f", "aabb.ccdd.eeff", "AABB.CCDD.EEFF", "aa-bb-cc-dd-ee-ff")
+    words = ("com", "dev", "lan", "cafe", "ad", "beef", "12")
+    hostile = set()
+    while len(hostile) < 6000:
+        address = rng.choice(addresses)
+        # Dash MACs deliberately need alphanumeric boundaries; glued letters
+        # are required for the other address families, including hex words.
+        joins = ("-", "_", ".", ":") if "-" in address else ("", "-", "_", ".", ":")
+        left = rng.choice(("", rng.choice(words) + rng.choice(joins)))
+        right = rng.choice(("", rng.choice(joins) + rng.choice(words)))
+        hostile.add(left + address + right)
+    benign = set(PLAIN_METADATA)
+    while len(benign) < 2200:
+        digits = "".join(rng.choice("0123456789abcdef") for _ in range(rng.randint(7, 40)))
+        benign.add(rng.choice(("toolx-" + str(rng.randrange(10 ** 9)), digits,
+                               "version-%d.%d.%d" % tuple(rng.randrange(100) for _ in range(3)),
+                               "worker [" + digits[:rng.randint(4, 16)] + "]")))
+    return sorted(hostile), sorted(benign)
 CASES = [
     ("PreToolUse", "tool.start", {"tool_name": "Read", "tool_use_id": "use-1"}),
     ("PostToolUse", "tool.end", {"tool_name": "Read", "tool_use_id": "use-1", "ok": True}),
@@ -342,13 +387,79 @@ class HookTests(unittest.TestCase):
 
     def test_persistent_contention_has_a_small_bounded_wait(self):
         with patch.object(self.hook.fcntl, "flock", side_effect=BlockingIOError):
-            with patch.object(self.hook.time, "sleep") as sleep:
+            with patch.object(self.hook.time, "sleep", wraps=time.sleep) as sleep:
                 started = time.monotonic()
                 self.call(dict(hook_event_name="Stop", session_id="session-1"))
         self.assertEqual(self.lines(), [])
         self.assertGreater(sleep.call_count, 1)
         self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 0.101)
         self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_retry_deadline_counts_elapsed_time_for_contention_and_enoent(self):
+        # Oversleeping simulates OS granularity: counted requested sleeps
+        # would wait about four seconds instead of the 100 ms deadline.
+        for failure in ("lock", "open"):
+            with self.subTest(failure=failure):
+                elapsed, attempts = [0.0], []
+                open_file = os.open
+
+                def slow_sleep(seconds):
+                    elapsed[0] += 0.021
+
+                def busy(*args):
+                    attempts.append(True)
+                    raise BlockingIOError("synthetic contention")
+
+                def absent(name, *args, **kwargs):
+                    if name == "claude-session-1.jsonl" and failure == "open":
+                        attempts.append(True)
+                        raise FileNotFoundError("synthetic rename")
+                    return open_file(name, *args, **kwargs)
+
+                with patch.object(self.hook.time, "monotonic", side_effect=lambda: 100 + elapsed[0]):
+                    with patch.object(self.hook.time, "sleep", side_effect=slow_sleep):
+                        with patch.object(self.hook.os, "open", side_effect=absent):
+                            with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+                                self.call(dict(hook_event_name="Stop", session_id="session-1"))
+                self.assertGreater(len(attempts), 1)
+                self.assertLessEqual(elapsed[0], 0.121)
+                self.assertLessEqual(len(attempts), 6)
+                self.assertEqual(self.lines(), [])
+
+    def test_retry_checks_readiness_once_after_sleep_crosses_deadline(self):
+        # A scheduler pause may overshoot the sleep budget after the other
+        # writer finished. One final nonblocking attempt adds no further wait.
+        for failure in ("lock", "open"):
+            with self.subTest(failure=failure):
+                elapsed, attempts = [0.0], []
+                open_file, flock = os.open, self.hook.fcntl.flock
+
+                def oversleep(seconds):
+                    elapsed[0] += 0.101
+
+                def busy_once(descriptor, operation):
+                    if failure == "lock":
+                        attempts.append(True)
+                        if len(attempts) == 1:
+                            raise BlockingIOError("synthetic sibling finished during sleep")
+                    return flock(descriptor, operation)
+
+                def absent_once(name, *args, **kwargs):
+                    if name == "claude-session-1.jsonl" and failure == "open":
+                        attempts.append(True)
+                        if len(attempts) == 1:
+                            raise FileNotFoundError("synthetic retirement ended during sleep")
+                    return open_file(name, *args, **kwargs)
+
+                before = len(self.lines())
+                with patch.object(self.hook.time, "monotonic", side_effect=lambda: 100 + elapsed[0]):
+                    with patch.object(self.hook.time, "sleep", side_effect=oversleep):
+                        with patch.object(self.hook.os, "open", side_effect=absent_once):
+                            with patch.object(self.hook.fcntl, "flock", side_effect=busy_once):
+                                self.call(dict(hook_event_name="Stop", session_id="session-1"))
+                self.assertEqual(len(self.lines()), before + 1)
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual(elapsed[0], 0.101)
 
     def test_open_enoent_during_retirement_is_retried(self):
         original = os.open
