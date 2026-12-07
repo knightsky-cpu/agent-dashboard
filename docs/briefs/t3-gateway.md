@@ -55,6 +55,37 @@ Branch `t3/t2b-gate`, base T2b-b as committed (the lead names the hash). Same fi
 6. **Idle time follows client input only (lead resolution of RACE-1 and G-MUT-11, following T2b-b item 2).** `MintTicket` and `UseTicket` must not refresh the idle deadline: only `Touch` does, so a page that reconnects by itself without user input cannot keep a session alive. Test both. (This is a fix: six questions, RED on T2b-b.)
 7. **Nits, if they stay small:** the review's N1 (assert the ticket map is empty right after a session ends), N2 (the bootstrap TTL timer cleanup), N3 (trim cookie parts with `strings.Trim(part, " \t")`, with a test using U+00A0), N4 (no callback copy when nothing ended); the cross-check's G-MUT-7 (case-exact Origin, Sec-Fetch-Site, cookie name and method), G-MUT-8 (a body read error is rejected), G-MUT-9 (the bootstrap check has no other comparison before the constant-time one), G-MUT-10 (an armed timer is stopped when re-armed) and G-MUT-12 (each configuration-validation branch). Skip any that would need a production change beyond N3 and N4, and say which.
 
+### Pass T2b-g · races against the kill switch, revocation and single use are tested; exact Host (lead, 2026-12-06)
+Branch `t3/t2b-gate`, base T2b-f as committed (the lead names the hash). Tests only, unless a test shows a real defect. Echo review 32 passed T2b-f. The lead's cross-check (`.tmp/lane-g/evidence-t2b-f/crosscheck-t2b-f.json`, with `agy-32.md`) found the production code correct, but it found named security controls that a lock-placement mutant can defeat while the mandated plain `go test` stays green. On Linux, `-race` cannot run under `CGO_ENABLED=0`, so these tests must not depend on `-race`. Use the existing `config.Now` pause seam, or a test-only hook, so each interleaving is deterministic. Show each mutant failing in a scratch copy under `.tmp/lane-g/`.
+1. **The kill switch wins every race (blocking; XC26-2).** Run Kill while a Create, NewBootstrap or Rotate is in flight, paused inside the operation. Afterwards no session made by that call is allowed. A bootstrap code made by that call is refused, including after ClearKill. Must fail on:
+   - the killed check moved before Lock in Create, and in NewBootstrap;
+   - an Unlock/Lock window after Create's killed check;
+   - the same window in Rotate, between validLocked and endLocked.
+2. **A bootstrap code and a ticket are each used once when two uses overlap (blocking; XC26-1, XC26-4).** Two overlapping UseBootstrap calls with the same code, and two overlapping UseTicket calls with the same ticket: exactly one succeeds each time. Must fail on:
+   - UseBootstrap's lock removed;
+   - UseBootstrap's lock released early;
+   - an Unlock/Lock window between the compare and `remaining--`;
+   - an Unlock/Lock window between the ticket lookup and `dropTicketLocked`;
+   - `t.tickets[value]` read before Lock.
+   Add UseBootstrap and Create to the deterministic caller list of `TestPerFrameCallsSerialiseWithSessionEnd`.
+3. **RevokeDevice ends every session of the device (blocking; XC26-3).** A device with three live sessions, one of them rotated during the revoke: all are refused afterwards, each OnEnd callback fires exactly once, and the other device is untouched. Must fail on:
+   - a `break` after the first endLocked;
+   - scanning the map before Lock;
+   - an Unlock/Lock window after each endLocked.
+4. **Exact Host (blocking; XC26-6).** Host cases `alpha.invalid` (no port), `alpha.invalid:884`, `alpha.invalid:88430`, and a prefix or suffix of the allowed name: each gets 403, and the handler is not called.
+5. **Every Table method locks before it touches table state (minor; review 32 F1, F2, XC26-5, nits XC26-3, XC26-4).** Extend the AST structure test:
+   - parse every non-test `.go` file of the package, not only `session.go`;
+   - walk the whole body, including nested blocks and closures;
+   - require that no `t.` field other than `t.mu` is read or written before `t.mu.Lock()`, and that there is no `Unlock` before the end except the deferred one;
+   - cover every `*Table` method and the timer callbacks.
+   Also give OnEnd a behavioural test: an OnEnd that overlaps a session end loses no callback.
+6. **Nits.**
+   - The default `config.Random` is `crypto/rand.Reader` (XC26-7).
+   - TestRealTimerCallbacksExpireWithoutTraffic uses a one-minute TTL (review 32 F4).
+   - The stored-digest structure test rejects a later reassignment of the local alias (review 32 F3).
+
+Report to `.tmp/lane-g/report-t2b-g.md`.
+
 ## Lane W · pass T2c: PTY, terminal process and WebSocket
 
 Branch `t3/t2c-pty`, worktree `.worktrees/lane-w`, base `main` at the commit the lead names. Files (new only): `terminal/gateway/internal/pty/…` (with `pty_linux.go` and `pty_darwin.go`), `terminal/gateway/internal/term/…`, `terminal/gateway/internal/wsterm/…` and their `_test.go` files.
