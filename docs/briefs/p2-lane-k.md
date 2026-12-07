@@ -136,3 +136,26 @@ Base K1f as committed (the lead names the hash). Same files as K1f. Evidence: `.
    - Add a non-restart test for moving the quiet-tail anchor on rename.
 
 Report to `.tmp/lane-k/report-k1g.md`.
+
+## Pass K1h · the retry loop never spins; the last address-rule gaps (lead, 2026-12-07)
+
+Base K1g as committed (the lead names the hash). Same files as K1g. Evidence: `.tmp/lane-k/evidence-k1g/`, holding `agy-45.md` (Echo review 45, FAIL) and `crosscheck-k1g.json` (minor findings only). Six questions and RED first.
+
+1. **The retry loop always sleeps between attempts (blocking; review 45 F2).** Once elapsed time passes 0.9 s, K1g skips the sleep and can spin up to 200 back-to-back attempts, starving its siblings. The rule:
+   - every attempt except the last sleeps;
+   - the sleep is shortened so it never runs past the 1 s ceiling;
+   - the 201-attempt and 100 ms floors stay, but the ceiling wins over the attempt floor;
+   - no attempt is made without a sleep before it, except the final non-blocking attempt.
+   Tests with patched `time.monotonic` and `time.sleep`: no two consecutive attempts without a sleep between them, and the ceiling is never passed.
+2. **The retry guards fail without themselves (blocking; review 45 F3).**
+   - `if attempts and not final_attempt` must fail when it becomes `if attempts`: the final attempt never sleeps.
+   - The pacing condition must fail when it is removed.
+   Use fake clocks where the floors are reached before 0.9 s, so the pacing branch is reached.
+3. **The hostname rule cannot be fooled by a digit glued to letters (minor; review 45 F1, ADDR-GLUED-DIGIT).** A chain of decimal parts starts and ends only at a boundary that is not a letter or a digit. `node1-10-0-0-5`, `ec2-192-0-2-1`, `ipv4-192-0-2-1`, `host1-192-0-2-1`, `vm0_192_0_2_1`, `v4-10-0-0-1x`, `192-0-2-1-2a` and `192-0-2-1-1st` are all refused in all three layers. `release-1-2-3-4-5` and `v1-2-3` stay benign. Glued-letter cases are refused, consistently with `v-10-0-0-1`.
+4. **The last mutants (minor; review 45 F4, F6, MUT-DASH-LAST-PADDED).**
+   - An unpadded last dash-MAC group (`00-1b-63-84-45-6`, `a-b-c-d-e-f`) is a hostile value.
+   - Cisco near-miss benign values: `aabb.ccdde.eeff`, `aab.ccdd.eeff`, `aabb.ccdd.eef`.
+5. **No real elapsed-time assertions (minor; review 45 F5).** `test_hook_own_time_in_process` and `test_cli_zero_exit_silence_smoke` use `time.process_time` or a fake clock, never `perf_counter`.
+6. **Out of scope, recorded.** Addresses written with non-standard separators, such as `192:168:1:1`, `aa_bb_cc_dd_ee_ff` or dash IPv6 without `ipv6-literal` (cross-check ADDR-BEYOND-SEPARATORS), are not refused. They are not standard notations, and the owner has not asked for them. Leave them out.
+
+Report to `.tmp/lane-k/report-k1h.md`.
