@@ -191,3 +191,5 @@ Branch `p4/holo`, base LH3b as committed (66222b4). Same files as LH3. Evidence:
 3. Keep everything else from LH3b.
 
 The lead re-checks it in the browser before review. Report to `.tmp/lane-h/report-lh3c.md`.
+
+**Lead correction to LH3c (2026-12-07).** The lead's LH3c reproduction was wrong. The browser had kept LH3's `holo-view.js` in its cache: the stack of the running handler pointed at LH3's document listener, not LH3b's window listener. Reloaded with a query string, which passes to every module, LH3b behaves correctly at 704×786 with real key presses. The first Escape closes only Holo's card, keeps the role and puts focus back on the agent's row; the second Escape clears the role. LH3c's whole-page integration test is kept as coverage. It passes on LH3b, and its mutants (the listener moved to document capture; `stopImmediatePropagation` removed) fail it.
