@@ -25,7 +25,7 @@ class PageRouteTests(unittest.TestCase):
         self.assertNotIn(b"__VIEW__", body)
 
     def test_each_area_view_serves_index_with_its_name(self):
-        for area in ("machines", "pipeline", "graph", "terminal", "accounts"):
+        for area in ("machines", "pipeline", "graph", "terminal", "accounts", "runlog"):
             with self.subTest(area=area):
                 body, kind, _ = ops_routes.respond("/view/" + area)
                 self.assertEqual(kind, "text/html; charset=utf-8")

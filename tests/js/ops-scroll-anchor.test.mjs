@@ -65,7 +65,7 @@ function page(view = 'pipeline', { width = 382, height = 562, header = 36, rubbe
     hdrEl: header === null ? null : { getBoundingClientRect: () => { measures++; return { bottom: header }; } }, lgEl: null,
     initial: () => ({ pulses: [] }), reduce: (s, a) => a.next || s, deps: {}, dirtyOf,
     DIRTY: ['machines', 'agents', 'ui'], plan: planFor(view), ui: { state: 'expanded' },
-    chrome: [], hdr: { render() { headerRenders++; } }, rm: true, PULSE_MS: 5000,
+    chrome: [], hdr: { render() { headerRenders++; } }, insp: null, inspectedEvent: null, rm: true, PULSE_MS: 5000,
     createLoop, requestAnimationFrame: f => (frames.push(f), frames.length),
     getComputedStyle: el => { styles++; return { position: el.position, overflowY: el.overflowY, overflowX: el.overflowX }; }, fitGraph: () => false,
   };
@@ -108,8 +108,8 @@ function page(view = 'pipeline', { width = 382, height = 562, header = 36, rubbe
     poll(fn) { return api.keep(fn); },
     user(action) {
       const start = source.indexOf('function setUi(patch)'), end = source.indexOf('\napplyUi();', start);
-      const selStart = source.indexOf('function openInspector(ref)'), selEnd = source.indexOf('\nconst selected', selStart);
-      Object.assign(sandbox, { pageUi: v => v, store: null, applyUi() {}, open: null,
+      const selStart = source.indexOf('function openInspector('), selEnd = source.indexOf('\nconst selected', selStart);
+      Object.assign(sandbox, { pageUi: v => v, store: null, applyUi() {}, open: null, inspectedEvent: null,
         inspector: { sameRef: (a, b) => a === b }, loop: { request() {} } });
       vm.runInNewContext(source.slice(start, end) + '\n' + source.slice(selStart, selEnd) + '\n' + action, sandbox);
     },

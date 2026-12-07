@@ -1,6 +1,6 @@
 // Per-area mounting and the render-loop plumbing main.js uses (contract §5, §7).
 // No DOM access of its own: elements, imports, stylesheets and frames are injected, so Node can test it.
-import { withKey, hex } from './fmt.js';
+import { withKey, hex, esc } from './fmt.js';
 
 // The dirty keys render() receives (contract §5).
 export const DIRTY = Object.freeze(['machines', 'agents', 'log', 'pulses', 'hosts', 'ui']);
@@ -11,9 +11,9 @@ export const dprOf = r => (Number.isFinite(r) && r > 0 ? Math.min(DPR_CAP, r) : 
 // css: the module's own stylesheet, linked once it loads; null for shell modules styled by chrome.css.
 const R = (id, module, opts, css = module) => Object.freeze({ id, module, css, opts: opts ? Object.freeze(opts) : null });
 
-// header: 'full' on /ops; a one-line status strip in the focused views (no navigation).
-// fit: the legacy area marker (only terminal still uses the viewport frame).
-// scroll: data views fit their width and grow with their content; /ops and terminal keep their own frames.
+// header: 'full' on /ops; a status strip in focused views, with RL1's reciprocal links.
+// fit: the legacy area marker; terminal and runlog use the viewport frame.
+// scroll: other data views grow with their content; /ops keeps its own frame.
 // feed: whether the page starts the (one) data feed; events: whether that feed opens /events (F10: the hub
 // caps SSE clients, so only views that draw the stream hold one). A feed with events:false backfills
 // history on the snapshot cycle for passive accounts usage; /view/terminal starts no feed at all.
@@ -24,7 +24,9 @@ const PLANS = {
   machines: { header: 'strip', fit: 'machines', legend: false, inspector: true, feed: true, events: true,
     regions: [R('machines', 'machines')] },
   pipeline: { header: 'strip', fit: 'pipeline', legend: false, inspector: true, feed: true, events: true,
-    regions: [R('pipeline', 'pipeline'), R('panels', 'panels', { only: ['log'], compact: true })] },
+    regions: [R('pipeline', 'pipeline')] },
+  runlog: { header: 'strip', fit: 'runlog', legend: false, inspector: true, feed: true, events: true,
+    regions: [R('panels', 'panels', { only: ['log'], fill: true })] },
   graph: { header: 'strip', fit: 'graph', legend: false, inspector: true, feed: true, events: true,
     regions: [R('dock', 'dock', { fill: true })] },
   terminal: { header: 'strip', fit: 'terminal', legend: false, inspector: false, feed: false, events: false,
@@ -37,7 +39,13 @@ export function planFor(view) {
   const v = typeof view === 'string' && PLANS[view] ? view : 'ops';
   const p = PLANS[v];
   return Object.freeze({ view: v, header: p.header, fit: p.fit, legend: p.legend, inspector: p.inspector,
-    scroll: v !== 'ops' && v !== 'terminal', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
+    scroll: v !== 'ops' && v !== 'terminal' && v !== 'runlog', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
+}
+
+// Native same-origin navigation keeps the focused pages usable in the app and in a browser.
+export function viewLinkHTML(view, withKey) {
+  const dest = view === 'pipeline' ? ['runlog', 'Run Log'] : view === 'runlog' ? ['pipeline', 'Pipeline'] : null;
+  return dest ? '<a class="view-peer" href="' + esc(withKey('/view/' + dest[0])) + '">' + dest[1] + '</a>' : '';
 }
 
 // Ring's page drawing height derives only from width. Holo owns its aspect ratio in CSS.

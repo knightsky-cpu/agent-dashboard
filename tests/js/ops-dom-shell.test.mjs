@@ -49,7 +49,8 @@ test('planFor: ops mounts every region with the full header', () => {
 test('planFor: each focused view mounts only its area, keeps its legacy marker and has a strip header', () => {
   const want = {
     machines: [['machines', 'machines']],
-    pipeline: [['pipeline', 'pipeline'], ['panels', 'panels']],
+    pipeline: [['pipeline', 'pipeline']],
+    runlog: [['panels', 'panels']],
     graph: [['dock', 'dock']],
     terminal: [['area', 'terminal-view']],
     accounts: [['area', 'accounts-slot']],
@@ -61,7 +62,7 @@ test('planFor: each focused view mounts only its area, keeps its legacy marker a
     assert.equal(p.legend, false, view);
     assert.deepEqual(p.regions.map(r => [r.id, r.module]), regions, view);
   }
-  assert.deepEqual(planFor('pipeline').regions[1].opts, { only: ['log'], compact: true });
+  assert.deepEqual(planFor('runlog').regions[0].opts, { only: ['log'], fill: true });
   assert.deepEqual(planFor('graph').regions[0].opts, { fill: true });
   assert.equal(planFor('terminal').inspector, false);
   assert.equal(planFor('machines').inspector, true);

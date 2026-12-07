@@ -136,3 +136,25 @@ html .side.compact{display:flex}
 .side .pn-log.is-collapsed .ph{margin-bottom:0}
 .side .pn-log .ph{flex-wrap:wrap;align-items:center}
 .side [data-log-toggle]{min-width:44px;min-height:44px;border:1px solid var(--edge);border-radius:4px;padding:.35rem .5rem;background:var(--panel);color:var(--ink);font:inherit;cursor:pointer}
+
+/* RL1: reserve the count control's track, so arrivals cannot resize the log's header. */
+.side .pn-log .ph{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;min-height:44px;flex:none}
+.side .pn-log .ph [data-part="logn"]{min-width:0}
+.side [data-log-new]{min-width:44px;min-height:44px;border:1px solid var(--edge);border-radius:4px;padding:.35rem .5rem;background:var(--panel);color:var(--ink);font:inherit;cursor:pointer}
+.side [data-log-new][hidden]{display:block;visibility:hidden}
+.side .log-status{margin:0 0 .4rem;font:400 .75rem/1.4 var(--text);color:var(--dim)}
+.side .log-status:empty{display:none}
+.side .log{overflow-anchor:none}
+
+/* The new page owns one viewport frame; only its log scrolls. Safe areas include the app's tab bar. */
+.app.view[data-fit="runlog"]{box-sizing:border-box;padding:max(8px,env(safe-area-inset-top,0px)) max(8px,env(safe-area-inset-right,0px)) calc(4.5rem + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px))}
+.app.view[data-fit="runlog"]>#panels{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.app[data-area="runlog"] .side-wrap,.app[data-area="runlog"] .side,.app[data-area="runlog"] .pn-log{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+.app[data-area="runlog"] .side .log{flex:1;min-height:0;height:auto;max-height:none}
+.app[data-area="runlog"] .side .pn-log .ph{grid-template-columns:auto minmax(0,1fr) auto}
+.app[data-area="pipeline"] .hdr-strip,.app[data-area="runlog"] .hdr-strip{height:auto;min-height:44px}
+.hdr-strip .view-peer{display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;min-height:44px;padding:.35rem .5rem;border:1px solid var(--edge);border-radius:4px;background:var(--panel);color:var(--ink);font:600 .75rem var(--disp);text-decoration:none}
+.hdr-strip .view-peer:focus-visible,.side [data-log-new]:focus-visible{outline:2px solid var(--n1);outline-offset:-2px}
+@media (max-width:519.98px){
+  .app[data-area="runlog"] .hdr-strip .strip-n,.app[data-area="pipeline"] .hdr-strip .strip-n{display:none}
+}

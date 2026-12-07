@@ -183,7 +183,10 @@ export function shellHTML(opts = {}) {
   const only = new Set(Array.isArray(opts.only) && opts.only.length ? opts.only : ALL);
   const parts = [];
   if (only.has('log')) parts.push('<section class="pn pn-log" aria-label="Run log"><div class="ph"><span class="ttl">Run log</span>'
-    + '<span data-part="logn">0 events · newest first</span><button type="button" data-part="log-toggle" data-log-toggle aria-expanded="true" aria-controls="run-log">Hide</button></div><div id="run-log" class="log" data-part="log" role="log" aria-live="off"></div></section>');
+    + '<span data-part="logn">0 events · newest first</span>'
+    + '<button type="button" data-part="log-new" data-log-new aria-label="Show newest events" aria-controls="run-log" hidden>0 new</button>'
+    + (opts.fill ? '' : '<button type="button" data-part="log-toggle" data-log-toggle aria-expanded="true" aria-controls="run-log">Hide</button>')
+    + '</div><p class="log-status" data-part="log-status" role="status"></p><div id="run-log" class="log" data-part="log" role="log" aria-live="off"></div></section>');
   if (only.has('dispatch')) parts.push('<section class="pn pn-disp" aria-label="Dispatch"><div class="ph"><span class="ttl">Dispatch</span>'
     + '<span>busy agents per machine</span></div><div data-part="disp"></div></section>');
   if (only.has('tokens')) parts.push('<section class="pn pn-tok" aria-label="Tokens and context"><div class="ph"><span class="ttl">Tokens &amp; context</span>'
@@ -196,15 +199,64 @@ export function shellHTML(opts = {}) {
 const LOG_KEYS = ['log', 'machines', 'hosts', 'ui'];
 const DISP_KEYS = ['machines', 'agents', 'hosts', 'log'];
 const TOK_KEYS = ['machines', 'agents'];
+const logIdentity = e => JSON.stringify([e.id, e.hostId, e.ts, e.kind]);
 
 export function mount(el, ctx = {}) {
   const opts = (isObj(ctx.opts) && ctx.opts) || (isObj(ctx.region) && isObj(ctx.region.opts) && ctx.region.opts) || {};
   el.innerHTML = shellHTML(opts);
   const part = n => el.querySelector('[data-part="' + n + '"]');
-  const P = { log: part('log'), logn: part('logn'), toggle: part('log-toggle'), disp: part('disp'), tok: part('tok'), ctx: part('ctx') };
+  const P = { log: part('log'), logn: part('logn'), toggle: part('log-toggle'), fresh: part('log-new'), status: part('log-status'), disp: part('disp'), tok: part('tok'), ctx: part('ctx') };
   let flashAfter = null;
+  let latest = null, displayed = [], newCount = 0, generation = 0, resetPending = false;
+  const countButton = () => {
+    if (!P.fresh) return;
+    P.fresh.hidden = newCount === 0;
+    P.fresh.textContent = newCount + ' new';
+    P.fresh.setAttribute('aria-label', newCount + ' new events; show newest');
+  };
+  const reader = () => {
+    if (!P.log || !(P.log.scrollTop > 2) || typeof P.log.querySelectorAll !== 'function') return null;
+    const top = P.log.getBoundingClientRect().top + (P.log.clientTop || 0);
+    const row = [...P.log.querySelectorAll('[data-ev]')].find(n => n.getBoundingClientRect().bottom > top);
+    return row ? displayed.find(e => e.id === Number(row.dataset.ev)) : null;
+  };
+  const drawLog = (state, newest = false) => {
+    const anchor = newest ? null : reader();
+    const replay = typeof ctx.logReplay === 'function' ? ctx.logReplay() : { generation: 0, pending: false };
+    if (replay.generation !== generation) { generation = replay.generation; resetPending = true; }
+    // Keep the existing window through empty reset/snapshot frames. History completion can be empty.
+    if (anchor && replay.pending && !(state.collector === false)) return;
+    const items = logItems(state);
+    const missing = anchor && resetPending && !items.some(e => logIdentity(e) === logIdentity(anchor));
+    if (!replay.pending) resetPending = false;
+    if (anchor && !missing && !(state.collector === false)) {
+      // Holding the rendered window also survives row-cap eviction and WebKit's scroll clamping.
+      // New arrivals stay in the store until the reader returns to the newest or presses N new.
+      if (flashAfter !== null) newCount += items.filter(e => Number.isInteger(e.id) && e.id > flashAfter).length;
+    } else {
+      const reduced = typeof ctx.reducedMotion === 'function' && !!ctx.reducedMotion();
+      P.log.innerHTML = logHTML(state, { flashAfter: flashAfter === null ? Infinity : flashAfter, reduced });
+      displayed = items.slice(0, LOG_ROWS);
+      P.log.scrollTop = 0;
+      newCount = 0;
+      if (P.status) P.status.textContent = missing ? 'Your reading row is no longer available; showing newest events.' : '';
+    }
+    if (P.logn) P.logn.textContent = logCount(state);
+    const top = items.find(e => Number.isInteger(e.id));
+    // The newest id, not a running max: after a feed reset the ids may start again.
+    flashAfter = top ? top.id : 0;
+    countButton();
+  };
+  const newest = () => {
+    if (!latest || !P.log) return;
+    drawLog(latest, true);
+  };
+  const onScroll = () => { if (P.log.scrollTop <= 2 && newCount) newest(); };
+  if (P.log && typeof P.log.addEventListener === 'function') P.log.addEventListener('scroll', onScroll);
+  countButton();
 
   const onClick = e => {
+    if (e.target.closest('[data-log-new]')) { newest(); return; }
     if (e.target.closest('[data-log-toggle]')) {
       const ui = typeof ctx.ui === 'function' ? ctx.ui() : ctx.ui;
       if (ctx.setUi) ctx.setUi({ logCollapsed: !(ui && ui.logCollapsed === true) });
@@ -213,7 +265,7 @@ export function mount(el, ctx = {}) {
     const row = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-ev]') : null;
     if (!row || !row.dataset) return;
     const id = Number(row.dataset.ev);
-    if (Number.isInteger(id) && id > 0 && typeof ctx.openInspector === 'function') ctx.openInspector({ type: 'event', id });
+    if (Number.isInteger(id) && id > 0 && typeof ctx.openInspector === 'function') ctx.openInspector({ type: 'event', id }, displayed.find(e => e.id === id));
   };
   el.addEventListener('click', onClick);
 
@@ -229,8 +281,9 @@ export function mount(el, ctx = {}) {
     slot,
     render(state, dirty) {
       if (!state) return;
+      latest = state;
       const ui = typeof ctx.ui === 'function' ? ctx.ui() : ctx.ui;
-      const collapsed = !!(ui && ui.logCollapsed === true);
+      const collapsed = !opts.fill && !!(ui && ui.logCollapsed === true);
       if (P.log) P.log.hidden = collapsed;
       if (P.toggle) {
         P.toggle.setAttribute('aria-expanded', String(!collapsed));
@@ -242,12 +295,7 @@ export function mount(el, ctx = {}) {
       const all = !(dirty instanceof Set);
       const hit = keys => all || keys.some(k => dirty.has(k));
       if (P.log && hit(LOG_KEYS)) {
-        const reduced = typeof ctx.reducedMotion === 'function' && !!ctx.reducedMotion();
-        P.log.innerHTML = logHTML(state, { flashAfter: flashAfter === null ? Infinity : flashAfter, reduced });
-        if (P.logn) P.logn.textContent = logCount(state);
-        const top = logItems(state).find(e => Number.isInteger(e.id));
-        // The newest id, not a running max: after a feed reset the ids may start again.
-        flashAfter = top ? top.id : 0;
+        drawLog(state);
       }
       if (P.disp && hit(DISP_KEYS)) P.disp.innerHTML = dispatchHTML(state);
       if (P.tok && hit(TOK_KEYS)) P.tok.innerHTML = tokensHTML(state);
@@ -256,6 +304,7 @@ export function mount(el, ctx = {}) {
     resize() {},
     destroy() {
       el.removeEventListener('click', onClick);
+      if (P.log && typeof P.log.removeEventListener === 'function') P.log.removeEventListener('scroll', onScroll);
       if (acct && typeof acct.destroy === 'function') { try { acct.destroy(); } catch (e) { /* the panel owns its errors */ } }
       acct = null;
       el.innerHTML = '';

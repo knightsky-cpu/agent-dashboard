@@ -7,7 +7,7 @@ import { createFeed } from './feed.js';
 import { esc, hex, withKey } from './fmt.js';
 import { load, save, keyAction, step, parseHash } from './ui-state.js';
 import { autoMode, widthTier } from './tiers.js';
-import { planFor, dirtyOf, createLoop, mountRegions, sheetHref, dprOf, DIRTY, bindVisibility, paint, PAINT_ATTRS, graphFrame } from './views.js';
+import { planFor, dirtyOf, createLoop, mountRegions, sheetHref, dprOf, DIRTY, bindVisibility, paint, PAINT_ATTRS, graphFrame, viewLinkHTML } from './views.js';
 import * as header from './header.js';
 import * as legend from './legend.js';
 import * as inspector from './inspector.js';
@@ -38,12 +38,18 @@ addSheet('chrome');
 
 // ---------- state ----------
 let state = initial();
+// Reset and history may both arrive before a frame. Keep that boundary visible to the inner log.
+let logReplay = { generation: 0, pending: false };
 const dirty = new Set(DIRTY);
 const subs = new Set();
 // User-driven layout changes keep their existing scroll behavior, even if data arrives before the frame.
 let userRender = false;
 function dispatch(action) {
   const next = reduce(state, action, deps);
+  if (action.type === 'reset' || (action.type === 'snapshot'
+    && (next.lastId < state.lastId || (state.storeId !== null && next.storeId !== state.storeId)))) {
+    logReplay = { generation: logReplay.generation + 1, pending: true };
+  } else if (action.type === 'history') logReplay = { ...logReplay, pending: false };
   if (next === state) return;
   for (const k of dirtyOf(state, next)) dirty.add(k);
   state = next;
@@ -98,13 +104,15 @@ if (mq) {
 
 // ---------- selection and the inspector ----------
 let open = null;
-function openInspector(ref) {
+let inspectedEvent = null;
+function openInspector(ref, event = null) {
   userRender = true;
   open = !ref || inspector.sameRef(open, ref) ? null : ref;
+  inspectedEvent = open && open.type === 'event' ? event : null;
   dirty.add('ui');
   loop.request();
 }
-const select = ref => { userRender = true; open = ref || null; dirty.add('ui'); loop.request(); };
+const select = ref => { userRender = true; open = ref || null; inspectedEvent = null; dirty.add('ui'); loop.request(); };
 const selected = () => open;
 
 // ---------- the shared ctx (contract §5) ----------
@@ -115,6 +123,7 @@ const shared = {
   dpr: () => dprOf(window.devicePixelRatio),
   invalidate: key => { if (DIRTY.includes(key)) dirty.add(key); loop.request(); },
   getState: () => state, subscribe, fetchJSON, addSheet, keepPlace,
+  logReplay: () => logReplay,
   withKey: path => withKey(path, search),
   openPanel() {
     const here = doc.querySelector('[data-acct-panel]');
@@ -150,11 +159,14 @@ if (hdrEl) {
     strip: { value: plan.header === 'strip' }, search: { value: search }, feed: { value: plan.feed },
     onSlot: { value: el => { if (el) chrome.push(mountChip(el, ctxFor(null))); } },
   })));
+  const peer = viewLinkHTML(plan.view, shared.withKey);
+  if (peer) hdrEl.insertAdjacentHTML('beforeend', peer);
 }
 const lgEl = doc.getElementById('legend');
 if (lgEl && plan.legend) chrome.push(legend.mount(lgEl, ctxFor(null)));
 const inspEl = doc.getElementById('insp');
-if (inspEl && plan.inspector) chrome.push(inspector.mount(inspEl, ctxFor(null)));
+let insp = null;
+if (inspEl && plan.inspector) chrome.push(insp = inspector.mount(inspEl, ctxFor(null)));
 
 // ---------- the single rAF loop ----------
 let regions = [];
@@ -275,7 +287,12 @@ const loop = createLoop({
       // The header redraws every frame (clock, data age: cheap text updates); everything else only when something changed.
       for (const c of chrome) {
         if (c !== hdr && !d.size) continue;
-        try { c.render(state, d); } catch (e) { /* keep drawing the rest */ }
+        try {
+          // A held log row may outlive the store's retention window. Only its inspector gets the copy.
+          const shown = c === insp && inspectedEvent
+            ? { ...state, log: [inspectedEvent, ...state.log.filter(e => e.id !== inspectedEvent.id)] } : state;
+          c.render(shown, d);
+        } catch (e) { /* keep drawing the rest */ }
       }
       if (d.size) for (const r of regions) {
         try {

@@ -19,7 +19,7 @@ import ops_routes
 
 
 PAGES = ("/ops", "/view/machines", "/view/pipeline", "/view/graph",
-         "/view/terminal", "/view/accounts")
+         "/view/terminal", "/view/accounts", "/view/runlog")
 BASE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff"}
 
