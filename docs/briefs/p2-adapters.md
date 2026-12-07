@@ -67,3 +67,28 @@ The lead ran A1 on macOS, under Python 3.9.6 and 3.15.2. One test fails on both,
 - If the test depends on listing order or on an earlier case's files, make it order-independent, and add a test that fails if order ever matters again (for example, list entries in reverse).
 
 The lead reruns the suite on the Mac. Keep everything else from A1. Report to `.tmp/lane-a/report-a1b.md`.
+
+## Pass C2 · the Codex hook's controls each fail a test (lane C, Charlie; lead, 2026-12-07)
+
+Base C1 as committed (`fff3ae8`). Same two files. Evidence: `.tmp/lane-c/evidence-c1/agy-54.md` (review 54, FAIL, tests only, production sound). For each item, show the mutant in a scratch copy and name the test that fails on it. A production change is allowed only where a test proves a defect, with the six questions.
+1. **The stdin byte cap (F1).** Use over-cap and exactly-at-cap inputs that are valid JSON, on both the descriptor path and the in-memory path.
+2. **The multi-chunk read (F2).** The reassembly (`chunks.append`) and the shrinking `select` timeout each fail a test.
+3. **The PreCompact `trigger` allow-list (F3).** Free text is never written.
+4. **Which fields use `_id` and which use `_name` (F4).** Each contract field and `LAB_*` field rejects values that only the other pattern allows. Kill all 7 swaps.
+5. **Compact JSON and the default home (F5).** Assert exact compact separators. Test the `~/.lab-collector` default with `HOME` pointed at a temp folder, never the real home.
+6. **Minors (F6, F7, N1).** Behavioural tests for the six `_append` guards (symlink, FIFO, mode, inode, cap, separator), so they do not rely only on AST parity. Add the exact line-cap boundary. Add the 3.9 `violations` check that `test_lab_hook.py` uses.
+Report to `.tmp/lane-c/report-c2.md`.
+
+## Pass A2 · the agy hook's controls each fail a test (lane A, Charlie; lead, 2026-12-07)
+
+Base A1 and A1b as committed (`f0fc880`). Same two files. Evidence: `.tmp/lane-a/evidence-a1/agy-55.md` (review 55, FAIL, tests only). Same rules as C2.
+1. **D10's time budget (F1, blocking).** A test fails when `RUNTIME_BUDGET` reaches or passes agy's 1 s timeout. Use a fake clock and a slow stage, never real sleeps near 1 s. Also state the measured p99 again.
+2. **Event counts (F2).** Each Stop and PostToolUse case asserts that exactly one line, of the right kind, was added. Kill the two event-dropping mutants.
+3. **Which fields use `_id` and which use `_name` (F3).** All 8 validated fields.
+4. **The default home (F4).** Use a temp `HOME`, never the real one.
+5. **Per-field `LAB_*` validation (F5).** One valid and three invalid fields, in each combination that matters.
+6. **Compact JSON (F6)** and **the exact 1 MiB input boundary (F7):** `>` versus `>=`.
+7. **Minors and nits (F8 to F11).** The `MAX_LINE_BYTES` value and its `<=` boundary; remove or use `EVIDENCE_ADDRESSES`; behavioural symlink and FIFO tests; the SIGALRM cleanup window; the `os.stat` FileNotFoundError retry.
+Report to `.tmp/lane-a/report-a2.md`.
+
+Both lanes: K1k changed the Claude hook's address rule (whole numbers above 255 end a run). Do not copy it now. Pass K2 moves the rule into one shared module for all three hooks.
