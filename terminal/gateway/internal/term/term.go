@@ -124,7 +124,7 @@ func start(ctx context.Context, args []string, options Options, enumerate func(i
 		return os.ErrProcessDone
 	}
 	process.cmd = command
-	process.ownGroupSignal = func(sig syscall.Signal) error { return syscall.Kill(-process.PID(), sig) }
+	process.ownGroupSignal = func(sig syscall.Signal) error { return signalOwnGroup(process.PID(), sig) }
 	if err := command.Start(); err != nil {
 		pair.Close()
 		return nil, err
@@ -271,35 +271,7 @@ func (p *Process) Close() error {
 		// These timestamps authorize grace only, never a target: other groups
 		// must still occur in the current successful membership snapshot.
 		termed := make(map[int]time.Time)
-		killReadyGroups := func(groups map[int]bool, deadline time.Time) {
-			for group := range groups {
-				if !deadline.IsZero() && !time.Now().Before(deadline) {
-					return
-				}
-				if at, ok := termed[group]; !ok {
-					_ = p.sendSignal(-group, syscall.SIGTERM)
-					termed[group] = time.Now()
-				} else if time.Since(at) >= p.closeLimit/16 {
-					_ = p.sendSignal(-group, syscall.SIGKILL)
-				}
-			}
-		}
-		ownGone := false
-		var ownTermEnd time.Time
-		finishDeadline := func() {
-			// The final kill is mandatory even if an OS enumeration or signal syscall
-			// consumed the budget. Only this branch takes an unbudgeted fresh snapshot.
-			p.signalJob(syscall.SIGKILL, groups, time.Time{})
-			if !ownGone {
-				_ = p.ownGroupSignal(syscall.SIGKILL)
-			}
-			p.closeErr = context.DeadlineExceeded
-			p.pair.Master.Close()
-		}
-		close(p.closing)
-		child, reader := p.childDone, p.readDone
 		var emptySince, termAt, killAt time.Time
-		emptyScans := 0
 		const (
 			hupPhase = iota
 			termPhase
@@ -307,6 +279,68 @@ func (p *Process) Close() error {
 			deadlinePhase
 		)
 		phase := hupPhase
+		killReadyGroups := func(groups map[int]bool, deadline time.Time) {
+			// A final sweep is another fresh snapshot, not permission to advance
+			// the phase. Preserve both the global schedule and late-group grace.
+			if phase == hupPhase || time.Now().Before(termAt) {
+				return
+			}
+			for group := range groups {
+				if !deadline.IsZero() && !time.Now().Before(deadline) {
+					return
+				}
+				if at, ok := termed[group]; !ok {
+					_ = p.sendSignal(-group, syscall.SIGTERM)
+					termed[group] = time.Now()
+				} else if (phase == deadlinePhase || (phase == killPhase && !time.Now().Before(killAt))) && time.Since(at) >= p.closeLimit/16 {
+					_ = p.sendSignal(-group, syscall.SIGKILL)
+				}
+			}
+		}
+		ownGone := false
+		snapshot := func(members []sessionProcess, err error) {
+			p.snapshotGroups(groups, members, err)
+			if ownGone {
+				delete(groups, p.PID())
+			} else if err != nil {
+				select {
+				case <-p.childDone:
+					// A remembered foreground ID is not fresh membership evidence.
+					// The independently probed own path handles hidden members.
+					delete(groups, p.PID())
+				default:
+				}
+			}
+		}
+		// A successful post-reap probe authorizes only the immediately following
+		// signal. The group cannot be reused while members exist; reuse between
+		// this probe and signal requires a full PID wraparound in that gap, the
+		// same accepted snapshot-then-signal race as snapshotGroups.
+		probeOwn := func(deadline time.Time) bool {
+			if !deadline.IsZero() && !time.Now().Before(deadline) {
+				return false
+			}
+			err := p.ownGroupSignal(0)
+			if errors.Is(err, syscall.ESRCH) {
+				ownGone = true
+			}
+			return err == nil && (deadline.IsZero() || time.Now().Before(deadline))
+		}
+		finishDeadline := func() {
+			// The final kill is mandatory even if an OS enumeration or signal syscall
+			// consumed the budget. Only this branch takes an unbudgeted fresh snapshot.
+			members, err := p.enumerate(p.PID())
+			snapshot(members, err)
+			p.signalGroups(syscall.SIGKILL, groups, time.Time{})
+			if !ownGone && probeOwn(time.Time{}) {
+				_ = p.ownGroupSignal(syscall.SIGKILL)
+			}
+			p.closeErr = context.DeadlineExceeded
+			p.pair.Master.Close()
+		}
+		close(p.closing)
+		child, reader := p.childDone, p.readDone
+		emptyScans := 0
 		for {
 			// Safety checks bracket potentially slow OS calls. The scheduling clock
 			// below is sampled once per pass, after the one membership scan, so a scan
@@ -321,7 +355,7 @@ func (p *Process) Close() error {
 				finishDeadline()
 				return
 			}
-			p.snapshotGroups(groups, members, err)
+			snapshot(members, err)
 			select {
 			case <-child:
 				child = nil
@@ -332,20 +366,23 @@ func (p *Process) Close() error {
 				reader = nil
 			default:
 			}
-			// The session's original group has a fixed identity while it has
-			// members: its ID cannot be reused in that interval. After the leader
-			// exits, kill this group independently of non-atomic enumeration, then
-			// require ESRCH. Once absent, latch that fact and never target it again.
-			if child == nil && reader == nil && !ownGone && phase != hupPhase && !now.Before(termAt) {
-				if ownTermEnd.IsZero() {
-					_ = p.ownGroupSignal(syscall.SIGTERM)
-					ownTermEnd = time.Now()
-				} else if time.Since(ownTermEnd) >= p.closeLimit/16 {
-					_ = p.ownGroupSignal(syscall.SIGKILL)
-					if time.Now().Before(limit) {
-						ownGone = errors.Is(p.ownGroupSignal(0), syscall.ESRCH)
+			// After reap and EOF, independently probe for scan-hidden members.
+			// Gone is latched even before TERM, allowing clean early completion.
+			if child == nil && reader == nil && !ownGone && probeOwn(limit) {
+				if phase != hupPhase && !now.Before(termAt) {
+					if at, ok := termed[p.PID()]; !ok {
+						_ = p.ownGroupSignal(syscall.SIGTERM)
+						termed[p.PID()] = time.Now()
+					} else if (phase == deadlinePhase || (phase == killPhase && !now.Before(killAt))) && time.Since(at) >= p.closeLimit/16 {
+						_ = p.ownGroupSignal(syscall.SIGKILL)
+						if time.Now().Before(limit) {
+							probeOwn(limit)
+						}
 					}
 				}
+			}
+			if ownGone {
+				delete(groups, p.PID())
 			}
 			if !time.Now().Before(limit) {
 				finishDeadline()
@@ -366,7 +403,7 @@ func (p *Process) Close() error {
 					}
 					// A failed final scan never authorizes foreground/PID fallback.
 					if err == nil {
-						p.snapshotGroups(groups, members, nil)
+						snapshot(members, nil)
 						killReadyGroups(groups, limit)
 					}
 					if !time.Now().Before(limit) {

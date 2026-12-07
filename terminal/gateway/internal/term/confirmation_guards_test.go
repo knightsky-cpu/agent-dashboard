@@ -150,11 +150,11 @@ func TestCloseOwnGroupRequiresESRCHAndStopsAfterGone(t *testing.T) {
 					kills++
 				}
 				if sig == 0 {
-					if kills == 0 {
-						t.Error("group probed without post-reap KILL")
-					}
 					if refusal {
 						return syscall.EPERM
+					}
+					if kills == 0 {
+						return nil // A successful pre-signal probe proves hidden members.
 					}
 					gone = true
 					return syscall.ESRCH
@@ -191,14 +191,14 @@ func TestCloseOwnGroupCallsRespectRemainingBudget(t *testing.T) {
 				return nil, nil
 			}
 			p.ownGroupSignal = func(sig syscall.Signal) error {
-				if sig == 0 && expired {
+				if sig == 0 && expired && scansAfter == 0 {
 					t.Error("own-group probe started after budget expired")
 				}
 				if sig == slow && !expired {
 					time.Sleep(220 * time.Millisecond)
 					expired = true
 				}
-				return syscall.ESRCH
+				return nil // Still present, including during the deadline emergency pass.
 			}
 			if err := p.Close(); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("own-group overrun returned %v", err)

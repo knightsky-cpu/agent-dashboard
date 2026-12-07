@@ -87,7 +87,7 @@ cycle "$1" "$2"
 		t.Run(strconv.Itoa(run), func(t *testing.T) {
 			stop := filepath.Join(t.TempDir(), "stop")
 			ready := filepath.Join(t.TempDir(), "ready")
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			launch := `"$1"`
 			if shell.name == "zsh" {
@@ -126,21 +126,12 @@ cycle "$1" "$2"
 				}
 				return cleanupErr
 			}
-			// Join the watchdog before cleanup returns, so it cannot signal a
-			// session after this subtest has finished or its temp files disappear.
-			watchDone := make(chan error, 1)
-			watchdog := time.AfterFunc(4*time.Second, func() { watchDone <- cleanup() })
-			t.Cleanup(func() {
-				if !watchdog.Stop() {
-					if err := <-watchDone; err != nil {
-						t.Error(err)
-					}
-				}
-				if err := cleanup(); err != nil {
-					t.Error(err)
-				}
-			})
-			acceptClose := guardProcess(t, p)
+			guardHopperTrial(t, cleanup, 90*time.Second)
+			// The joined, failing hopper watchdog owns emergency cleanup. Do not
+			// add guardProcess's silent watchdog: it could kill a hopper during
+			// verification when the test runner's global deadline is near.
+			var acceptedClose error
+			t.Cleanup(func() { cleanupProcess(t, p, acceptedClose) })
 			if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
 				t.Fatal(err)
 			}
@@ -151,14 +142,21 @@ cycle "$1" "$2"
 			if elapsed > p.closeLimit+500*time.Millisecond {
 				t.Fatalf("Close exceeded limit plus scheduling slack: %v", elapsed)
 			}
-			if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatal(err)
+			if validation := hopperCloseResult(newGroup, err); validation != nil {
+				t.Fatal(validation)
 			}
-			acceptClose(err)
+			acceptedClose = err
 			waitCtx, done := context.WithTimeout(context.Background(), time.Second)
 			defer done()
 			_ = p.Wait(waitCtx)
 			requireGone(t, p.PID())
+			if !newGroup {
+				// Atomic group probe (with Linux zombie handling), in addition to
+				// later non-atomic session scans. No cleanup has run at this point.
+				if err := signalOwnGroup(p.PID(), 0); !errors.Is(err, syscall.ESRCH) {
+					t.Fatalf("strict same-group trial left group present: %v", err)
+				}
+			}
 			survived := false
 			for check := 0; check < 50; check++ {
 				members, scanErr := sessionProcesses(p.PID())
@@ -255,6 +253,53 @@ func TestLeadRunCloseSlowEnumerationPreservesPhases(t *testing.T) {
 		members, scanErr := sessionProcesses(p.PID())
 		if scanErr != nil || len(members) != 0 {
 			t.Fatalf("session not ended: members=%d err=%v", len(members), scanErr)
+		}
+	})
+}
+
+// Keep the accepted changing-group deadline separate from the strict contract.
+func hopperCloseResult(newGroup bool, err error) error {
+	if err != nil && !(newGroup && errors.Is(err, context.DeadlineExceeded)) {
+		return err
+	}
+	return nil
+}
+
+func TestStrictHopperRejectsDeadline(t *testing.T) {
+	if err := hopperCloseResult(false, context.DeadlineExceeded); err == nil {
+		t.Fatal("strict same-group trial accepted DeadlineExceeded")
+	}
+	if err := hopperCloseResult(false, errCloseGuardTimeout); err == nil {
+		t.Fatal("strict trial accepted hang guard")
+	}
+	if err := hopperCloseResult(true, context.DeadlineExceeded); err != nil {
+		t.Fatalf("measurement rejected accepted deadline: %v", err)
+	}
+	if err := hopperCloseResult(false, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Outlast the 60 s trial context. If the safety timer ever intervenes, fail
+// the trial so cleanup cannot manufacture a successful survivor assertion.
+func guardHopperTrial(t *testing.T, cleanup func() error, limit time.Duration) {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok && time.Until(deadline)-time.Second < limit {
+		limit = time.Until(deadline) - time.Second
+	}
+	watchDone := make(chan error, 1)
+	watchdog := time.AfterFunc(limit, func() {
+		t.Error("hopper watchdog interrupted an unfinished trial")
+		watchDone <- cleanup()
+	})
+	t.Cleanup(func() {
+		if !watchdog.Stop() {
+			if err := <-watchDone; err != nil {
+				t.Error(err)
+			}
+		}
+		if err := cleanup(); err != nil {
+			t.Error(err)
 		}
 	})
 }

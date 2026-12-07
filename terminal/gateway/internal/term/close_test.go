@@ -65,6 +65,19 @@ func TestCloseTracksSessionAfterReapAndReenumerates(t *testing.T) {
 		}
 		return nil
 	}
+	// A successful probe must agree with the synthetic own-group members.
+	// The default ESRCH fake would now correctly latch this group absent.
+	p.ownGroupSignal = func(sig syscall.Signal) error {
+		for _, member := range members {
+			if member.group == p.PID() {
+				if sig == 0 {
+					return nil
+				}
+				return p.sendSignal(-p.PID(), sig)
+			}
+		}
+		return syscall.ESRCH
+	}
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
