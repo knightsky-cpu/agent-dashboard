@@ -274,7 +274,21 @@ func TestCloseSignalsForegroundGroupAndReaps(t *testing.T) {
 		t.Fatalf("synthetic child identifier: %v", err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
-	process.enumerate = func(int) ([]sessionProcess, error) { return nil, errors.New("fake enumeration refusal") }
+	process.enumerate = func(int) ([]sessionProcess, error) {
+		// Force foreground fallback while the job is live; then model recovery
+		// so the stricter completion rule can confirm two successful empty scans.
+		select {
+		case <-process.childDone:
+		default:
+			return nil, errors.New("fake enumeration refusal")
+		}
+		select {
+		case <-process.readDone:
+			return nil, nil
+		default:
+			return nil, errors.New("fake enumeration refusal")
+		}
+	}
 	group, err := syscall.Getpgid(child)
 	if err != nil || group == process.PID() {
 		t.Fatal("test did not create a separate foreground process group")
@@ -332,8 +346,12 @@ func TestCloseEscalatesAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func cleanupProcess(t *testing.T, p *Process) {
+func cleanupProcess(t *testing.T, p *Process, accepted ...error) {
 	t.Helper()
+	var expected error
+	if len(accepted) != 0 {
+		expected = accepted[0]
+	}
 	err := closeProcess(p)
 	// This kill is reached even when bounded Close returns on timeout.
 	killOwnedProcess(p)
@@ -343,7 +361,9 @@ func cleanupProcess(t *testing.T, p *Process) {
 	if err := syscall.Kill(p.PID(), 0); err != syscall.ESRCH {
 		t.Errorf("cleanup left the test-owned shell alive or unreaped: %v", err)
 	}
-	if err != nil {
+	// Close stores its first result. Only an explicitly validated result may
+	// replace the default nil expectation; unrelated cleanup failures still fail.
+	if err != expected {
 		t.Errorf("close cleanup: %v", err)
 	}
 }

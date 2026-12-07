@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -54,18 +56,26 @@ func TestDefaultJobControlSignalsStayDefault(t *testing.T) {
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDefaultJobControlSignalsStayDefault$", "-test.count=1", "-test.timeout=7s")
 	cmd.Env = append(os.Environ(), "TERM_DEFAULT_SIGNAL_HELPER=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	var reaped atomic.Bool
+	var reapMu sync.Mutex
+	cmd.Cancel = func() error {
+		reapMu.Lock()
+		defer reapMu.Unlock()
+		if reaped.Load() {
+			return os.ErrProcessDone
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	reaped := false
 	waited := false
 	// Always kill and reap this exact helper group, including on a failed
 	// assertion or when a mutant swallows a stop signal.
 	t.Cleanup(func() {
-		if !reaped {
+		if !reaped.Load() {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 		if !waited {
@@ -77,14 +87,18 @@ func TestDefaultJobControlSignalsStayDefault(t *testing.T) {
 			until := time.Now().Add(time.Second)
 			for {
 				var status syscall.WaitStatus
+				// Cancel cannot race the Wait4-to-reaped transition and signal a
+				// group whose PID has already been returned to the OS.
+				reapMu.Lock()
 				pid, err := syscall.Wait4(cmd.Process.Pid, &status, syscall.WUNTRACED|syscall.WNOHANG, nil)
+				if pid != 0 && (status.Exited() || status.Signaled()) {
+					reaped.Store(true)
+				}
+				reapMu.Unlock()
 				if err != nil {
 					t.Fatalf("phase %d waiting for %v: %v", phase, sig, err)
 				}
 				if pid != 0 {
-					if status.Exited() || status.Signaled() {
-						reaped = true // Wait4 already reaped it; never signal a reused PID.
-					}
 					if !status.Stopped() || status.StopSignal() != sig {
 						t.Fatalf("phase %d default %v did not stop helper: status=%v", phase, sig, status)
 					}
@@ -101,7 +115,8 @@ func TestDefaultJobControlSignalsStayDefault(t *testing.T) {
 		}
 	}
 	err := cmd.Wait()
-	reaped, waited = true, true
+	reaped.Store(true)
+	waited = true
 	if err != nil {
 		t.Fatalf("default signal helper: %v\n%s", err, output.Bytes())
 	}

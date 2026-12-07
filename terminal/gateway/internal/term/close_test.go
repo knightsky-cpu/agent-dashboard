@@ -24,7 +24,12 @@ func fakeProcess(t *testing.T) *Process {
 	t.Cleanup(func() { pair.Close() })
 	p := &Process{pair: pair, cmd: &exec.Cmd{Process: &os.Process{Pid: 101}}, output: make(chan []byte, 2), closing: make(chan struct{}), childDone: make(chan struct{}), readDone: make(chan struct{}), closeDone: make(chan struct{}), closeLimit: 100 * time.Millisecond, source: pair.Master}
 	p.enumerate = func(int) ([]sessionProcess, error) { return nil, nil }
-	p.sendSignal = func(int, syscall.Signal) error { return nil }
+	p.sendSignal = func(_ int, sig syscall.Signal) error {
+		if sig == 0 {
+			return syscall.ESRCH
+		}
+		return nil
+	}
 	p.foreground = func() (int, error) { return 101, nil }
 	return p
 }
@@ -42,6 +47,9 @@ func TestCloseTracksSessionAfterReapAndReenumerates(t *testing.T) {
 		return append([]sessionProcess(nil), members...), nil
 	}
 	p.sendSignal = func(group int, sig syscall.Signal) error {
+		if sig == 0 {
+			return syscall.ESRCH
+		}
 		if group != -102 && group != -101 {
 			t.Error("wrong group")
 		}
@@ -89,7 +97,7 @@ func TestEnumerationFailureUsesForegroundFallback(t *testing.T) {
 	}
 }
 
-// The kill-timer round sees no members. A new group appears only after that
+// The scheduled KILL round sees no members. A new group appears only after that
 // round; the deadline's own kill must reach it before closing the master.
 func TestDeadlineKillsGroupAppearingAfterKillRound(t *testing.T) {
 	p := fakeProcess(t)
@@ -125,7 +133,7 @@ func TestDeadlineKillsGroupAppearingAfterKillRound(t *testing.T) {
 	}
 }
 
-func TestCloseManyGroupsEnumeratesOncePerRound(t *testing.T) {
+func TestCloseManyGroupsEnumeratesOncePerPass(t *testing.T) {
 	p := fakeProcess(t)
 	p.closeLimit = 150 * time.Millisecond
 	members := make([]sessionProcess, 300)
@@ -139,6 +147,9 @@ func TestCloseManyGroupsEnumeratesOncePerRound(t *testing.T) {
 		return members, nil
 	}
 	p.sendSignal = func(_ int, sig syscall.Signal) error {
+		if sig == 0 {
+			return syscall.ESRCH
+		}
 		if sig == syscall.SIGKILL {
 			kills++
 			if kills == 300 {
@@ -151,7 +162,9 @@ func TestCloseManyGroupsEnumeratesOncePerRound(t *testing.T) {
 	}
 	started := time.Now()
 	err := p.Close()
-	if calls > 6 || time.Since(started) > 200*time.Millisecond || err != nil || kills != 300 {
+	// The ordered loop polls once per pass, never once per group; 40 scans
+	// permits its 5ms polling and empty confirmation, but not 300 scans/round.
+	if calls > 40 || time.Since(started) > 200*time.Millisecond || err != nil || kills != 300 {
 		t.Fatalf("unbounded group scans: calls=%d elapsed=%v kills=%d err=%v", calls, time.Since(started), kills, err)
 	}
 }

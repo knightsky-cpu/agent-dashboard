@@ -220,9 +220,15 @@ func (p *Process) signalJob(signal syscall.Signal, groups map[int]bool, deadline
 		return
 	}
 	members, err := p.enumerate(p.PID())
+	p.snapshotGroups(groups, members, err)
+	p.signalGroups(signal, groups, deadline)
+}
+
+func (p *Process) snapshotGroups(groups map[int]bool, members []sessionProcess, err error) {
+	clear(groups)
 	if err != nil {
-		// If enumeration is unavailable, retain the previous foreground/shell
-		// signalling strategy, with escalation. Never cache groups across rounds.
+		// If enumeration is unavailable, retain foreground/shell signalling with
+		// escalation. Refusal is never evidence of a successfully empty session.
 		if group, e := p.foreground(); e == nil && group > 1 {
 			groups[group] = true
 		}
@@ -231,29 +237,23 @@ func (p *Process) signalJob(signal syscall.Signal, groups map[int]bool, deadline
 		default:
 			groups[p.PID()] = true
 		}
-	} else {
-		for _, member := range members {
-			if member.group > 1 {
-				groups[member.group] = true
-			}
+		return
+	}
+	for _, member := range members {
+		if member.group > 1 {
+			groups[member.group] = true
 		}
 	}
+}
+
+func (p *Process) signalGroups(signal syscall.Signal, groups map[int]bool, deadline time.Time) {
 	for group := range groups {
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			return
 		}
-		// One fresh membership snapshot per round avoids quadratic table
-		// scans. No group ID is retained for use in a later round.
+		// Groups come only from this pass's snapshot, never the liveness record.
 		_ = p.sendSignal(-group, signal)
 	}
-}
-
-func (p *Process) sessionAlive() bool {
-	members, err := p.enumerate(p.PID())
-	// On enumeration failure the child/reader channels and foreground fallback
-	// still drive the bounded shutdown; refusal is not treated as evidence of
-	// a successfully enumerated empty session.
-	return err == nil && len(members) > 0
 }
 
 // Close releases back-pressure and signals every group in the terminal session,
@@ -261,77 +261,145 @@ func (p *Process) sessionAlive() bool {
 func (p *Process) Close() error {
 	p.closeOnce.Do(func() {
 		defer close(p.closeDone)
-		limit := time.Now().Add(p.closeLimit)
-		deadline := time.NewTimer(time.Until(limit))
-		defer deadline.Stop()
+		entry := time.Now()
+		limit := entry.Add(p.closeLimit)
 		groups := make(map[int]bool)
+		lastGroups := make(map[int]bool)
 		finishDeadline := func() {
-			// The final kill is mandatory even if an OS enumeration or signal
-			// syscall consumed the remaining budget. It uses one fresh snapshot.
+			// The final kill is mandatory even if an OS enumeration or signal syscall
+			// consumed the budget. Only this branch takes an unbudgeted fresh snapshot.
 			p.signalJob(syscall.SIGKILL, groups, time.Time{})
 			p.closeErr = context.DeadlineExceeded
 			p.pair.Master.Close()
 		}
 		close(p.closing)
 		child, reader := p.childDone, p.readDone
-		select {
-		case <-child:
-			child = nil
-		default:
+		var emptySince, termAt, killAt time.Time
+		const (
+			hupPhase = iota
+			termPhase
+			killPhase
+			deadlinePhase
+		)
+		phase := hupPhase
+		// Retain the entry-based schedule, but give each completed round its own
+		// grace. If it no longer fits, the entry deadline takes precedence.
+		afterRound := func(anchor, end time.Time) time.Time {
+			return minTime(maxTime(anchor, end.Add(p.closeLimit/16)), limit.Add(-time.Nanosecond))
 		}
-		select {
-		case <-reader:
-			reader = nil
-		default:
-		}
-		if child == nil && reader == nil && !p.sessionAlive() {
+		for {
+			// Safety checks bracket potentially slow OS calls. The scheduling clock
+			// below is sampled once per pass, after the one membership scan, so a scan
+			// cannot make the due-step decision stale or start another scan after expiry.
 			if !time.Now().Before(limit) {
 				finishDeadline()
 				return
 			}
-			p.closeErr = p.pair.Master.Close()
-			return
-		}
-		p.signalJob(syscall.SIGHUP, groups, limit)
-		// Keep the hard deadline at entry, but give HUP a drain grace from
-		// the budget left after its round, even when that round was slow.
-		remaining := time.Until(limit)
-		terminate := time.NewTimer(remaining / 4)
-		kill := time.NewTimer(remaining / 2)
-		defer terminate.Stop()
-		defer kill.Stop()
-		// Both timers can be ready after a scheduling delay. Enable the KILL
-		// round only after TERM; an exhausted budget uses finishDeadline.
-		var killRound <-chan time.Time
-		poll := time.NewTicker(5 * time.Millisecond)
-		defer poll.Stop()
-		for child != nil || reader != nil || (time.Now().Before(limit) && p.sessionAlive()) {
-			if !time.Now().Before(limit) {
+			members, err := p.enumerate(p.PID())
+			now := time.Now()
+			if !now.Before(limit) {
 				finishDeadline()
 				return
 			}
+			p.snapshotGroups(groups, members, err)
+			select {
+			case <-child:
+				child = nil
+			default:
+			}
+			select {
+			case <-reader:
+				reader = nil
+			default:
+			}
+			if err == nil && len(members) > 0 {
+				clear(lastGroups)
+				for group := range groups {
+					lastGroups[group] = true
+				}
+			}
+			if child == nil && reader == nil && err == nil && len(members) == 0 {
+				if emptySince.IsZero() {
+					emptySince = now
+				} else if now.Sub(emptySince) >= 10*time.Millisecond {
+					gone := true
+					for group := range lastGroups {
+						if !time.Now().Before(limit) {
+							finishDeadline()
+							return
+						}
+						// Even two empty non-atomic scans cannot prove a hopping job is gone.
+						// EPERM and every result except ESRCH mean it may still exist. This
+						// record is probed only, never used as authority to send a real signal.
+						if p.sendSignal(-group, 0) != syscall.ESRCH {
+							gone = false
+						}
+					}
+					if gone {
+						if !time.Now().Before(limit) {
+							finishDeadline()
+							return
+						}
+						p.closeErr = p.pair.Master.Close()
+						return
+					}
+				}
+			} else {
+				emptySince = time.Time{}
+			}
+			// One due step per pass, deadline first, then KILL, then TERM. A phase is
+			// enabled only by completion of its predecessor, independent of timer or
+			// select fairness. signalGroups checks the deadline within large rounds.
+			switch {
+			case !time.Now().Before(limit):
+				finishDeadline()
+				return
+			case phase == killPhase && !now.Before(killAt):
+				p.signalGroups(syscall.SIGKILL, groups, limit)
+				phase = deadlinePhase
+			case phase == termPhase && !now.Before(termAt):
+				p.signalGroups(syscall.SIGTERM, groups, limit)
+				killAt = afterRound(entry.Add(p.closeLimit/2), time.Now())
+				phase = killPhase
+			case phase == hupPhase:
+				p.signalGroups(syscall.SIGHUP, groups, limit)
+				termAt = afterRound(entry.Add(p.closeLimit/4), time.Now())
+				phase = termPhase
+			}
+			next := limit
+			if phase == termPhase {
+				next = termAt
+			}
+			if phase == killPhase {
+				next = killAt
+			}
+			wait := min(time.Until(next), 5*time.Millisecond)
+			// A single wait timer; ready child/reader channels are disabled above.
+			timer := time.NewTimer(wait)
 			select {
 			case <-child:
 				child = nil
 			case <-reader:
 				reader = nil
-			case <-terminate.C:
-				p.signalJob(syscall.SIGTERM, groups, limit)
-				killRound = kill.C
-			case <-killRound:
-				p.signalJob(syscall.SIGKILL, groups, limit)
-			case <-poll.C:
-			case <-deadline.C:
-				finishDeadline()
-				return
+			case <-timer.C:
 			}
+			timer.Stop()
 		}
-		if !time.Now().Before(limit) {
-			finishDeadline()
-			return
-		}
-		p.closeErr = p.pair.Master.Close()
 	})
 	<-p.closeDone
 	return p.closeErr
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }

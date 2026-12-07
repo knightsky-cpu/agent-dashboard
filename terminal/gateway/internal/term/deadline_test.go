@@ -18,16 +18,17 @@ func TestCloseSlowHUPPreservesEscalationOrderAndGrace(t *testing.T) {
 			p.enumerate = func(int) ([]sessionProcess, error) { return members, nil }
 			var sent []syscall.Signal
 			var hupFinished, termSent time.Time
-			var minimumGrace time.Duration
-			started := time.Now()
+			const minimumGrace = 25 * time.Millisecond
 			p.sendSignal = func(_ int, sig syscall.Signal) error {
+				if sig == 0 {
+					return syscall.ESRCH
+				}
 				sent = append(sent, sig)
 				switch sig {
 				case syscall.SIGHUP:
 					// Model a slow first round, beyond the old TERM or KILL time.
 					time.Sleep(delay)
 					hupFinished = time.Now()
-					minimumGrace = (p.closeLimit - time.Since(started)) / 8
 				case syscall.SIGTERM:
 					termSent = time.Now()
 				case syscall.SIGKILL:
@@ -43,9 +44,8 @@ func TestCloseSlowHUPPreservesEscalationOrderAndGrace(t *testing.T) {
 			if !slices.Equal(sent, []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGKILL}) {
 				t.Fatalf("escalation skipped or reordered a round: %v", sent)
 			}
-			// Half the intended remaining-budget grace tolerates scheduling
-			// overhead while refusing an already-ready TERM timer after HUP.
-			if minimumGrace <= 0 || termSent.Sub(hupFinished) < minimumGrace {
+			// T2c-g specifies a fixed closeLimit/16 after the HUP round.
+			if termSent.Sub(hupFinished) < minimumGrace {
 				t.Fatalf("no HUP drain grace: got %v, want at least %v", termSent.Sub(hupFinished), minimumGrace)
 			}
 		})
@@ -64,9 +64,9 @@ func TestCloseExpiredRoundDoesNotStartAnotherSessionScan(t *testing.T) {
 		if expired {
 			afterLimit++
 		}
-		if calls == 2 {
-			// The first scan is the live fast-path check; the HUP round's
-			// scan then exhausts the entry budget before it sends a signal.
+		if calls == 1 {
+			// The first pass uses its scan for HUP too; it exhausts the entry
+			// budget before any ordinary signal can be sent.
 			time.Sleep(80 * time.Millisecond)
 			expired = true
 		}
@@ -84,7 +84,7 @@ func TestCloseExpiredRoundDoesNotStartAnotherSessionScan(t *testing.T) {
 	}
 	// Only finishDeadline's mandatory fresh KILL snapshot is allowed after
 	// expiry; the loop condition must not start another ordinary scan.
-	if calls != 3 || afterLimit != 1 || kills != 1 {
+	if calls != 2 || afterLimit != 1 || kills != 1 {
 		t.Fatalf("extra scan after deadline: scans=%d after-limit=%d kills=%d", calls, afterLimit, kills)
 	}
 }
