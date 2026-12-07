@@ -92,3 +92,13 @@ Base A1 and A1b as committed (`f0fc880`). Same two files. Evidence: `.tmp/lane-a
 Report to `.tmp/lane-a/report-a2.md`.
 
 Both lanes: K1k changed the Claude hook's address rule (whole numbers above 255 end a run). Do not copy it now. Pass K2 moves the rule into one shared module for all three hooks.
+
+## Pass A3 · the agy hook's last two controls fail a behaviour test (lane A, Mac; lead, 2026-12-07)
+
+Branch `p2/agy-hook`, base A2 as committed (ec8dfb9). Tests only. Built in `.worktrees/lane-agy` on the Alpha. Evidence: `.tmp/lane-agy/evidence-a3/agy-59.md` (Charlie review 59: FAIL on F1 and F2; production, privacy and the A2 alarm fix are clean). The lead reproduced both: each mutant passes every behaviour test, and F2 is caught only by the AST parity test, which is not a behaviour test.
+
+1. **`main()`'s outer `except BaseException` (blocking; F1).** Narrowing it (for example to `except ZeroDivisionError`) or removing it passes all 58 tests. Add a test where a failure that only the outer guard catches (for example `signal.signal` or `signal.setitimer` raising while the alarm is installed, or a BaseException escaping the inner stages) still ends with return 0, no stdout or stderr and no partial write.
+2. **The inbox file's `O_NOFOLLOW` (blocking; F2).** Add a behaviour test with a dangling symlink in place of the inbox file: the hook must never create its target. C2's `test_dangling_inbox_file_symlink_never_creates_its_target` in `tests/test_codex_hook.py` shows the shape; write your own.
+3. **Minors F3 to F5.** A pre-existing 0644 inbox file ends 0600 after an append (F3); an explicitly empty `LAB_COLLECTOR_HOME` drops the event and never touches the default home (F4); a newly created home directory is 0700 (F5).
+
+Show each mutant fails a behaviour test with the AST parity test excluded. Run the hook tests, the full Python suite on `/usr/bin/python3` and `/opt/homebrew/bin/python3`, and Node. Report to `.tmp/lane-agy/report-a3.md`.
