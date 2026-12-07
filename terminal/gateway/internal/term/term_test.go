@@ -173,6 +173,11 @@ func TestSlowConsumerBackpressure(t *testing.T) {
 }
 
 func TestCloseDrainsBeforeMasterClose(t *testing.T) {
+	closeDrainsForShells(t)
+}
+
+func closeDrainsForShells(t *testing.T) {
+	t.Helper()
 	for _, shell := range []string{"sh", "dash", "bash"} {
 		t.Run(shell, func(t *testing.T) {
 			path := "/bin/sh"
@@ -188,19 +193,44 @@ func TestCloseDrainsBeforeMasterClose(t *testing.T) {
 	}
 }
 
+// Keep concurrent shutdowns covered without depending on contention to cross
+// TERM; TestCloseDrainOutlastsTermGrace crosses that boundary deterministically.
+func TestCloseDrainsUnderParallelLoad(t *testing.T) {
+	for lane := 0; lane < 10; lane++ {
+		t.Run(strconv.Itoa(lane), func(t *testing.T) {
+			t.Parallel()
+			closeDrainsForShells(t)
+		})
+	}
+}
+
 // Cleanup success must not hide an explicit child failure in Wait.
 func TestClosePreservesNonzeroChildExit(t *testing.T) {
 	closeDrainsBeforeMasterClose(t, "/bin/sh", 7)
 }
 
+func TestCloseDrainOutlastsTermGrace(t *testing.T) {
+	// A scheduled delay makes the writer cross the TERM boundary reliably,
+	// instead of relying on machine load to expose the fixture's old race.
+	closeDrainsWithDelay(t, "/bin/sh", 0, "2.2", 8*time.Second)
+}
+
 func closeDrainsBeforeMasterClose(t *testing.T, shell string, exitCode int) {
+	t.Helper()
+	closeDrainsWithDelay(t, shell, exitCode, "0", 4*time.Second)
+}
+
+func closeDrainsWithDelay(t *testing.T, shell string, exitCode int, delay string, closeLimit time.Duration) {
 	t.Helper()
 	marker := filepath.Join(t.TempDir(), "drained")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// A bare exit inherits the interrupted read's status in dash. Choose the
 	// trap's status explicitly, and only mark success after the entire write.
-	process, err := startForTest(t, ctx, []string{shell, "-c", `stty -opost; trap 'dd if=/dev/zero bs=65536 count=16 2>/dev/null || exit 9; printf drained > "$1" || exit 10; exit "$2"' HUP; printf ready; read value`, "shell", marker, strconv.Itoa(exitCode)}, Options{Rows: 24, Cols: 80, CloseTimeout: 4 * time.Second})
+	// Ignore TERM before forking the shutdown writer so it inherits SIG_IGN:
+	// under load its 1 MiB write can exceed closeLimit/4. This fixture tests
+	// drainage, not TERM escalation; KILL and the deadline still bound it.
+	process, err := startForTest(t, ctx, []string{shell, "-c", `stty -opost; trap 'trap "" TERM; if [ "$3" != 0 ]; then sleep "$3"; fi; dd if=/dev/zero bs=65536 count=16 2>/dev/null || exit 9; printf drained > "$1" || exit 10; exit "$2"' HUP; printf ready; read value`, "shell", marker, strconv.Itoa(exitCode), delay}, Options{Rows: 24, Cols: 80, CloseTimeout: closeLimit})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +242,7 @@ func closeDrainsBeforeMasterClose(t *testing.T, shell string, exitCode int) {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "drained" {
-		t.Fatalf("child could not finish its shutdown output: %q, %v", data, err)
+		t.Fatalf("child could not finish its shutdown output: %q, %v; Wait: %v", data, err, process.Wait(ctx))
 	}
 	for range 2 {
 		err := process.Wait(ctx)

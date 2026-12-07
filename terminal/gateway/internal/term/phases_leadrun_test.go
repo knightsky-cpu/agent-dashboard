@@ -91,35 +91,9 @@ cycle "$1" "$2"
 				if err := os.WriteFile(stop, nil, 0600); err != nil {
 					cleanupErr = fmt.Errorf("stop hopper: %w", err)
 				}
-				until := time.Now().Add(3 * time.Second)
-				quiet := 0
-				for quiet < 50 && time.Now().Before(until) {
-					members, err := sessionProcesses(p.PID())
-					if err != nil {
-						cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cleanup session scan: %w", err))
-						break
-					}
-					if len(members) == 0 {
-						quiet++
-					} else {
-						quiet = 0
-					}
-					groups := make(map[int]bool)
-					for _, m := range members {
-						if m.group > 1 {
-							groups[m.group] = true
-						}
-					}
-					for group := range groups {
-						if err := syscall.Kill(-group, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-							cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cleanup group kill: %w", err))
-						}
-					}
-					time.Sleep(2 * time.Millisecond)
-				}
-				if quiet < 50 {
-					cleanupErr = errors.Join(cleanupErr, errors.New("hopper cleanup did not confirm 50 empty scans"))
-				}
+				refused, err := cleanupSessionGroups(p.PID(), sessionProcesses, syscall.Kill, t.Logf, time.Now().Add(3*time.Second))
+				cleanupErr = errors.Join(cleanupErr, err)
+				t.Logf("cleanup group EPERM observations: %d", refused)
 				// The Process waiter reaps the direct child; orphan successors are
 				// reaped by their OS parent. Do not race that waiter with Wait4.
 				select {
