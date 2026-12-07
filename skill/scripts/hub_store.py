@@ -116,7 +116,20 @@ def _address_free(value):
     number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
     if re.search(number + r"(?:\." + number + r"){3}", value):
         return False
-    for part in re.split(r"[\s\[\]/]+", value):
+    parts = re.split(r"[\s\[\]/]+", value)
+    for part in list(parts):
+        # Scan at label join boundaries; the split above handles whitespace,
+        # brackets and slashes. Do not backtrack to a shorter hex/colon run.
+        if re.search(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{1,2}-){5}[0-9A-Fa-f]{1,2}(?![0-9A-Fa-f])", part):
+            return False
+        for match in re.finditer(r"(?:^|[-_.:])([0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)"
+                                 r"(?![0-9A-Fa-f:.%])(?=$|[-_A-Za-z])", part):
+            run = match.group(1)
+            parts.append(run)
+            # A leading hex label may be joined by a dot or colon. Keep the
+            # full run too, since removing a leading colon can hide IPv6 ::.
+            parts.extend(run[index + 1:] for index, char in enumerate(run) if char in ".:")
+    for part in parts:
         pending, checked = [part], set()
         while pending:
             candidate = pending.pop()

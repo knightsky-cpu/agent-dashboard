@@ -34,7 +34,17 @@ HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invali
                     "2001:db8::1.", "fe80::1:22", "v1.2.3.4",
                     "[2001:db8::1%zone]:8080..", "[2001:db8::1]:8080.%zone",
                     "label/[2001:db8::1]/label", "host [aabb.ccdd.eeff]:22.",
-                    "label 2001:db8::1%zone.:8080", "0xc0.0x00.0x02.0x01", "0300.0.02.01")
+                    "label 2001:db8::1%zone.:8080", "0xc0.0x00.0x02.0x01", "0300.0.02.01",
+                    "2001:db8::1.:8080", "aabb.ccdd.eeff:22.", "AA:BB:CC:DD:EE:FF:22.",
+                    "2001:db8::1/64", "label/2001:db8::1/label", "2001:db8::1.%zone",
+                    "2001:db8:0:0:0:0:0:1:8080%en0",
+                    "host-2001:db8::1", "host_2001:db8::1", "host:2001:db8::1", "lane:2001:db8::1",
+                    "x_2001:db8::1", "a.2001:db8::1", "2001:db8::1-x", "2001:db8::1.x",
+                    "x-::1", "x-::ffff:c000:201", "fe80::1.lan", "2001:db8::1-8080",
+                    "host-aa:bb:cc:dd:ee:ff", "host_aa:bb:cc:dd:ee:ff", "x:aa:bb:cc:dd:ee:ff",
+                    "eth0.aa:bb:cc:dd:ee:ff", "host-aa-bb-cc-dd-ee-ff", "host-aabb.ccdd.eeff",
+                    "aabb.ccdd.eeff.local", "nic_00-1b-63-84-45-e6", "0-1b-63-84-45-e6",
+                    "host-2001:db8::1.:8080", "host_2001:db8::1.%zone", "host_aabb.ccdd.eeff:22.")
 PLAIN_METADATA = ("lane-2", "alpha", "v1.2:x", "release-1.2.3", "167772161", "10.1", "127.1",
                   "0xc0a80001", "1.2.3", "toolu_01ABCdef", "mcp__srv__do_thing", "aabbccddeeff",
                   "a" * 64)
@@ -271,12 +281,35 @@ class HookTests(unittest.TestCase):
             with patch.object(self.hook.os, "write", side_effect=broken):
                 self.call(good)
             self.assertEqual(path.read_bytes(), before)
-        with patch.object(self.hook, "MAX_FILE_BYTES", len(before) + len(appended) - 1):
-            self.call(good)
-        self.assertEqual(path.read_bytes(), before)
         with patch.object(self.hook, "MAX_FILE_BYTES", len(before) + len(appended)):
             self.call(good)
         self.assertEqual(path.read_bytes(), before + appended)
+
+    def test_dead_tail_at_cap_is_closed_by_one_separator_with_rollback_on_failure(self):
+        good = dict(hook_event_name="Stop", session_id="session-1")
+        self.call(good)
+        path = self.home / "inbox/claude-session-1.jsonl"
+        before = path.read_bytes() + b'{"v":1,"kind":'
+        path.write_bytes(before)
+        write = os.write
+        with patch.object(self.hook, "MAX_FILE_BYTES", len(before) + 1):
+            for raises in (False, True):
+                def broken(descriptor, raw):
+                    write(descriptor, raw)
+                    if raises:
+                        raise OSError("synthetic separator failure")
+                    return 0
+
+                with patch.object(self.hook.os, "write", side_effect=broken):
+                    self.call(good)
+                self.assertEqual(path.read_bytes(), before)
+            with patch.object(self.hook.os, "write", wraps=write) as append:
+                self.call(good)
+            self.assertEqual(path.read_bytes(), before + b"\n")
+            self.assertEqual(append.call_count, 1)
+            self.assertEqual(append.call_args[0][1], b"\n")
+            self.call(good)
+            self.assertEqual(path.read_bytes(), before + b"\n")
 
     def test_plain_metadata_and_reference_forms_still_pass(self):
         for value in PLAIN_METADATA:

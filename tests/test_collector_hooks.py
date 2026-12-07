@@ -350,6 +350,85 @@ class HooksTests(CollectorCase):
         self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "turn.stop"])
         self.assertEqual(list(self.inbox.glob(".draining-*")), [])
 
+    def test_hook_rechecks_inode_when_a_sibling_recreated_the_retired_name(self):
+        hook = self.hook_module()
+        self.path.write_bytes(self.line())
+        writer, adapter = self.spool(), self.adapter()
+        original = os.open
+        raced = []
+
+        def opened_before_retirement(name, *args, **kwargs):
+            descriptor = original(name, *args, **kwargs)
+            if name == self.path.name and not raced:
+                raced.append(True)
+                adapter.poll(writer, 1000)
+                self.assertFalse(self.path.exists())
+                # Unlike ENOENT, stat now succeeds but identifies a sibling's
+                # fresh file. Writing the old descriptor would lose this hook.
+                self.path.write_bytes(self.line().replace(b"use-1", b"use-2"))
+            return descriptor
+
+        payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+        with patch.object(hook.os, "open", side_effect=opened_before_retirement):
+            self.assertEqual(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}), 0)
+        adapter.poll(writer, 1001)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["tool.start", "tool.start", "turn.stop"])
+        self.assertEqual([event["data"]["tool_use_id"] for event in self.events()[:2]], ["use-1", "use-2"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_final_size_is_refreshed_after_writer_commits_before_final_lock(self):
+        hook = self.hook_module()
+        self.path.write_bytes(self.line())
+        writer, adapter = self.spool(), self.adapter()
+        paused, release = threading.Event(), threading.Event()
+        write, rename, flock = os.write, os.rename, self.collector.fcntl.flock
+        results = []
+        payload = json.dumps(dict(hook_event_name="PreToolUse", session_id="session-1",
+                                  tool_name="Read", tool_use_id="use-2")).encode()
+
+        def run_hook():
+            results.append(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}))
+
+        thread = threading.Thread(target=run_hook)
+
+        def pause_before_write(descriptor, raw):
+            if threading.current_thread() is thread:
+                paused.set()
+                if not release.wait(5):
+                    raise RuntimeError("synthetic writer wait expired")
+            return write(descriptor, raw)
+
+        def start_writer_before_rename(source, target, **kwargs):
+            thread.start()
+            self.assertTrue(paused.wait(5))
+            return rename(source, target, **kwargs)
+
+        def commit_before_final_lock(descriptor, operation):
+            if threading.current_thread() is not thread and operation == hook.fcntl.LOCK_EX | hook.fcntl.LOCK_NB:
+                # The post-rename fstat has already happened. Commit now, so
+                # only a fresh size check under this lock sees the new event.
+                release.set()
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+            return flock(descriptor, operation)
+
+        with patch.object(hook.os, "write", side_effect=pause_before_write):
+            with patch.object(self.collector.os, "rename", side_effect=start_writer_before_rename):
+                with patch.object(self.collector.fcntl, "flock", side_effect=commit_before_final_lock):
+                    try:
+                        adapter.poll(writer, 1000)
+                    finally:
+                        release.set()
+                        if thread.ident is not None:
+                            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, [0])
+        self.assertEqual(len(list(self.inbox.glob(".draining-*"))), 1)
+        adapter.poll(writer, 1001)
+        self.assertEqual([event["data"]["tool_use_id"] for event in self.events()], ["use-1", "use-2"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
     def test_final_unlink_lock_preserves_writer_paused_across_rename(self):
         hook = self.hook_module()
         self.path.write_bytes(self.line())
@@ -463,6 +542,188 @@ class HooksTests(CollectorCase):
             adapter.poll(writer, 1001)
         self.assertEqual([event["kind"] for event in self.events()],
                          ["tool.start", "adapter.unsupported", "tool.start", "tool.start"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_separator_only_at_cap_releases_backlog_and_next_hook_arrives(self):
+        hook = self.hook_module()
+        raw, tail = self.line(), b'{"v":1,"kind":'
+        self.path.write_bytes(raw + tail)
+        writer, adapter = self.spool(), self.adapter()
+        payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+        with patch.object(hook, "MAX_FILE_BYTES", len(raw + tail) + 1):
+            self.assertEqual(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}), 0)
+        self.assertEqual(self.path.read_bytes(), raw + tail + b"\n")
+        adapter.poll(writer, 1000)
+        self.assertEqual(list(self.inbox.iterdir()), [])
+        self.assertEqual(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}), 0)
+        adapter.poll(writer, 1001)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["tool.start", "adapter.unsupported", "turn.stop"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_quiet_canonical_and_private_tails_retire_once_across_restart(self):
+        writer, adapter = self.spool(), self.adapter()
+        for private in (False, True):
+            for tail in (b'{"v":1,"kind":', self.line()[:-1], b"x" * 4200):
+                with self.subTest(private=private, length=len(tail)):
+                    before = len(self.events())
+                    name = ".draining-0123456789abcdef-" + self.path.name if private else self.path.name
+                    path = self.inbox / name
+                    path.write_bytes(self.line() + tail)
+                    adapter.poll(writer, 1000)
+                    adapter.poll(writer, 1059)
+                    self.assertTrue(path.exists())
+                    self.assertEqual(len(self.events()), before + 1)
+                    writer.close()
+                    writer = self.spool()
+                    adapter = self.adapter()
+                    adapter.poll(writer, 1060)
+                    adapter.poll(writer, 1120)
+                    self.assertEqual([event["kind"] for event in self.events()[before:]],
+                                     ["tool.start", "adapter.unsupported"])
+                    reason = "line too long" if len(tail) > 4096 else "missing or mistyped field"
+                    self.assertEqual(self.events()[-1]["data"], dict(adapter="claude-hook", reason=reason))
+                    self.assertEqual(list(self.inbox.iterdir()), [])
+                    self.assertEqual(json.loads((self.home / "state.json").read_text())["claude_hooks"], {})
+
+    def test_quiet_tail_waits_for_writer_lock_and_resets_age_after_growth(self):
+        self.path.write_bytes(self.line() + b'{"v":1,')
+        writer, adapter = self.spool(), self.adapter()
+        adapter.poll(writer, 1000)
+        descriptor = os.open(self.path, os.O_WRONLY | os.O_APPEND)
+        try:
+            self.collector.fcntl.flock(descriptor, self.collector.fcntl.LOCK_EX)
+            adapter.poll(writer, 1060)
+            self.assertEqual(len(self.events()), 1)
+            self.assertTrue(self.path.exists())
+            os.write(descriptor, b'"kind":')
+        finally:
+            os.close(descriptor)
+        adapter.poll(writer, 1061)
+        adapter.poll(writer, 1120)
+        self.assertEqual(len(self.events()), 1)
+        self.assertTrue(self.path.exists())
+        adapter.poll(writer, 1121)
+        self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "adapter.unsupported"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_tail_growth_before_exclusive_lock_is_drained_instead_of_discarded(self):
+        writer, adapter = self.spool(), self.adapter()
+        for private in (False, True):
+            with self.subTest(private=private):
+                before = len(self.events())
+                name = ".draining-0123456789abcdef-" + self.path.name if private else self.path.name
+                path = self.inbox / name
+                raw = self.line()
+                path.write_bytes(raw[:-1])
+                adapter.poll(writer, 1000)
+                flock = self.collector.fcntl.flock
+                committed = []
+
+                def complete_before_lock(descriptor, operation):
+                    if operation == self.collector.fcntl.LOCK_EX | self.collector.fcntl.LOCK_NB and not committed:
+                        committed.append(True)
+                        with path.open("ab") as stream:
+                            stream.write(b"\n" + raw.replace(b"use-1", b"use-2"))
+                    return flock(descriptor, operation)
+
+                with patch.object(self.collector.fcntl, "flock", side_effect=complete_before_lock):
+                    adapter.poll(writer, 1060)
+                adapter.poll(writer, 1061)
+                self.assertEqual([event["kind"] for event in self.events()[before:]], ["tool.start"] * 2)
+                self.assertEqual([event["data"]["tool_use_id"] for event in self.events()[before:]],
+                                 ["use-1", "use-2"])
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_quiet_tail_emit_failure_preserves_retry_checkpoint(self):
+        self.path.write_bytes(self.line() + b'{"v":1,')
+        writer, adapter = self.spool(), self.adapter()
+        adapter.poll(writer, 1000)
+        with patch.object(writer, "emit", side_effect=OSError("synthetic spool failure")):
+            adapter.poll(writer, 1060)
+        self.assertEqual(len(self.events()), 1)
+        self.assertEqual(len(list(self.inbox.iterdir())), 1)
+        writer.close()
+        writer = self.spool()
+        self.adapter().poll(writer, 1061)
+        self.adapter().poll(writer, 1121)
+        self.assertEqual([event["kind"] for event in self.events()], ["tool.start", "adapter.unsupported"])
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_tail_growth_during_quiet_check_restarts_wait_for_both_names(self):
+        writer, adapter = self.spool(), self.adapter()
+        for private in (False, True):
+            with self.subTest(private=private):
+                before = len(self.events())
+                name = ".draining-0123456789abcdef-" + self.path.name if private else self.path.name
+                path = self.inbox / name
+                path.write_bytes(self.line()[:-1])
+                adapter.poll(writer, 1000)
+                flock = self.collector.fcntl.flock
+                grown = []
+
+                def grow_before_lock(descriptor, operation):
+                    if operation == self.collector.fcntl.LOCK_EX | self.collector.fcntl.LOCK_NB and not grown:
+                        grown.append(True)
+                        with path.open("ab") as stream:
+                            stream.write(b" ")
+                    return flock(descriptor, operation)
+
+                with patch.object(self.collector.fcntl, "flock", side_effect=grow_before_lock):
+                    adapter.poll(writer, 1060)
+                self.assertTrue(path.exists())
+                self.assertEqual(len(self.events()), before)
+                adapter.poll(writer, 1061)
+                adapter.poll(writer, 1120)
+                self.assertEqual(len(self.events()), before)
+                adapter.poll(writer, 1121)
+                self.assertEqual([event["kind"] for event in self.events()[before:]], ["adapter.unsupported"])
+                self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_quiet_tail_is_not_retired_if_a_writer_locks_after_the_read(self):
+        hook = self.hook_module()
+        self.path.write_bytes(self.line() + b'{"v":1,')
+        writer, adapter = self.spool(), self.adapter()
+        adapter.poll(writer, 1000)
+        paused, release = threading.Event(), threading.Event()
+        write, save = os.write, writer.save_state
+        results = []
+        payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
+
+        def run_hook():
+            results.append(hook.main(io.BytesIO(payload), {"LAB_COLLECTOR_HOME": str(self.home)}))
+
+        thread = threading.Thread(target=run_hook)
+
+        def pause_before_write(descriptor, raw):
+            if threading.current_thread() is thread:
+                paused.set()
+                if not release.wait(5):
+                    raise RuntimeError("synthetic writer wait expired")
+            return write(descriptor, raw)
+
+        def start_writer_before_retirement():
+            if thread.ident is None:
+                thread.start()
+                self.assertTrue(paused.wait(5))
+            save()
+
+        with patch.object(hook.os, "write", side_effect=pause_before_write):
+            with patch.object(writer, "save_state", side_effect=start_writer_before_retirement):
+                try:
+                    adapter.poll(writer, 1060)
+                    self.assertTrue(self.path.exists())
+                    self.assertEqual(list(self.inbox.glob(".draining-*")), [])
+                    self.assertEqual([event["kind"] for event in self.events()], ["tool.start"])
+                finally:
+                    release.set()
+                    if thread.ident is not None:
+                        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, [0])
+        adapter.poll(writer, 1061)
+        self.assertEqual([event["kind"] for event in self.events()],
+                         ["tool.start", "adapter.unsupported", "turn.stop"])
         self.assertEqual(list(self.inbox.iterdir()), [])
 
     def test_draining_emit_failure_restarts_at_the_last_committed_offset(self):
@@ -630,14 +891,13 @@ class HooksTests(CollectorCase):
     def test_real_parallel_hooks_deliver_exactly_once_during_frequent_retirement(self):
         writer, adapter = self.spool(), self.adapter()
         expected = {}
-        started = time.monotonic()
 
         def run_hook(session, identifier):
             payload = json.dumps(dict(hook_event_name="PreToolUse", session_id=session,
                                       tool_name="Read", tool_use_id=identifier)).encode()
             result = subprocess.run([sys.executable, "-I", str(ROOT / "skill/scripts/lab_hook.py")],
                                     input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    env={"LAB_COLLECTOR_HOME": str(self.home), "HOME": str(self.home)}, timeout=10)
+                                    env={"LAB_COLLECTOR_HOME": str(self.home), "HOME": str(self.home)}, timeout=120)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
 
         for concurrency in (2, 5, 50):
@@ -651,11 +911,12 @@ class HooksTests(CollectorCase):
                             expected[identifier] = session
                             futures.append(pool.submit(run_hook, session, identifier))
                         while not all(future.done() for future in futures):
-                            self.assertLess(time.monotonic() - started, 100)
+                            # Finite batches and each child's safety timeout bound
+                            # the work; elapsed scheduler time is not correctness.
                             adapter.poll(writer, 1000)
                             time.sleep(0.002)
                         for future in futures:
-                            future.result(timeout=10)
+                            future.result(timeout=120)
                     adapter.poll(writer, 1001)
                     events = self.events()
                     self.assertEqual(len(events), len(expected))

@@ -64,7 +64,20 @@ def _address_free(value):
     number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
     if re.search(number + r"(?:\." + number + r"){3}", value):
         return False
-    for part in re.split(r"[\s\[\]/]+", value):
+    parts = re.split(r"[\s\[\]/]+", value)
+    for part in list(parts):
+        # Scan at label join boundaries; the split above handles whitespace,
+        # brackets and slashes. Do not backtrack to a shorter hex/colon run.
+        if re.search(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{1,2}-){5}[0-9A-Fa-f]{1,2}(?![0-9A-Fa-f])", part):
+            return False
+        for match in re.finditer(r"(?:^|[-_.:])([0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?)"
+                                 r"(?![0-9A-Fa-f:.%])(?=$|[-_A-Za-z])", part):
+            run = match.group(1)
+            parts.append(run)
+            # A leading hex label may be joined by a dot or colon. Keep the
+            # full run too, since removing a leading colon can hide IPv6 ::.
+            parts.extend(run[index + 1:] for index, char in enumerate(run) if char in ".:")
+    for part in parts:
         pending, checked = [part], set()
         while pending:
             candidate = pending.pop()
@@ -213,7 +226,7 @@ def _validate_state(state):
 
 
 def _valid_hook_state(name, entry):
-    # quiet_since is retained for compatibility with saved K1 state.
+    # Keep the K1 state shape; quiet_since now also ages incomplete hook tails.
     return (_hook_source_name(name) is not None
             and isinstance(entry, dict) and set(entry) == {"offset", "dev", "ino", "size", "mtime_ns", "quiet_since"}
             and all(type(entry[key]) is int and entry[key] >= 0
@@ -798,7 +811,15 @@ class ClaudeHooks:
         self.inbox = Path(inbox)
         self.mono = mono
 
-    def _drain(self, spool, descriptor, size, source, state, now):
+    def _lock_quiet_tail(self, descriptor, state):
+        # The caller releases this lock after retiring the canonical name. A
+        # waiting hook must recheck that name before it can write this inode.
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        latest = os.fstat(descriptor)
+        if (latest.st_size, latest.st_mtime_ns) != (state["size"], state["mtime_ns"]):
+            raise OSError("hook tail changed")
+
+    def _drain(self, spool, descriptor, size, source, state, now, torn=False):
         while state["offset"] < size:
             before = state["offset"]
             # One committed line per lock. Nothing buffered survives the unlock;
@@ -824,11 +845,11 @@ class ClaudeHooks:
                 oversized = length > 4096
             finally:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
-            if not complete:
+            if not complete and not torn:
                 break
             kind, data, timestamp = "adapter.unsupported", None, now
             reason = "line too long" if oversized else "missing or mistyped field"
-            if not oversized:
+            if not oversized and complete:
                 try:
                     value = json.loads(raw, parse_constant=_reject_constant)
                     if (not isinstance(value, dict) or type(value.get("v")) is not int
@@ -883,7 +904,10 @@ class ClaudeHooks:
                         elif (info.st_size, info.st_mtime_ns) != (state["size"], state["mtime_ns"]):
                             state.update(size=info.st_size, mtime_ns=info.st_mtime_ns, quiet_since=now)
                         self._drain(spool, descriptor, info.st_size, source, state, now)
-                        if state["offset"] != info.st_size:
+                        torn = state["offset"] != info.st_size
+                        # Allow a slow/live writer to finish; an unchanged tail
+                        # after 60 seconds is recoverable only with no writer lock.
+                        if torn and now - state["quiet_since"] < 60:
                             continue
                         if name == source:
                             latest = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -895,7 +919,13 @@ class ClaudeHooks:
                             tracked[private] = state
                             spool.save_state()
                             try:
-                                os.rename(name, private, src_dir_fd=directory, dst_dir_fd=directory)
+                                if torn:
+                                    self._lock_quiet_tail(descriptor, state)
+                                try:
+                                    os.rename(name, private, src_dir_fd=directory, dst_dir_fd=directory)
+                                finally:
+                                    if torn:
+                                        fcntl.flock(descriptor, fcntl.LOCK_UN)
                             except OSError:
                                 del tracked[private]
                                 raise
@@ -906,10 +936,13 @@ class ClaudeHooks:
                             # Forget the canonical inode on disk before unlink
                             # can free it for reuse by a new canonical file.
                             spool.save_state()
+                        elif torn:
+                            self._lock_quiet_tail(descriptor, state)
+                            fcntl.flock(descriptor, fcntl.LOCK_UN)
                         # Drain anything a writer committed around the rename, then
                         # lock again for the size check and deletion as one step.
                         latest = os.fstat(descriptor)
-                        self._drain(spool, descriptor, latest.st_size, source, state, now)
+                        self._drain(spool, descriptor, latest.st_size, source, state, now, torn=torn)
                         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         if state["offset"] == os.fstat(descriptor).st_size:
                             os.unlink(name, dir_fd=directory)
