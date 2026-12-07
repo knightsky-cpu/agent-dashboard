@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import vm from 'node:vm';
 import { createLoop, planFor, dirtyOf } from '../../skill/assets/ops/js/views.js';
+import { mountPanel as mountAccountsSlot } from '../../skill/assets/ops/js/accounts-slot.js';
 import { mountAccountsPanel } from '../../skill/assets/ops/js/accounts-panel.js';
 
 const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
@@ -11,10 +12,10 @@ const keyed = [['ag', 'id'], ['mc', 'm'], ['dr', 'm'], ['', 'port'], ['', 'ev']]
 
 // Document-ordered flow boxes. Inserting h at y grows every spanning box and shifts
 // every box below y. Scroll reads force the document-end clamp, including on shrink.
-function page(view = 'pipeline', { width = 382, height = 562, header = 36 } = {}) {
+function page(view = 'pipeline', { width = 382, height = 562, header = 36, rubber = false } = {}) {
   const nodes = [], frames = [], calls = [], classes = new Set();
-  let extent = 4000, y = 0, onRender = () => {}, headerRenders = 0, measures = 0;
-  const clamp = () => { y = Math.max(0, Math.min(y, extent - height)); };
+  let extent = 4000, y = 0, onRender = () => {}, headerRenders = 0, measures = 0, styles = 0, queries = 0, comparisons = 0;
+  const clamp = () => { if (rubber) return; y = Math.max(0, Math.min(y, extent - height)); };
   const win = { scrollX: 7, innerHeight: height,
     get scrollY() { clamp(); return y; }, set scrollY(v) { y = v; clamp(); },
     scrollTo(x, top) {
@@ -41,45 +42,46 @@ function page(view = 'pipeline', { width = 382, height = 562, header = 36 } = {}
   };
   function node(id, top, h, cls = '', parent = null, data = {}) {
     const el = { id, top, height: h, classes: new Set(cls.split(' ').filter(Boolean)),
-      parentElement: parent, dataset: { ...data }, isConnected: true, position: 'static', clientWidth: width,
+      parentElement: parent, dataset: { ...data }, isConnected: true, position: 'static', overflowY: 'visible', overflowX: 'visible', clientWidth: width, left: 0,
       get clientHeight() { return this.height; },
+      get scrollHeight() { return this.contentHeight ?? this.height; },
       hasAttribute(a) { return a.startsWith('data-') && Object.hasOwn(this.dataset, a.slice(5)); },
       getAttribute(a) { return this.hasAttribute(a) ? this.dataset[a.slice(5)] : null; },
       matches(s) { return matches(this, s); },
       contains(other) { for (let p = other; p; p = p.parentElement) if (p === this) return true; return false; },
       querySelectorAll(s) { return ordered().filter(n => n !== this && n.isConnected && this.contains(n) && matches(n, s)); },
       querySelector(s) { return this.querySelectorAll(s)[0] || null; },
-      compareDocumentPosition(other) { const list = ordered(); return list.indexOf(this) < list.indexOf(other) ? 4 : 2; },
+      compareDocumentPosition(other) { comparisons++; const list = ordered(); return list.indexOf(this) < list.indexOf(other) ? 4 : 2; },
       getBoundingClientRect() { measures++; const t = this.top - win.scrollY;
-        return { top: t, bottom: t + this.height, height: this.height, width: this.clientWidth }; },
+        return { top: t, bottom: t + this.height, height: this.height, width: this.clientWidth, left: this.left, right: this.left + this.clientWidth }; },
     };
     nodes.push(el); return el;
   }
-  const app = { querySelectorAll: s => ordered().filter(n => n.isConnected && matches(n, s)),
+  const app = { querySelectorAll(s) { queries++; return ordered().filter(n => n.isConnected && matches(n, s)); },
     querySelector(s) { return this.querySelectorAll(s)[0] || null; } };
   const root = { classList: { contains: c => classes.has(c) }, get scrollHeight() { clamp(); return extent; } };
   const sandbox = { window: win, innerWidth: width, innerHeight: height, root, app,
     doc: { hidden: false, documentElement: root, querySelector: s => app.querySelector(s) },
-    hdrEl: header === null ? null : { getBoundingClientRect: () => ({ bottom: header }) }, lgEl: null,
+    hdrEl: header === null ? null : { getBoundingClientRect: () => { measures++; return { bottom: header }; } }, lgEl: null,
     initial: () => ({ pulses: [] }), reduce: (s, a) => a.next || s, deps: {}, dirtyOf,
     DIRTY: ['machines', 'agents', 'ui'], plan: planFor(view), ui: { state: 'expanded' },
     chrome: [], hdr: { render() { headerRenders++; } }, rm: true, PULSE_MS: 5000,
     createLoop, requestAnimationFrame: f => (frames.push(f), frames.length),
-    getComputedStyle: el => ({ position: el.position }), fitGraph: () => false,
+    getComputedStyle: el => { styles++; return { position: el.position, overflowY: el.overflowY, overflowX: el.overflowX }; }, fitGraph: () => false,
   };
   sandbox.chrome.push(sandbox.hdr);
   const stateStart = source.indexOf('// ---------- state ----------'), stateEnd = source.indexOf('const fetchJSON', stateStart);
   const loopStart = source.indexOf('// ---------- the single rAF loop ----------'), loopEnd = source.indexOf('// ---------- sizes ----------', loopStart);
   const api = vm.runInNewContext(source.slice(stateStart, stateEnd) + source.slice(loopStart, loopEnd) + `
     ({ dispatch, subscribe, keep: fn => typeof keepPlace === 'function' ? keepPlace(fn) : fn(),
-      regions(list) { regions = list; }, user(v) { userRender = v; },
+      anchor: () => readerAnchor(), regions(list) { regions = list; }, user(v) { userRender = v; },
       frame(keys) { dirty.clear(); keys.forEach(k => dirty.add(k)); loop.request(); }, errors: () => loop.errors() })`, sandbox);
   const regionNodes = [];
   return { win, calls, nodes, classes, sandbox, node, api,
-    get measures() { return measures; }, get headerRenders() { return headerRenders; },
+    get measures() { return measures; }, get styles() { return styles; }, get queries() { return queries; }, get comparisons() { return comparisons; }, get headerRenders() { return headerRenders; },
     get extent() { return extent; }, set extent(v) { extent = v; clamp(); },
     region(id, top, h) {
-      const el = node(id, top, h); regionNodes.push(el);
+      const el = node(id, top, h, 'region'); regionNodes.push(el);
       api.regions(regionNodes.map((el, i) => ({ el, region: { id: el.id },
         render() { if (i === 0) onRender(); }, resize() {} })));
       return el;
@@ -193,9 +195,9 @@ test('LP10b document order wins; fixed hidden and header-covered boxes are skipp
   assert.equal(first.getBoundingClientRect().top, 120); assert.equal(p.win.scrollY, 1080);
 });
 test('LP10b tall section with only a straddling card falls back to itself', () => {
-  const p = page(); const r = p.region('pipeline', 100, 3000), sg = p.node('sg', 300, 1800, 'sg', r);
-  p.node('straddling-card', 990, 200, 'ag', sg, { id: 'lane-1' }); p.node('next', 2112, 500, 'sg', r); p.win.scrollY = 1000;
-  p.run(() => p.insert(2050, 120)); assert.equal(p.win.scrollY, 1000); assert.equal(p.calls.length, 0);
+  const p = page(); const r = p.region('pipeline', 100, 3000), sg = p.node('sg', 300, 1000, 'sg', r);
+  p.node('straddling-card', 990, 200, 'ag', sg, { id: 'lane-1' }); p.node('next', 1312, 500, 'sg', r); p.win.scrollY = 1000;
+  p.run(() => p.insert(1250, 120)); assert.equal(p.win.scrollY, 1000); assert.equal(p.calls.length, 0);
 });
 test('LP10b gap anchors the first visible section after the gap', () => {
   const p = page(); p.region('above', 100, 700); const read = p.region('panels', 1200, 900); p.win.scrollY = 1000;
@@ -267,10 +269,10 @@ for (const fail of [false, true]) test(`LP10b accounts poll ${fail ? 'failure' :
   const { p, acct, lg } = opsPage(); let poll, pending = [], delta = 0;
   const el = { addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [],
     set innerHTML(v) { if (delta) { p.insert(acct.top + 100, delta); delta = 0; } } };
-  const h = mountAccountsPanel(el, Object.assign(p.ctx(), { fetchJSON: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+  const h = mountAccountsSlot(el, Object.assign(p.ctx(), { importer: async () => ({ mountAccountsPanel: (el, c) => mountAccountsPanel(el, { ...c, setInterval: fn => { poll = fn; return 1; }, clearInterval() {} }) }), fetchJSON: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
     getState: () => ({}), subscribe: p.subscribe, setInterval: fn => { poll = fn; return 1; }, clearInterval() {} }));
   const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-  await flush(); pending.shift().resolve({ enabled: false }); await flush(); poll(); await flush(); delta = 140;
+  await h.ready; await flush(); pending.shift().resolve({ enabled: false }); await flush(); poll(); await flush(); delta = 140;
   const req = pending.shift(); if (fail) req.reject(new Error('synthetic')); else req.resolve({ enabled: false }); await flush();
   assert.equal(lg.getBoundingClientRect().top, 40); assert.equal(p.calls.length, 1); h.destroy();
 });
@@ -342,4 +344,171 @@ test('LP10b bottom tolerance includes two pixels and excludes three', () => {
     assert.equal(p.calls.length, offset === 2 ? 1 : 0);
     if (offset === 2) assert.equal(p.win.scrollY + 562, p.extent);
   }
+});
+
+// LP10c: the grid tracks stretch to their row height; card content does not.
+for (const width of [704, 1440]) for (const delta of [146, -73]) test(`LP10c stretched pl-cols ${width} ${delta}`, () => {
+  const p = page('pipeline', { width, height: width === 704 ? 786 : 900 });
+  const region = p.region('pipeline', 44, 3300), grid = p.node('cols', 260, 3000, 'pl-cols', region);
+  const plan = p.node('plan', 260, 1700, 'sg', grid), build = p.node('build', 260, 1700, 'sg', grid);
+  p.node('short-plan', 290, 64, 'ag', plan, { id: 'plan-1' });
+  const cards = Array.from({ length: 18 }, (_, i) => p.node('build-' + i, 290 + i * 90, 80, 'ag', build, { id: 'build-' + i }));
+  if (width === 704) { p.node('review', 1970, 1700, 'sg', grid); p.node('merge', 1970, 1700, 'sg', grid); p.node('approval', 1970, 1700, 'sg', grid); }
+  else for (const role of ['review', 'merge', 'approval']) p.node(role, 260, 1700, 'sg', grid);
+  p.win.scrollY = 870; const read = cards[7], before = read.getBoundingClientRect().top;
+  p.run(() => { cards.slice(4).forEach(c => { c.top += delta; }); build.height += delta; plan.height += delta; p.extent += delta; });
+  assert.equal(read.getBoundingClientRect().top, before); assert.equal(p.calls.length, 1);
+});
+for (const width of [1180, 1440]) test(`LP10c stretched board ${width}`, () => {
+  const p = page('ops', { width, height: 900, header: 0 });
+  const board = p.node('board', 80, 2500, 'board');
+  const machines = p.region('machines', 80, 2500), pipeline = p.region('pipeline', 80, 2500);
+  machines.parentElement = pipeline.parentElement = board;
+  p.node('short-machine', 120, 180, 'mc', machines, { m: 'alpha' });
+  const role = p.node('build', 300, 2200, 'sg', pipeline);
+  const read = p.node('read', 1040, 100, 'ag', role, { id: 'build-1' }); p.win.scrollY = 1000;
+  p.run(() => { read.top += 132; role.height += 132; machines.height += 132; pipeline.height += 132; });
+  assert.equal(read.getBoundingClientRect().top, 40);
+});
+function scrollingOps() {
+  const p = page('ops', { width: 704, height: 786, header: 0 });
+  const machines = p.region('machines', 80, 1000), machine = p.node('machine', 80, 420, 'mc', machines, { m: 'alpha' });
+  p.node('last-event', 420, 20, 'ev', machine, { ev: 'event-4' });
+  p.region('pipeline', 1092, 1308);
+  const panels = p.region('panels', 2412, 684), log = p.node('log-panel', 2412, 260, 'pn pn-log', panels);
+  const box = p.node('log-box', 2452, 216, 'log', log); box.overflowY = 'auto'; box.contentHeight = 3400;
+  const rows = Array.from({ length: 200 }, (_, i) => p.node('row-' + i, 2456 + i * 17, 17, 'lr', box, { ev: 'event-' + i }));
+  const dispatch = p.node('dispatch', 2684, 200, 'pn pn-disp', panels), tokens = p.node('tokens', 2684, 200, 'pn pn-tok', panels);
+  const acct = p.node('acct', 2896, 200, 'pn pn-acct', panels), legend = p.node('legend', 3108, 600);
+  p.sandbox.lgEl = legend; p.extent = 4100;
+  return { p, log, box, rows, dispatch, tokens, acct, legend };
+}
+for (const path of ['frame', 'subscriber', 'poll']) test(`LP10c duplicate machine/log event and prepend ${path}`, () => {
+  const { p, log, rows } = scrollingOps(); p.win.scrollY = 2484;
+  const before = log.getBoundingClientRect().top;
+  const change = () => rows.forEach(r => { r.top += 17; });
+  if (path === 'frame') p.run(change, ['log']);
+  if (path === 'subscriber') { p.subscribe(change); p.dispatch({ sessions: [] }); }
+  if (path === 'poll') p.poll(change);
+  assert.equal(log.getBoundingClientRect().top, before); assert.equal(p.calls.length, 0);
+});
+for (const overflow of ['hidden', 'clip', 'auto', 'scroll']) test(`LP10c ancestor ${overflow} clips hidden event candidates`, () => {
+  const { p, box, tokens, acct } = scrollingOps(); box.classes.delete('log'); box.overflowY = overflow;
+  p.win.scrollY = 2890;
+  p.run(() => { tokens.height += 60; acct.top += 60; });
+  assert.equal(acct.getBoundingClientRect().top, 6);
+});
+test('LP10c nested horizontal clip rejects an event outside the clip', () => {
+  const p = page(); const r = p.region('pipeline', 100, 3000), clip = p.node('clip', 100, 3000, '', r);
+  clip.overflowX = 'hidden'; clip.clientWidth = 50;
+  const hidden = p.node('hidden-event', 1040, 80, 'ev', clip, { ev: 'hidden' }); hidden.left = 100;
+  const read = p.node('read', 1080, 100, 'ag', r, { id: 'read' }); p.win.scrollY = 1000;
+  p.run(() => { read.top += 80; }); assert.equal(read.getBoundingClientRect().top, 80);
+});
+for (const overflow of ['auto', 'scroll']) test(`LP10c custom inner ${overflow} never anchors its visible row`, () => {
+  const { p, log, box, rows } = scrollingOps(); box.classes.delete('log'); box.overflowY = overflow; p.win.scrollY = 2484;
+  p.run(() => rows.forEach(r => { r.top += 17; })); assert.equal(log.getBoundingClientRect().top, -72); assert.equal(p.calls.length, 0);
+});
+test('LP10c subscriber accounts growth ignores clipped log rows above the legend', () => {
+  const { p, acct, legend } = scrollingOps(); p.win.scrollY = 3100;
+  p.subscribe(() => { acct.height += 140; legend.top += 140; }); p.dispatch({ sessions: [] });
+  assert.equal(legend.getBoundingClientRect().top, 8);
+});
+for (const removed of [1, 2, 3, 4, 5]) test(`LP10c removal hands over through visible chain ${removed}`, () => {
+  const p = page(); const r = p.region('pipeline', 100, 3000), sg = p.node('build', 300, 2300, 'sg', r);
+  const cards = Array.from({ length: 7 }, (_, i) => p.node('c' + i, 1040 + i * 73, 64, 'ag', sg, { id: 'lane-' + i }));
+  p.win.scrollY = 1000; const before = cards[removed].getBoundingClientRect().top;
+  p.run(() => { cards.slice(0, removed).forEach(c => { c.isConnected = false; }); cards.slice(removed).forEach(c => { c.top -= 73 * removed; }); });
+  if (removed <= 4) assert.equal(cards[removed].getBoundingClientRect().top, before);
+  else assert.equal(p.calls.length, 0, 'only four successors are retained before the stable fallback');
+});
+test('LP10c moving the anchor to another role uses its next card', () => {
+  const p = page(); const r = p.region('pipeline', 100, 3000), build = p.node('build', 300, 1800, 'sg', r), review = p.node('review', 2200, 700, 'sg', r);
+  const first = p.node('first', 1040, 64, 'ag', build, { id: 'lane-1' }), next = p.node('next', 1113, 64, 'ag', build, { id: 'lane-2' }); p.win.scrollY = 1000;
+  p.run(() => { first.parentElement = review; first.top = 2240; next.top -= 73; }); assert.equal(next.getBoundingClientRect().top, 113);
+});
+test('LP10c raw key re-find stays inside its nearest stable container', () => {
+  const p = page('ops'); const m = p.region('machines', 100, 600); p.node('duplicate', 420, 20, 'ev', m, { ev: 'shared' });
+  const r = p.region('pipeline', 800, 2500), sg = p.node('build', 800, 1800, 'sg', r);
+  const old = p.node('read', 1040, 80, 'ev', sg, { ev: 'shared' }); p.win.scrollY = 1000; let fresh;
+  p.run(() => { old.isConnected = false; fresh = p.node('fresh', 1120, 80, 'ev', sg, { ev: 'shared' }); });
+  assert.equal(fresh.getBoundingClientRect().top, 40); assert.equal(p.calls.length, 1);
+});
+for (const offset of [-40, 1, 2]) test(`LP10c no-height bottom frame leaves momentum alone offset ${offset}`, () => {
+  const p = page('pipeline', { rubber: true }); p.region('pipeline', 36, 3900);
+  p.win.scrollY = p.extent - 562 - offset; const before = p.win.scrollY;
+  p.run(); assert.equal(p.calls.length, 0); assert.equal(p.win.scrollY, before);
+});
+test('LP10c bottom shrink only uses the browser clamp, even two pixels short', () => {
+  const p = page(); p.region('pipeline', 36, 3900); p.win.scrollY = p.extent - 562 - 2;
+  p.run(() => p.insert(3800, -1)); assert.equal(p.calls.length, 0); assert.equal(p.win.scrollY, p.extent - 562 - 1);
+});
+test('LP10c dispatch with no subscribers does no measurement', () => {
+  const p = page(); p.region('pipeline', 100, 3000); p.win.scrollY = 1000;
+  p.dispatch({ sessions: [] }); assert.equal(p.measures, 0); assert.equal(p.styles, 0);
+});
+for (const keys of [['pulses'], ['pulses', 'agents']]) test(`LP10c pulse frame measurement ${keys}`, () => {
+  const p = page(); p.region('pipeline', 1040, 2000); p.win.scrollY = 1000;
+  p.run(() => {}, keys); assert.equal(p.measures > 0, keys.includes('agents')); assert.equal(p.headerRenders, 1);
+});
+test('LP10c readerAnchor cost: fifty agents, two hundred log rows and ports', t => {
+  const { p } = scrollingOps(); const r = p.nodes.find(n => n.id === 'pipeline'), sg = p.node('build', 1300, 1000, 'sg', r);
+  for (let i = 0; i < 50; i++) p.node('agent-' + i, 1340 + i * 20, 18, 'ag', sg, { id: 'lane-' + i });
+  const bus = p.node('bus', 1092, 180, 'pl-bus', r);
+  for (let i = 0; i < 50; i++) p.node('port-' + i, 1100 + i * 3, 2, '', bus, { port: 'port-' + i });
+  p.win.scrollY = 1800; p.api.anchor();
+  t.diagnostic(`readerAnchor rect=${p.measures} style=${p.styles} query=${p.queries} orderComparisons=${p.comparisons}`);
+  assert.equal(p.queries, 1); assert.equal(p.comparisons, 0); assert.ok(p.styles < 60, 'rect visibility filters style reads'); assert.ok(p.measures < 340);
+});
+test('LP10c keyed card straddling the reader line grows: next card stays put', () => {
+  const p = page(); const r = p.region('pipeline', 100, 3000), sg = p.node('build', 300, 1800, 'sg', r);
+  p.node('span', 990, 100, 'ag', sg, { id: 'span' }); const next = p.node('next', 1100, 80, 'ag', sg, { id: 'next' }); p.win.scrollY = 1000;
+  p.run(() => p.insert(1060, 90)); assert.equal(next.getBoundingClientRect().top, 100);
+});
+for (const key of ['1leading', 'line\nbreak', 'quote"', 'back\\slash', 'end]']) test(`LP10c raw hostile key ${JSON.stringify(key)}`, () => {
+  const p = page(); p.win.CSS = { escape: value => Array.from(value, c => /[a-z]/i.test(c) ? c : '\\' + c.codePointAt(0).toString(16) + ' ').join('') };
+  // Selector-free lookup deliberately does not require a fake CSS parser to decode CSS.escape.
+  for (const target of [p.sandbox.app]) {
+    const original = target.querySelectorAll.bind(target);
+    target.querySelectorAll = selector => { assert.doesNotMatch(selector, /\[data-[^\]]*=/, 'identity values must be compared as raw attributes'); return original(selector); };
+  }
+  const r = p.region('pipeline', 100, 3000), sg = p.node('build', 300, 1800, 'sg', r);
+  const old = p.node('read', 1040, 80, 'ag', sg, { id: key }); p.win.scrollY = 1000; let fresh;
+  const original = sg.querySelectorAll.bind(sg); sg.querySelectorAll = selector => { assert.doesNotMatch(selector, /\[data-[^\]]*=/); return original(selector); };
+  p.run(() => { old.isConnected = false; fresh = p.node('fresh', 1110, 80, 'ag', sg, { id: key }); });
+  assert.equal(fresh.getBoundingClientRect().top, 40);
+});
+for (const path of ['frame', 'subscriber', 'poll']) test(`LP10c failed lookup falls through chain on ${path}`, () => {
+  const p = page(); const r = p.region('pipeline', 100, 3000), sg = p.node('build', 300, 1800, 'sg', r);
+  p.node('read', 1040, 80, 'ag', sg, { id: 'lane-1' }); p.win.scrollY = 1000;
+  const change = () => { sg.querySelectorAll = () => { throw new SyntaxError('synthetic lookup failure'); }; p.sandbox.app.querySelector = () => { throw new SyntaxError('synthetic lookup failure'); }; p.sandbox.app.querySelectorAll = () => { throw new SyntaxError('synthetic lookup failure'); }; sg.top += 70; };
+  if (path === 'frame') p.run(change);
+  if (path === 'subscriber') { p.subscribe(change); p.dispatch({ sessions: [] }); }
+  if (path === 'poll') assert.doesNotThrow(() => p.poll(change));
+  assert.equal(p.win.scrollY, 1070, 'stable fallback survives a failed key lookup');
+});
+const flushAccounts = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+for (const view of ['ops', 'accounts']) for (const stage of ['initial', 'load', 'poll', 'poll-failure', 'cooldown']) test(`LP10c slot ${view} wraps ${stage}`, async () => {
+  const p = page(view); p.region(view === 'ops' ? 'panels' : 'area', 36, 1800); p.extent = 1850; p.bottom();
+  let wrapped = false, delta = 0, poll, cooldown, click, pending = [], paints = [];
+  const el = { addEventListener(_, fn) { click = fn; }, removeEventListener() {}, querySelectorAll: () => [],
+    set innerHTML(value) { paints.push(wrapped); if (delta) { p.extent += delta; delta = 0; } } };
+  const ctx = Object.assign(p.ctx(), { fetchJSON: () => new Promise((resolve, reject) => pending.push({ resolve, reject })), getState: () => ({}),
+    keepPlace: fn => p.api.keep(() => { wrapped = true; try { return fn(); } finally { wrapped = false; } }),
+    importer: async () => ({ mountAccountsPanel: (el, sub) => mountAccountsPanel(el, { ...sub,
+      setInterval: fn => { poll = fn; return 1; }, clearInterval() {}, setTimeout: fn => { cooldown = fn; return 2; }, clearTimeout() {} }) }) });
+  if (stage === 'initial') delta = 140;
+  const handle = mountAccountsSlot(el, ctx);
+  try {
+    await handle.ready; await flushAccounts();
+    if (stage === 'initial') assert.equal(paints[0], true, 'first async mount paint is inside keepPlace');
+    else {
+      if (stage !== 'load') { pending.shift().resolve({ enabled: false }); await flushAccounts(); }
+      paints = []; const before = p.win.scrollY; delta = 140;
+      if (stage === 'load') pending.shift().resolve({ enabled: false });
+      else if (stage === 'cooldown') { delta = 0; click({ target: { closest: () => ({ getAttribute: () => 'refresh' }) } }); delta = 140; paints = []; cooldown(); }
+      else { poll(); await flushAccounts(); const req = pending.shift(); if (stage === 'poll-failure') req.reject(new Error('synthetic')); else req.resolve({ enabled: false }); }
+      await flushAccounts(); assert.deepEqual(paints, [true]); assert.equal(p.win.scrollY, before + 140);
+    }
+  } finally { handle.destroy(); }
 });

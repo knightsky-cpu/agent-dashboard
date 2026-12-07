@@ -47,7 +47,7 @@ function dispatch(action) {
   if (next === state) return;
   for (const k of dirtyOf(state, next)) dirty.add(k);
   state = next;
-  keepPlace(() => {
+  if (subs.size) keepPlace(() => {
     for (const fn of subs) { try { fn(state); } catch (e) { /* a subscriber never stops the page */ } }
   });
   loop.request();
@@ -159,50 +159,106 @@ if (inspEl && plan.inspector) chrome.push(inspector.mount(inspEl, ctxFor(null)))
 // ---------- the single rAF loop ----------
 let regions = [];
 const pageLocked = () => root.classList.contains('card-open') || ui.state === 'max';
-const cssEsc = s => (window.CSS && window.CSS.escape ? window.CSS.escape(s)
-  : String(s).replace(/["\\]/g, '\\$&').replace(/[\x00-\x1f\x7f]/g, c => '\\' + c.charCodeAt(0).toString(16) + ' '));
 const anchorKeys = [['.ag', 'data-id'], ['.mc', 'data-m'], ['.dr', 'data-m'], ['', 'data-port'], ['', 'data-ev']];
+const stableSelector = '.region, .pl-bus, .sg, .pn, #legend';
+const keyedSelector = '.ag[data-id], .mc[data-m], .dr[data-m], [data-port], [data-ev]';
+const stableContainer = el => {
+  for (let n = el; n && n !== app; n = n.parentElement) if (n.matches(stableSelector)) return n;
+  return null;
+};
 function readerAnchor() {
   const top = Math.max(0, hdrEl ? hdrEl.getBoundingClientRect().bottom : 0);
-  const stable = new Set([...regions.map(r => r.el), ...app.querySelectorAll('.pl-bus, .sg, .pn')]);
-  if (lgEl) stable.add(lgEl);
-  const candidates = [...new Set([...stable, ...app.querySelectorAll('.ag[data-id], .mc[data-m], .dr[data-m], [data-port], [data-ev]')])]
-    .sort((a, b) => a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1);
-  const visible = candidates.filter(el => {
-    if (!el.isConnected || getComputedStyle(el).position === 'fixed') return false;
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && rect.bottom > top && rect.top < innerHeight
-      && (stable.has(el) || rect.top >= top);
-  });
-  let el = visible[0];
-  if (!el) return null;
-  // Stay inside a section spanning the reader line, rather than jumping to the next section.
-  while (el.getBoundingClientRect().top < top) {
-    const child = visible.find(n => n !== el && el.contains(n));
-    if (!child) break;
-    el = child;
+  const rects = new Map(), styles = new Map();
+  const rectOf = el => { if (!rects.has(el)) rects.set(el, el.getBoundingClientRect()); return rects.get(el); };
+  const styleOf = el => { if (!styles.has(el)) styles.set(el, getComputedStyle(el)); return styles.get(el); };
+  const visible = [], byElement = new Map(), roots = [];
+  // querySelectorAll already supplies document order. Off-screen candidates need no style read.
+  for (const el of app.querySelectorAll(stableSelector + ', ' + keyedSelector)) {
+    if (!el.isConnected) continue;
+    const rect = rectOf(el), stable = el.matches(stableSelector);
+    if (!(rect.width > 0 && rect.height > 0 && rect.bottom > top && rect.top < innerHeight)
+      || (!stable && rect.top < top)) continue;
+    if (styleOf(el).position === 'fixed') continue;
+    let lo = Math.max(top, rect.top), hi = Math.min(innerHeight, rect.bottom);
+    let left = rect.left, right = rect.right, clipped = false;
+    for (let p = el.parentElement; p && p !== app && p !== root; p = p.parentElement) {
+      const st = styleOf(p);
+      // Inner scrolling moves its content independently of the document. Anchor on its panel instead.
+      if (st.position === 'fixed' || p.matches('.log')
+        || (/^(auto|scroll)$/.test(st.overflowY) && p.scrollHeight > p.clientHeight)) { clipped = true; break; }
+      if (/^(hidden|clip|auto|scroll)$/.test(st.overflowY)) {
+        const box = rectOf(p); lo = Math.max(lo, box.top); hi = Math.min(hi, box.bottom);
+      }
+      if (/^(hidden|clip|auto|scroll)$/.test(st.overflowX)) {
+        const box = rectOf(p); left = Math.max(left, box.left); right = Math.min(right, box.right);
+      }
+      if (hi <= lo || right <= left) { clipped = true; break; }
+    }
+    if (clipped) continue;
+    const entry = { el, top: rect.top, children: [] };
+    visible.push(entry); byElement.set(el, entry);
+    let parent = el.parentElement;
+    while (parent && !byElement.has(parent)) parent = parent.parentElement;
+    (parent ? byElement.get(parent).children : roots).push(entry);
   }
-  let fallback = el;
-  while (fallback && !stable.has(fallback)) fallback = fallback.parentElement;
-  const key = anchorKeys.find(([cls, attr]) => el.matches(cls + '[' + attr + ']'));
-  const selector = key ? key[0] + '[' + key[1] + '="' + cssEsc(el.getAttribute(key[1])) + '"]' : null;
-  return { el, selector, fallback, top: el.getBoundingClientRect().top,
-    fallbackTop: fallback ? fallback.getBoundingClientRect().top : 0 };
+  const choose = entries => {
+    let fallback = null;
+    for (const entry of entries) {
+      if (entry.top >= top) return fallback || entry;
+      const child = choose(entry.children);
+      if (child && child.top >= top) return child;
+      // Inspect all spanning grid peers before falling back to an empty stretched track.
+      if (!fallback) fallback = child || entry;
+    }
+    return fallback;
+  };
+  const anchor = choose(roots);
+  if (!anchor) return null;
+  const container = stableContainer(anchor.el);
+  const record = entry => {
+    const key = anchorKeys.find(([cls, attr]) => entry.el.matches(cls + '[' + attr + ']'));
+    return { el: entry.el, top: entry.top, key, value: key ? entry.el.getAttribute(key[1]) : null };
+  };
+  const chain = [record(anchor)];
+  if (chain[0].key) {
+    for (let i = visible.indexOf(anchor) + 1; i < visible.length && chain.length < 5; i++) {
+      const entry = visible[i];
+      if (entry.el.matches(keyedSelector) && stableContainer(entry.el) === container) chain.push(record(entry));
+    }
+    if (container) chain.push({ el: container, top: rectOf(container).top, key: null });
+  }
+  return { container, chain };
+}
+function findAnchor(entry, container) {
+  if (!container || !container.isConnected) return null;
+  if (!entry.key) return entry.el.isConnected && stableContainer(entry.el) === container ? entry.el : null;
+  // Identity values never enter CSS syntax: CSS.escape's identifier escapes need not be parsed as strings.
+  const [cls, attr] = entry.key, selector = cls + '[' + attr + ']';
+  for (const scope of [container, app]) {
+    try {
+      for (const el of scope.querySelectorAll(selector)) {
+        if (el.isConnected && el.getAttribute(attr) === entry.value && stableContainer(el) === container) return el;
+      }
+    } catch (e) { /* A failed lookup hands over to the next entry, ultimately the stable container. */ }
+  }
+  return null;
 }
 // Subscribers and asynchronous modules can repaint outside the frame, so all three paths share this boundary.
 function keepPlace(fn) {
   if (userRender || window.scrollY <= 0 || pageLocked()) return fn();
-  const bottom = window.scrollY + innerHeight >= root.scrollHeight - 2;
+  const beforeHeight = root.scrollHeight;
+  const bottom = window.scrollY + innerHeight >= beforeHeight - 2;
   const anchor = bottom ? null : readerAnchor();
   const result = fn();
   if (userRender || pageLocked()) return result;
   let dy = 0;
-  if (bottom) dy = Math.max(0, root.scrollHeight - innerHeight) - window.scrollY;
-  else if (anchor) {
-    const keyed = anchor.selector ? app.querySelector(anchor.selector) : anchor.el;
-    const el = keyed && keyed.isConnected ? keyed : anchor.fallback;
-    if (el && el.isConnected) dy = el.getBoundingClientRect().top
-      - (keyed && keyed.isConnected ? anchor.top : anchor.fallbackTop);
+  if (bottom) {
+    if (root.scrollHeight > beforeHeight) dy = Math.max(0, root.scrollHeight - innerHeight) - window.scrollY;
+  } else if (anchor) {
+    for (const entry of anchor.chain) {
+      const el = findAnchor(entry, anchor.container);
+      if (el) { dy = el.getBoundingClientRect().top - entry.top; break; }
+    }
   }
   if (Math.abs(dy) >= 0.5) window.scrollTo(window.scrollX, window.scrollY + dy);
   return result;
@@ -228,7 +284,7 @@ const loop = createLoop({
         } catch (e) { /* one region never stops the others */ }
       }
     };
-    if (d.size) keepPlace(render); else render();
+    if ([...d].some(k => k !== 'pulses')) keepPlace(render); else render();
     userRender = false;
     if (pulsing()) loop.request();
   },

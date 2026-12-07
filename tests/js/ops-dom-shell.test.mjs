@@ -366,7 +366,7 @@ test('accounts slot: mounts the panel with the contract ctx and links accounts.c
   };
   const v = accounts.mount(el, { ...acctCtx(), importer: async () => mod, addSheet: n => sheets.push(n) });
   await v.ready;
-  assert.deepEqual(calls[0][2], ['fetchJSON', 'getState', 'openPanel', 'subscribe']);
+  assert.deepEqual(calls[0][2], ['fetchJSON', 'getState', 'keepPlace', 'openPanel', 'subscribe']);
   assert.equal(calls[0][1], el);
   assert.deepEqual(sheets, ['accounts']);
   v.render(initial(), new Set(['agents']));

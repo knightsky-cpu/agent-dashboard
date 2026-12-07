@@ -11,7 +11,7 @@ const NOOP = { update() {}, destroy() {} };
 // ctx: the shell ctx plus {fetchJSON, getState, subscribe, openPanel, esc}; injectable {importer, addSheet}.
 function slot(el, ctx, exportName, onMissing) {
   let handle = null, dead = false;
-  const sub = { fetchJSON: ctx.fetchJSON, getState: ctx.getState, subscribe: ctx.subscribe, openPanel: ctx.openPanel };
+  const sub = { fetchJSON: ctx.fetchJSON, getState: ctx.getState, subscribe: ctx.subscribe, openPanel: ctx.openPanel, keepPlace: ctx.keepPlace };
   const ready = (async () => {
     let mod;
     try {

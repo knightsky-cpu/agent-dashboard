@@ -175,12 +175,12 @@ function controller(el, ctx, render, onAct) {
   const onClick = (evt) => {
     const t = evt && evt.target && typeof evt.target.closest === 'function' ? evt.target.closest('[data-act]') : null;
     const act = t && typeof t.getAttribute === 'function' ? t.getAttribute('data-act') : null;
-    if (act) onAct(act, { s, load, paint });
+    if (act) onAct(act, { s, load, paint, repaint });
   };
   el.addEventListener('click', onClick);
   const unsub = ctx.subscribe ? ctx.subscribe(() => paint()) : null;
   const iv = timers.si(() => { load(PATH); }, POLL_MS);
-  paint();
+  repaint();
   load(PATH);
 
   return {
@@ -224,9 +224,9 @@ export function mountAccountsPanel(el, ctx) {
       + (list.length ? '<section class="acc-ctxs" aria-label="Context per session"><h3>Context per session</h3><ul>'
         + list.map(contextHtml).join('') + '</ul></section>' : '')
       + '</section>';
-  }, (act, { s, load, paint }) => {
+  }, (act, { s, load, paint, repaint }) => {
     if (act !== 'refresh' || s.cooldown != null || s.dead) return;
-    s.cooldown = s.timers.st(() => { s.cooldown = null; paint(); }, COOLDOWN_MS);
+    s.cooldown = s.timers.st(() => { s.cooldown = null; repaint(); }, COOLDOWN_MS);
     paint();
     load(PATH + '?refresh=1');
   });
