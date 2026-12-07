@@ -147,7 +147,7 @@ test('P2 cards, inspector, counters and run log show metadata and declared lab, 
   assert.match(cardHTML(card), /Declared/);
   const html = inspectorHTML(s, { type: 'agent', machine: 'alpha', name: 'lane-1' }, { now: () => NOW + 60040 });
   assert.match(html, /Waiting for approval/);
-  assert.match(html, /60 s/);
+  assert.match(html, /1 m 00 s/);
   assert.match(html, /Last tool outcome/);
   assert.ok(!html.includes('PRIVATE-CONTENT'));
   const log = logHTML(s);
@@ -238,7 +238,7 @@ test('P2 hook identifier cards distinguish observed identity from records and sh
 test('P2 pipeline card reports elapsed approval wait with its injected render clock', () => {
   const s = ev(seed(), event(1, 'approval.wait'));
   const c = buildModel(s).ports.find(c => c.name === 'lane-1');
-  assert.match(cardHTML(c, undefined, NOW + 60010), /60 s/);
+  assert.match(cardHTML(c, undefined, NOW + 60010), /1 m 00 s/);
 });
 
 test('P2 compaction log names its actual hook harness and never reads content', () => {

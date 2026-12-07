@@ -2069,7 +2069,7 @@ test('P2 mounted inspector uses the page clock for elapsed approval waits', asyn
   const inspector = mount(host, { ...x.ctx, selected: () => ({ type: 'agent', machine: 'alpha', name: 'claude hook #1' }) });
   t.after(() => inspector.destroy());
   inspector.render(x.s);
-  assert.match(host.textContent, /Waiting for approval.*60 s/);
+  assert.match(host.textContent, /Waiting for approval.*1 m 00 s/);
 });
 
 for (const reduced of [false, true]) test(`P2c Event order keeps its warning with hook links, reduced=${reduced}`, t => {
@@ -2204,7 +2204,7 @@ test('P2c mounted pipeline passes its render clock to elapsed wait lines', t => 
   const el = x.doc.createElement('div'); x.doc.body.append(el);
   const pipeline = mountPipeline(el, { ...x.ctx, view: 'pipeline' }); t.after(() => pipeline.destroy());
   pipeline.render(x.s);
-  assert.match(el.textContent, /Waiting for approval · 60 s/);
+  assert.match(el.textContent, /Waiting for approval · 1 m 00 s/);
   assert.doesNotMatch(el.textContent, /Waiting for approval · time unknown/);
 });
 

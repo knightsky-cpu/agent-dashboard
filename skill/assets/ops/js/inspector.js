@@ -68,7 +68,8 @@ const latestPulse = (state, test) => {
   return null;
 };
 const sourceLine = (c, id, kind) => (id == null ? '' : '<div class="src"><b>source event #' + c.e(id) + '</b>' + (kind ? ' · ' + c.e(kind) : '') + '</div>');
-const hookBlock = (c, a, deps) => hookLines(a, typeof deps?.now === 'function' ? deps.now() : deps?.now).map(line => c.row('Hook metadata', c.e(line))).join('');
+const hookBlock = (c, a, deps) => hookLines(a, typeof deps?.now === 'function' ? deps.now() : deps?.now).map(line => c.row('Hook metadata', c.e(line))).join('')
+  + c.row('Hook state', 'Older state is outside the history window.');
 const linksBlock = (c, state, m, a, group = 'agents') => {
   const drawn = drawnHookEdges(state), id = JSON.stringify([m.id, group, a.name]);
   const edges = drawn.filter(e => e.from === id || e.to === id);

@@ -1479,10 +1479,10 @@ for (const opener of ['port', 'role']) for (const view of ['pipeline', 'ops'])
       fire(target, 'click');
       const dialog = x.el.querySelector('.pl-pop-card');
       assert.equal(x.el.querySelector('.pl-popover').hidden, false);
-      assert.match(dialog.textContent, /Waiting for approval: Write · 60 s/);
+      assert.match(dialog.textContent, /Waiting for approval: Write · 1 m 00 s/);
       assert.doesNotMatch(dialog.textContent, /time unknown/);
       x.ctx.now = () => 1030000;
       x.handle.render(x.s, new Set(['agents']));
-      assert.match(dialog.textContent, /Waiting for approval: Write · 90 s/);
+      assert.match(dialog.textContent, /Waiting for approval: Write · 1 m 30 s/);
     } finally { x.handle.destroy(); }
   });

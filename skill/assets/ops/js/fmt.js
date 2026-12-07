@@ -18,6 +18,12 @@ export const dur = s => s >= 86400 ? Math.floor(s / 86400) + ' d ' + Math.floor(
   : Math.max(1, Math.floor(s / 60)) + ' m';
 export const ago = s => s < 60 ? s + ' s ago' : dur(s) + ' ago';
 
+// Approval ages retain seconds below an hour and hours until two full days.
+export const waitDur = s => s < 60 ? Math.floor(s) + ' s'
+  : s < 3600 ? Math.floor(s / 60) + ' m ' + String(Math.floor(s % 60)).padStart(2, '0') + ' s'
+  : s < 172800 ? Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' m'
+  : dur(s);
+
 export const pct = (v, digits = 0) => typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) + '%' : '?';
 
 // Adds the page's ?k= key (read from a location.search string) to a same-origin URL.

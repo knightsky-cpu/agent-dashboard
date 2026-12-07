@@ -120,8 +120,8 @@ test('P2c pure notes describe mapped drawn links and disclose the history bounda
   assert.match(dispatchHTML(mapped), /Observed links/);
 });
 
-test('P2c cards and inspector disclose older state outside the history window', () => {
-  assert.match(cardHTML(buildModel(seed()).ports[0]), /older.*outside.*history window/i);
+test('P2e cards omit history-window noise while inspector keeps the disclosure', () => {
+  assert.doesNotMatch(cardHTML(buildModel(seed()).ports[0]), /history window/i);
   assert.match(inspectorHTML(seed(), { type: 'agent', machine: 'alpha', name: 'lane-1' }), /older.*outside.*history window/i);
 });
 

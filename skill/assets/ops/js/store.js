@@ -1,6 +1,7 @@
 // The page state and its pure reducer (docs/p4-design.md §6). Never mutates its inputs;
 // `now` arrives in the action and the status functions arrive in `deps`.
 import { matchProcs } from './match.js';
+import { waitDur } from './fmt.js';
 
 // Only an observed hand-off travels between identifiers.
 export const PACKET_KINDS = Object.freeze(['message.send']);
@@ -165,7 +166,7 @@ function replayHooks(log, lastId) {
   const agent = (e, d, session = d.session_id, id = actorId(d)) => {
     const key = scope(e.hostId, d.harness, session, id);
     if (!agents.has(key)) agents.set(key, { key, hostId: e.hostId, harness: d.harness, sessionId: session, agentId: id || null,
-      firstId: e.id, pid: null, currentTool: null, openTools: {}, lastToolOk: null, lastTurnResult: null, wait: null, lab: null });
+      firstId: e.id, pid: null, currentTool: null, openTools: {}, openToolOrder: [], lastToolOk: null, lastTurnResult: null, wait: null, lab: null });
     return agents.get(key);
   };
   const link = (e, type, from, to) => {
@@ -184,7 +185,7 @@ function replayHooks(log, lastId) {
     if (e.kind === 'session.end') {
       endedSessions.add(sessionKey);
       for (const b of agents.values()) if (b.hostId === e.hostId && b.harness === d.harness && b.sessionId === d.session_id) {
-        b.wait = null; b.openTools = {}; b.currentTool = null;
+        b.wait = null; b.openTools = {}; b.openToolOrder = []; b.currentTool = null;
       }
     }
     if (!HOOK_KINDS.includes(e.kind) && !agents.has(key)) continue;
@@ -201,7 +202,11 @@ function replayHooks(log, lastId) {
       waits.set(key, e);
     } else if (CLOSE_WAIT.has(e.kind)) closeWait(a, e);
     if (e.kind === 'tool.start' && d.tool_use_id && d.tool_name) {
-      if (!endedSessions.has(sessionKey) && !endedTools.get(key)?.has(d.tool_use_id)) a.openTools = { ...a.openTools, [d.tool_use_id]: d.tool_name };
+      if (!endedSessions.has(sessionKey) && !endedTools.get(key)?.has(d.tool_use_id)) {
+        // Integer-like ids enumerate before other object keys, regardless of start order.
+        if (!own(a.openTools, d.tool_use_id)) a.openToolOrder.push(d.tool_use_id);
+        a.openTools = { ...a.openTools, [d.tool_use_id]: d.tool_name };
+      }
       if (d.harness === 'codex') a.lastTurnResult = 'unknown';
     }
     if (e.kind === 'tool.end') {
@@ -209,9 +214,10 @@ function replayHooks(log, lastId) {
       endedTools.get(key).add(d.tool_use_id);
       const { [d.tool_use_id]: ended, ...rest } = a.openTools;
       a.openTools = rest;
+      a.openToolOrder = a.openToolOrder.filter(id => id !== d.tool_use_id);
       a.lastToolOk = typeof d.ok === 'boolean' ? d.ok : null;
     }
-    a.currentTool = Object.values(a.openTools).at(-1) ?? null;
+    a.currentTool = own(a.openTools, a.openToolOrder.at(-1)) ?? null;
     if (e.kind === 'turn.start' && d.harness === 'codex') a.lastTurnResult = 'unknown';
     if (e.kind === 'turn.stop') a.lastTurnResult = typeof d.ok === 'boolean' ? d.ok : 'unknown';
     if (d.harness === 'codex' && a.lastTurnResult === null) a.lastTurnResult = 'unknown';
@@ -292,7 +298,7 @@ export function hookLines(a, nowMs) {
     ...(h.currentTool ? ['Current tool: ' + h.currentTool] : []),
     ...(h.lastToolOk !== null ? ['Last tool outcome: ' + (h.lastToolOk ? 'ok' : 'failed')] : []),
     ...(h.wait ? ['Waiting for approval' + (h.wait.tool ? ': ' + h.wait.tool : '')
-      + (Number.isFinite(nowMs) && h.wait.since !== null ? ' · ' + Math.max(0, Math.floor((nowMs - h.wait.since * 1000) / 1000)) + ' s' : ' · time unknown')] : []),
+      + (Number.isFinite(nowMs) && h.wait.since !== null ? ' · ' + waitDur(Math.max(0, Math.floor((nowMs - h.wait.since * 1000) / 1000))) : ' · time unknown')] : []),
     ...(h.lastTurnResult !== null ? ['Last turn: ' + (h.lastTurnResult === true ? 'ok' : h.lastTurnResult === false ? 'failed' : 'unknown')] : []),
     ...(h.lab ? ['Declared lab: ' + Object.entries(h.lab).map(([k, v]) => k + '=' + v).join(', ')] : []),
   ])];
