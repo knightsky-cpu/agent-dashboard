@@ -365,6 +365,18 @@ Branch `t3/t2c-pty`, base T2c-h as committed (8c0656b). Same files as T2c. Evide
 
 Report to `.tmp/lane-w/report-t2c-i.md`.
 
+### Pass T2c-l · the dash drain on macOS explained; zsh joins every shell test (lead, 2026-12-07)
+
+Branch `t3/t2c-pty`, base T2c-k as committed and rebased on main (the lead names the hash). Built on the **Charlie** (Linux) in a lane clone, with Go 1.27.4 at `~/sdk/go1.27.4/bin` (put it first on PATH) and the AGENTS.md section 5 environment. The macOS runs are lead-run. Evidence: `.tmp/lane-w/evidence-t2c-l/` holds the lead's real-process run of T2c-k on the Alpha (`w-leadrun.log`; race run 1 in `go-w-d1.log` FAILED `TestCloseDrainSlowDashWriter` 10 of 10 at load about 2, race run 2 in `go-w-d2.log` passed all 119) and the T2c-k report.
+
+1. **Why dash loses its shutdown output (blocking; diagnosis first).** In the failing run every dash lane logged the hang-up at once, then the drain marker never appeared and Wait reported `signal: killed`, while sh and bash passed in the same run. Find the cause from the code, the logs and the shells' documented behaviour (how dash, bash, macOS `/bin/sh` and zsh handle SIGHUP and traps when the PTY master hangs up, and with job control). Write it down with evidence. Then:
+   - if the fixture's assumptions are wrong for dash (for example a trap that dash does not run after a hang-up, or a write to the dead terminal), fix the fixture, tests only;
+   - if the gateway's Close kills a shell that is still inside the drain deadline the design promises, **stop and report**: that is a production change this pass does not authorize.
+2. **zsh in every shell test (blocking; owner, 2026-12-07: the Macs use zsh).** The reference desktop terminal starts `$SHELL -l` (zsh on the Macs) and sends one SIGHUP. Add zsh, started as a login shell, to the shell matrix of every Close test: drain under load, the HUP and TERM phases, background jobs in their own groups, and the no-orphan sweep. Skip with a clear message only where zsh is absent. Say which cases exist on Linux and which need the lead's macOS run.
+3. **Lead-run list.** Name the exact commands the lead runs on the Alpha (real enumeration, `-race`, the loaded runs), so the lead can qualify both shells on both systems.
+
+Report the rates over 10 runs per shell, idle and under 8 CPU burners you start and stop by exact pid. Report to `.tmp/lane-w/report-t2c-l.md`.
+
 ### Pass T2b-m · split Kill and split single-use credentials fail every run; the seam matrix widened (lead, 2026-12-07)
 
 Branch `t3/t2b-gate`, base T2b-l as committed (517aa85). Tests only. Evidence: `.tmp/lane-g/evidence-t2b-m/`, holding `agy-60.md` (Echo review 60 of T2b-i to T2b-l: FAIL on F1 and F2; vet, full suite, -race x5, -count=500, loaded runs and three builds all pass) and `crosscheck-t2b-l.json` (no blocking; XC60-1, -2, -T1, -T2 minor). Production is correct. Each item is a test that does not yet fail reliably on a behaviour-changing mutant, under the owner's T2b-k standard.
