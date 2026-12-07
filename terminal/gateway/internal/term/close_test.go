@@ -30,6 +30,7 @@ func fakeProcess(t *testing.T) *Process {
 		}
 		return nil
 	}
+	p.ownGroupSignal = func(syscall.Signal) error { return syscall.ESRCH }
 	p.foreground = func() (int, error) { return 101, nil }
 	return p
 }

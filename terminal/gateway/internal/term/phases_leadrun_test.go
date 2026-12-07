@@ -23,7 +23,23 @@ func TestLeadRunCloseGroupHopperTwentyTimes(t *testing.T) {
 	runHopperTwentyTimes(t, true)
 }
 
+func TestLeadRunCloseParallelSameGroupLeaderDiesOnHUP(t *testing.T) {
+	if _, err := sessionProcesses(-1); err != nil {
+		t.Fatalf("session enumeration refused: %v", err)
+	}
+	for lane := 0; lane < 10; lane++ {
+		t.Run(strconv.Itoa(lane), func(t *testing.T) {
+			t.Parallel()
+			runHopperTrials(t, false, true, 40)
+		})
+	}
+}
+
 func runHopperTwentyTimes(t *testing.T, newGroup bool) {
+	runHopperTrials(t, newGroup, false, 20)
+}
+
+func runHopperTrials(t *testing.T, newGroup, leaderDies bool, runs int) {
 	t.Helper()
 	if _, err := sessionProcesses(-1); err != nil {
 		t.Fatalf("session enumeration refused: %v", err)
@@ -52,13 +68,19 @@ cycle "$1" "$2"
 		t.Fatal(err)
 	}
 	survivorRuns := 0
-	for run := 0; run < 20; run++ {
+	for run := 0; run < runs; run++ {
 		t.Run(strconv.Itoa(run), func(t *testing.T) {
 			stop := filepath.Join(t.TempDir(), "stop")
 			ready := filepath.Join(t.TempDir(), "ready")
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			p, err := Start(ctx, []string{shell, "-c", `trap '' HUP TERM; "$1" "$2" "$3" "$4" & while [ ! -f "$4" ]; do :; done; printf ready; read value`, "shell", shell, script, stop, ready}, Options{Rows: 24, Cols: 80, CloseTimeout: 1200 * time.Millisecond})
+			leader := `trap '' HUP TERM; "$1" "$2" "$3" "$4" & while [ ! -f "$4" ]; do :; done; printf ready; read value`
+			if leaderDies {
+				// Ordinary leader exits on HUP. Only the detached hopper
+				// ignores it, exposing early completion after reap and EOF.
+				leader = `"$1" "$2" "$3" "$4" & while [ ! -f "$4" ]; do :; done; printf ready; read value`
+			}
+			p, err := Start(ctx, []string{shell, "-c", leader, "shell", shell, script, stop, ready}, Options{Rows: 24, Cols: 80, CloseTimeout: 1200 * time.Millisecond})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -139,9 +161,7 @@ cycle "$1" "$2"
 			waitCtx, done := context.WithTimeout(context.Background(), time.Second)
 			defer done()
 			_ = p.Wait(waitCtx)
-			if !newGroup {
-				requireGone(t, p.PID())
-			}
+			requireGone(t, p.PID())
 			survived := false
 			for check := 0; check < 50; check++ {
 				members, scanErr := sessionProcesses(p.PID())
@@ -165,7 +185,7 @@ cycle "$1" "$2"
 	if newGroup {
 		// Owner accepts best-effort cleanup without kernel containment. A live
 		// member is an observation here; registered cleanup must still remove it.
-		t.Logf("group hopper: %d of 20 runs left a live member after Close", survivorRuns)
+		t.Logf("group hopper: %d of %d runs left a live member after Close", survivorRuns, runs)
 	}
 }
 

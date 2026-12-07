@@ -242,18 +242,32 @@ func TestCloseFinalSnapshotKillsEveryFreshGroup(t *testing.T) {
 	close(p.childDone)
 	close(p.readDone)
 	calls := 0
+	killed := map[int]bool{}
+	termed := map[int]time.Time{}
 	p.enumerate = func(int) ([]sessionProcess, error) {
 		calls++
 		time.Sleep(12 * time.Millisecond)
-		if calls == 4 {
-			return []sessionProcess{{202, 202}, {203, 203}, {204, 204}}, nil
+		if calls < 4 {
+			return nil, nil
 		}
-		return nil, nil
+		var members []sessionProcess
+		for group := 202; group <= 204; group++ {
+			if !killed[-group] {
+				members = append(members, sessionProcess{group, group})
+			}
+		}
+		return members, nil
 	}
-	killed := map[int]bool{}
 	p.sendSignal = func(group int, sig syscall.Signal) error {
-		if calls != 4 || sig != syscall.SIGKILL || group > -202 || group < -204 || killed[group] {
-			t.Fatalf("not a fresh final-snapshot kill: group=%d sig=%v scan=%d", group, sig, calls)
+		if calls < 4 || group > -202 || group < -204 || killed[group] {
+			t.Fatalf("not a fresh final member: %d %v scan=%d", group, sig, calls)
+		}
+		if sig == syscall.SIGTERM {
+			termed[group] = time.Now()
+			return nil
+		}
+		if sig != syscall.SIGKILL || termed[group].IsZero() || time.Since(termed[group]) < p.closeLimit/16 {
+			t.Fatalf("missing final member grace: %d %v", group, sig)
 		}
 		killed[group] = true
 		return nil

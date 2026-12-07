@@ -13,13 +13,14 @@ func TestCloseKillsEveryFreshHoppingGroup(t *testing.T) {
 	for seed := uint64(1); seed <= 3; seed++ {
 		t.Run(time.Duration(seed).String(), func(t *testing.T) {
 			p := fakeProcess(t)
-			p.closeLimit = 300 * time.Millisecond
+			p.closeLimit = time.Second
 			close(p.childDone)
 			close(p.readDone)
 			random := rand.New(rand.NewPCG(seed, seed+1))
 			group, misses, consecutiveMisses, kills := 1000, 0, 0, 0
 			p.enumerate = func(int) ([]sessionProcess, error) {
-				group++ // A successor always moves to a new group before the next scan.
+				// A successor moves after KILL; keep its group stable long enough
+				// for TERM grace. Moving faster is accepted best-effort cleanup.
 				if kills == 4 {
 					return nil, nil
 				}
@@ -40,6 +41,7 @@ func TestCloseKillsEveryFreshHoppingGroup(t *testing.T) {
 				}
 				if sig == syscall.SIGKILL {
 					kills++ // Model a successor forked just before each of the first 3 kills.
+					group++
 				}
 				return nil
 			}
@@ -90,17 +92,25 @@ func TestCloseEarlyCompletionKillsFromFinalFreshScan(t *testing.T) {
 	close(p.childDone)
 	close(p.readDone)
 	scans, kills := 0, 0
+	var termAt time.Time
 	p.enumerate = func(int) ([]sessionProcess, error) {
 		scans++
 		time.Sleep(12 * time.Millisecond)
-		if scans == 4 {
+		if scans >= 4 && kills == 0 {
 			return []sessionProcess{{202, 202}}, nil
 		}
 		return nil, nil
 	}
 	p.sendSignal = func(group int, sig syscall.Signal) error {
-		if group != -202 || sig != syscall.SIGKILL || scans != 4 {
-			t.Fatalf("final kill used stale membership or wrong signal: %d %v scan=%d", group, sig, scans)
+		if group != -202 || scans < 4 {
+			t.Fatalf("wrong final target: %d scan=%d", group, scans)
+		}
+		if sig == syscall.SIGTERM {
+			termAt = time.Now()
+			return nil
+		}
+		if sig != syscall.SIGKILL || termAt.IsZero() || time.Since(termAt) < p.closeLimit/16 {
+			t.Fatalf("final kill lacked TERM grace: %v", sig)
 		}
 		kills++
 		return nil
@@ -195,7 +205,7 @@ func TestCloseFinalKillRejectsOverrun(t *testing.T) {
 	p.enumerate = func(int) ([]sessionProcess, error) {
 		scans++
 		time.Sleep(12 * time.Millisecond)
-		if scans == 4 {
+		if scans >= 4 {
 			return []sessionProcess{{202, 202}}, nil
 		}
 		return nil, nil

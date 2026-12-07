@@ -25,24 +25,25 @@ type Options struct {
 }
 
 type Process struct {
-	pair       *pty.Pair
-	cmd        *exec.Cmd
-	output     chan []byte
-	closing    chan struct{}
-	readDone   chan struct{}
-	childDone  chan struct{}
-	closeDone  chan struct{}
-	closeOnce  sync.Once
-	readMu     sync.Mutex
-	pending    []byte
-	readErr    error
-	waitErr    error
-	closeErr   error
-	closeLimit time.Duration
-	enumerate  func(int) ([]sessionProcess, error)
-	sendSignal func(int, syscall.Signal) error
-	foreground func() (int, error)
-	source     io.Reader
+	pair           *pty.Pair
+	cmd            *exec.Cmd
+	output         chan []byte
+	closing        chan struct{}
+	readDone       chan struct{}
+	childDone      chan struct{}
+	closeDone      chan struct{}
+	closeOnce      sync.Once
+	readMu         sync.Mutex
+	pending        []byte
+	readErr        error
+	waitErr        error
+	closeErr       error
+	closeLimit     time.Duration
+	enumerate      func(int) ([]sessionProcess, error)
+	sendSignal     func(int, syscall.Signal) error
+	ownGroupSignal func(syscall.Signal) error
+	foreground     func() (int, error)
+	source         io.Reader
 }
 
 var childSignals sync.Once
@@ -123,6 +124,7 @@ func start(ctx context.Context, args []string, options Options, enumerate func(i
 		return os.ErrProcessDone
 	}
 	process.cmd = command
+	process.ownGroupSignal = func(sig syscall.Signal) error { return syscall.Kill(-process.PID(), sig) }
 	if err := command.Start(); err != nil {
 		pair.Close()
 		return nil, err
@@ -266,10 +268,31 @@ func (p *Process) Close() error {
 		entry := time.Now()
 		limit := entry.Add(p.closeLimit)
 		groups := make(map[int]bool)
+		// These timestamps authorize grace only, never a target: other groups
+		// must still occur in the current successful membership snapshot.
+		termed := make(map[int]time.Time)
+		killReadyGroups := func(groups map[int]bool, deadline time.Time) {
+			for group := range groups {
+				if !deadline.IsZero() && !time.Now().Before(deadline) {
+					return
+				}
+				if at, ok := termed[group]; !ok {
+					_ = p.sendSignal(-group, syscall.SIGTERM)
+					termed[group] = time.Now()
+				} else if time.Since(at) >= p.closeLimit/16 {
+					_ = p.sendSignal(-group, syscall.SIGKILL)
+				}
+			}
+		}
+		ownGone := false
+		var ownTermEnd time.Time
 		finishDeadline := func() {
 			// The final kill is mandatory even if an OS enumeration or signal syscall
 			// consumed the budget. Only this branch takes an unbudgeted fresh snapshot.
 			p.signalJob(syscall.SIGKILL, groups, time.Time{})
+			if !ownGone {
+				_ = p.ownGroupSignal(syscall.SIGKILL)
+			}
 			p.closeErr = context.DeadlineExceeded
 			p.pair.Master.Close()
 		}
@@ -309,6 +332,25 @@ func (p *Process) Close() error {
 				reader = nil
 			default:
 			}
+			// The session's original group has a fixed identity while it has
+			// members: its ID cannot be reused in that interval. After the leader
+			// exits, kill this group independently of non-atomic enumeration, then
+			// require ESRCH. Once absent, latch that fact and never target it again.
+			if child == nil && reader == nil && !ownGone && phase != hupPhase && !now.Before(termAt) {
+				if ownTermEnd.IsZero() {
+					_ = p.ownGroupSignal(syscall.SIGTERM)
+					ownTermEnd = time.Now()
+				} else if time.Since(ownTermEnd) >= p.closeLimit/16 {
+					_ = p.ownGroupSignal(syscall.SIGKILL)
+					if time.Now().Before(limit) {
+						ownGone = errors.Is(p.ownGroupSignal(0), syscall.ESRCH)
+					}
+				}
+			}
+			if !time.Now().Before(limit) {
+				finishDeadline()
+				return
+			}
 			if child == nil && reader == nil && err == nil && len(members) == 0 {
 				emptyScans++
 				if emptySince.IsZero() {
@@ -316,19 +358,22 @@ func (p *Process) Close() error {
 				}
 				if emptyScans >= 3 && now.Sub(emptySince) >= 20*time.Millisecond {
 					// Non-atomic scans can miss a fork. End every successful close with
-					// a final fresh-snapshot KILL, even before the scheduled KILL round.
+					// a final fresh snapshot, escalating each member with TERM grace.
 					members, err = p.enumerate(p.PID())
 					if !time.Now().Before(limit) {
 						finishDeadline()
 						return
 					}
-					p.snapshotGroups(groups, members, err)
-					p.signalGroups(syscall.SIGKILL, groups, limit)
+					// A failed final scan never authorizes foreground/PID fallback.
+					if err == nil {
+						p.snapshotGroups(groups, members, nil)
+						killReadyGroups(groups, limit)
+					}
 					if !time.Now().Before(limit) {
 						finishDeadline()
 						return
 					}
-					if err == nil && len(members) == 0 {
+					if err == nil && len(members) == 0 && ownGone {
 						p.closeErr = p.pair.Master.Close()
 						return
 					}
@@ -350,10 +395,18 @@ func (p *Process) Close() error {
 				finishDeadline()
 				return
 			case phase == deadlinePhase || (phase == killPhase && !now.Before(killAt)):
-				p.signalGroups(syscall.SIGKILL, groups, limit)
+				killReadyGroups(groups, limit)
 				phase = deadlinePhase
 			case phase == termPhase && !now.Before(termAt):
-				p.signalGroups(syscall.SIGTERM, groups, limit)
+				for group := range groups {
+					if !time.Now().Before(limit) {
+						break
+					}
+					if _, ok := termed[group]; !ok {
+						_ = p.sendSignal(-group, syscall.SIGTERM)
+						termed[group] = time.Now()
+					}
+				}
 				killAt = afterRound(entry.Add(p.closeLimit/2), time.Now(), limit, p.closeLimit/16)
 				phase = killPhase
 			case phase == hupPhase:
