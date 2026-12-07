@@ -260,6 +260,24 @@ class HookTests(unittest.TestCase):
         self.call(good)
         self.assertEqual(len(self.lines()), 2)
 
+    def test_partial_write_then_keyboard_interrupt_rolls_back_silently(self):
+        good = self.payload("Stop")
+        self.call(good)
+        path = self.home / "inbox/codex-session-1.jsonl"
+        before = path.read_bytes()
+        original = os.write
+
+        def interrupted(descriptor, raw):
+            self.assertEqual(original(descriptor, raw[:13]), 13)
+            raise KeyboardInterrupt("synthetic interrupted append")
+
+        with patch.object(self.hook.os, "write", side_effect=interrupted) as write:
+            self.call(good)
+        write.assert_called_once()
+        self.assertEqual(path.read_bytes(), before)
+        self.call(good)
+        self.assertEqual(len(self.lines()), 2)
+
     def test_dead_writer_tail_is_preserved_and_separated_in_one_capped_write(self):
         clock = patch.object(self.hook.time, "time", return_value=1000)
         clock.start()
@@ -1002,6 +1020,26 @@ class HookTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(len(path.read_bytes().splitlines()), 2)
 
+    def test_empty_collector_home_drops_without_touching_default_home(self):
+        self.home.mkdir()
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"HOME": str(self.home)}, clear=True):
+            with redirect_stdout(out), redirect_stderr(err):
+                result = self.hook.main(io.BytesIO(json.dumps(self.payload("Stop")).encode()),
+                                        {"LAB_COLLECTOR_HOME": ""})
+        self.assertEqual((result, out.getvalue(), err.getvalue()), (0, "", ""))
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_new_collector_home_is_private_under_permissive_umask(self):
+        previous = os.umask(0o022)
+        try:
+            self.assertFalse(self.home.exists())
+            self.call(self.payload("Stop"))
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
+        self.assertEqual(len(self.lines()), 1)
+
     def valid_input_of_size(self, size):
         # Keep the oversized content syntactically valid: invalid JSON would
         # still be dropped if the byte cap were accidentally removed.
@@ -1077,6 +1115,37 @@ class HookTests(unittest.TestCase):
         self.assertEqual(len(waits), 3)
         for actual, expected in zip(waits, (0.5, 0.3, 0.1)):
             self.assertAlmostEqual(actual, expected)
+
+    def test_descriptor_at_exact_deadline_drops_without_select_or_read(self):
+        stream = type("SyntheticFD", (), {"fileno": lambda self: 17})()
+        ticks = [0.0, 0.5]
+
+        def monotonic():
+            return ticks.pop(0) if len(ticks) > 1 else ticks[0]
+
+        with patch.object(self.hook.time, "monotonic", side_effect=monotonic):
+            with patch.object(self.hook.select, "select", return_value=([17], [], [])) as select:
+                with patch.object(self.hook.os, "read", side_effect=[b"{}", b""]) as read:
+                    result = self.hook._read_input(stream)
+        self.assertIsNone(result)
+        select.assert_not_called()
+        read.assert_not_called()
+
+    def test_ipv6_literal_names_are_rejected_independently_of_case(self):
+        for value in ("2001-DB8--1.IPV6-LITERAL.NET", "2001-db8--1.IPv6-Literal.net",
+                      "fe80--1s4.IPV6-literal.net"):
+            with self.subTest(value=value):
+                for name, field in (("Stop", "session_id"), ("PreToolUse", "tool_name"),
+                                    ("PreToolUse", "tool_use_id"), ("SubagentStart", "agent_id")):
+                    event = self.hook._metadata(dict(self.payload(name), **{field: value}), {})
+                    self.assertIsNone(event, (name, field, value))
+                event = self.hook._metadata(dict(self.payload("SubagentStart"), agent_type=value), {})
+                self.assertNotIn("agent_type", event["data"])
+                for field in ("LAB_AGENT_ID", "LAB_ROLE", "LAB_TASK_ID", "LAB_PARENT_AGENT"):
+                    event = self.hook._metadata(self.payload("Stop"), {field: value})
+                    self.assertNotIn("lab", event["data"], (field, value))
+                self.call(dict(self.payload("PreToolUse"), tool_name=value))
+                self.assertEqual(self.lines(), [])
 
     def test_compaction_trigger_is_a_closed_enum(self):
         for trigger in ("manual", "auto", "other", "AUTO", "arbitrary text allowed", "a" * 64):
@@ -1167,10 +1236,35 @@ class HookTests(unittest.TestCase):
         os.mkfifo(path, 0o600)
         reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         try:
-            self.call(self.payload("Stop"))
+            # Linux permits flock on a FIFO; macOS may reject it first. Make
+            # both platforms reach the regular-file guard for the same reason.
+            with patch.object(self.hook.fcntl, "flock", return_value=None) as flock:
+                self.call(self.payload("Stop"))
             self.assertEqual(os.read(reader, 8192), b"")
+            flock.assert_not_called()
         finally:
             os.close(reader)
+
+    def test_post_lock_symlink_to_retired_inode_receives_no_bytes(self):
+        inbox = self.home / "inbox"
+        inbox.mkdir(parents=True, mode=0o700)
+        path = inbox / "codex-session-1.jsonl"
+        path.write_bytes(b"")
+        retired = path.with_name(".draining-synthetic")
+        original = self.hook.fcntl.flock
+
+        def replace_with_symlink(descriptor, operation):
+            original(descriptor, operation)
+            path.rename(retired)
+            path.symlink_to(retired.name)
+
+        with patch.object(self.hook.fcntl, "flock", side_effect=replace_with_symlink) as flock:
+            with patch.object(self.hook.os, "write", wraps=os.write) as write:
+                self.call(self.payload("Stop"))
+        flock.assert_called_once()
+        write.assert_not_called()
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(retired.read_bytes(), b"")
 
     def test_stat_enoent_after_lock_retries_without_writing_retired_inode(self):
         self.call(self.payload("Stop"))
