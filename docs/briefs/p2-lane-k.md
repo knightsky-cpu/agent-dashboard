@@ -81,7 +81,7 @@ Base K1e as committed (the lead names the hash). Same files as K1e. Evidence: `.
 1. **The address check (blocking; review 34 B1, B2; cross-check ADDR-K1e-1, ADDR-K1e-2, A11/A12, FP).** A value is refused if any of these holds:
    - (a) It contains four dot-separated numeric parts anywhere (the existing rule, kept).
    - (b) Inside any maximal run of the characters `[0-9A-Fa-f:.]`, wherever the run starts, with no join character required, some window of the run is an address. Cut the run into tokens at every `.` and `:`, keeping the separators. A window is any sequence of 1 to 10 consecutive tokens, with its separators. The window's first token may also be cut to any suffix of its last 4 characters, and its last token to any prefix of its first 4 characters. A window is an address when:
-     - it parses as `ipaddress.IPv6Address` with at least two non-empty hex groups (so a bare `::` or `::1` is not refused);
+     - it parses as `ipaddress.IPv6Address` and contains at least one hex digit (so `::1`, `g::1`, `::1.ad` and `[::1]:22` are refused; only a bare `::` with no digits is not);
      - it is a colon MAC: six groups of 1 or 2 hex digits;
      - it is a Cisco dotted MAC: three groups of 4 hex digits;
      - or it is an IPv4-mapped form that (a) misses.
@@ -108,3 +108,6 @@ Base K1e as committed (the lead names the hash). Same files as K1e. Evidence: `.
    - The hook's retry loop is bounded by a `time.monotonic()` deadline of 100 ms, not by a count of sleeps (review 34 N2). Its worst case under persistent contention is then about 100 ms plus one sleep. Keep the existing contention tests.
 
 Report to `.tmp/lane-k/report-k1f.md`.
+
+**Lead resolution of the first K1f stop (2026-12-06).** The builder found that item 1(b)'s "at least two non-empty hex groups" contradicted the evidence values `g::1` and `::1.ad`, and the existing `[::1]:22` test. The rule is now: any window that parses as IPv6 and contains a hex digit is an address. This errs on the side of privacy, and loopback is refused like any other address. A value such as `mod::add` is now refused as well. That is accepted: refusing drops the field and never captures content. Continue from the provisional work already in the worktree.
+
