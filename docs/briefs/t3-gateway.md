@@ -401,3 +401,10 @@ Branch `t3/t2b-gate`, base T2b-k as committed (8307d5d). Same files as T2b-i. Ev
    - F5: give `TestGetTouchOverlap` a timeout with headroom under load.
 
 Run the session package `-count=200`, and `-race -count=20` under load. Report to `.tmp/lane-g/report-t2b-l.md`. Its review goes to the Echo, which has Go; the Bravo lanes have none.
+
+**T2b-l stop 1, lead resolution (2026-12-07).** The builder's RED test is a real defect on the base. `endLocked` deletes the session, stops its timer and writes the SessionEnded audit before it queues the id in `ended.ids`. A panic in the audit writer (or in the timer's `Stop`) therefore loses OnEnd, although the session is gone. The brief's own contract in item 2 (OnEnd exactly once) is the approved behaviour, so this pass now includes one production change:
+- In `endLocked`, append the id to `ended.ids` directly after `delete(s.sessions, id)`, before the ticket drop, `timer.Stop` and the audit record. Nothing else in production changes.
+- Keep the builder's `seam_panic_test.go` as the RED test for it (it failed 4 of 4 on the base for the reason the report gives). Add a timer-`Stop` panic case.
+- Item 2's seam matrix is corrected to the seams each operation reaches. The audit writer and the timer's `Stop`: Kill, Revoke, RevokeDevice and Rotate; assert the lock is released, the ended session is refused and OnEnd ran exactly once. The random source: Rotate only, which reads it before ending anything; assert the lock is released, the old session is still valid and OnEnd did not run. AfterFunc: Rotate only, which arms the new session after ending the old one; assert the lock is released, the old session is refused and OnEnd ran exactly once.
+- Known limit, not fixed here: a panic in AfterFunc or in the SessionRotated audit leaves the new session in the table without its id reaching the caller. Kill and RevokeDevice still end it. Record it in the report.
+- The "finish without defer" mutant must still fail the test. Then continue with items 1 and 3 and the full verification as written.
