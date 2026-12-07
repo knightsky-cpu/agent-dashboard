@@ -100,3 +100,15 @@ Tests: RED first for every control; mutants under the full bar (AGENTS.md sectio
 ### PW1 stop 1 resolution (lead, 2026-12-07)
 
 Registering `tap.js` is part of PW1. You may also change `skill/assets/ops/index.html`: add `tap` to the `data-modules` list, and change nothing else in that file. Change `tests/test_ops_routes.py` only if its module-list test needs the new name. Then finish verification as the brief says: full Node and Python suites, scratch mutants, and the report.
+
+### Pass PW1b · the Pipeline pop-up card stays on screen (lead visual check, 2026-12-07)
+
+Base PW1 as committed. In the Lab Ops app on the Duo, inner portrait at 669 × 951, a Pipeline agent card (`.insp.pl-pop-card`, inside `.pl-popover`) opens shifted left, with half of it off the screen.
+
+The cause: PW1's phone rule in `chrome.css` targets every `.insp`. It gives the card `left: calc(... / 2)` and `transform: translateX(-50%)`. But `.pl-pop-card` is `position: relative` inside the `.pl-popover` grid, which already centres it, so the two shifts add up.
+
+Required:
+- Keep `.pl-pop-card` centred by its popover only, at the top, below the header. Exclude it from the fixed top-centre rule, or make the rule apply only to the fixed side inspector.
+- Make sure no other card is caught by the same rule: the Holo card, the Ring/shared inspector on Graph, Machines cards and Run Log row cards.
+
+Tests: RED first. Add a geometry test asserting that every card overlay's box lies inside the visible viewport at 382 × 562, 669 × 951 and 786 × 669, including `.pl-pop-card` in its popover. Report to `.tmp/lane-pw-p/report-pw1b.md`.
