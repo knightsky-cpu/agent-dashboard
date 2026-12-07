@@ -42,3 +42,14 @@ Base FX1 as committed (632c699, on `p4/web-fixes`; the lead names the rebased ha
 4. **Minors (F6, F7):** source-contract assertions for the band tracks (1fr 2fr) and `.pl-cols` `align-items:start`; a test that repeated `columns()` calls keep the same column elements.
 
 Show each review 84 mutant (M3c, M3d, M7, M8, M9, M13, M14) and the test that kills it. Tests and rules as in FX1. Report to `.tmp/lane-fx/report-fx1b.md`.
+
+## Pass FX1c · FX1b fixes from review 86 (lane FX, Bravo; lead, 2026-12-07)
+
+Base FX1b as committed (1dc5a22, rebased on main; the lead names the hash). Evidence: `.tmp/lane-fx/evidence/agy-86.md` (review 86: FAIL; every review 84 mutant now killed). Same files.
+
+1. **Cards never hop columns when few remain (blocking; F1, production fix).** `stackColumns` keeps its bucket count at the CSS track count (`Math.max(1, count)`), never `min(count, nodes.length)`; empty buckets are already dropped. Test the reviewer's cases on both pages: fewer cards than tracks after a refresh, and cards removed from the middle; no card changes column, no stack splits or merges.
+2. **Focused roles use one column (blocking; F2).** A test that focusing a role in band mode lays out one column with no empty container; mutant "drop `focused ||`" must fail.
+3. **The machines page observes its own element (blocking; F3).** The mock observer records its targets and the test asserts the machines container is observed; deleting `ro.observe(el)` must fail.
+4. **Minor (F4):** a source-contract assertion that stack mode keeps `.pl-cols` as a one-column grid.
+
+Show each mutant and the test that kills it. Report to `.tmp/lane-fx/report-fx1c.md`.
