@@ -3,6 +3,7 @@ package term
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -50,6 +51,7 @@ cycle "$1" "$2"
 	if err := os.WriteFile(script, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
+	survivorRuns := 0
 	for run := 0; run < 20; run++ {
 		t.Run(strconv.Itoa(run), func(t *testing.T) {
 			stop := filepath.Join(t.TempDir(), "stop")
@@ -60,47 +62,76 @@ cycle "$1" "$2"
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Stop successors even when a scan misses a fork. Every signal below is
-			// restricted to a PID or group in a fresh scan of this test's session.
-			cleanup := func() {
-				_ = os.WriteFile(stop, nil, 0600)
+			// Stop successors even when a scan misses a fork. Signal only exact
+			// groups found by fresh scans of this test's session, never old groups.
+			cleanup := func() error {
+				var cleanupErr error
+				if err := os.WriteFile(stop, nil, 0600); err != nil {
+					cleanupErr = fmt.Errorf("stop hopper: %w", err)
+				}
 				until := time.Now().Add(3 * time.Second)
 				quiet := 0
 				for quiet < 50 && time.Now().Before(until) {
 					members, err := sessionProcesses(p.PID())
 					if err != nil {
-						return
+						cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cleanup session scan: %w", err))
+						break
 					}
 					if len(members) == 0 {
 						quiet++
 					} else {
 						quiet = 0
 					}
+					groups := make(map[int]bool)
 					for _, m := range members {
 						if m.group > 1 {
-							_ = syscall.Kill(-m.group, syscall.SIGKILL)
+							groups[m.group] = true
 						}
-						_ = syscall.Kill(m.pid, syscall.SIGKILL)
+					}
+					for group := range groups {
+						if err := syscall.Kill(-group, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+							cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cleanup group kill: %w", err))
+						}
 					}
 					time.Sleep(2 * time.Millisecond)
 				}
+				if quiet < 50 {
+					cleanupErr = errors.Join(cleanupErr, errors.New("hopper cleanup did not confirm 50 empty scans"))
+				}
+				// The Process waiter reaps the direct child; orphan successors are
+				// reaped by their OS parent. Do not race that waiter with Wait4.
+				select {
+				case <-p.childDone:
+				case <-time.After(time.Second):
+					cleanupErr = errors.Join(cleanupErr, errors.New("hopper child was not reaped"))
+				}
+				return cleanupErr
 			}
 			// Join the watchdog before cleanup returns, so it cannot signal a
 			// session after this subtest has finished or its temp files disappear.
-			watchDone := make(chan struct{})
-			watchdog := time.AfterFunc(4*time.Second, func() { defer close(watchDone); cleanup() })
+			watchDone := make(chan error, 1)
+			watchdog := time.AfterFunc(4*time.Second, func() { watchDone <- cleanup() })
 			t.Cleanup(func() {
 				if !watchdog.Stop() {
-					<-watchDone
+					if err := <-watchDone; err != nil {
+						t.Error(err)
+					}
 				}
-				cleanup()
+				if err := cleanup(); err != nil {
+					t.Error(err)
+				}
 			})
 			acceptClose := guardProcess(t, p)
 			if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(50 * time.Millisecond)
+			closeStarted := time.Now()
 			err = closeProcess(p)
+			elapsed := time.Since(closeStarted)
+			if elapsed > p.closeLimit+500*time.Millisecond {
+				t.Fatalf("Close exceeded limit plus scheduling slack: %v", elapsed)
+			}
 			if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal(err)
 			}
@@ -108,16 +139,33 @@ cycle "$1" "$2"
 			waitCtx, done := context.WithTimeout(context.Background(), time.Second)
 			defer done()
 			_ = p.Wait(waitCtx)
-			requireGone(t, p.PID())
+			if !newGroup {
+				requireGone(t, p.PID())
+			}
+			survived := false
 			for check := 0; check < 50; check++ {
 				members, scanErr := sessionProcesses(p.PID())
-				if scanErr != nil || len(members) != 0 {
-					t.Fatalf("hopper survived in later scan %d: members=%d err=%v", check, len(members), scanErr)
+				if scanErr != nil {
+					t.Fatalf("later session scan %d: %v", check, scanErr)
+				}
+				if len(members) != 0 {
+					if !newGroup {
+						t.Fatalf("hopper survived in later scan %d: members=%d", check, len(members))
+					}
+					survived = true
 				}
 				time.Sleep(2 * time.Millisecond)
 			}
-			t.Logf("Close result: %v; 50 later scans empty", err)
+			if survived {
+				survivorRuns++
+			}
+			t.Logf("Close result: %v; elapsed: %v; live member in 50 later scans: %t", err, elapsed, survived)
 		})
+	}
+	if newGroup {
+		// Owner accepts best-effort cleanup without kernel containment. A live
+		// member is an observation here; registered cleanup must still remove it.
+		t.Logf("group hopper: %d of 20 runs left a live member after Close", survivorRuns)
 	}
 }
 
