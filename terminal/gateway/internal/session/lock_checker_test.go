@@ -8,54 +8,39 @@ import (
 	"testing"
 )
 
-type lockDiagnostics struct{ errors []string }
-
-func (*lockDiagnostics) Helper()             {}
-func (d *lockDiagnostics) Error(args ...any) { d.errors = append(d.errors, fmt.Sprint(args...)) }
-func (d *lockDiagnostics) Errorf(format string, args ...any) {
-	d.errors = append(d.errors, fmt.Sprintf(format, args...))
-}
-
-// Fixtures exercise the checker itself so syntax restrictions cannot quietly
-// disappear, and ordinary lock-preserving refactors stay accepted.
-func TestLockCheckerRecognisesOwnership(t *testing.T) {
+func TestStateRuleRejectsEscapesAndMisplacedLocks(t *testing.T) {
+	const shape = `package session
+ type Table struct { mu sync.Mutex; state *tableState; config Config }
+ type tableState struct { killed bool }
+ func(t *Table) with(fn func(*tableState)){ t.mu.Lock(); defer t.mu.Unlock(); fn(t.state) }
+ func(s *tableState) clear(){ s.killed=false }
+ `
 	for _, tc := range []struct {
-		name, body string
-		valid      bool
+		name, extra string
+		valid       bool
 	}{
-		{"direct", `t.mu.Lock(); defer t.mu.Unlock(); t.killed = false`, true},
-		{"renamed", `table.mu.Lock(); defer table.mu.Unlock(); table.killed = false`, true},
-		{"deferred-closure", `t.mu.Lock(); defer func(){ t.mu.Unlock() }(); t.killed = false`, true},
-		{"pure-closure", `t.mu.Lock(); defer t.mu.Unlock(); f := func(x int) int { return x+1 }; _ = f(1); t.killed = false`, true},
-		{"timer", `t.mu.Lock(); defer t.mu.Unlock(); t.config.AfterFunc(1, func(){ t.mu.Lock(); defer t.mu.Unlock(); t.killed = false })`, true},
-		{"mutex-address", `t.mu.Lock(); defer t.mu.Unlock(); mu := &t.mu; mu.Unlock(); mu.Lock()`, false},
-		{"mutex-address-call", `t.mu.Lock(); defer t.mu.Unlock(); (&t.mu).Unlock(); (&t.mu).Lock()`, false},
-		{"method-value", `t.mu.Lock(); defer t.mu.Unlock(); unlock := t.mu.Unlock; unlock()`, false},
-		{"receiver-alias", `s := t; t.mu.Lock(); defer t.mu.Unlock(); s.killed = false`, false},
-		{"receiver-dereference", `(*t).killed = false; t.mu.Lock(); defer t.mu.Unlock()`, false},
-		{"helper-argument", `checkKilled(t); t.mu.Lock(); defer t.mu.Unlock()`, false},
-		{"goto", `if true { goto unlocked }; t.mu.Lock(); defer t.mu.Unlock(); unlocked: t.killed = false`, false},
-		{"label", `t.mu.Lock(); defer t.mu.Unlock(); label: for { break label }`, false},
-		{"iife", `var killed bool; func(){ t.mu.Lock(); defer t.mu.Unlock(); killed = t.killed }(); t.mu.Lock(); defer t.mu.Unlock(); _ = killed`, false},
-		{"synchronous-closure", `t.mu.Lock(); defer t.mu.Unlock(); f := func(){ t.mu.Lock(); defer t.mu.Unlock() }; f()`, false},
-		{"fake-timer", `func(){ t.mu.Lock(); defer t.mu.Unlock(); t.killed = false }(); t.mu.Lock(); defer t.mu.Unlock()`, false},
-		{"state-before-lock", `if t.killed { return }; t.mu.Lock(); defer t.mu.Unlock()`, false},
-		{"nested-window", `t.mu.Lock(); defer t.mu.Unlock(); if true { t.mu.Unlock(); t.mu.Lock() }`, false},
+		{"callback", `func(t *Table) clear(){t.with(func(s *tableState){s.clear()})}`, true},
+		{"renamed", `func(table *Table) clear(){table.with(func(state *tableState){state.killed=false})}`, true},
+		{"timer", `func(t *Table) timer(){t.config.AfterFunc(1,func(){t.with(func(s *tableState){s.clear()})})}`, true},
+		{"read-outside", `func(t *Table) clear(){_=t.state.killed}`, false},
+		{"mutex-outside", `func(t *Table) clear(){t.mu.Lock()}`, false},
+		{"alias", `func(t *Table) clear(){t.with(func(s *tableState){copy:=s; _=copy})}`, false},
+		{"field", `func(t *Table) clear(){t.with(func(s *tableState){box.saved=s})}`, false},
+		{"global", `func(t *Table) clear(){t.with(func(s *tableState){saved=s})}`, false},
+		{"channel", `func(t *Table) clear(){t.with(func(s *tableState){ch<-s})}`, false},
+		{"goroutine", `func(t *Table) clear(){t.with(func(s *tableState){go func(){s.killed=false}()})}`, false},
+		{"callback-escape", `func(t *Table) clear(){t.with(func(s *tableState){later=func(){s.killed=false}})}`, false},
+		{"method-value", `func(t *Table) clear(){t.with(func(s *tableState){later=s.clear})}`, false},
+		{"parameter-escape", `func(t *Table) clear(){t.with(func(s *tableState){later(s)})}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			receiver := "t"
-			if tc.name == "renamed" {
-				receiver = "table"
-			}
-			file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", "package session; func ("+receiver+" *Table) example(){"+tc.body+"}", 0)
+			file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", shape+tc.extra, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			fn := file.Decls[0].(*ast.FuncDecl)
-			diagnostics := &lockDiagnostics{}
-			checkTableCriticalSection(diagnostics, fn.Body, fn.Recv.List[0].Names[0], false, false)
-			if (len(diagnostics.errors) == 0) != tc.valid {
-				t.Fatalf("valid=%v diagnostics=%v", tc.valid, diagnostics.errors)
+			problems := stateStructureProblems([]*ast.File{file})
+			if (len(problems) == 0) != tc.valid {
+				t.Fatal(fmt.Sprint(problems))
 			}
 		})
 	}

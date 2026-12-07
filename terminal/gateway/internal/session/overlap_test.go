@@ -398,7 +398,7 @@ func TestTicketUseSerialisesBeforeDelete(t *testing.T) {
 	}
 	pause := newTablePause()
 	defer pause.unblock()
-	grant := table.tickets[value]
+	grant := table.state.tickets[value]
 	grant.timer = &pausedStopTimer{Timer: grant.timer, pause: pause}
 	var first, second bool
 	one, two := make(chan struct{}), make(chan struct{})

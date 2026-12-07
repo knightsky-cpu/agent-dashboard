@@ -261,7 +261,21 @@ func storedBootstrapDigest(expr ast.Expr, use *ast.FuncDecl) bool {
 	if !ok || stored.Sel.Name != "bootstrap" || use.Recv == nil {
 		return false
 	}
-	return sameObject(stored.X, use.Recv.List[0].Names[0])
+	// State provenance now starts at the literal with callback parameter.
+	parents := stateNodeParents(use.Body)
+	found := false
+	ast.Inspect(use.Body, func(n ast.Node) bool {
+		literal, ok := n.(*ast.FuncLit)
+		if !ok || !withLiteral(literal, parents) || len(literal.Type.Params.List) != 1 {
+			return true
+		}
+		parameter := literal.Type.Params.List[0]
+		if len(parameter.Names) == 1 && sameObject(stored.X, parameter.Names[0]) {
+			found = true
+		}
+		return true
+	})
+	return found
 }
 
 // Alias provenance is lost on range writes and address-taking as well as '='.
@@ -271,16 +285,16 @@ func TestStoredDigestAliasProvenance(t *testing.T) {
 		name, setup, operand string
 		valid                bool
 	}{
-		{"local", `code := t.bootstrap;`, `code.digest[:]`, true},
-		{"var", `var code = t.bootstrap;`, `code.digest[:]`, true},
-		{"renamed", `stored := t.bootstrap;`, `stored.digest[:]`, true},
-		{"direct", ``, `t.bootstrap.digest[:]`, true},
-		{"assignment", `code := t.bootstrap; code = &bootstrap{};`, `code.digest[:]`, false},
-		{"range", `code := t.bootstrap; for _, code = range []*bootstrap{{}} {};`, `code.digest[:]`, false},
-		{"pointer-write", `code := t.bootstrap; p := &code; *p = &bootstrap{};`, `code.digest[:]`, false},
+		{"local", `code := s.bootstrap;`, `code.digest[:]`, true},
+		{"var", `var code = s.bootstrap;`, `code.digest[:]`, true},
+		{"renamed", `stored := s.bootstrap;`, `stored.digest[:]`, true},
+		{"direct", ``, `s.bootstrap.digest[:]`, true},
+		{"assignment", `code := s.bootstrap; code = &bootstrap{};`, `code.digest[:]`, false},
+		{"range", `code := s.bootstrap; for _, code = range []*bootstrap{{}} {};`, `code.digest[:]`, false},
+		{"pointer-write", `code := s.bootstrap; p := &code; *p = &bootstrap{};`, `code.digest[:]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", "package session; func (t *Table) UseBootstrap(value string) bool {"+tc.setup+"; return subtle.ConstantTimeCompare("+tc.operand+", codeDigest(value)) == 1}", 0)
+			file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", "package session; func (t *Table) UseBootstrap(value string) bool { t.with(func(s *tableState){"+tc.setup+"; _ = subtle.ConstantTimeCompare("+tc.operand+", codeDigest(value)) == 1 }); return false}", 0)
 			if err != nil {
 				t.Fatal(err)
 			}

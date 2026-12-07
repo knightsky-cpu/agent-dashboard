@@ -34,7 +34,7 @@ func TestLiveTicketRefusedAfterSessionDeadlineBeforeTimer(t *testing.T) {
 			ended := 0
 			table.OnEnd(func(string) { ended++ })
 			delayTimers(clock, 2*time.Second)
-			if table.sessions[item.ID] == nil || !clock.Now().Before(table.tickets[grant].expires) || ended != 0 {
+			if table.state.sessions[item.ID] == nil || !clock.Now().Before(table.state.tickets[grant].expires) || ended != 0 {
 				t.Fatal("test requires a live ticket and an undispatched session timer")
 			}
 			used := func() (accepted bool) {
@@ -48,8 +48,8 @@ func TestLiveTicketRefusedAfterSessionDeadlineBeforeTimer(t *testing.T) {
 			if used {
 				t.Fatal("expired session used live ticket")
 			}
-			if ended != 1 || len(table.tickets) != 0 {
-				t.Fatalf("callbacks=%d tickets=%d", ended, len(table.tickets))
+			if ended != 1 || len(table.state.tickets) != 0 {
+				t.Fatalf("callbacks=%d tickets=%d", ended, len(table.state.tickets))
 			}
 		})
 	}
@@ -131,8 +131,8 @@ func TestSessionEndImmediatelyClearsTickets(t *testing.T) {
 				clock.Advance(time.Second)
 			}
 			// Inspect before UseTicket can remove stale entries itself.
-			if len(table.tickets) != 0 {
-				t.Fatalf("session ended with %d tickets retained", len(table.tickets))
+			if len(table.state.tickets) != 0 {
+				t.Fatalf("session ended with %d tickets retained", len(table.state.tickets))
 			}
 		})
 	}
@@ -143,23 +143,23 @@ func TestBootstrapTimerCleansStateWithoutPresentation(t *testing.T) {
 	if _, err := table.NewBootstrap(); err != nil {
 		t.Fatal(err)
 	}
-	first := table.bootstrap
+	first := table.state.bootstrap
 	clock.Advance(30 * time.Second)
 	if _, err := table.NewBootstrap(); err != nil {
 		t.Fatal(err)
 	}
-	replacement := table.bootstrap
+	replacement := table.state.bootstrap
 	// Even an already-dispatched stale callback cannot delete the replacement.
 	first.timer.(*fakeTimer).call()
-	if table.bootstrap != replacement {
+	if table.state.bootstrap != replacement {
 		t.Fatal("stale timer deleted replacement")
 	}
 	clock.Advance(30 * time.Second)
-	if table.bootstrap == nil {
+	if table.state.bootstrap == nil {
 		t.Fatal("bootstrap expired early")
 	}
 	clock.Advance(30 * time.Second)
-	if table.bootstrap != nil {
+	if table.state.bootstrap != nil {
 		t.Fatal("TTL timer retained expired bootstrap state")
 	}
 }
@@ -170,7 +170,7 @@ func TestRearmingStopsPreviousTimer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := table.sessions[item.ID].timer.(*fakeTimer)
+	old := table.state.sessions[item.ID].timer.(*fakeTimer)
 	clock.Advance(time.Minute)
 	if !table.Touch(item.ID) {
 		t.Fatal("input refused")
@@ -178,7 +178,7 @@ func TestRearmingStopsPreviousTimer(t *testing.T) {
 	if !old.stopped {
 		t.Fatal("rearming left previous timer active")
 	}
-	current := table.sessions[item.ID].timer.(*fakeTimer)
+	current := table.state.sessions[item.ID].timer.(*fakeTimer)
 	if current == old || current.stopped {
 		t.Fatal("no active replacement timer")
 	}
@@ -240,7 +240,7 @@ func TestSessionOperationsRefuseExpiredBeforeTimer(t *testing.T) {
 				ended := 0
 				table.OnEnd(func(id string) {
 					ended++
-					if id != item.ID || table.sessions[id] != nil {
+					if id != item.ID || table.state.sessions[id] != nil {
 						t.Error("callback before expired session invalidation")
 					}
 				})
@@ -252,13 +252,13 @@ func TestSessionOperationsRefuseExpiredBeforeTimer(t *testing.T) {
 						}
 					}
 					delayTimers(clock, 5*time.Minute)
-					if !clock.Now().Before(table.sessions[item.ID].LastUsed.Add(table.config.IdleTTL)) {
+					if !clock.Now().Before(table.state.sessions[item.ID].LastUsed.Add(table.config.IdleTTL)) {
 						t.Fatal("absolute case also crossed idle deadline")
 					}
 				} else {
 					delayTimers(clock, 10*time.Minute)
 				}
-				if table.sessions[item.ID] == nil || table.sessions[item.ID].timer.(*fakeTimer).stopped || ended != 0 {
+				if table.state.sessions[item.ID] == nil || table.state.sessions[item.ID].timer.(*fakeTimer).stopped || ended != 0 {
 					t.Fatal("test requires pending session timer")
 				}
 				switch operation {
@@ -287,8 +287,8 @@ func TestSessionOperationsRefuseExpiredBeforeTimer(t *testing.T) {
 						t.Error("Get accepted expired session")
 					}
 				}
-				if ended != 1 || len(table.sessions) != 0 || len(table.tickets) != 0 {
-					t.Fatalf("callbacks=%d sessions=%d tickets=%d", ended, len(table.sessions), len(table.tickets))
+				if ended != 1 || len(table.state.sessions) != 0 || len(table.state.tickets) != 0 {
+					t.Fatalf("callbacks=%d sessions=%d tickets=%d", ended, len(table.state.sessions), len(table.state.tickets))
 				}
 				// A late callback or repeated check must not notify twice.
 				clock.Advance(time.Minute)
@@ -311,13 +311,13 @@ func TestTicketRefusedAtExactExpiryBeforeTimer(t *testing.T) {
 		t.Fatal(err)
 	}
 	delayTimers(clock, 10*time.Second)
-	if table.tickets[grant] == nil || table.tickets[grant].timer.(*fakeTimer).stopped {
+	if table.state.tickets[grant] == nil || table.state.tickets[grant].timer.(*fakeTimer).stopped {
 		t.Fatal("test requires pending ticket timer")
 	}
 	if table.UseTicket(item.ID, grant) {
 		t.Fatal("ticket accepted at exact expiry")
 	}
-	if len(table.tickets) != 0 || !table.Allowed(item.ID) {
+	if len(table.state.tickets) != 0 || !table.Allowed(item.ID) {
 		t.Fatal("expired ticket retained or live session ended")
 	}
 }
@@ -340,13 +340,13 @@ func TestSessionEndPreservesOtherSessionsTicketsAndStopsTimers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessionTimer := table.sessions[first.ID].timer.(*fakeTimer)
-	ticketTimer := table.tickets[firstGrant].timer.(*fakeTimer)
+	sessionTimer := table.state.sessions[first.ID].timer.(*fakeTimer)
+	ticketTimer := table.state.tickets[firstGrant].timer.(*fakeTimer)
 	table.Revoke(first.ID)
 	if !sessionTimer.stopped || !ticketTimer.stopped {
 		t.Fatal("session end left timers armed")
 	}
-	if len(table.tickets) != 1 || table.tickets[firstGrant] != nil || table.tickets[secondGrant] == nil {
+	if len(table.state.tickets) != 1 || table.state.tickets[firstGrant] != nil || table.state.tickets[secondGrant] == nil {
 		t.Fatal("session end removed wrong tickets")
 	}
 	if !table.UseTicket(second.ID, secondGrant) {
@@ -368,7 +368,7 @@ func TestDroppingGrantsStopsTimers(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				timer = table.tickets[grant].timer.(*fakeTimer)
+				timer = table.state.tickets[grant].timer.(*fakeTimer)
 				if !table.UseTicket(item.ID, grant) {
 					t.Fatal("live ticket refused")
 				}
@@ -377,7 +377,7 @@ func TestDroppingGrantsStopsTimers(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				timer = table.bootstrap.timer.(*fakeTimer)
+				timer = table.state.bootstrap.timer.(*fakeTimer)
 				switch drop {
 				case "bootstrap_use":
 					if !table.UseBootstrap(code) {

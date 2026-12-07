@@ -472,7 +472,7 @@ func TestOutstandingTicketsCappedPerSession(t *testing.T) {
 		}
 		tickets = append(tickets, value)
 	}
-	if value, err := table.MintTicket(first.ID); err == nil || value != "" || len(table.tickets) != 4 {
+	if value, err := table.MintTicket(first.ID); err == nil || value != "" || len(table.state.tickets) != 4 {
 		t.Fatal("fifth outstanding ticket did not fail closed")
 	}
 	if _, err := table.MintTicket(second.ID); err != nil {
@@ -510,8 +510,8 @@ func TestTicketCapSerialisesConcurrentMinting(t *testing.T) {
 		})
 	}
 	group.Wait()
-	if successes != 4 || len(table.tickets) != 4 {
-		t.Fatalf("concurrent mints=%d resident tickets=%d, want=4", successes, len(table.tickets))
+	if successes != 4 || len(table.state.tickets) != 4 {
+		t.Fatalf("concurrent mints=%d resident tickets=%d, want=4", successes, len(table.state.tickets))
 	}
 }
 
@@ -532,8 +532,8 @@ func TestMintTicketReclaimsExpiredCapacityWithDelayedTimers(t *testing.T) {
 	if _, err := table.MintTicket(item.ID); err != nil {
 		t.Fatal("expired tickets still occupy capacity when timers are delayed")
 	}
-	if len(table.tickets) != 1 {
-		t.Fatalf("expired tickets retained at mint: resident=%d, want=1", len(table.tickets))
+	if len(table.state.tickets) != 1 {
+		t.Fatalf("expired tickets retained at mint: resident=%d, want=1", len(table.state.tickets))
 	}
 }
 
@@ -552,12 +552,12 @@ func TestTicketExpiryRemovesUnusedTickets(t *testing.T) {
 		}
 	}
 	clock.Advance(9 * time.Second)
-	if len(table.tickets) != 4 {
+	if len(table.state.tickets) != 4 {
 		t.Fatal("tickets removed before expiry")
 	}
 	clock.Advance(time.Second)
-	if len(table.tickets) != 0 {
-		t.Fatalf("unused expired tickets retained: resident=%d, want=0", len(table.tickets))
+	if len(table.state.tickets) != 0 {
+		t.Fatalf("unused expired tickets retained: resident=%d, want=0", len(table.state.tickets))
 	}
 }
 

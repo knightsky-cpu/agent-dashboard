@@ -56,8 +56,8 @@ func TestRotatedSessionExpiresWithoutTraffic(t *testing.T) {
 				}
 				clock.Advance(2 * time.Nanosecond)
 				// Assert callbacks before any method can lazily expire next.
-				if len(ended) != 2 || ended[1] != next.ID || len(table.sessions) != 0 {
-					t.Fatalf("rotated expiry callbacks=%d sessions=%d", len(ended), len(table.sessions))
+				if len(ended) != 2 || ended[1] != next.ID || len(table.state.sessions) != 0 {
+					t.Fatalf("rotated expiry callbacks=%d sessions=%d", len(ended), len(table.state.sessions))
 				}
 				clock.Advance(time.Hour)
 				if len(ended) != 2 {
@@ -78,7 +78,7 @@ func TestExpiredBootstrapDroppedImmediatelyOnUse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			timer := table.bootstrap.timer.(*fakeTimer)
+			timer := table.state.bootstrap.timer.(*fakeTimer)
 			delayTimers(clock, time.Minute)
 			if supplied == "wrong" {
 				value = "incorrect"
@@ -86,7 +86,7 @@ func TestExpiredBootstrapDroppedImmediatelyOnUse(t *testing.T) {
 			if table.UseBootstrap(value) {
 				t.Fatal("expired bootstrap accepted")
 			}
-			if table.bootstrap != nil || !timer.stopped {
+			if table.state.bootstrap != nil || !timer.stopped {
 				t.Fatal("expired bootstrap state or timer retained")
 			}
 		})

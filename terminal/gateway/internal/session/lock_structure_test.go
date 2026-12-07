@@ -9,16 +9,14 @@ import (
 	"testing"
 )
 
-// Behavioural pauses prove serial outcomes. This complementary rule rejects
-// instantaneous windows and state reads before Lock without a race detector.
-// Locked helpers inherit ownership from their checked callers; finish is the
-// sole release helper and may only read receiver state before its release.
-func TestControlMethodsKeepUnlockDeferred(t *testing.T) {
+// Pin one small lock owner rather than reconstructing every operation's flow.
+// State receivers and literal with callbacks are the only state bindings.
+func TestTableStateHasSingleLockedEntry(t *testing.T) {
 	paths, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := make(map[string]bool)
+	var files []*ast.File
 	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
@@ -27,89 +25,174 @@ func TestControlMethodsKeepUnlockDeferred(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		files = append(files, file)
+	}
+	for _, problem := range stateStructureProblems(files) {
+		t.Error(problem)
+	}
+}
+
+func stateStructureProblems(files []*ast.File) []string {
+	var problems []string
+	reject := func(message string) { problems = append(problems, message) }
+	var with *ast.FuncDecl
+	methods := make(map[string]bool)
+	for _, file := range files {
 		for _, declaration := range file.Decls {
 			fn, ok := declaration.(*ast.FuncDecl)
 			if !ok {
 				continue
 			}
-			if fn.Recv == nil {
-				for _, receiver := range tableParameters(fn) {
-					t.Run(fn.Name.Name, func(t *testing.T) {
-						checkTableCriticalSection(t, fn.Body, receiver, false, false)
-					})
-				}
-				continue
+			if receiverType(fn, "Table") && fn.Name.Name == "with" {
+				with = fn
 			}
-			if len(fn.Recv.List) != 1 {
-				continue
+			if receiverType(fn, "tableState") {
+				methods[fn.Name.Name] = true
 			}
-			pointer, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
-			if !ok || !named(pointer.X, "Table") {
-				continue
-			}
-			if len(fn.Recv.List[0].Names) != 1 {
-				t.Fatal("Table receiver must be named")
-			}
-
-			seen[fn.Name.Name] = true
-			t.Run(fn.Name.Name, func(t *testing.T) {
-				inherited := false
-				switch fn.Name.Name {
-				case "tokenLocked", "recordLocked", "endLocked", "validLocked", "armLocked", "dropTicketLocked", "dropBootstrapLocked", "finish":
-					inherited = true
-				}
-				checkTableCriticalSection(t, fn.Body, fn.Recv.List[0].Names[0], inherited, fn.Name.Name == "finish")
-			})
 		}
 	}
-	for _, method := range []string{"Create", "Allowed", "Touch", "Get", "OnEnd", "Rotate", "Revoke", "RevokeDevice", "Kill", "ClearKill", "MintTicket", "UseTicket", "NewBootstrap", "UseBootstrap", "finish"} {
-		if !seen[method] {
-			t.Errorf("Table method %s missing", method)
-		}
+	if with == nil || !lockedEntryShape(with) {
+		reject("with must only Lock, defer Unlock, and invoke fn with state")
 	}
+	for _, file := range files {
+		parents := stateNodeParents(file)
+		ast.Inspect(file, func(n ast.Node) bool {
+			if spec, ok := n.(*ast.TypeSpec); ok && spec.Name.Name == "Table" {
+				shape, ok := spec.Type.(*ast.StructType)
+				if !ok {
+					reject("Table must be a struct")
+					return true
+				}
+				fields := make(map[string]bool)
+				for _, field := range shape.Fields.List {
+					for _, name := range field.Names {
+						fields[name.Name] = true
+					}
+				}
+				if len(fields) != 3 || !fields["mu"] || !fields["state"] || !fields["config"] {
+					reject("Table must contain only mu, state and immutable config")
+				}
+			}
+			if fn, ok := n.(*ast.FuncDecl); ok && receiverType(fn, "tableState") {
+				checkStateBinding(fn.Recv.List[0].Names[0], fn.Body, methods, reject)
+			}
+			if literal, ok := n.(*ast.FuncLit); ok && withLiteral(literal, parents) {
+				params := literal.Type.Params.List
+				if len(params) != 1 || len(params[0].Names) != 1 {
+					reject("with needs one named state parameter")
+					return true
+				}
+				pointer, ok := params[0].Type.(*ast.StarExpr)
+				if !ok || !named(pointer.X, "tableState") {
+					reject("with must receive *tableState")
+					return true
+				}
+				checkStateBinding(params[0].Names[0], literal.Body, methods, reject)
+			}
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if sel.Sel.Name == "mu" || sel.Sel.Name == "state" {
+					owner := parents[sel]
+					for owner != nil {
+						if _, ok := owner.(*ast.FuncDecl); ok {
+							break
+						}
+						owner = parents[owner]
+					}
+					if owner != with {
+						reject("mutex and state field access belong only to with")
+					}
+				}
+				if sel.Sel.Name == "with" {
+					call, ok := parents[sel].(*ast.CallExpr)
+					if !ok || call.Fun != sel || len(call.Args) != 1 {
+						reject("with requires a direct literal callback")
+						return true
+					}
+					if _, ok := call.Args[0].(*ast.FuncLit); !ok {
+						reject("with requires a direct literal callback")
+					}
+				}
+			}
+			return true
+		})
+	}
+	return problems
 }
 
-func receiverMutexCall(expr ast.Expr, receiver *ast.Ident, method string) bool {
-	call, ok := expr.(*ast.CallExpr)
-	if !ok || len(call.Args) != 0 {
+func receiverType(fn *ast.FuncDecl, name string) bool {
+	if fn.Recv == nil || len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 {
+		return false
+	}
+	pointer, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
+	return ok && named(pointer.X, name)
+}
+
+func lockedEntryShape(fn *ast.FuncDecl) bool {
+	if len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) != 1 || len(fn.Body.List) != 3 {
+		return false
+	}
+	receiver := fn.Recv.List[0].Names[0]
+	lock, ok := fn.Body.List[0].(*ast.ExprStmt)
+	if !ok || !receiverMutexCall(lock.X, receiver, "Lock") {
+		return false
+	}
+	unlock, ok := fn.Body.List[1].(*ast.DeferStmt)
+	if !ok || !receiverMutexCall(unlock.Call, receiver, "Unlock") {
+		return false
+	}
+	run, ok := fn.Body.List[2].(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := run.X.(*ast.CallExpr)
+	if !ok || !sameObject(call.Fun, fn.Type.Params.List[0].Names[0]) || len(call.Args) != 1 {
+		return false
+	}
+	state, ok := call.Args[0].(*ast.SelectorExpr)
+	return ok && state.Sel.Name == "state" && sameObject(state.X, receiver)
+}
+
+func withLiteral(literal *ast.FuncLit, parents map[ast.Node]ast.Node) bool {
+	call, ok := parents[literal].(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || call.Args[0] != literal {
 		return false
 	}
 	selector, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != method {
-		return false
-	}
-	mutex, ok := selector.X.(*ast.SelectorExpr)
-	return ok && mutex.Sel.Name == "mu" && sameObject(mutex.X, receiver)
-}
-func receiverFinishCall(expr ast.Expr, receiver *ast.Ident) bool {
-	call, ok := expr.(*ast.CallExpr)
-	if !ok || len(call.Args) != 1 {
-		return false
-	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	return ok && sel.Sel.Name == "finish" && sameObject(sel.X, receiver)
+	return ok && selector.Sel.Name == "with"
 }
 
-type lockReporter interface {
-	Helper()
-	Error(...any)
-	Errorf(string, ...any)
-}
-
-// Package helpers taking a Table must obey the same ownership rule as public
-// methods. Existing locked helpers are trusted only by their explicit names.
-func tableParameters(fn *ast.FuncDecl) []*ast.Ident {
-	var result []*ast.Ident
-	for _, field := range fn.Type.Params.List {
-		pointer, ok := field.Type.(*ast.StarExpr)
-		if ok && named(pointer.X, "Table") {
-			result = append(result, field.Names...)
+func checkStateBinding(binding *ast.Ident, body *ast.BlockStmt, methods map[string]bool, reject func(string)) {
+	parents := stateNodeParents(body)
+	ast.Inspect(body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.GoStmt); ok {
+			reject("no goroutine in state callback or state helper")
 		}
-	}
-	return result
+		id, ok := n.(*ast.Ident)
+		if !ok || !sameObject(id, binding) {
+			return true
+		}
+		selector, ok := parents[id].(*ast.SelectorExpr)
+		if !ok || selector.X != id {
+			reject("state pointer may only be used through a direct selector")
+			return true
+		}
+		if methods[selector.Sel.Name] {
+			call, ok := parents[selector].(*ast.CallExpr)
+			if !ok || call.Fun != selector {
+				reject("state method value would retain state")
+			}
+		}
+		for parent := parents[id]; parent != nil; parent = parents[parent] {
+			if _, ok := parent.(*ast.FuncLit); ok {
+				reject("nested closure captures state")
+				break
+			}
+		}
+		return true
+	})
 }
 
-func nodeParents(root ast.Node) map[ast.Node]ast.Node {
+func stateNodeParents(root ast.Node) map[ast.Node]ast.Node {
 	parents := make(map[ast.Node]ast.Node)
 	var stack []ast.Node
 	ast.Inspect(root, func(n ast.Node) bool {
@@ -126,126 +209,15 @@ func nodeParents(root ast.Node) map[ast.Node]ast.Node {
 	return parents
 }
 
-// Only literals passed directly to the configured asynchronous timer factory
-// start a new critical section. A synchronous closure inherits its caller's
-// ownership and cannot acquire or release the mutex itself.
-func timerCallback(literal *ast.FuncLit, parents map[ast.Node]ast.Node, receiver *ast.Ident) bool {
-	call, ok := parents[literal].(*ast.CallExpr)
-	if !ok || len(call.Args) != 2 || call.Args[1] != literal {
+func receiverMutexCall(expr ast.Expr, receiver *ast.Ident, method string) bool {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
 		return false
 	}
-	method, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || method.Sel.Name != "AfterFunc" {
+	selector, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != method {
 		return false
 	}
-	config, ok := method.X.(*ast.SelectorExpr)
-	return ok && config.Sel.Name == "config" && sameObject(config.X, receiver)
-}
-
-func deferredRelease(call *ast.CallExpr, receiver *ast.Ident) *ast.CallExpr {
-	if receiverMutexCall(call, receiver, "Unlock") || receiverFinishCall(call, receiver) {
-		return call
-	}
-	closure, ok := call.Fun.(*ast.FuncLit)
-	if !ok || len(call.Args) != 0 || len(closure.Type.Params.List) != 0 || len(closure.Body.List) != 1 {
-		return nil
-	}
-	expr, ok := closure.Body.List[0].(*ast.ExprStmt)
-	if !ok || !receiverMutexCall(expr.X, receiver, "Unlock") {
-		return nil
-	}
-	return expr.X.(*ast.CallExpr)
-}
-
-func checkTableCriticalSection(t lockReporter, body *ast.BlockStmt, receiver *ast.Ident, inherited, finish bool) {
-	t.Helper()
-	var lock, release token.Pos
-	deferred := make(map[*ast.CallExpr]bool)
-	locks, releases := 0, 0
-	parents := nodeParents(body)
-	// Forbid goto/labels below, so this unconditional top-level acquisition
-	// cannot be bypassed by a forward jump. Nested acquisitions do not count.
-	for _, stmt := range body.List {
-		if expr, ok := stmt.(*ast.ExprStmt); ok && receiverMutexCall(expr.X, receiver, "Lock") {
-			lock = expr.Pos()
-		}
-		if d, ok := stmt.(*ast.DeferStmt); ok {
-			if call := deferredRelease(d.Call, receiver); call != nil {
-				deferred[call] = true
-				if lock == token.NoPos {
-					t.Error("release deferred before acquisition")
-				}
-			}
-		}
-		if expr, ok := stmt.(*ast.ExprStmt); finish && ok && receiverMutexCall(expr.X, receiver, "Unlock") {
-			release = expr.Pos()
-		}
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		if closure, ok := n.(*ast.FuncLit); ok && timerCallback(closure, parents, receiver) {
-			checkTableCriticalSection(t, closure.Body, receiver, false, false)
-			return false
-		}
-		switch node := n.(type) {
-		case *ast.LabeledStmt:
-			t.Error("labels can bypass ownership")
-		case *ast.BranchStmt:
-			if node.Tok == token.GOTO {
-				t.Error("goto can bypass ownership")
-			}
-		case *ast.Ident:
-			if sameObject(node, receiver) {
-				selector, ok := parents[node].(*ast.SelectorExpr)
-				if !ok || selector.X != node {
-					t.Error("Table receiver must be used through a direct selector")
-				}
-			}
-		}
-		if call, ok := n.(*ast.CallExpr); ok {
-			switch {
-			case receiverMutexCall(call, receiver, "Lock"):
-				locks++
-				if call.Pos() != lock {
-					t.Error("acquisition must be unconditional and unique")
-				}
-			case receiverMutexCall(call, receiver, "Unlock"), receiverFinishCall(call, receiver):
-				releases++
-				if !deferred[call] && !(finish && call.Pos() == release) {
-					t.Error("unlock window before end of critical section")
-				}
-			}
-		}
-		if sel, ok := n.(*ast.SelectorExpr); ok && sameObject(sel.X, receiver) {
-			if sel.Sel.Name == "mu" {
-				method, ok := parents[sel].(*ast.SelectorExpr)
-				if !ok || method.X != sel {
-					t.Error("mutex reference must be a direct Lock or Unlock call")
-					return true
-				}
-				call, ok := parents[method].(*ast.CallExpr)
-				if !ok || call.Fun != method || !(receiverMutexCall(call, receiver, "Lock") || receiverMutexCall(call, receiver, "Unlock")) {
-					t.Error("mutex reference must be a direct Lock or Unlock call")
-				}
-			} else {
-				if !inherited && (lock == token.NoPos || sel.Pos() < lock) {
-					t.Error("Table state or helper used before Lock")
-				}
-				if finish && release != token.NoPos && sel.Pos() > release {
-					t.Error("finish reads Table after releasing ownership")
-				}
-			}
-		}
-		return true
-	})
-	if inherited {
-		want := 0
-		if finish {
-			want = 1
-		}
-		if locks != 0 || releases != want || (finish && release == token.NoPos) {
-			t.Error("locked helper changes ownership unexpectedly")
-		}
-	} else if locks != 1 || releases != 1 || len(deferred) != 1 {
-		t.Errorf("critical section needs one Lock and one deferred release; locks=%d releases=%d", locks, releases)
-	}
+	mutex, ok := selector.X.(*ast.SelectorExpr)
+	return ok && mutex.Sel.Name == "mu" && sameObject(mutex.X, receiver)
 }

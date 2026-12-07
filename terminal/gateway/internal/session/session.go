@@ -50,8 +50,14 @@ type bootstrap struct {
 // run synchronously after invalidation and outside the lock, so they may close
 // sockets and call back into the table. Timer callbacks use the same path.
 type Table struct {
-	mu        sync.Mutex
-	config    Config
+	mu     sync.Mutex
+	config Config
+	state  *tableState
+}
+
+// tableState is available only during with or a synchronous state method call.
+// State methods receive Table only for its immutable config and timer entry.
+type tableState struct {
 	sessions  map[string]*entry
 	callbacks []func(string)
 	killed    bool
@@ -70,19 +76,169 @@ func New(config Config) (*Table, error) {
 	if config.Random == nil {
 		config.Random = rand.Reader
 	}
-	return &Table{config: config, sessions: make(map[string]*entry), tickets: make(map[string]*ticket)}, nil
+	return &Table{config: config, state: &tableState{sessions: make(map[string]*entry), tickets: make(map[string]*ticket)}}, nil
 }
 
-func (t *Table) tokenLocked() (string, error) {
+// with is the sole owner of the mutex and state pointer. State is borrowed
+// synchronously; helpers and callbacks must never retain that borrow.
+func (t *Table) with(fn func(s *tableState)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	fn(t.state)
+}
+
+type endings struct {
+	ids       []string
+	callbacks []func(string)
+}
+
+// Snapshot under with, then invoke after it has released the lock. Defers in
+// the public wrappers preserve this order even when a protected seam panics.
+func (s *tableState) snapshot(ended *endings) {
+	if len(ended.ids) > 0 {
+		ended.callbacks = append(ended.callbacks, s.callbacks...)
+	}
+}
+func (ended *endings) finish() {
+	for _, id := range ended.ids {
+		for _, callback := range ended.callbacks {
+			callback(id)
+		}
+	}
+}
+
+func (t *Table) Create(deviceID string) (result Session, err error) {
+	t.with(func(s *tableState) {
+		result, err = s.create(t, deviceID)
+	})
+	return
+}
+
+// Allowed observes validity without extending idle time.
+func (t *Table) Allowed(id string) (allowed bool) {
+	var ended endings
+	defer ended.finish()
+	t.with(func(s *tableState) {
+		defer s.snapshot(&ended)
+		allowed = s.allowed(t, id, &ended)
+	})
+	return
+}
+
+// Touch records client input; output uses Allowed.
+func (t *Table) Touch(id string) (allowed bool) {
+	var ended endings
+	defer ended.finish()
+	t.with(func(s *tableState) {
+		defer s.snapshot(&ended)
+		allowed = s.touch(t, id, &ended)
+	})
+	return
+}
+
+func (t *Table) Get(id string) (result Session, found bool) {
+	var ended endings
+	defer ended.finish()
+	t.with(func(s *tableState) {
+		defer s.snapshot(&ended)
+		result, found = s.get(t, id, &ended)
+	})
+	return
+}
+
+// OnEnd registers a synchronous, reentrant notification after invalidation.
+func (t *Table) OnEnd(callback func(string)) {
+	if callback == nil {
+		return
+	}
+	t.with(func(s *tableState) {
+		s.onEnd(t, callback)
+	})
+}
+
+// Rotate requires an already verified ceremony and preserves absolute expiry.
+func (t *Table) Rotate(id string, reason Rotation) (result Session, err error) {
+	var ended endings
+	defer ended.finish()
+	t.with(func(s *tableState) {
+		defer s.snapshot(&ended)
+		result, err = s.rotate(t, id, reason, &ended)
+	})
+	return
+}
+
+func (t *Table) Revoke(id string) {
+	var ended endings
+	defer ended.finish()
+	t.with(func(s *tableState) {
+		defer s.snapshot(&ended)
+		s.revoke(t, id, &ended)
+	})
+}
+
+// RevokeDevice is trusted: authenticated wiring must enforce D7r.
+func (t *Table) RevokeDevice(deviceID string) {
+	var ended endings
+	defer ended.finish()
+	t.with(func(s *tableState) {
+		defer s.snapshot(&ended)
+		s.revokeDevice(t, deviceID, &ended)
+	})
+}
+
+func (t *Table) Kill() {
+	var ended endings
+	defer ended.finish()
+	t.with(func(s *tableState) {
+		defer s.snapshot(&ended)
+		s.kill(t, &ended)
+	})
+}
+
+func (t *Table) ClearKill() {
+	t.with(func(s *tableState) {
+		s.clearKill(t)
+	})
+}
+
+func (t *Table) MintTicket(id string) (value string, err error) {
+	var ended endings
+	defer ended.finish()
+	t.with(func(s *tableState) {
+		defer s.snapshot(&ended)
+		value, err = s.mintTicket(t, id, &ended)
+	})
+	return
+}
+
+func (t *Table) UseTicket(id, value string) (allowed bool) {
+	var ended endings
+	defer ended.finish()
+	t.with(func(s *tableState) {
+		defer s.snapshot(&ended)
+		allowed = s.useTicket(t, id, value, &ended)
+	})
+	return
+}
+
+// NewBootstrap is LOCAL ONLY, for the future sudo-gated enrolment path.
+func (t *Table) NewBootstrap() (value string, err error) {
+	t.with(func(s *tableState) {
+		value, err = s.newBootstrap(t)
+	})
+	return
+}
+
+func (s *tableState) tokenLocked(t *Table) (string, error) {
 	for range 8 {
 		var raw [32]byte
 		if _, err := io.ReadFull(t.config.Random, raw[:]); err != nil {
 			return "", errors.New("entropy unavailable")
 		}
 		id := base64.RawURLEncoding.EncodeToString(raw[:])
-		_, sessionExists := t.sessions[id]
-		_, ticketExists := t.tickets[id]
-		codeExists := t.bootstrap != nil && subtle.ConstantTimeCompare(t.bootstrap.digest[:], codeDigest(id)) == 1
+		_, sessionExists := s.sessions[id]
+		_, ticketExists := s.tickets[id]
+		codeExists := s.bootstrap != nil && subtle.ConstantTimeCompare(s.bootstrap.digest[:], codeDigest(id)) == 1
 		if !sessionExists && !ticketExists && !codeExists {
 			return id, nil
 		}
@@ -90,53 +246,40 @@ func (t *Table) tokenLocked() (string, error) {
 	return "", errors.New("entropy collision")
 }
 
-func (t *Table) recordLocked(kind audit.Kind, item Session, route audit.Route, reason audit.Reason) {
+func (s *tableState) recordLocked(t *Table, kind audit.Kind, item Session, route audit.Route, reason audit.Reason) {
 	if t.config.Audit != nil {
 		_ = t.config.Audit.Record(kind, item.ID, item.DeviceID, route, reason)
 	}
 }
 
-func (t *Table) finish(ended *[]string) {
-	var callbacks []func(string)
-	if len(*ended) > 0 {
-		callbacks = append(callbacks, t.callbacks...)
-	}
-	t.mu.Unlock()
-	for _, id := range *ended {
-		for _, callback := range callbacks {
-			callback(id)
-		}
-	}
-}
-
-func (t *Table) endLocked(id string, reason audit.Reason, ended *[]string) {
-	item, exists := t.sessions[id]
+func (s *tableState) endLocked(t *Table, id string, reason audit.Reason, ended *endings) {
+	item, exists := s.sessions[id]
 	if !exists {
 		return
 	}
-	delete(t.sessions, id)
-	for value, grant := range t.tickets {
+	delete(s.sessions, id)
+	for value, grant := range s.tickets {
 		if grant.sessionID == id {
-			t.dropTicketLocked(value)
+			s.dropTicketLocked(t, value)
 		}
 	}
 	if item.timer != nil {
 		item.timer.Stop()
 	}
-	t.recordLocked(audit.SessionEnded, item.Session, audit.SessionRoute, reason)
-	*ended = append(*ended, id)
+	s.recordLocked(t, audit.SessionEnded, item.Session, audit.SessionRoute, reason)
+	ended.ids = append(ended.ids, id)
 }
 
-func (t *Table) validLocked(id string, now time.Time, ended *[]string) *entry {
-	item := t.sessions[id]
+func (s *tableState) validLocked(t *Table, id string, now time.Time, ended *endings) *entry {
+	item := s.sessions[id]
 	if item != nil && (!now.Before(item.Created.Add(t.config.AbsoluteTTL)) || !now.Before(item.LastUsed.Add(t.config.IdleTTL))) {
-		t.endLocked(id, audit.Expired, ended)
+		s.endLocked(t, id, audit.Expired, ended)
 		return nil
 	}
 	return item
 }
 
-func (t *Table) armLocked(item *entry) {
+func (s *tableState) armLocked(t *Table, item *entry) {
 	if item.timer != nil {
 		item.timer.Stop()
 	}
@@ -145,84 +288,73 @@ func (t *Table) armLocked(item *entry) {
 		deadline = idle
 	}
 	item.timer = t.config.AfterFunc(deadline.Sub(t.config.Now()), func() {
-		t.mu.Lock()
-		var ended []string
-		defer t.finish(&ended)
-		if t.sessions[item.ID] != item {
-			return
-		}
-		if t.validLocked(item.ID, t.config.Now(), &ended) != nil {
-			t.armLocked(item)
-		}
+		var ended endings
+		defer ended.finish()
+		t.with(func(s *tableState) {
+			defer s.snapshot(&ended)
+			if s.sessions[item.ID] != item {
+				return
+			}
+			if s.validLocked(t, item.ID, t.config.Now(), &ended) != nil {
+				s.armLocked(t, item)
+			}
+		})
 	})
 }
 
-func (t *Table) Create(deviceID string) (Session, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.killed {
+func (s *tableState) create(t *Table, deviceID string) (Session, error) {
+	if s.killed {
 		return Session{}, errors.New("kill switch active")
 	}
 	if deviceID == "" {
 		return Session{}, errors.New("device required")
 	}
-	id, err := t.tokenLocked()
+	id, err := s.tokenLocked(t)
 	if err != nil {
 		return Session{}, err
 	}
 	now := t.config.Now()
 	item := &entry{Session: Session{ID: id, DeviceID: deviceID, Created: now, LastUsed: now}}
-	t.sessions[id] = item
-	t.armLocked(item)
-	t.recordLocked(audit.SessionCreated, item.Session, audit.SessionRoute, audit.NoReason)
+	s.sessions[id] = item
+	s.armLocked(t, item)
+	s.recordLocked(t, audit.SessionCreated, item.Session, audit.SessionRoute, audit.NoReason)
 	return item.Session, nil
 }
 
 // Allowed checks validity without refreshing activity. Output-side checks must
 // never keep an idle session alive. Expiry still invalidates and fires OnEnd.
-func (t *Table) Allowed(id string) bool {
-	t.mu.Lock()
-	var ended []string
-	defer t.finish(&ended)
-	return t.validLocked(id, t.config.Now(), &ended) != nil
+func (s *tableState) allowed(t *Table, id string, ended *endings) bool {
+	return s.validLocked(t, id, t.config.Now(), ended) != nil
 }
 
 // Touch records client input and refreshes only the idle deadline of a live
 // session. The wiring pass must call this on lane W's client input frames;
 // output frames use Allowed. Neither method revives an ended session.
-func (t *Table) Touch(id string) bool {
-	t.mu.Lock()
-	var ended []string
-	defer t.finish(&ended)
+func (s *tableState) touch(t *Table, id string, ended *endings) bool {
 	now := t.config.Now()
-	item := t.validLocked(id, now, &ended)
+	item := s.validLocked(t, id, now, ended)
 	if item == nil {
 		return false
 	}
 	item.LastUsed = now
-	t.armLocked(item)
+	s.armLocked(t, item)
 	return true
 }
 
 // Get observes metadata without refreshing the idle deadline.
-func (t *Table) Get(id string) (Session, bool) {
-	t.mu.Lock()
-	var ended []string
-	defer t.finish(&ended)
-	item := t.validLocked(id, t.config.Now(), &ended)
+func (s *tableState) get(t *Table, id string, ended *endings) (Session, bool) {
+	item := s.validLocked(t, id, t.config.Now(), ended)
 	if item == nil {
 		return Session{}, false
 	}
 	return item.Session, true
 }
 
-func (t *Table) OnEnd(callback func(string)) {
+func (s *tableState) onEnd(t *Table, callback func(string)) {
 	if callback == nil {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.callbacks = append(t.callbacks, callback)
+	s.callbacks = append(s.callbacks, callback)
 }
 
 type Rotation uint8
@@ -235,19 +367,16 @@ const (
 // Rotate preserves the original absolute deadline. Pairing preserves step-up
 // metadata; a successful new step-up records its own time. Neither function
 // verifies a ceremony: the trusted wiring caller must do that first.
-func (t *Table) Rotate(id string, reason Rotation) (Session, error) {
-	t.mu.Lock()
-	var ended []string
-	defer t.finish(&ended)
+func (s *tableState) rotate(t *Table, id string, reason Rotation, ended *endings) (Session, error) {
 	if reason != StepUpRotation && reason != PairingRotation {
 		return Session{}, errors.New("invalid rotation")
 	}
 	now := t.config.Now()
-	old := t.validLocked(id, now, &ended)
+	old := s.validLocked(t, id, now, ended)
 	if old == nil {
 		return Session{}, errors.New("session unavailable")
 	}
-	nextID, err := t.tokenLocked()
+	nextID, err := s.tokenLocked(t)
 	if err != nil {
 		return Session{}, err
 	}
@@ -257,60 +386,49 @@ func (t *Table) Rotate(id string, reason Rotation) (Session, error) {
 	if reason == StepUpRotation {
 		next.StepUp = now
 	}
-	t.endLocked(id, audit.Rotated, &ended)
-	t.sessions[nextID] = next
-	t.armLocked(next)
-	t.recordLocked(audit.SessionRotated, next.Session, audit.SessionRoute, audit.Rotated)
+	s.endLocked(t, id, audit.Rotated, ended)
+	s.sessions[nextID] = next
+	s.armLocked(t, next)
+	s.recordLocked(t, audit.SessionRotated, next.Session, audit.SessionRoute, audit.Rotated)
 	return next.Session, nil
 }
 
-func (t *Table) Revoke(id string) {
-	t.mu.Lock()
-	var ended []string
-	defer t.finish(&ended)
-	t.endLocked(id, audit.Revoked, &ended)
+func (s *tableState) revoke(t *Table, id string, ended *endings) {
+	s.endLocked(t, id, audit.Revoked, ended)
 }
 
 // RevokeDevice is a trusted operation. The future authenticated revocation
 // handler must enforce D7r's fresh step-up before revoking another device.
-func (t *Table) RevokeDevice(deviceID string) {
-	t.mu.Lock()
-	var ended []string
-	defer t.finish(&ended)
-	for id, item := range t.sessions {
+func (s *tableState) revokeDevice(t *Table, deviceID string, ended *endings) {
+	for id, item := range s.sessions {
 		if item.DeviceID == deviceID {
-			t.endLocked(id, audit.Revoked, &ended)
+			s.endLocked(t, id, audit.Revoked, ended)
 		}
 	}
 }
 
-func (t *Table) Kill() {
-	t.mu.Lock()
-	var ended []string
-	defer t.finish(&ended)
-	t.killed = true
-	t.dropBootstrapLocked()
-	for id := range t.sessions {
-		t.endLocked(id, audit.Killed, &ended)
+func (s *tableState) kill(t *Table, ended *endings) {
+	s.killed = true
+	s.dropBootstrapLocked(t)
+	for id := range s.sessions {
+		s.endLocked(t, id, audit.Killed, ended)
 	}
-	t.recordLocked(audit.KillSwitch, Session{}, audit.KillRoute, audit.Killed)
+	s.recordLocked(t, audit.KillSwitch, Session{}, audit.KillRoute, audit.Killed)
 }
 
 // ClearKill permits new sessions but never restores old ones. Only the local
 // trusted control path may call it; there is no HTTP handler in this package.
-func (t *Table) ClearKill() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.killed = false
-	t.recordLocked(audit.KillSwitch, Session{}, audit.KillRoute, audit.Cleared)
+func (s *tableState) clearKill(t *Table) {
+	s.killed = false
+	s.recordLocked(t, audit.KillSwitch, Session{}, audit.KillRoute, audit.Cleared)
 }
 
-func (t *Table) dropTicketLocked(value string) {
-	if grant := t.tickets[value]; grant != nil {
+func (s *tableState) dropTicketLocked(t *Table, value string) {
+	if grant := s.tickets[value]; grant != nil {
 		if grant.timer != nil {
 			grant.timer.Stop()
 		}
-		delete(t.tickets, value)
+		delete(s.tickets, value)
 	}
 }
 
@@ -318,19 +436,16 @@ func (t *Table) dropTicketLocked(value string) {
 // tickets stay valid; consumption or expiry frees capacity. The sweep also
 // reclaims expired tickets when their timer callbacks have not run yet. Ticket
 // traffic is not client input and does not refresh the session idle deadline.
-func (t *Table) MintTicket(id string) (string, error) {
-	t.mu.Lock()
-	var ended []string
-	defer t.finish(&ended)
+func (s *tableState) mintTicket(t *Table, id string, ended *endings) (string, error) {
 	now := t.config.Now()
-	item := t.validLocked(id, now, &ended)
+	item := s.validLocked(t, id, now, ended)
 	if item == nil {
 		return "", errors.New("session unavailable")
 	}
 	outstanding := 0
-	for value, grant := range t.tickets {
+	for value, grant := range s.tickets {
 		if !now.Before(grant.expires) {
-			t.dropTicketLocked(value)
+			s.dropTicketLocked(t, value)
 		} else if grant.sessionID == id {
 			outstanding++
 		}
@@ -338,76 +453,71 @@ func (t *Table) MintTicket(id string) (string, error) {
 	if outstanding >= maxOutstandingTickets {
 		return "", errors.New("outstanding ticket limit")
 	}
-	value, err := t.tokenLocked()
+	value, err := s.tokenLocked(t)
 	if err != nil {
 		return "", err
 	}
 	grant := &ticket{sessionID: id, expires: now.Add(t.config.TicketTTL)}
-	t.tickets[value] = grant
+	s.tickets[value] = grant
 	grant.timer = t.config.AfterFunc(t.config.TicketTTL, func() {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		if t.tickets[value] == grant {
-			t.dropTicketLocked(value)
-		}
+		t.with(func(s *tableState) {
+			if s.tickets[value] == grant {
+				s.dropTicketLocked(t, value)
+			}
+		})
 	})
-	t.recordLocked(audit.TicketMinted, item.Session, audit.TicketRoute, audit.NoReason)
+	s.recordLocked(t, audit.TicketMinted, item.Session, audit.TicketRoute, audit.NoReason)
 	return value, nil
 }
 
 // UseTicket burns a known ticket on its first presentation, even with a wrong
 // session ID. It cannot be replayed or transferred to a different session.
 // Consuming a ticket does not refresh idle time; only Touch records client input.
-func (t *Table) UseTicket(id, value string) bool {
-	t.mu.Lock()
-	var ended []string
-	defer t.finish(&ended)
-	grant := t.tickets[value]
+func (s *tableState) useTicket(t *Table, id, value string, ended *endings) bool {
+	grant := s.tickets[value]
 	if grant == nil {
 		return false
 	}
-	t.dropTicketLocked(value)
+	s.dropTicketLocked(t, value)
 	now := t.config.Now()
-	item := t.validLocked(id, now, &ended)
+	item := s.validLocked(t, id, now, ended)
 	if grant.sessionID != id || !now.Before(grant.expires) || item == nil {
 		return false
 	}
-	t.recordLocked(audit.TicketUsed, item.Session, audit.TicketRoute, audit.NoReason)
+	s.recordLocked(t, audit.TicketUsed, item.Session, audit.TicketRoute, audit.NoReason)
 	return true
 }
 
 func codeDigest(value string) []byte { digest := sha256.Sum256([]byte(value)); return digest[:] }
 
-func (t *Table) dropBootstrapLocked() {
-	if t.bootstrap != nil && t.bootstrap.timer != nil {
-		t.bootstrap.timer.Stop()
+func (s *tableState) dropBootstrapLocked(t *Table) {
+	if s.bootstrap != nil && s.bootstrap.timer != nil {
+		s.bootstrap.timer.Stop()
 	}
-	t.bootstrap = nil
+	s.bootstrap = nil
 }
 
 // NewBootstrap is LOCAL ONLY: the future sudo-gated enrolment path may call it,
 // never a remote unauthenticated handler. The code is returned once and only its
 // digest remains in memory. Local re-bootstrap invalidates any previous code.
-func (t *Table) NewBootstrap() (string, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.killed {
+func (s *tableState) newBootstrap(t *Table) (string, error) {
+	if s.killed {
 		return "", errors.New("kill switch active")
 	}
-	value, err := t.tokenLocked()
+	value, err := s.tokenLocked(t)
 	if err != nil {
 		return "", err
 	}
-	t.dropBootstrapLocked()
+	s.dropBootstrapLocked(t)
 	code := &bootstrap{expires: t.config.Now().Add(t.config.BootstrapTTL), remaining: t.config.BootstrapAttempts}
 	copy(code.digest[:], codeDigest(value))
-	t.bootstrap = code
+	s.bootstrap = code
 	code.timer = t.config.AfterFunc(t.config.BootstrapTTL, func() {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		if t.bootstrap == code {
-			t.dropBootstrapLocked()
-		}
+		t.with(func(s *tableState) {
+			if s.bootstrap == code {
+				s.dropBootstrapLocked(t)
+			}
+		})
 	})
 	return value, nil
 }
@@ -416,17 +526,18 @@ func (t *Table) UseBootstrap(value string) bool {
 	// Hash first so the security comparison always receives two 32-byte values,
 	// independent of the supplied string's length. No string equality is used.
 	digest := codeDigest(value)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	code := t.bootstrap
-	if code == nil || t.killed {
-		return false
-	}
-	matches := subtle.ConstantTimeCompare(code.digest[:], digest) == 1
-	code.remaining--
-	valid := matches && t.config.Now().Before(code.expires)
-	if valid || code.remaining == 0 || !t.config.Now().Before(code.expires) {
-		t.dropBootstrapLocked()
-	}
+	var valid bool
+	t.with(func(s *tableState) {
+		code := s.bootstrap
+		if code == nil || s.killed {
+			return
+		}
+		matches := subtle.ConstantTimeCompare(code.digest[:], digest) == 1
+		code.remaining--
+		valid = matches && t.config.Now().Before(code.expires)
+		if valid || code.remaining == 0 || !t.config.Now().Before(code.expires) {
+			s.dropBootstrapLocked(t)
+		}
+	})
 	return valid
 }
