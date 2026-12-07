@@ -163,6 +163,60 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(self.af.account_time("2033-05-18T03:33:20Z"), 2000000000)
         self.assertEqual(self.af.account_time("2033-05-18T04:33:20+01:00"), 2000000000)
 
+    def test_account_time_length_cap_keeps_64_characters_and_refuses_65(self):
+        prefix = "2033-05-18T03:33:20."
+        at_cap = prefix + "0" * (64 - len(prefix) - 1) + "Z"
+        self.assertEqual(len(at_cap), 64)
+        self.assertEqual(self.af.account_time(at_cap), 2000000000)
+        with self.assertRaises(ValueError):
+            self.af.account_time(at_cap[:-1] + "0Z")
+
+    def test_account_time_keeps_explicit_unix_seconds_including_boundaries(self):
+        for value in (0, .5, 2000000000, 100000000000):
+            with self.subTest(value=value):
+                self.assertEqual(self.af.account_time(value), value)
+
+    def test_wire_container_types_fail_with_validation_errors(self):
+        for value in (None, [], 42, ["provider", "source", "account", "meters", "read_at", "attempt_at"]):
+            with self.subTest(data=value), self.assertRaises(ValueError):
+                self.af.clean_account_reading(value)
+        for key, value in (("account", []), ("account", 42), ("account", {}),
+                           ("meters", [None]), ("meters", [[]]),
+                           ("meters", [meter(group=[])]), ("meters", [meter(label={})]),
+                           ("meters", [meter(window=[])]), ("error", []), ("error", {})):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                self.af.clean_account_reading(reading(**{key: value}))
+
+    def test_mistyped_optional_identity_fields_are_omitted(self):
+        for value in ([], {}, 42, True, None):
+            with self.subTest(value=value):
+                result = self.af.clean_account_reading(reading(account=dict(
+                    state="signed_in", email_masked=value, plan=value)))
+                self.assertEqual(result["account"], {"state": "signed_in"})
+
+    def test_hub_only_session_source_is_limited_to_codex(self):
+        passive = reading("codex", "session")
+        self.assertEqual(self.af.clean_account_reading(passive, session=True), passive)
+        for provider in ("claude", "agy"):
+            with self.subTest(provider=provider), self.assertRaises(ValueError):
+                self.af.clean_account_reading(reading(provider, "session"), session=True)
+        for source in ("command", "statusline"):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                self.af.clean_account_reading(reading("codex", source), session=True)
+        with self.assertRaises(ValueError):
+            self.af.clean_account_reading(passive)
+
+    def test_attempt_time_is_validated_even_without_a_successful_observation(self):
+        for attempt in (-1, True, "private-marker", float("nan"), float("inf"), 100000000001):
+            with self.subTest(attempt=attempt), self.assertRaises(ValueError):
+                self.af.clean_account_reading(reading(read_at=None, attempt_at=attempt))
+
+    def test_wire_accepts_64_meters_and_the_numeric_endpoints(self):
+        rows = [meter(used_percent=0, resets_at=0),
+                meter(used_percent=100, resets_at=100000000000)] * 32
+        expected = reading(meters=rows, read_at=100000000000, attempt_at=100000000000)
+        self.assertEqual(self.af.clean_account_reading(expected), expected)
+
 
 class ReaderTests(unittest.TestCase):
     def setUp(self):
@@ -240,6 +294,26 @@ class ReaderTests(unittest.TestCase):
             record = reader.drain()[0]
             self.assertEqual(record["meters"], [])
             self.assertEqual(record["error"], "unsupported")
+
+    def test_scoped_command_keeps_a_known_model_label(self):
+        limits = [dict(kind="weekly_scoped", group="weekly", percent=95, is_active=True,
+                       scope={"model": {"display_name": "Sonnet"}})]
+        self.answers[self.af.CLAUDE_USAGE_ARGV] = (0, json.dumps(dict(type="assistant",
+            usage_report={"rate_limits": {"limits": limits}})).encode())
+        reader = self.reader(enabled=True)
+        reader.step(50)
+        result = next(row for row in reader.drain() if row["provider"] == "claude")
+        self.assertEqual(result["meters"], [dict(group="weekly", label="Sonnet", window="7d", used_percent=95)])
+        self.assertEqual(result["error"], "identity_unverified")
+
+    def test_unscoped_command_without_group_uses_the_default_meter_names(self):
+        limits = [dict(kind="five_hour", percent=12, is_active=True)]
+        self.answers[self.af.CLAUDE_USAGE_ARGV] = (0, json.dumps(dict(type="assistant",
+            usage_report={"rate_limits": {"limits": limits}})).encode())
+        reader = self.reader(enabled=True)
+        reader.step(50)
+        result = next(row for row in reader.drain() if row["provider"] == "claude")
+        self.assertEqual(result["meters"], [dict(group="claude", label="all", window="5h", used_percent=12)])
 
     def test_confirmed_logout_suppresses_usage_until_positive_identity(self):
         self.answers[self.af.CLAUDE_ACCOUNT_ARGV] = (1, b'{"loggedIn":false}')
@@ -528,6 +602,14 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(failed["attempt_at"], 200)
         self.assertEqual(failed["meters"], good["meters"])
 
+    def test_agy_command_success_keeps_the_meter_and_observation(self):
+        reader = self.reader(enabled=True)
+        reader.step(50)
+        result = next(row for row in reader.drain() if row["provider"] == "agy")
+        self.assertEqual(result, reading("agy", "command", meters=[dict(
+            group="Gemini Models", label="all", window="7d", used_percent=50,
+            resets_at=2000000000)]))
+
     def test_claude_read_at_is_the_older_successful_component(self):
         for auth_at, usage_at in ((100, 120), (120, 100)):
             with self.subTest(auth_at=auth_at, usage_at=usage_at):
@@ -676,6 +758,12 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(result["meters"], [dict(group="Claude and GPT models",
                                                 label="Claude and GPT", window="quota")])
 
+    def test_agy_fraction_above_one_is_rejected_before_percentage_rounding(self):
+        self.assertEqual(self.invoke("agy", dict(quota={"gemini": dict(remaining_fraction=1.0001)})), [])
+        result = self.invoke("agy", dict(quota={"gemini": dict(remaining_fraction=1)}))[0]["data"]
+        self.assertEqual(result["meters"], [dict(group="Gemini Models", label="Gemini",
+                                               window="quota", used_percent=0)])
+
     def test_agy_reset_duration_rejects_above_one_year_and_keeps_boundary(self):
         payload = dict(quota={"gemini": dict(reset_in_seconds=31536001)})
         self.assertEqual(self.invoke("agy", payload), [])
@@ -729,6 +817,65 @@ class ObserverTests(unittest.TestCase):
         with patch.object(self.module, "MAX_LINE_BYTES", 10):
             self.assertEqual(self.invoke("claude", valid), [])
 
+    def test_nonfinite_json_constants_in_ignored_fields_refuse_the_whole_input(self):
+        for constant in (b"NaN", b"Infinity", b"-Infinity"):
+            for extra in (constant, b'{"nested":[' + constant + b']}'):
+                with self.subTest(extra=extra):
+                    raw = b'{"rate_limits":{"five_hour":{"used_percentage":12}},"extra":' + extra + b'}'
+                    self.assertEqual(self.invoke("claude", raw), [])
+        self.assertFalse((self.home / "inbox/accounts-claude.jsonl").exists())
+
+    def test_empty_statusline_payload_writes_nothing(self):
+        for provider, payload in (("claude", {}), ("claude", {"rate_limits": {}}),
+                                  ("agy", {}), ("agy", {"quota": {}})):
+            with self.subTest(provider=provider, payload=payload):
+                self.assertEqual(self.invoke(provider, payload), [])
+                self.assertFalse((self.home / "inbox" / ("accounts-%s.jsonl" % provider)).exists())
+
+    def test_identity_only_agy_statusline_still_emits_a_reading(self):
+        data = self.invoke("agy", dict(email="user@example.com", plan_tier="pro"))[0]["data"]
+        self.assertEqual(data, reading("agy", "statusline", account=dict(
+            state="signed_in", email_masked="u•••@e•••.com", plan="pro")))
+
+    def test_statusline_input_at_the_byte_cap_is_accepted(self):
+        raw = b'{"rate_limits":{"five_hour":{"used_percentage":12}}}'
+        raw += b" " * (1024 * 1024 - len(raw))
+        rows = self.invoke("claude", raw)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["data"]["meters"], [dict(
+            group="session", label="all", window="5h", used_percent=12)])
+
+    def test_serialized_statusline_at_the_line_cap_is_accepted(self):
+        payload = dict(rate_limits={"five_hour": dict(used_percentage=12)})
+        self.assertEqual(len(self.invoke("claude", payload)), 1)
+        path = self.home / "inbox/accounts-claude.jsonl"
+        line_size = len(path.read_bytes())
+        with patch.object(self.module, "MAX_LINE_BYTES", line_size):
+            self.assertEqual(len(self.invoke("claude", payload)), 2)
+        with patch.object(self.module, "MAX_LINE_BYTES", line_size - 1):
+            self.assertEqual(len(self.invoke("claude", payload)), 2)
+
+    def test_non_string_agy_email_keeps_usage_with_unknown_identity(self):
+        for index, email in enumerate((42, True, ["private-marker"], {"private-marker": True}), 1):
+            with self.subTest(email=email):
+                rows = self.invoke("agy", dict(email=email, quota={"gemini": dict(remaining_fraction=.5)}))
+                self.assertEqual(len(rows), index)
+                self.assertEqual(rows[-1]["data"], reading("agy", "statusline", meters=[dict(
+                    group="Gemini Models", label="Gemini", window="quota", used_percent=50)]))
+
+    def test_empty_agy_email_keeps_usage_with_unknown_identity(self):
+        rows = self.invoke("agy", dict(email="", quota={"gemini": dict(remaining_fraction=.5)}))
+        self.assertEqual(rows[0]["data"], reading("agy", "statusline", meters=[dict(
+            group="Gemini Models", label="Gemini", window="quota", used_percent=50)]))
+
+    def test_mistyped_agy_plan_is_omitted_without_losing_the_identity(self):
+        for index, plan in enumerate(([], {}, True, 42), 1):
+            with self.subTest(plan=plan):
+                rows = self.invoke("agy", dict(email="user@example.com", plan_tier=plan))
+                self.assertEqual(len(rows), index)
+                self.assertEqual(rows[-1]["data"], reading("agy", "statusline", account=dict(
+                    state="signed_in", email_masked="u•••@e•••.com")))
+
     def test_existing_inbox_file_is_made_private_again(self):
         payload = {"rate_limits": {"five_hour": {"used_percentage": 1}}}
         self.invoke("claude", payload)
@@ -736,6 +883,83 @@ class ObserverTests(unittest.TestCase):
         path.chmod(0o644)
         self.assertEqual(len(self.invoke("claude", payload)), 2)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_foreign_owned_inbox_is_refused_without_changing_it(self):
+        inbox = self.home / "inbox"
+        inbox.mkdir(parents=True, mode=0o700)
+        payload = dict(rate_limits={"five_hour": dict(used_percentage=12)})
+        with patch.object(self.module.os, "getuid", return_value=os.getuid() + 1):
+            self.assertEqual(self.invoke("claude", payload), [])
+        self.assertEqual(list(inbox.iterdir()), [])
+        self.assertEqual(inbox.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(len(self.invoke("claude", payload)), 1)
+
+    def test_retirement_before_lock_retries_the_new_inode(self):
+        payload = dict(rate_limits={"five_hour": dict(used_percentage=12)})
+        original_line = self.invoke("claude", payload)[0]
+        path = self.home / "inbox/accounts-claude.jsonl"
+        retired = path.with_name(".draining-synthetic")
+        flock = self.module.fcntl.flock
+        locks = []
+
+        def retire_before_lock(descriptor, operation):
+            locks.append(operation)
+            if len(locks) == 1:
+                path.rename(retired)
+                path.touch(mode=0o600)
+            return flock(descriptor, operation)
+
+        with patch.object(self.module.fcntl, "flock", side_effect=retire_before_lock):
+            self.assertEqual(self.invoke("claude", payload), [original_line])
+        self.assertEqual([json.loads(line) for line in retired.read_bytes().splitlines()], [original_line])
+        self.assertEqual(len(locks), 2)
+        self.assertTrue(all(operation == self.module.fcntl.LOCK_EX | self.module.fcntl.LOCK_NB
+                            for operation in locks))
+
+    def test_missing_canonical_file_during_open_or_stat_is_retried(self):
+        open_file, flock = os.open, self.module.fcntl.flock
+        for race in ("open", "stat"):
+            with self.subTest(race=race), ExitStack() as stack:
+                home = self.home / race
+                path = home / "inbox/accounts-claude.jsonl"
+                opens, locks = [], []
+
+                def open_race(name, *args, **kwargs):
+                    if name == "accounts-claude.jsonl":
+                        opens.append(True)
+                        if race == "open" and len(opens) == 1:
+                            raise FileNotFoundError("synthetic retirement")
+                    return open_file(name, *args, **kwargs)
+
+                def stat_race(descriptor, operation):
+                    locks.append(True)
+                    if race == "stat" and len(locks) == 1:
+                        path.unlink()
+                    return flock(descriptor, operation)
+
+                stack.enter_context(patch.object(self.module.os, "open", side_effect=open_race))
+                stack.enter_context(patch.object(self.module.fcntl, "flock", side_effect=stat_race))
+                self.module._append(home, "claude", b"{}\n")
+                self.assertEqual(path.read_bytes(), b"{}\n")
+                self.assertEqual(len(opens), 2)
+                self.assertEqual(len(locks), 1 if race == "open" else 2)
+
+    def test_short_write_rollback_preserves_append_committed_before_lock(self):
+        payload = dict(rate_limits={"five_hour": dict(used_percentage=12)})
+        self.invoke("claude", payload)
+        path = self.home / "inbox/accounts-claude.jsonl"
+        sibling_line = path.read_bytes()
+        flock, write = self.module.fcntl.flock, os.write
+
+        def sibling_before_lock(descriptor, operation):
+            with path.open("ab", buffering=0) as stream:
+                stream.write(sibling_line)
+            return flock(descriptor, operation)
+
+        with patch.object(self.module.fcntl, "flock", side_effect=sibling_before_lock), \
+                patch.object(self.module.os, "write", side_effect=lambda fd, raw: write(fd, raw[:13])):
+            self.assertEqual(len(self.invoke("claude", payload)), 2)
+        self.assertEqual(path.read_bytes(), sibling_line * 2)
 
     def test_private_inbox_no_symlinks_one_write_cap_and_rollback(self):
         payload = {"rate_limits": {"five_hour": {"used_percentage": 1}}}
@@ -788,6 +1012,63 @@ class ObserverTests(unittest.TestCase):
                 patch.object(self.module.fcntl, "flock", side_effect=BlockingIOError):
             self.assertEqual(self.invoke("claude", payload), [])
 
+    def test_contention_yields_until_both_floors_then_tries_once_more(self):
+        for step, retry_sleep, expected_attempts, expected_sleeps, final_time in (
+                (.0001, .0001, 1002, 1000, .1), (.002, .0005, 202, 200, .4)):
+            with self.subTest(step=step), ExitStack() as stack:
+                elapsed, reads, attempts, sleeps = [0.0], [0], [], []
+
+                def clock():
+                    reads[0] += 1
+                    self.assertLess(reads[0], 5000, "retry loop failed to finish its budget")
+                    return elapsed[0]
+
+                def sleep(seconds):
+                    sleeps.append(seconds)
+                    elapsed[0] = round(elapsed[0] + step, 6)
+
+                def locked(descriptor, operation):
+                    self.assertEqual(operation, self.module.fcntl.LOCK_EX | self.module.fcntl.LOCK_NB)
+                    attempts.append(elapsed[0])
+                    raise BlockingIOError("synthetic contention")
+
+                stack.enter_context(patch.object(self.module, "RETRY_SLEEP", retry_sleep))
+                stack.enter_context(patch.object(self.module.time, "monotonic", side_effect=clock))
+                stack.enter_context(patch.object(self.module.time, "sleep", side_effect=sleep))
+                stack.enter_context(patch.object(self.module.fcntl, "flock", side_effect=locked))
+                self.module._append(self.home, "claude", b"{}\n")
+                self.assertEqual(len(attempts), expected_attempts)
+                self.assertEqual(len(sleeps), expected_sleeps)
+                self.assertEqual((attempts[0], attempts[-1]), (0, final_time))
+                self.assertTrue(all(0 < seconds <= retry_sleep for seconds in sleeps))
+                self.assertEqual((self.home / "inbox/accounts-claude.jsonl").read_bytes(), b"")
+
+    def test_exact_retry_ceiling_never_attempts_an_append(self):
+        ticks = iter((0, 1))
+        with patch.object(self.module.time, "monotonic", side_effect=lambda: next(ticks)):
+            self.module._append(self.home, "claude", b"{}\n")
+        self.assertFalse((self.home / "inbox/accounts-claude.jsonl").exists())
+
+    def test_oversleep_to_exact_ceiling_never_retries_the_lock(self):
+        elapsed, attempts = [0.0], []
+        flock = self.module.fcntl.flock
+
+        def lock(descriptor, operation):
+            attempts.append(operation)
+            if len(attempts) == 1:
+                raise BlockingIOError("synthetic contention")
+            return flock(descriptor, operation)
+
+        def oversleep(seconds):
+            elapsed[0] = 1.0
+
+        with patch.object(self.module.time, "monotonic", side_effect=lambda: elapsed[0]), \
+                patch.object(self.module.time, "sleep", side_effect=oversleep), \
+                patch.object(self.module.fcntl, "flock", side_effect=lock):
+            self.module._append(self.home, "claude", b"{}\n")
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual((self.home / "inbox/accounts-claude.jsonl").read_bytes(), b"")
+
     def test_observer_atomicity_recovers_a_torn_tail(self):
         payload = {"rate_limits": {"five_hour": {"used_percentage": 1}}}
         self.invoke("claude", payload)
@@ -800,6 +1081,23 @@ class ObserverTests(unittest.TestCase):
                 environ={"LAB_COLLECTOR_HOME": str(self.home)}, clock=lambda: 100), 0)
         self.assertTrue(path.read_bytes().startswith(b"torn\n{"))
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+
+    def test_file_cap_accepts_exact_fit_and_closes_only_a_torn_tail(self):
+        cases = ((b"", 3, b"{}\n"), (b"{}\n", 6, b"{}\n{}\n"),
+                 (b"{}\n", 4, b"{}\n"), (b"tail", 5, b"tail\n"),
+                 (b"tail", 4, b"tail"), (b"tail", 8, b"tail\n{}\n"),
+                 (b"tail", 7, b"tail\n"))
+        for index, (before, cap, expected) in enumerate(cases):
+            with self.subTest(before=before, cap=cap):
+                home = self.home / ("case-%d" % index)
+                home.mkdir(parents=True, mode=0o700)
+                inbox = home / "inbox"
+                inbox.mkdir(mode=0o700)
+                path = inbox / "accounts-claude.jsonl"
+                path.write_bytes(before)
+                with patch.object(self.module, "MAX_FILE_BYTES", cap):
+                    self.module._append(home, "claude", b"{}\n")
+                self.assertEqual(path.read_bytes(), expected)
 
     def test_agy_invalid_fraction_reset_plan_and_unknown_bucket(self):
         for key, value in (("remaining_fraction", True), ("remaining_fraction", -1),
@@ -1178,6 +1476,29 @@ class HubAccountTests(unittest.TestCase):
                      ts=ts, mono=50, provenance="observed", source=dict(adapter="account-reader", version="1"), data=data)
         return self.store.ingest(host, header, [json.dumps(event)], seq - 1, 100)
 
+    def test_account_adapters_report_unsupported_without_losing_the_event(self):
+        for seq, adapter in enumerate(("account-reader", "account-statusline"), 1):
+            with self.subTest(adapter=adapter):
+                data = dict(adapter=adapter, reason="missing or mistyped field")
+                self.assertEqual(self.ingest(seq, data, kind="adapter.unsupported"), (1, 0, False))
+        self.assertEqual([(event["kind"], event["data"]) for event in self.store.events_since(0, 10)], [
+            ("adapter.unsupported", dict(adapter="account-reader", reason="missing or mistyped field")),
+            ("adapter.unsupported", dict(adapter="account-statusline", reason="missing or mistyped field"))])
+
+    def test_older_sequence_in_same_epoch_cannot_replace_latest_account(self):
+        newest = reading(read_at=200, attempt_at=200, meters=[meter(used_percent=12)])
+        older = reading(read_at=100, attempt_at=100, meters=[meter(used_percent=88)])
+        self.assertEqual(self.ingest(5, newest), (1, 0, False))
+        # A repull may deliver a previously unseen older event. It remains in
+        # history, while the latest reading keeps the higher host sequence.
+        self.assertEqual(self.ingest(3, older), (1, 0, False))
+        current = self.store.snapshot(200, 3)["hosts"]["alpha"]["accounts"]["claude"]["command"]
+        self.assertEqual(current, newest)
+        self.assertEqual([event["host_seq"] for event in self.store.events_since(0, 10)], [5, 3])
+        self.assertEqual(self.ingest(6, reading(read_at=201, attempt_at=201)), (1, 0, False))
+        self.assertEqual(self.store.snapshot(201, 3)["hosts"]["alpha"]["accounts"]["claude"]["command"],
+                         reading(read_at=201, attempt_at=201))
+
     def test_hub_rechecks_near_miss_masks(self):
         for seq, value in enumerate(("u•••@example.com", "a***@b***.com", "u•••@e•••.com/path",
                                       "alice•••@e•••.com", "a•••@b•••.c", "a•••@b•••.123") + INVALID_WIRE_MASKS, 1):
@@ -1261,6 +1582,20 @@ class HubAccountTests(unittest.TestCase):
                 self.assertEqual(self.ingest(1, token, kind="token.usage"), (1, 0, False))
                 self.assertNotIn("accounts", self.store.snapshot(100, 3)["hosts"]["alpha"])
 
+    def test_codex_hub_accepts_window_percentage_reset_and_observation_endpoints(self):
+        cases = ((1, 0, 100000000000, .001), (525600, 100, 2000, 90))
+        for index, (window, percent, reset, observed) in enumerate(cases):
+            with self.subTest(window=window, percent=percent, observed=observed):
+                self.store = self.module.Store(Path(self.temp.name) / ("endpoint-%d.sqlite" % index))
+                self.addCleanup(self.store.db.close)
+                token = dict(harness="codex", observed_at=observed, rate_limits={"primary": dict(
+                    window_minutes=window, used_percent=percent, resets_at=reset)})
+                self.assertEqual(self.ingest(1, token, kind="token.usage"), (1, 0, False))
+                current = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"]
+                self.assertEqual(current, reading("codex", "session", read_at=observed, attempt_at=observed,
+                    meters=[dict(group="codex", label="primary", window=window,
+                                 used_percent=percent, resets_at=reset)]))
+
     def test_codex_reset_equal_reply_time_does_not_replace_current(self):
         def token(observed, reset, percent):
             return dict(harness="codex", observed_at=observed, rate_limits={"primary": dict(
@@ -1283,6 +1618,47 @@ class HubAccountTests(unittest.TestCase):
         self.assertEqual(self.ingest(3, dict(token, observed_at=91), kind="token.usage"), (1, 0, False))
         self.assertEqual(current()["read_at"], 91)
         self.assertEqual(current()["meters"][0]["used_percent"], 99)
+
+    def test_codex_session_ordering_ignores_other_sources_read_times(self):
+        command = reading("codex", read_at=95, attempt_at=95)
+        self.assertEqual(self.ingest(1, command), (1, 0, False))
+        token = dict(harness="codex", observed_at=90,
+                     rate_limits={"primary": dict(window_minutes=300, used_percent=12)})
+        self.assertEqual(self.ingest(2, token, kind="token.usage"), (1, 0, False))
+        accounts = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]
+        self.assertEqual(accounts["command"], command)
+        self.assertEqual(accounts["session"], reading("codex", "session", read_at=90, attempt_at=90,
+            meters=[dict(group="codex", label="primary", window=300, used_percent=12)]))
+
+    def test_newer_codex_observation_can_arrive_with_an_older_sequence(self):
+        token = dict(harness="codex", observed_at=90,
+                     rate_limits={"primary": dict(window_minutes=300, used_percent=12)})
+        self.assertEqual(self.ingest(5, token, kind="token.usage"), (1, 0, False))
+        previous = self.store.events_since(0, 10)[0]
+        incoming = dict(previous, host_seq=3, data=dict(harness="codex", observed_at=95,
+            rate_limits={"primary": dict(window_minutes=300, used_percent=88)}))
+        header = dict(v=1, host_id="alpha", epoch="a" * 32, boot_id="boot-1",
+                      first_seq=1, last_seq=5, now=100)
+        self.assertEqual(self.store.ingest("alpha", header,
+            [json.dumps(incoming), json.dumps(previous)], 0, 100), (1, 0, False))
+        current = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"]
+        self.assertEqual(current["read_at"], 95)
+        self.assertEqual(current["meters"][0]["used_percent"], 88)
+        self.assertEqual([event["host_seq"] for event in self.store.events_since(0, 10)], [5, 3])
+
+    def test_duplicate_token_event_cannot_change_latest_accounts(self):
+        token = dict(harness="codex", observed_at=90,
+                     rate_limits={"primary": dict(window_minutes=300, used_percent=12)})
+        self.assertEqual(self.ingest(1, token, kind="token.usage"), (1, 0, False))
+        duplicate = dict(harness="codex", observed_at=95,
+                         rate_limits={"primary": dict(window_minutes=300, used_percent=88)})
+        self.assertEqual(self.ingest(1, duplicate, kind="token.usage"), (0, 0, False))
+        current = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"]
+        self.assertEqual(current, reading("codex", "session", read_at=90, attempt_at=90,
+            meters=[dict(group="codex", label="primary", window=300, used_percent=12)]))
+        events = self.store.events_since(0, 10)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["data"], token)
 
     def test_token_without_codex_harness_never_populates_account_cache(self):
         for seq, harness in enumerate((None, "claude", "agy"), 1):
@@ -1325,6 +1701,8 @@ class HubAccountTests(unittest.TestCase):
         header = dict(v=1, host_id="alpha", epoch="b" * 32, boot_id="boot-2", first_seq=1, last_seq=0, now=200)
         self.store.ingest("alpha", header, [], 0, 200)
         self.assertEqual(self.store.snapshot(200, 3)["hosts"]["alpha"].get("accounts", {}), {})
+        self.assertEqual(self.store.snapshot(200, 3)["hosts"]["beta"]["accounts"],
+                         snapshot["hosts"]["beta"]["accounts"])
 
     def test_codex_limits_are_per_machine_session_source_unknown_account(self):
         token = dict(harness="codex", session_id="session-1", rate_limits={
