@@ -141,6 +141,9 @@ Never base a fixture on a real reading. Invent everything: machine names like `a
   - changes production behaviour without a test that failed first, unless an exception was granted;
   - breaks a Linux path;
   - drifts from the brief.
+- **Surviving mutants: two bars (owner, 2026-12-07).**
+  - **Security, privacy and server code** (collectors, adapters, the hub, account readers, `live.py` and its routes, Host and key checks, the terminal gateway): any surviving mutant of a named control blocks the merge, unless only deliberate obfuscation reaches it; that one is a minor note.
+  - **Page-only work** (files under `skill/assets/ops/` and their tests, with no server change): a surviving mutant blocks only if it breaks a behaviour the brief names in a way a user would notice in normal use. Any other survivor is a minor note, collected for a later pass. The lead still checks every page pass visually before the merge.
 - **The merge:**
   - The lead merges by fast-forward only, after rerunning the tests on the merge result, in base order for stacked passes.
   - Before any push, the lead scans the diff and commit messages for personal details. The local pre-push hook also blocks them.
