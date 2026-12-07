@@ -39,8 +39,8 @@ test('initial: empty, no edges, nothing awaiting, collector unknown', () => {
   assert.notEqual(initial(), initial());
 });
 
-test('PACKET_KINDS is an empty frozen array', () => {
-  assert.deepEqual(PACKET_KINDS, []);
+test('PACKET_KINDS permits observed hand-offs only and is frozen', () => {
+  assert.deepEqual(PACKET_KINDS, ['message.send']);
   assert.ok(Object.isFrozen(PACKET_KINDS));
 });
 

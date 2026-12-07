@@ -2002,3 +2002,72 @@ for (const hideBy of ['page', 'stage'])
     assert.equal(x.timers.size, 0, 'observer removes the timer before its deadline');
     assert.equal(x.queue.size, 0);
   });
+
+function p2State(x) {
+  let s = { ...x.s, log: [], pulses: [], hostMap: { 'source-1': 'alpha' }, hookAgents: {}, edges: [], awaiting: [], tasks: [] };
+  const events = [
+    { kind: 'subagent.start', data: { agent_id: 'child-1' } },
+    { kind: 'message.send', data: { recipient: 'child-1' } },
+  ];
+  for (const [i, e] of events.entries()) s = reduce(s, { type: 'event', id: i + 1, kind: e.kind, now: NOW,
+    env: { ...e, host_id: 'source-1', ts: NOW / 1000, ts_ingest: NOW / 1000, provenance: 'observed',
+      data: { harness: 'claude', session_id: 'session-1', hook_pid: 42, ...e.data } } });
+  return s;
+}
+
+test('P2 Links appears only with edges, toggles actual trails and updates pressed state', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  assert.equal(!!x.q('[data-links]'), false);
+  x.s = p2State(x); x.render();
+  assert.ok(x.q('[data-links]'));
+  assert.equal(x.q('[data-links]').getAttribute('aria-pressed'), 'true');
+  assert.match(x.q('.hv-caption').textContent, /delegate.*message/i);
+  assert.ok(x.draws.some(d => d.op === 'lineTo' && d.width === 2.2 && d.stroke === '#00e5ff'), 'delegate trail drawn');
+  assert.ok(x.draws.some(d => d.op === 'lineTo' && d.width === 1.2 && d.stroke === '#ffb454'), 'message trail drawn');
+  x.draws.length = 0; click(x, '[data-links]');
+  assert.equal(x.q('[data-links]').getAttribute('aria-pressed'), 'false');
+  assert.equal(x.draws.some(d => d.op === 'lineTo' && [1.2, 2.2].includes(d.width)), false);
+  x.draws.length = 0; click(x, '[data-links]');
+  assert.equal(x.q('[data-links]').getAttribute('aria-pressed'), 'true');
+  assert.ok(x.draws.some(d => d.op === 'lineTo' && d.width === 2.2));
+  x.s = { ...x.s, edges: [] }; x.render();
+  assert.equal(!!x.q('[data-links]'), false);
+});
+
+test('P2 hidden Holo folds hook evidence; offscreen Holo updates hook roster and Links without drawing', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  x.shown = false; x.s = p2State(x); x.draws.length = 0; x.render();
+  assert.equal(x.draws.length, 0);
+  assert.equal(!!x.q('[data-links]'), false);
+  x.shown = true; x.observers.at(-1).fn([{ isIntersecting: false }]);
+  x.render();
+  assert.equal(x.draws.length, 0);
+  assert.ok(x.q('[data-links]'));
+  assert.match(x.q('.hv-agents').textContent, /child-1/);
+});
+
+test('P2 Ring draws delegate and message chords and refreshes link notes when edges arrive or leave', t => {
+  const x = setup({ reduced: true, docked: true }); t.after(() => x.handle.destroy());
+  x.ctx.ui.mode = 'ring'; const ringHost = x.q('.dk-view[data-v="ring"]'); ringHost.clientWidth = 704; ringHost.clientHeight = 440; x.s = p2State(x); x.draws.length = 0; x.render();
+  assert.match(x.q('.dk-sub').textContent, /observed links/i);
+  assert.doesNotMatch(x.q('.dk-ft').textContent, /until P2/);
+  assert.ok(x.draws.some(d => d.op === 'lineTo' && d.width === 2.2 && d.stroke === '#00e5ff'));
+  assert.ok(x.draws.some(d => d.op === 'lineTo' && d.width === 1.2 && d.stroke === '#ffb454'));
+  x.s = { ...x.s, edges: [] }; x.render();
+  assert.match(x.q('.dk-ft').textContent, /until P2/);
+});
+
+test('P2 mounted inspector uses the page clock for elapsed approval waits', async t => {
+  const { mount } = await import('../../skill/assets/ops/js/inspector.js');
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  x.s = p2State(x);
+  x.s = reduce(x.s, { type: 'event', id: 3, kind: 'approval.wait', now: NOW,
+    env: { kind: 'approval.wait', host_id: 'source-1', ts: NOW / 1000, ts_ingest: NOW / 1000,
+      provenance: 'observed', data: { harness: 'claude', session_id: 'session-1', hook_pid: 42 } } });
+  x.now = NOW + 60000;
+  const host = x.doc.createElement('aside'); x.doc.body.append(host);
+  const inspector = mount(host, { ...x.ctx, selected: () => ({ type: 'agent', machine: 'alpha', name: 'claude hook #1' }) });
+  t.after(() => inspector.destroy());
+  inspector.render(x.s);
+  assert.match(host.textContent, /Waiting for approval.*60 s/);
+});

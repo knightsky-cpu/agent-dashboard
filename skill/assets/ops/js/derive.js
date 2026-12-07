@@ -1,3 +1,4 @@
+import { hookMachines } from './store.js';
 // Pure selectors for the Option D page (contract §4). No DOM.
 // Agents come from the store shape, state.machines[{id, agents[], unrecorded[]}], where
 // unrecorded entries are the "not in records" nodes; or, flat, state.agents[{status, machine, notInRecords?}].
@@ -17,10 +18,12 @@ const list = (x) => (Array.isArray(x) ? x : x && typeof x === 'object' ? Object.
 function agentsOf(state) {
   if (!state || !Array.isArray(state.machines)) return list(state && state.agents);
   const out = [];
-  for (const m of state.machines) {
+  for (const m of hookMachines(state)) {
     for (const a of list(m.agents)) out.push({ ...a, machine: m.id });
     for (const a of list(m.unrecorded)) out.push({ ...a, machine: m.id, notInRecords: true });
   }
+  const covered = new Set(out.flatMap(a => a.hookKeys || []));
+  for (const w of state.awaiting || []) if (!covered.has(w.key)) out.push({ status: 'wait', machine: null });
   return out;
 }
 

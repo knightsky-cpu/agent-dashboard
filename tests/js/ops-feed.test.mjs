@@ -245,15 +245,15 @@ const streaming = async (extra) => {
 };
 const es = h => h.sources[h.sources.length - 1];
 
-test('F15 SSE_KINDS is exactly the 15 P1 §4 kinds', () => {
+test('F15 SSE_KINDS includes all P1 and P2 kinds exactly once', () => {
   assert.equal(P1_KINDS.length, 15);
-  assert.equal(SSE_KINDS.length, 15);
-  assert.equal(new Set(SSE_KINDS).size, 15);
-  assert.deepEqual([...SSE_KINDS].sort(), [...P1_KINDS].sort());
+  assert.equal(SSE_KINDS.length, 24);
+  assert.equal(new Set(SSE_KINDS).size, 24);
+  assert.deepEqual(SSE_KINDS.filter(k => P1_KINDS.includes(k)).sort(), [...P1_KINDS].sort());
 });
 
 test('SSE: a listener for every P1 kind, the default message and reset', async () => {
-  assert.deepEqual([...SSE_KINDS].sort(), [...P1_KINDS].sort());
+  assert.deepEqual(SSE_KINDS.filter(k => P1_KINDS.includes(k)).sort(), [...P1_KINDS].sort());
   assert.ok(Object.isFrozen(SSE_KINDS));
   const h = await streaming();
   for (const k of [...P1_KINDS, 'message', 'reset']) assert.equal(es(h).listeners[k]?.length, 1, k);
@@ -772,4 +772,28 @@ test('LP1 integration coverage: accounts feed backfills passive Codex usage into
   assert.equal(state.pulses.length, 0);
   assert.equal(h.sources.length, 0);
   h.feed.stop();
+});
+
+test('P2 SSE receives every real hook event name for all harnesses, then history backfills the same envelopes', async () => {
+  const kinds = ['tool.start', 'tool.end', 'subagent.start', 'subagent.stop', 'message.send', 'approval.wait', 'task.create', 'task.done', 'turn.stop'];
+  const h = harness(p1());
+  h.feed.start(); await flush();
+  let id = 1600;
+  for (const harness of ['claude', 'codex', 'agy']) for (const kind of kinds) {
+    const env = { id: ++id, kind, host_id: 'alpha', provenance: 'observed', data: { harness, session_id: 'session-1' } };
+    const before = h.actions.length;
+    h.sources.at(-1).emit(kind, id, JSON.stringify(env));
+    assert.equal(h.actions.length, before + 1, harness + ' ' + kind);
+    assert.deepEqual(h.actions.at(-1).env, env);
+    assert.equal(h.actions.at(-1).kind, kind);
+  }
+  const envelopes = h.actions.filter(a => a.type === 'event').map(a => a.env);
+  h.feed.stop();
+  const reloaded = harness(p1({
+    '/snapshot': res(200, { ...SNAP, last_id: id }),
+    '/history': u => res(200, { events: envelopes.filter(e => e.id > Number(u.searchParams.get('since'))), next: id }),
+  }));
+  reloaded.feed.start(); await flush();
+  assert.deepEqual(reloaded.actions.filter(a => a.type === 'history').flatMap(a => a.body.events), envelopes);
+  reloaded.feed.stop();
 });

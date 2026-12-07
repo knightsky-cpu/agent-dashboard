@@ -10,6 +10,7 @@ import { rate as rateOf, emptyText } from './derive.js';
 import { INFERRED } from './provenance.js';
 import { machineOf, hostOf } from './views.js';
 import { inspectorHTML, lockCardScroll } from './inspector.js';
+import { hookMachines, hookLines } from './store.js';
 import { keyAction } from './ui-state.js';
 import { stackColumns, trackCount } from './machines.js';
 
@@ -76,15 +77,16 @@ export function buildModel(state) {
   const s = state || {}, by = {};
   for (const r of ROLES) by[r.id] = [];
   const breaks = list(s.breaks);
-  const machines = list(s.machines).map((m, mi) => {
+  const machines = hookMachines(s).map((m, mi) => {
     const color = hex(m.color, mi), host = hostOf(s, m.id) || {}, stale = host.stale === true;
     const mm = { id: str(m.id), name: str(m.name || m.id), color, ports: [], stale,
       staleText: stale ? staleText(host.staleSince) : '', breaks: breaks.filter(b => b && machineOf(s, b.host) === m.id).length };
     const base = { machine: mm.id, machineName: mm.name, color, stale, staleText: mm.staleText };
     for (const a of list(m.agents)) {
-      const harness = harnessOf(a.kind), status = str(a.status) || 'idle', label = STATUS[status] || status;
+      const harness = harnessOf(a.kind), status = str(a.status) || (a.hookOnly ? 'unknown' : 'idle'), label = STATUS[status] || status;
       const badge = a.badge && typeof a.badge === 'object' ? a.badge : { cls: '', text: label, title: null };
       by[roleOf(a.kind)].push({ ...base, id: agentId(m.id, a.name), name: str(a.name), harness, role: roleOf(a.kind),
+        hookTasks: a.hookTasks, hookKeys: a.hookKeys, hooks: a.hooks, hook: a.hook, hookOnly: a.hookOnly,
         kindLabel: str(a.kindLabel || KIND[a.kind] || a.kind || 'Agent'), title: str(a.title), status,
         badge: { cls: str(badge.cls), text: str(badge.text), title: badge.title ? str(badge.title) : null },
         fill: status === 'busy' ? color : STC[status] || STC.idle, inferred: false, notInRecords: false,
@@ -92,10 +94,11 @@ export function buildModel(state) {
     }
     for (const u of list(m.unrecorded)) {
       const harness = harnessOf(undefined, u.tool), act = u.proc && typeof u.proc.act === 'string' ? u.proc.act : null;
-      const status = Object.hasOwn(STATUS, act) ? act : 'idle', role = harness === 'agy' ? 'review' : 'build';
+      const status = u.hooks?.some(h => h.wait) ? 'wait' : Object.hasOwn(STATUS, act) ? act : 'idle', role = harness === 'agy' ? 'review' : 'build';
       by[role].push({ ...base, id: agentId(m.id, u.name, true), name: str(u.name), harness, role,
+        hookTasks: u.hookTasks, hookKeys: u.hookKeys, hooks: u.hooks, hook: u.hook,
         kindLabel: HARN[harness] + ' process', title: '', status,
-        badge: { cls: ' inf', text: '≈ ' + (act ? STATUS[status] : 'running'),
+        badge: { cls: ' inf', text: u.hooks?.some(h => h.wait) ? '≈ Waiting for approval' : '≈ ' + (act ? STATUS[status] : 'running'),
           title: 'Inferred, not measured: a running process that no record names, so it is not in records.' },
         fill: status === 'busy' ? color : STC[status] || STC.idle, inferred: true, notInRecords: true,
         procText: procText(u.proc ? [u.proc] : [], true, harness) });
@@ -123,17 +126,18 @@ export function selectedId(ref) {
   return agentId(ref.machine, ref.name, ref.type === 'unrecorded');
 }
 
-export function cardHTML(c, esc = escape) {
+export function cardHTML(c, esc = escape, nowMs) {
   const label = (c.inferred ? '≈ ' : '') + c.name;
   const aria = label + ', ' + c.kindLabel + ' on ' + c.machineName + ', port ' + c.pn + ', ' + c.badge.text
     + (c.notInRecords ? ', inferred, not in records' : '') + (c.stale ? ', ' + c.staleText : '');
-  return '<div class="ag s-' + esc(c.status) + ' prov-' + (c.inferred ? 'inferred' : 'reported') + (c.stale ? ' stale' : '')
+  return '<div class="ag s-' + esc(c.status) + ' prov-' + (c.inferred ? 'inferred' : c.hookOnly ? 'observed' : 'reported') + (c.stale ? ' stale' : '')
     + '" data-c="' + hex(c.color) + '" data-id="' + esc(c.id) + '" tabindex="0" role="button" aria-haspopup="dialog" aria-label="' + esc(aria) + '">'
     + '<div class="r1">' + glyph(c.harness, c.fill, c.inferred) + '<b class="nm">' + esc(label) + '</b>'
     + '<i class="led" title="lights on an observed event"></i><span class="pt" title="activity port">' + esc(c.pn) + '</span></div>'
     + '<div class="r2"><span class="kd">' + esc(c.kindLabel) + '</span><span class="st' + esc(c.badge.cls) + '"'
     + (c.badge.title ? ' title="' + esc(c.badge.title) + '"' : '') + '>' + esc(c.badge.text) + '</span></div>'
     + (c.inferred ? '<div class="tt dsh">≈ inferred, not in records</div>' : '<div class="tt">' + esc(c.title) + '</div>')
+    + hookLines(c, nowMs).map(line => '<div class="tt hook-meta">' + esc(line) + '</div>').join('')
     + '<div class="r4"><span class="pr">' + esc(c.procText) + '</span></div>'
     + (c.stale ? '<div class="tags"><span class="tg tst">' + esc(c.staleText) + '</span></div>' : '')
     + '</div>';
@@ -528,7 +532,7 @@ export function mount(el, ctx) {
     const active = doc.activeElement, focusId = active && root.contains(active) && active.classList.contains('ag') ? active.dataset.id : null;
     for (const r of model.roles) {
       const ref = R.roles[r.id];
-      const html = r.cards.length ? r.cards.map(c => cardHTML(c, esc)).join('') : '<p class="none">No agents in this role</p>';
+      const html = r.cards.length ? r.cards.map(c => cardHTML(c, esc, ctx.now ? ctx.now() : Date.now())).join('') : '<p class="none">No agents in this role</p>';
       if (html !== ref.html) { ref.cards.innerHTML = html; ref.html = html; }
       const busy = r.cards.filter(c => c.status === 'busy').length;
       ref.cnt.textContent = r.n + (r.n === 1 ? ' agent' : ' agents');

@@ -1,6 +1,7 @@
 // Pure scene model from store state. Positions are world-space [x,y,z]; +y is up.
 import { hex } from './fmt.js';
 import { norm, style } from './provenance.js';
+import { hookMachines, hookEdges } from './store.js';
 import { matchProcs } from './match.js';
 
 const TAU = Math.PI * 2;
@@ -67,7 +68,7 @@ function cpuOf(procs) {
 function identityOf(a, cluster, inferred) {
   const name = text(a.name);
   const id = text(a.id) || JSON.stringify([cluster.id, inferred ? 'inferred' : 'agent', ...(inferred ? [text(a.tool)] : []), name]);
-  return { id, machine: cluster.id, name, provenance: inferred ? 'inferred' : norm(a.provenance), lastObserved: null };
+  return { id, hookKeys: a.hookKeys, machine: cluster.id, name, provenance: inferred ? 'inferred' : norm(a.provenance), lastObserved: null };
 }
 
 function nodeOf(a, cluster, inferred) {
@@ -99,9 +100,10 @@ function observations(state, now, previous, machines, byMachine, nodes) {
   const joins = new Map(), attributed = new Map(), eventTimes = new Map();
   for (const event of events.values()) {
     const key = event.joinKey, host = own(state?.hostMap, key?.hostId);
-    if (event.provenance !== 'observed' || key?.harness !== 'claude' || !number(key.pid) || typeof host !== 'string'
-      || !text(event.kind).startsWith('session.') || host !== event.host || !own(byMachine, host)) continue;
-    if (!joins.has(host)) {
+    if (event.provenance !== 'observed' || typeof host !== 'string' || host !== event.host || !own(byMachine, host)) continue;
+    const hookNode = key?.hookKey ? nodes.filter(n => n.provenance !== 'inferred' && n.hookKeys?.includes(key.hookKey)) : [];
+    if (!key?.hookKey && (key?.harness !== 'claude' || !number(key.pid) || !text(event.kind).startsWith('session.'))) continue;
+    if (!key?.hookKey && !joins.has(host)) {
       const m = machines.find(m => m.id === host), sample = own(own(state?.hosts, host), 'sample');
       const { byAgent } = matchProcs({ agents: list(m.agents).filter(a => a && typeof a === 'object') },
         list(sample?.procs).filter(p => p && typeof p === 'object'));
@@ -114,7 +116,7 @@ function observations(state, now, previous, machines, byMachine, nodes) {
       }
       joins.set(host, pids);
     }
-    const node = joins.get(host).get(key.pid);
+    const node = key?.hookKey ? (hookNode.length === 1 ? hookNode[0] : null) : joins.get(host).get(key.pid);
     if (!node) continue; // byName contains recorded nodes only
     // Observation sets age; offset is hub minus host seconds. Missing ts uses
     // ingest, and future observation clocks cap at receipt (ingest for history,
@@ -162,7 +164,7 @@ function observations(state, now, previous, machines, byMachine, nodes) {
 // rules, so observations survive the store evicting their log entries.
 export function foldHoloEvidence(state, now, previous = null, { resetEvidence = false } = {}) {
   const machines = [], merged = new Map(), nodes = [], byId = Object.create(null), byMachine = Object.create(null);
-  for (const m of list(state?.machines)) {
+  for (const m of hookMachines(state)) {
     if (!m || typeof m.id !== 'string') continue;
     let machine = merged.get(m.id);
     if (!machine) { machine = { id: m.id, agents: [], unrecorded: [] }; merged.set(m.id, machine); machines.push(machine); }
@@ -203,7 +205,7 @@ export function foldHoloEvidence(state, now, previous = null, { resetEvidence = 
 export function layoutHolo(state, now, previous = null, { resetEvidence = false, evidence = null } = {}) {
   const clusters = [], nodes = [], byMachine = Object.create(null), byId = Object.create(null);
   const merged = new Map();
-  for (const m of list(state?.machines).filter(m => m && typeof m.id === 'string')) {
+  for (const m of hookMachines(state).filter(m => m && typeof m.id === 'string')) {
     const prior = merged.get(m.id);
     merged.set(m.id, prior ? { ...prior, agents: prior.agents.concat(list(m.agents)),
       unrecorded: prior.unrecorded.concat(list(m.unrecorded)) }
@@ -235,7 +237,7 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
     const event = events.get(pulse.id);
     if (!event || event.host !== pulse.host || event.kind !== pulse.kind) continue;
     const node = attributed.get(event.id);
-    if (!node || node.name !== pulse.agent) continue;
+    if (!node || (!event.joinKey?.hookKey && node.name !== pulse.agent)) continue;
     const cluster = byMachine[node.machine];
     const at = eventTimes.get(event.id);
     if (!cluster.stale && number(now) && number(at) && pulse.at >= at && pulse.at - at <= 15000
@@ -291,6 +293,17 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
     }
     for (const node of group) node.radius = node.size * fit;
   }
-  const comets = pending.map(c => ({ ...c, from: byMachine[c.machine].centre.slice(), to: byId[c.node].position.slice() }));
-  return { clusters, nodes, byMachine, byId, comets, clockCaps };
+  const edges = hookEdges(state, nodes);
+  const comets = pending.flatMap(c => {
+    const join = events.get(c.id)?.joinKey;
+    const handoff = edges.find(e => e.type === 'message' && e.key === JSON.stringify(['message', join?.hookKey, join?.recipientKey]));
+    if (events.get(c.id)?.kind === 'message.send') {
+      if (!handoff) return [];
+      const from = byId[handoff.from], to = byId[handoff.to];
+      if (from.provenance === 'inferred' || to.provenance === 'inferred' || byMachine[from.machine].stale || byMachine[to.machine].stale) return [];
+      return [{ ...c, type: 'message', fromNode: from.id, node: to.id, from: from.position.slice(), to: to.position.slice() }];
+    }
+    return [{ ...c, from: byMachine[c.machine].centre.slice(), to: byId[c.node].position.slice() }];
+  });
+  return { clusters, nodes, byMachine, byId, comets, edges, clockCaps };
 }

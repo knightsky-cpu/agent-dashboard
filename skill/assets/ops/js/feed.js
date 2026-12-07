@@ -4,11 +4,12 @@
 // stats() is a diagnostic/test hook beyond the contract's {start, stop, pause, resume}.
 // /history items and SSE data are the flat P1 stored envelope plus id and ts_ingest (P1 §7);
 // the store reads them as they are.
-// Every kind P1 sends as `event: <kind>` (P1 design §4: 13 collector kinds plus the hub-only gap and
-// collector.reset). A browser hears only the names it listens for: this list MUST change with every P1 §4 change.
+// Every P1 and P2 kind sent as `event: <kind>`. A browser hears only the names it
+// listens for; keep this list aligned with the documented event kinds.
 export const SSE_KINDS = Object.freeze(['collector.start', 'heartbeat', 'host.sample', 'proc.start', 'proc.exit',
   'session.start', 'session.update', 'session.end', 'turn.start', 'turn.end', 'token.usage', 'compaction',
-  'adapter.unsupported', 'gap', 'collector.reset']);
+  'adapter.unsupported', 'gap', 'collector.reset', 'tool.start', 'tool.end', 'subagent.start', 'subagent.stop',
+  'message.send', 'approval.wait', 'task.create', 'task.done', 'turn.stop']);
 
 const LIVE_MS = 15000, OFF_RETRY_MS = 60000, PAGE = 1000;
 // A fresh load backfills only the newest BACKFILL ids; a reconnect further behind than FAR (the

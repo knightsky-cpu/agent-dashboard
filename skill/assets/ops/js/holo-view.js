@@ -1,4 +1,4 @@
-// Holo Space: free-floating machine clouds. No inter-agent links exist in P1.
+// Holo Space: machine clouds and observed delegate/message links from hook metadata.
 import { esc, hex } from './fmt.js';
 import { layoutHolo, foldHoloEvidence } from './holo-layout.js';
 import { camera, cameraMatrix, orbit, inertia, flyTo, project, hitTest } from './holo-math.js';
@@ -145,7 +145,7 @@ export function mount(el, ctx) {
   el.classList.add('hv-host');
   let mem = memories.get(doc);
   if (!mem) {
-    mem = { scene: null, evidence: null, resetEvidence: false, cam: camera(), focus: null, node: null, seen: 0, lastId: null, storeId: null, auto: true, order: false, fit: true, fitKey: null };
+    mem = { scene: null, evidence: null, resetEvidence: false, cam: camera(), focus: null, node: null, seen: 0, lastId: null, storeId: null, auto: true, order: false, links: true, fit: true, fitKey: null };
     memories.set(doc, mem);
   }
   el.innerHTML = '<div class="hv"><div class="hv-scene" tabindex="0" role="group" aria-label="Holo Space camera. Arrows orbit; plus and minus zoom; zero shows all; one to nine fly to machines; Enter opens an agent.">'
@@ -155,7 +155,7 @@ export function mount(el, ctx) {
     + '<div class="hv-controls" role="group" aria-label="Camera controls">'
     + controls.map(([action, label, glyph]) => '<button type="button" data-action="' + action + '" aria-label="' + label + '">' + glyph + '</button>').join('')
     + '<button type="button" data-action="auto" aria-pressed="false">Auto rotate</button>'
-    + '<button type="button" data-action="order" aria-pressed="false">Event order</button></div>'
+    + '<button type="button" data-action="order" aria-pressed="false">Event order</button><span class="hv-links"></span></div>'
     + '<p class="hv-caption"></p><div class="hv-machines" role="group" aria-label="Fly to a machine"></div>'
     + '<section class="hv-agents" aria-label="All agents"></section>'
     + '<section class="hv-key"><h3>Reading Holo Space</h3><p>↕ Stage from role or kind: plan, build, review, merge, person approval; role, not a live stage. ↔ Distance: time since last observed activity, capped at ten minutes. The outer shell means no observed activity. Size: CPU, or a floor with no sample; crowded bands scale together. Glow: status.</p>'
@@ -223,7 +223,7 @@ export function mount(el, ctx) {
       mem.seen = comet.id;
       if (rm()) marks.set(comet.node, comet.at);
       else if (now() - comet.at < 2400) {
-        const fromNode = mem.order && previousEvent?.node !== comet.node ? previousEvent?.node : null;
+        const fromNode = comet.fromNode || (mem.order && previousEvent?.node !== comet.node ? previousEvent?.node : null);
         effects.push({ ...comet, fromNode: fromNode || null });
       }
       previousEvent = comet;
@@ -243,7 +243,7 @@ export function mount(el, ctx) {
   function dom() {
     const scene = mem.scene;
     if (!scene) return;
-    const sig = JSON.stringify([scene.clusters, scene.nodes.map(n => [n.id, n.name, n.stage, n.machine, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), rotating(), mem.order]);
+    const sig = JSON.stringify([scene.clusters, scene.nodes.map(n => [n.id, n.name, n.stage, n.machine, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), rotating(), mem.order, mem.links, scene.edges]);
     if (sig !== domSig) {
       domSig = sig;
       replace(bar, '<button type="button" data-action="all" aria-pressed="' + (!mem.focus) + '">0 · All machines</button>'
@@ -264,7 +264,10 @@ export function mount(el, ctx) {
       q('[data-action="auto"]').setAttribute('aria-pressed', String(rotating()));
       q('[data-action="auto"]').disabled = rm();
       q('[data-action="order"]').setAttribute('aria-pressed', String(mem.order));
-      q('.hv-caption').textContent = rm()
+      replace(q('.hv-links'), scene.edges.length ? '<button type="button" data-links data-action="links" aria-pressed="' + (mem.links !== false) + '">Links</button>' : '');
+      q('.hv-caption').textContent = scene.edges.length
+        ? 'Observed delegate links (cyan) and message hand-offs (amber). ' + (rm() ? 'Static highlights.' : 'Hand-offs send comets between their endpoints.') + ' Links cover the retained history window only; a missing start draws no edge.'
+        : rm()
         ? 'Observed events receive a static highlight. No links between agents are recorded.'
         : mem.order
         ? 'Observed event order, not a message between agents. Ribbons fade after each event.'
@@ -317,6 +320,12 @@ export function mount(el, ctx) {
       paint.shadowBlur = 0;
     }
 
+    if (mem.links !== false) for (const edge of scene.edges) {
+      const from = scene.byId[edge.from], to = scene.byId[edge.to];
+      const stale = scene.byMachine[from.machine].stale || scene.byMachine[to.machine].stale;
+      line(project(from.position, mem.cam, view), project(to.position, mem.cam, view),
+        edge.type === 'delegate' ? '#00e5ff' : '#ffb454', stale ? .2 : .65, edge.type === 'delegate' ? 2.2 : 1.2);
+    }
     projected = projectNodes(scene, mem.cam, view);
     for (const p of projected) {
       const n = p.node, m = scene.byMachine[n.machine], inferred = n.provenance === 'inferred';
@@ -387,6 +396,7 @@ export function mount(el, ctx) {
       paint.fillStyle = '#e8ecff'; paint.fillText(label.text, label.x + 7, label.y + 15, label.width - 14);
     }
     for (const e of effects) {
+      if (e.type === 'message' && mem.links === false) continue;
       const n = scene.byId[e.node], m = scene.byMachine[n.machine];
       const a = e.fromNode ? scene.byId[e.fromNode].position : m.centre, b = n.position;
       const age = t - e.at, progress = Math.min(1, Math.max(0, age / 800));
@@ -457,6 +467,7 @@ export function mount(el, ctx) {
       if (mem.auto && touched && !mem.focus && !flight?.overview) move(fitOverview(mem.scene, mem.cam, viewport()), true);
       touched = false; refresh(); return;
     }
+    if (name === 'links' && mem.scene?.edges.length) { mem.links = mem.links === false; refresh(); return; }
     if (name === 'order') { mem.order = !mem.order; effects = []; previousEvent = null; refresh(); return; }
     const delta = { left: { azimuth: 0.26 }, right: { azimuth: -0.26 }, up: { elevation: 0.16 }, down: { elevation: -0.16 },
       in: { radius: -mem.cam.radius * 0.2 }, out: { radius: mem.cam.radius * 0.25 } }[name];

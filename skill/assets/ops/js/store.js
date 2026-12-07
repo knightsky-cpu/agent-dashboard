@@ -2,8 +2,8 @@
 // `now` arrives in the action and the status functions arrive in `deps`.
 import { matchProcs } from './match.js';
 
-// Nothing travels along an edge in P1.
-export const PACKET_KINDS = Object.freeze([]);
+// Only an observed hand-off travels between identifiers.
+export const PACKET_KINDS = Object.freeze(['message.send']);
 
 const STATUS = { busy: 'busy', review: 'in review', wait: 'waiting', idle: 'idle', check: 'check', off: 'not running' };
 
@@ -26,6 +26,8 @@ export const initial = () => ({
   sessions: {},
   edges: [],
   awaiting: [],
+  hookAgents: {},
+  tasks: [],
   collector: null,
   notice: null,
   errors: {},
@@ -130,12 +132,148 @@ function onSnapshot(state, { body, seen }) {
   return same ? next : rehome(next);
 }
 
+// Replay only allow-listed metadata from the newest 400 hub ids, matching the
+// feed backfill even when quiet samples/heartbeats occupy most ids. This history
+// window is also the lifetime of hook state: losing a start loses its link/wait.
+export const HOOK_KINDS = Object.freeze(['tool.start', 'tool.end', 'subagent.start', 'subagent.stop',
+  'message.send', 'approval.wait', 'task.create', 'task.done', 'turn.stop']);
+const CLOSE_WAIT = new Set([...HOOK_KINDS.filter(k => k !== 'approval.wait'), 'session.end']);
+const scope = (host, harness, session, agent = '') => JSON.stringify([host, harness, session, agent]);
+// A child named by its own session and an explicit parent is that session's root.
+const actorId = d => d.parent && d.agent_id === d.session_id ? '' : d.agent_id || '';
+const strings = (d, keys) => Object.fromEntries(keys.filter(k => idOk(own(d, k))).map(k => [k, d[k].slice(0, 200)]));
+function hookData(kind, d) {
+  if (![...HOOK_KINDS, 'session.end', 'turn.start', 'turn.end'].includes(kind)
+    || !['claude', 'codex', 'agy'].includes(d.harness) || !idOk(d.session_id)) return null;
+  return { ...strings(d, ['harness', 'session_id', 'agent_id', 'parent', 'tool_name', 'tool_use_id', 'recipient', 'task_id']),
+    ...(Number.isInteger(d.hook_pid) && d.hook_pid > 0 ? { hook_pid: d.hook_pid } : {}),
+    ...(typeof d.ok === 'boolean' ? { ok: d.ok } : {}),
+    ...(isObj(d.lab) ? { lab: strings(d.lab, ['agent_id', 'role', 'task_id', 'parent']) } : {}) };
+}
+function replayHooks(log, lastId) {
+  const agents = new Map(), edges = new Map(), tasks = new Map();
+  const agent = (e, d, session = d.session_id, id = actorId(d)) => {
+    const key = scope(e.hostId, d.harness, session, id);
+    if (!agents.has(key)) agents.set(key, { key, hostId: e.hostId, harness: d.harness, sessionId: session, agentId: id || null,
+      firstId: e.id, pid: null, currentTool: null, openTools: {}, lastToolOk: null, lastTurnResult: null, wait: null, lab: null });
+    return agents.get(key);
+  };
+  const link = (e, type, from, to) => {
+    if (from.key === to.key) return;
+    const key = JSON.stringify([type, from.key, to.key]), prior = edges.get(key);
+    edges.set(key, { key, type, from: from.key, to: to.key, provenance: 'observed',
+      first: prior ? prior.first : fin(e.ts), last: fin(e.ts), firstId: prior?.firstId ?? e.id, lastId: e.id });
+  };
+  for (const e of log) {
+    if (e.id <= lastId - LOG_MAX) continue;
+    const d = e.hook;
+    if (!d || e.provenance !== 'observed') continue;
+    // P1 telemetry alone does not create a hook agent. It can update an existing one.
+    const key = scope(e.hostId, d.harness, d.session_id, actorId(d));
+    if (e.kind === 'session.end') {
+      for (const b of agents.values()) if (b.hostId === e.hostId && b.harness === d.harness && b.sessionId === d.session_id) {
+        b.wait = null;
+      }
+    }
+    if (!HOOK_KINDS.includes(e.kind) && !agents.has(key)) continue;
+    const a = agent(e, d);
+    // Subagent events identify the child; an absent parent denotes the enclosing
+    // session. Its hook pid belongs to that session, never to the child.
+    if (Number.isInteger(d.hook_pid) && !e.kind.startsWith('subagent.')) a.pid = d.hook_pid;
+    if (d.lab) a.lab = { ...d.lab }; // declared only; never used to join or draw edges
+    if (e.kind === 'approval.wait') {
+      a.wait = { key, tool: d.tool_name || null, since: a.wait ? a.wait.since : fin(e.ts_ingest) ?? fin(e.ts), id: e.id };
+    } else if (CLOSE_WAIT.has(e.kind)) a.wait = null;
+    if (e.kind === 'tool.start' && d.tool_use_id && d.tool_name) {
+      a.openTools = { ...a.openTools, [d.tool_use_id]: d.tool_name };
+      if (d.harness === 'codex') a.lastTurnResult = 'unknown';
+    }
+    if (e.kind === 'tool.end') {
+      const { [d.tool_use_id]: ended, ...rest } = a.openTools;
+      a.openTools = rest;
+      a.lastToolOk = typeof d.ok === 'boolean' ? d.ok : null;
+    }
+    a.currentTool = Object.values(a.openTools).at(-1) ?? null;
+    if (e.kind === 'turn.start' && d.harness === 'codex') a.lastTurnResult = 'unknown';
+    if (e.kind === 'turn.stop') a.lastTurnResult = typeof d.ok === 'boolean' ? d.ok : 'unknown';
+    if (d.harness === 'codex' && a.lastTurnResult === null) a.lastTurnResult = 'unknown';
+    if (e.kind.startsWith('subagent.') && d.agent_id) {
+      const parent = agent(e, d, d.parent || d.session_id, '');
+      if (!d.parent && Number.isInteger(d.hook_pid)) parent.pid = d.hook_pid;
+      if (e.kind === 'subagent.start') link(e, 'delegate', parent, a);
+      else for (const [k, edge] of edges) if (edge.type === 'delegate' && edge.to === a.key) edges.delete(k);
+    }
+    if (e.kind === 'message.send' && d.recipient) {
+      const recipient = agent(e, d, d.session_id, d.recipient === d.session_id ? '' : d.recipient);
+      link(e, 'message', a, recipient);
+    }
+    if ((e.kind === 'task.create' || e.kind === 'task.done') && d.task_id) {
+      const k = scope(e.hostId, d.harness, d.session_id, d.task_id), prev = tasks.get(k);
+      tasks.set(k, { key: k, id: d.task_id, agent: a.key, done: e.kind === 'task.done',
+        first: prev ? prev.first : fin(e.ts), last: fin(e.ts) });
+    }
+  }
+  return { hookAgents: Object.fromEntries(agents), edges: [...edges.values()],
+    awaiting: [...agents.values()].flatMap(a => a.wait ? [a.wait] : []), tasks: [...tasks.values()] };
+}
+
+// Enrich cards using exact observed pids, with no name or declared-identity join.
+// Identifiers with no unambiguous process join get their own hook-only card.
+// Existing inferred processes stay inferred even when hook metadata is attached.
+export function hookMachines(state) {
+  const machines = Array.isArray(state?.machines) ? state.machines : [];
+  if (!Object.keys(state?.hookAgents || {}).length) return machines;
+  return machines.map(m => {
+    const agents = (m.agents || []).map(a => ({ ...a })), unrecorded = (m.unrecorded || []).map(a => ({ ...a }));
+    const sample = own(own(state.hosts, m.id), 'sample');
+    const matched = matchProcs({ agents }, Array.isArray(sample?.procs) ? sample.procs : []);
+    for (const h of Object.values(state.hookAgents)) {
+      if (machineOf(state, h.hostId) !== m.id) continue;
+      const candidates = h.pid === null ? [] : [
+        ...agents.filter(a => (matched.byAgent.get(a) || []).some(p => p.pids?.includes(h.pid))),
+        ...unrecorded.filter(a => a.proc?.pids?.includes(h.pid)),
+      ];
+      let a = candidates.length === 1 ? candidates[0] : null;
+      if (!a) {
+        a = { id: h.key, name: h.harness + (h.agentId ? ' agent ' + h.agentId : ' hook') + ' #' + h.firstId,
+          kind: h.harness === 'claude' ? 'agent' : h.harness, provenance: 'observed', procs: [], status: null,
+          badge: { text: 'observed hook identifier' }, hookOnly: true };
+        agents.push(a);
+      }
+      a.hookKeys = [...(a.hookKeys || []), h.key];
+      // Multiple scopes on one process remain separately labelled in the details.
+      a.hooks = [...(a.hooks || []), h]; a.hook = h;
+      a.hookTasks = [...(a.hookTasks || []), ...(state.tasks || []).filter(t => t.agent === h.key)];
+      if (h.wait) { a.status = 'wait'; a.badge = { text: 'Waiting for approval' }; }
+    }
+    return { ...m, agents, unrecorded };
+  });
+}
+export function hookEdges(state, nodes) {
+  const byKey = new Map();
+  for (const n of nodes) for (const key of n.hookKeys || []) byKey.set(key, byKey.has(key) ? null : n);
+  return (state?.edges || []).flatMap(e => {
+    const from = byKey.get(e.from), to = byKey.get(e.to);
+    return from && to && from.id !== to.id ? [{ ...e, from: from.id, to: to.id }] : [];
+  });
+}
+export function hookLines(a, nowMs) {
+  return [...(a.hookTasks || []).map(t => 'Task id: ' + t.id + (t.done ? ' · done' : ' · created')), ...(a.hooks || (a.hook ? [a.hook] : [])).flatMap(h => [
+    ...(h.currentTool ? ['Current tool: ' + h.currentTool] : []),
+    ...(h.lastToolOk !== null ? ['Last tool outcome: ' + (h.lastToolOk ? 'ok' : 'failed')] : []),
+    ...(h.wait ? ['Waiting for approval' + (h.wait.tool ? ': ' + h.wait.tool : '')
+      + (Number.isFinite(nowMs) && h.wait.since !== null ? ' · ' + Math.max(0, Math.floor((nowMs - h.wait.since * 1000) / 1000)) + ' s' : ' · time unknown')] : []),
+    ...(h.lastTurnResult !== null ? ['Last turn: ' + (h.lastTurnResult === true ? 'ok' : h.lastTurnResult === false ? 'failed' : 'unknown')] : []),
+    ...(h.lab ? ['Declared lab: ' + Object.entries(h.lab).map(([k, v]) => k + '=' + v).join(', ')] : []),
+  ])];
+}
+
 const LOG_MAX = 400;
 const BREAK_MAX = 100;
 const PULSE_MS = 5000;
 const NO_LOG = new Set(['heartbeat', 'host.sample']);
 const PULSE = new Set(['proc.start', 'proc.exit', 'session.start', 'session.update', 'session.end',
-  'turn.start', 'turn.end', 'compaction', 'gap', 'collector.reset']);
+  'turn.start', 'turn.end', 'compaction', 'gap', 'collector.reset', ...HOOK_KINDS]);
 
 const str = v => (v === undefined || v === null ? '' : String(v));
 const list = (...xs) => xs.map(str).filter(Boolean).join(', ');
@@ -152,11 +290,11 @@ function logText(kind, d) {
     case 'turn.start': case 'turn.end':
       return 'codex turn ' + verb + ': ' + list(d.turn_id, typeof d.duration_ms === 'number' && Math.round(d.duration_ms / 1000) + ' s');
     case 'token.usage': return 'codex tokens: ' + (typeof d.total_tokens === 'number' ? d.total_tokens + ' total' : 'no total');
-    case 'compaction': return 'codex compaction: window ' + str(d.window_number);
+    case 'compaction': return ['manual', 'auto'].includes(d.trigger) ? str(d.harness) + ' compaction: ' + d.trigger : 'codex compaction: window ' + str(d.window_number);
     case 'adapter.unsupported': return str(d.adapter) + ' unsupported: ' + str(d.reason);
     case 'gap': return 'gap: host events ' + str(d.from_seq) + ' to ' + str(d.to_seq) + ' missing';
     case 'collector.reset': return 'collector reset: new epoch';
-    default: return kind;
+    default: return HOOK_KINDS.includes(kind) ? str(d.harness) + ' ' + kind : kind;
   }
 }
 
@@ -191,6 +329,9 @@ function onSession(sessions, hostId, host, kind, d, agent, ts) {
 // Retain only the event's structured join data, never a snapshot-dependent card
 // lookup. History and live events therefore keep identical evidence (F8).
 function eventJoinKey(hostId, kind, d) {
+  if (HOOK_KINDS.includes(kind) && idOk(d.session_id)) return { hostId, harness: d.harness,
+    hookKey: scope(hostId, d.harness, d.session_id, actorId(d)),
+    ...(kind === 'message.send' && idOk(d.recipient) ? { recipientKey: scope(hostId, d.harness, d.session_id, d.recipient === d.session_id ? '' : d.recipient) } : {}) };
   if (kind.startsWith('session.') && d.harness === 'claude' && fin(d.pid) !== null) {
     return { hostId, harness: 'claude', pid: d.pid };
   }
@@ -213,7 +354,8 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   }
   if (!NO_LOG.has(kind)) {
     next.log = state.log.concat({ id, ts: env.ts, ts_ingest: fin(env.ts_ingest), host, hostId, kind,
-      provenance: env.provenance, text: logText(kind, d), joinKey: eventJoinKey(hostId, kind, d) }).slice(-LOG_MAX);
+      provenance: env.provenance, text: logText(kind, d), joinKey: eventJoinKey(hostId, kind, d),
+      ...(hookData(kind, d) ? { hook: hookData(kind, d) } : {}) }).slice(-LOG_MAX);
   }
   if (kind === 'gap' || kind === 'collector.reset') {
     next.breaks = state.breaks.concat({ id, host, hostId, kind, ts: env.ts, from_seq: d.from_seq ?? null, to_seq: d.to_seq ?? null }).slice(-BREAK_MAX);
@@ -226,7 +368,8 @@ function applyEvent(state, { id, kind, env }, now, animate) {
     const session = d.harness === 'codex' && typeof d.session_id === 'string' ? d.session_id : null;
     next.pulses = state.pulses.filter(p => now - p.at < PULSE_MS).concat({ id, kind, host, hostId, agent, session, at: now });
   }
-  return next;
+  return next.log !== state.log || Object.keys(state.hookAgents || {}).length
+    ? { ...next, ...replayHooks(next.log, next.lastId) } : next;
 }
 
 // /history items are flat P1 envelopes (plus id and ts_ingest); the older {id, kind, env} wrapper
@@ -240,7 +383,7 @@ function onHistory(state, { body, now }) {
   // History is backfill: it fills the log and markers but never animates.
   return evs.reduce((s, e) => {
     if (e.env.kind === 'heartbeat' || (!kindOk(e.env.kind) && e.kind === 'heartbeat')) {
-      return e.id > s.lastId ? { ...s, lastId: e.id } : s;
+      return e.id > s.lastId ? { ...s, lastId: e.id, ...(Object.keys(s.hookAgents || {}).length ? replayHooks(s.log, e.id) : {}) } : s;
     }
     return applyEvent(s, e, now, false);
   }, { ...state, errors });

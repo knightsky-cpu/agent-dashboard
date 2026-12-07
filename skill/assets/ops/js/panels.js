@@ -117,7 +117,7 @@ export function dispatchHTML(state) {
       + '<span class="bar"><i data-w="' + (r.n ? Math.round((r.par * 100) / r.n) : 0) + '"></i></span></div>';
   });
   return rows.join('') + '<p class="note"><b>' + d.par + '</b> busy now (par), <b>' + d.ser
-    + '</b> in review or waiting (ser). Status counts only: P1 records no hand-off order.</p>';
+    + '</b> in review or waiting (ser). Status counts only. ' + (state.edges?.length ? 'Observed links cover the retained history window only; a missing start draws no edge.' : 'P1 records no hand-off order. Hook state covers the retained history window only.') + '</p>';
 }
 
 // ---------- tokens and context ----------

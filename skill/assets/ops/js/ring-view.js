@@ -1,11 +1,11 @@
 // Ring view of the mission graph dock (contract §5), ported from the prototype's RING (G4 Signal Matrix).
 // Every agent on a ring of machine arcs (ring-layout.js), transparent node buttons over a canvas, a centre readout and a
-// side column. P1: no chords (no routes are recorded), no travelling beads; an observed event pulses its node (exact pid
-// join) or its machine arc. Two canvases: base and fx (pulse rings only).
+// side column. Observed hook links are chords; observed events pulse a joined node or its machine arc.
+// Two canvases: static geometry/links and event pulse rings.
 // The helpers above mount() are pure and unit tested; mount() (DOM, canvas) is covered by the headless checks.
 import { esc as escape, hex } from './fmt.js';
-import { allocRing, nodeAngles, fitRing } from './ring-layout.js';
-import { rate as rateOf, emptyText } from './derive.js';
+import { allocRing, nodeAngles, fitRing, chordPts } from './ring-layout.js';
+import { rate as rateOf, emptyText, counters } from './derive.js';
 import { SUB_W } from './tiers.js';
 import { INFERRED } from './provenance.js';
 import { machineOf } from './views.js';
@@ -116,7 +116,7 @@ export function mount(el, ctx) {
     + '<section><h4>Busy <span data-s="nb"></span></h4><div class="chips" data-s="busy"></div><h4>Waiting <span data-s="nw"></span></h4><div class="chips" data-s="wait"></div></section>'
     + '<section class="key"><h4>Reading the ring ' + lgBtn(true) + '</h4>' + KEY_RING + '</section>'
     + '<section><h4>Machine arcs <span>clockwise from the top</span></h4><div data-s="arcs"></div></section>'
-    + '<section><h4>Top talkers <span>events, last minute</span></h4><p class="none">' + esc(TALKERS) + '</p></section>'
+    + '<section><h4>Top talkers <span>events, last minute</span></h4><p class="none" data-link-note>' + esc(TALKERS) + '</p></section>'
     + '</aside></div>';
   const q = s => el.querySelector(s);
   const rg = q('.rg'), stage = q('.rg-stage'), cvB = q('.rg-base'), cvF = q('.rg-fx'), core = q('.rg-core'), nodesEl = q('.rg-nodes'), tip = q('.rg-tip'), side = q('.rg-side');
@@ -261,6 +261,21 @@ export function mount(el, ctx) {
       if (sub2) arcText(c, m.stale ? m.staleText : empty ? 'no agents' : as.length + ' · ' + busy + ' busy' + (wt ? ' · ' + wt + ' wait' : ''), g.lab2, sg.mid, 0.3 * u);
       c.globalAlpha = 1;
     }
+    // Observed directed links use bowed chords in the Ring's own geometry.
+    for (const edge of model.edges || []) {
+      if (ring.ang[edge.from] === undefined || ring.ang[edge.to] === undefined) continue;
+      const points = chordPts(ring.ang[edge.from], ring.ang[edge.to], { cx, cy, Rc: R });
+      const stale = model.byId[edge.from].stale || model.byId[edge.to].stale;
+      c.strokeStyle = edge.type === 'delegate' ? '#00e5ff' : '#ffb454';
+      c.lineWidth = (edge.type === 'delegate' ? 2.2 : 1.2) * u; c.globalAlpha = stale ? .2 : .6;
+      c.beginPath(); points.forEach(([x, y], i) => { if (i) c.lineTo(x, y); else c.moveTo(x, y); }); c.stroke();
+      // A small arrow at the recipient records the direction, not a queue.
+      const [end, prior] = [points.at(-1), points.at(-2)], direction = Math.atan2(end[1] - prior[1], end[0] - prior[0]);
+      c.beginPath();
+      for (const offset of [-.5, .5]) { c.moveTo(end[0] - 7 * u * Math.cos(direction + offset), end[1] - 7 * u * Math.sin(direction + offset)); c.lineTo(...end); }
+      c.stroke();
+    }
+    c.globalAlpha = 1;
     // centre hub: the readout sits on it
     c.globalAlpha = 0.93; c.fillStyle = '#060817'; c.beginPath(); c.arc(cx, cy, g.hub, 0, TAU); c.fill();
     c.globalAlpha = 0.4; c.strokeStyle = '#6d7bd0'; c.lineWidth = 1; c.stroke();
@@ -391,11 +406,17 @@ export function mount(el, ctx) {
     sel = s;
     if (has('pulses') || has('log')) remember(seen, state);
     LV = levels(seen, ctx.now ? ctx.now() : Date.now());
-    const c = { busy: model.agents.filter(a => a.status === 'busy' && !a.inferred).length, waiting: model.agents.filter(a => a.status === 'wait' && !a.inferred).length };
+    const counts = counters(state);
+    const c = { busy: counts.busy, waiting: counts.wait };
     const notice = state && state.collector === false ? str(state.notice) || emptyText.collectorOff : null;
     const ro = readoutHTML(c, rateOf(state && state.log, ctx.now ? ctx.now() : Date.now()), notice, esc);
     if (core.innerHTML !== ro) { core.innerHTML = ro; if (G) G.hub = Math.min(G.Rc * 0.7, Math.max(core.offsetWidth, core.offsetHeight) / 2 + 8 * G.u); }
-    const bs = [layoutSig, model.agents.map(a => a.id + a.status + a.fill + a.stale).join(','), model.machines.map(m => m.id + m.color + m.stale + m.staleText + m.breaks + m.name).join(','),
+    const links = !!model.edges?.length;
+    const key = q('.sgk');
+    const keyHTML = (links ? KEY_RING.replace('no chords until P2: routes between agents are not recorded yet', 'observed delegate (cyan) and message (amber) chords; retained history window only') : KEY_RING).replace(/^<div class="sgk">|<\/div>$/g, '');
+    if (key && key.innerHTML !== keyHTML) key.innerHTML = keyHTML;
+    q('[data-link-note]').textContent = links ? 'Observed hand-offs only; no message content. Links leave with their start event in the retained history window.' : TALKERS;
+    const bs = [JSON.stringify(model.edges), layoutSig, model.agents.map(a => a.id + a.status + a.fill + a.stale).join(','), model.machines.map(m => m.id + m.color + m.stale + m.staleText + m.breaks + m.name).join(','),
       JSON.stringify(LV), hov, sel, G && G.hub].join('|');
     if (bs !== baseSig) {
       baseSig = bs; drawBase();

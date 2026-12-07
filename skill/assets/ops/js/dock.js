@@ -1,9 +1,10 @@
 // The mission graph dock (contract §5, §6, §8), ported from the Option D prototype's GRAPH controller.
 // One panel, two views (Holo | Ring), three states on /ops. /view/graph has page flow and transient max.
-// P1 honesty: no edges, nothing travels, no approval holds, so the counters are busy and waiting only; the live dot
-// and every pulse come from observed events only (the store makes pulses for nothing else); stale hosts never pulse.
+// Link notes follow observed hook edges; busy and waiting include hook approval waits.
+// The live dot and pulses come only from observed events; stale hosts never pulse.
 // Pure helpers and mounted DOM/canvas behavior have synthetic tests; the lead checks rendered layout.
 import { esc as escape, hex } from './fmt.js';
+import { hookMachines, hookEdges } from './store.js';
 import { counters, emptyText } from './derive.js';
 import { dockHeight, SUB_W } from './tiers.js';
 import { STATES, step, gripKey } from './ui-state.js';
@@ -67,7 +68,7 @@ export function graphModel(state) {
   const s = state || {}, by = {}, byId = Object.create(null);
   for (const r of ROLES) by[r] = [];
   const breaks = list(s.breaks);
-  const machines = list(s.machines).filter(m => m && typeof m.id === 'string').map((m, mi) => {
+  const machines = hookMachines(s).filter(m => m && typeof m.id === 'string').map((m, mi) => {
     const color = hex(m.color, mi), h = hostOf(s, m.id) || {}, stale = h.stale === true;
     const mm = { id: m.id, name: str(m.name || m.id), os: str(m.os), color, stale,
       staleText: stale ? (Number.isFinite(h.staleSince) ? 'stale since ' + hm(h.staleSince) : 'stale') : '',
@@ -75,21 +76,23 @@ export function graphModel(state) {
     const base = { machine: mm.id, machineName: mm.name, color, stale, staleText: mm.staleText };
     for (const a of list(m.agents)) {
       if (!a || typeof a !== 'object') continue;
-      const status = str(a.status) || 'idle', harness = harnessOf(a.kind), label = STATUS[status] || status;
+      const status = str(a.status) || (a.hookOnly ? 'unknown' : 'idle'), harness = harnessOf(a.kind), label = STATUS[status] || status;
       const badge = a.badge && typeof a.badge === 'object' && a.badge.text ? str(a.badge.text) : label;
       const basisInferred = !!(a.basis && typeof a.basis === 'object' && norm(a.basis.basis) === 'inferred');
       by[roleOf(a.kind)].push({ ...base, id: agentId(m.id, a.name), name: str(a.name), kind: str(a.kind) || 'agent', harness,
+        hookKeys: a.hookKeys,
         kindLabel: str(a.kindLabel || KIND[a.kind] || a.kind || 'Agent'), status, statusLabel: badge, basisInferred,
-        provenance: 'reported', inferred: false, ref: { type: 'agent', machine: mm.id, name: str(a.name) } });
+        provenance: a.hookOnly ? 'observed' : 'reported', inferred: false, ref: { type: 'agent', machine: mm.id, name: str(a.name) } });
     }
     for (const u of list(m.unrecorded)) {
       if (!u || typeof u !== 'object') continue;
       const p = u.proc && typeof u.proc === 'object' ? u.proc : {}, tool = str(u.tool || p.tool);
       const harness = harnessOf(tool), act = typeof p.act === 'string' ? p.act : null;
-      const status = Object.hasOwn(STATUS, act) ? act : 'idle';
+      const status = u.hooks?.some(h => h.wait) ? 'wait' : Object.hasOwn(STATUS, act) ? act : 'idle';
       by[harness === 'agy' ? 'review' : 'build'].push({ ...base, id: agentId(m.id, u.name, true), name: str(u.name),
+        hookKeys: u.hookKeys,
         kind: harness === 'codex' ? 'codex' : harness === 'agy' ? 'agy' : 'build', harness, kindLabel: HARN[harness] + ' process',
-        status, statusLabel: '≈ ' + (act ? STATUS[status] : 'running'), basisInferred: true,
+        status, statusLabel: u.hooks?.some(h => h.wait) ? '≈ Waiting for approval' : '≈ ' + (act ? STATUS[status] : 'running'), basisInferred: true,
         provenance: 'inferred', inferred: true, ref: { type: 'unrecorded', machine: mm.id, name: str(u.name) } });
     }
     return mm;
@@ -103,7 +106,7 @@ export function graphModel(state) {
     byId[a.id] = a;
     const m = mIndex.get(a.machine); if (m) m.ids.push(a.id);
   });
-  return { machines, agents, byId };
+  return { machines, agents, byId, edges: hookEdges(s, agents) };
 }
 
 // The focused graph has no collapsed strip; max is an explicit, transient overlay.
@@ -133,9 +136,9 @@ export function headerCounts(state) {
   return { busy: c.busy || 0, waiting: c.wait || 0 };
 }
 
-export function summary(mode, state, c) {
+export function summary(mode, state, c, links = false) {
   return (mode === 'ring' ? 'Ring' : 'Holo') + ' view, ' + (state === 'max' ? 'maximised' : state) + ': ' + c.busy + ' busy, '
-    + c.waiting + ' waiting. Routes and hand-offs between agents arrive with P2.';
+    + c.waiting + ' waiting. ' + (links ? 'Observed delegate and message links in the retained history window.' : 'Routes and hand-offs between agents arrive with P2.');
 }
 
 // The header's "last event": the newest run-log entry, or the empty and collector-off texts.
@@ -358,7 +361,15 @@ export function mount(el, ctx) {
     const le = lastEvent(st, esc);
     if (R.last.innerHTML !== le.html) R.last.innerHTML = le.html;
     R.last.title = le.text;
-    R.sum.textContent = summary(mode(), state(), c);
+    const links = !!st?.edges?.length;
+    R.sub.textContent = SUB[mode()] + (links ? ' · observed links' : '');
+    if (links && mode() === 'ring') R.sub.textContent = 'every agent on a ring of machine arcs · observed links';
+    R.sum.textContent = summary(mode(), state(), c, links);
+    if (q('.dk-cts')) q('.dk-cts').title = links ? 'Observed links in the retained history window' : NO_FLIGHT;
+    if (q('[id="dkDesc"]')) q('[id="dkDesc"]').textContent = links ? 'Observed delegate links (cyan) and message hand-offs (amber). Retained history window only; starts outside it are not drawn. Enter opens details. H Holo, R Ring, F maximise, Escape back.' : DESC;
+    const holoKey = q('[data-for="holo"]'), ringKey = q('[data-for="ring"]');
+    if (holoKey) holoKey.textContent = links ? '↕ stage · ↔ observed idle time · size CPU · ≈ inferred · delegate cyan · message amber · retained history only' : '↕ stage · ↔ observed idle time · size CPU · ≈ inferred · no links until P2';
+    if (ringKey) ringKey.innerHTML = links ? FOOT_RING.replace('no chords until P2', 'observed delegate and message chords · retained history only') : FOOT_RING;
     const off = st && st.collector === false;
     R.note.hidden = !off; R.note.textContent = off ? str(st.notice) || emptyText.collectorOff : '';
     const legend = ui().legend !== false;

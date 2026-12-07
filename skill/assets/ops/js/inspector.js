@@ -2,6 +2,7 @@
 // All data text goes through esc and every colour through hex. The machine `host` field is never read.
 import { esc as escDefault, hex as hexDefault, MB, pct } from './fmt.js';
 import { norm, PROV } from './provenance.js';
+import { hookMachines, hookLines } from './store.js';
 import { machineOf, hostOf } from './views.js';
 
 const KIND = { coord: 'Claude coordinator', merge: 'Claude merger', plan: 'Claude planning', build: 'Claude builder',
@@ -40,7 +41,7 @@ const num = v => typeof v === 'number' && Number.isFinite(v);
 
 function ctxOf(state, deps) {
   const e = (deps && deps.esc) || escDefault, h = (deps && deps.hex) || hexDefault;
-  const machines = Array.isArray(state && state.machines) ? state.machines : [];
+  const machines = Array.isArray(state && state.machines) ? hookMachines(state) : [];
   const colour = m => h(m.color, machines.indexOf(m));
   const row = (k, v) => '<div class="row"><span>' + e(k) + '</span><b>' + v + '</b></div>';
   return { e, h, machines, colour, row };
@@ -67,10 +68,16 @@ const latestPulse = (state, test) => {
   return null;
 };
 const sourceLine = (c, id, kind) => (id == null ? '' : '<div class="src"><b>source event #' + c.e(id) + '</b>' + (kind ? ' · ' + c.e(kind) : '') + '</div>');
+const hookBlock = (c, a, deps) => hookLines(a, typeof deps?.now === 'function' ? deps.now() : deps?.now).map(line => c.row('Hook metadata', c.e(line))).join('');
+const linksBlock = (c, state, m, a) => {
+  const keys = a.hookKeys || [];
+  const edges = (state.edges || []).filter(e => keys.includes(e.from) || keys.includes(e.to));
+  return '<h4>Observed links</h4><div class="gl">' + (edges.length ? edges.map(e => c.e(e.type + ' · observed')).join('<br>') : (state.edges?.length ? 'No observed links for this identifier in the retained history window' : 'Links arrive with P2; no links in this history window')) + '</div>';
+};
 const head = (c, glyph, name, badge, cls) => '<div class="ih">' + glyph + '<h2>' + c.e(name) + '</h2>' + (badge || '')
   + '<button type="button" class="x" data-close aria-label="Close inspector">×</button></div>' + (cls ? '<div class="ik">' + cls + '</div>' : '');
 
-function agentHTML(c, state, m, a, ref) {
+function agentHTML(c, state, m, a, ref, deps) {
   const col = a.status === 'busy' ? c.colour(m) : c.h(STC[a.status] || '#5d678f');
   const basis = a.basis && typeof a.basis === 'object' ? a.basis : { basis: a.provenance, reason: null };
   const inf = norm(basis.basis) === 'inferred';
@@ -83,31 +90,34 @@ function agentHTML(c, state, m, a, ref) {
   return head(c, shapeSVG(harness, col, inf), a.name,
     '<span class="s-' + c.e(a.status) + '" data-c="' + col + '"><span class="st' + (inf ? ' inf-b' : '') + '"' + (badge.title ? ' title="' + c.e(badge.title) + '"' : '') + '>'
       + c.e(badge.text) + '</span></span>',
-    c.e(a.kindLabel || KIND[a.kind] || a.kind || 'agent') + ' · role from the record, not a live stage')
+    c.e(a.kindLabel || KIND[a.kind] || a.kind || 'agent') + (a.hookOnly ? ' · observed hook identifier; no recorded role' : ' · role from the record, not a live stage'))
     + sourceLine(c, pulse && pulse.id, pulse && pulse.kind)
     + c.row('Machine', '<i class="dot" data-bg="' + c.colour(m) + '"></i>' + c.e(m.name || m.id) + (m.os ? ' · ' + c.e(m.os) : ''))
     + c.row('Harness', c.e(HARN[harness]))
+    + hookBlock(c, a, deps)
     + c.row('Task', c.e(a.title || 'none recorded'))
+    + ((state.tasks || []).filter(t => (a.hookKeys || []).includes(t.agent)).map(t => c.row('Hook task id', c.e(t.id) + (t.done ? ' · done' : ' · created'))).join(''))
     + (a.desc ? c.row('Notes', c.e(a.desc)) : '')
     + c.row('Process', harness === 'person' ? 'none (a person)' : ps.length ? c.e(Math.round(cpu) + '% CPU · ' + MB(rss) + ' · ' + n + ' processes')
       : 'no matching process')
     + c.row('Model', 'not available until P2') + c.row('Worktree', 'not available until P2')
     + '<h4>Context window</h4><div class="gl">' + (harness === 'person' ? 'not applicable' : 'not available until P2') + '</div>'
     + provBlock(c, basis.basis, basis.reason)
-    + '<div class="pvt">Record: reported, from the coordinator records.</div>'
-    + '<h4>Parent and children</h4><div class="gl">Links arrive with P2</div>'
+    + (a.hookOnly ? '' : '<div class="pvt">Record: reported, from the coordinator records.</div>')
+    + linksBlock(c, state, m, a)
     + eventsBlock(c, state, m.id, 'Last 8 events on ' + (m.name || m.id));
 }
 
-function unrecordedHTML(c, state, m, u) {
+function unrecordedHTML(c, state, m, u, deps) {
   const p = u.proc && typeof u.proc === 'object' ? u.proc : {};
   return head(c, shapeSVG(harnessOf(p.tool === 'codex' ? 'codex' : p.tool === 'agy' ? 'agy' : 'build'), '#c9d0f0', true), u.name,
     '<span class="pvb dsh">≈ not in records</span>', 'a running process no record names')
     + c.row('Machine', '<i class="dot" data-bg="' + c.colour(m) + '"></i>' + c.e(m.name || m.id))
     + c.row('Tool', c.e(u.tool || p.tool || 'unknown'))
     + c.row('Process', c.e((num(p.cpu) ? Math.round(p.cpu) + '% CPU' : '? CPU') + (num(p.rss) ? ' · ' + MB(p.rss) : '') + (num(p.n) ? ' · ' + p.n + ' processes' : '')))
+    + hookBlock(c, u, deps)
     + provBlock(c, 'inferred', 'The process is observed; that it is an agent is inferred.')
-    + '<h4>Parent and children</h4><div class="gl">Links arrive with P2</div>';
+    + linksBlock(c, state, m, u);
 }
 
 function machineHTML(c, state, m) {
@@ -152,11 +162,11 @@ export function inspectorHTML(state, ref, deps) {
   if (ref.type === 'machine') return machineHTML(c, state, m);
   if (ref.type === 'agent') {
     const a = (Array.isArray(m.agents) ? m.agents : []).find(x => x.name === ref.name);
-    return a ? agentHTML(c, state, m, a, ref) : null;
+    return a ? agentHTML(c, state, m, a, ref, deps) : null;
   }
   if (ref.type === 'unrecorded') {
     const u = (Array.isArray(m.unrecorded) ? m.unrecorded : []).find(x => x.name === ref.name);
-    return u ? unrecordedHTML(c, state, m, u) : null;
+    return u ? unrecordedHTML(c, state, m, u, deps) : null;
   }
   return null;
 }
@@ -208,7 +218,7 @@ export function mount(el, ctx) {
   return {
     render(state) {
       const ref = ctx.selected();
-      const html = ref ? inspectorHTML(state, ref, { esc: ctx.esc, hex: ctx.hex }) : null;
+      const html = ref ? inspectorHTML(state, ref, { esc: ctx.esc, hex: ctx.hex, now: ctx.now }) : null;
       if (html == null) {
         if (!el.hidden) { el.hidden = true; el.innerHTML = ''; }
         shown = null;
