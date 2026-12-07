@@ -236,6 +236,14 @@ def _clean_data(kind, data, adapter=None):
     cleaned = {key: value for key, value in data.items() if key in keys}
     if kind == "token.usage" and type(cleaned.get("last_input_tokens")) is not int:
         cleaned.pop("last_input_tokens", None)
+    if kind == "token.usage":
+        observed = cleaned.get("observed_at")
+        try:
+            valid_observed = observed is None or (type(observed) in (int, float) and math.isfinite(observed))
+        except OverflowError:
+            valid_observed = False
+        if not valid_observed:
+            cleaned.pop("observed_at", None)
     if kind == "token.usage" and "rate_limits" in cleaned:
         limits = cleaned["rate_limits"]
         cleaned["rate_limits"] = {

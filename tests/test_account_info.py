@@ -23,6 +23,9 @@ from tests.test_collector_syntax import violations
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skill/scripts"
+INVALID_WIRE_MASKS = ("_•••@e•••.com", "é•••@e•••.com", "a•••@_•••.com",
+                      "a•••@e•••." + "x" * 13)
+LONG_VALID_WIRE_MASK = "a•••@e•••." + "x" * 12
 
 
 def load(name):
@@ -74,12 +77,12 @@ class ContractTests(unittest.TestCase):
     def test_mask_and_plan_defence(self):
         for value in ("alice•••@e•••.com", "u•••@example•••.com", "a***@b***.com",
                       "a•••@b•••.c", "a•••@b•••.123", "user@example.com", "u•••@example.com", "u•••@e•••.com/path",
-                      "u•••@e•••.private-marker", "u•••@e•••." + "x" * 64, 7):
+                      "u•••@e•••.private-marker", "u•••@e•••." + "x" * 64, 7) + INVALID_WIRE_MASKS:
             with self.subTest(value=value):
                 result = self.af.clean_account_reading(reading(
                     account=dict(state="signed_in", email_masked=value, plan="private-marker")))
                 self.assertEqual(result["account"], {"state": "signed_in"})
-        for value in ("hidden", "u•••@e•••.com"):
+        for value in ("hidden", "u•••@e•••.com", LONG_VALID_WIRE_MASK):
             self.assertEqual(self.af.clean_account_reading(reading(
                 account=dict(state="signed_in", email_masked=value)))["account"]["email_masked"], value)
         # Identity metadata on an unknown/signed-out account is never retained.
@@ -525,6 +528,19 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(failed["attempt_at"], 200)
         self.assertEqual(failed["meters"], good["meters"])
 
+    def test_claude_read_at_is_the_older_successful_component(self):
+        for auth_at, usage_at in ((100, 120), (120, 100)):
+            with self.subTest(auth_at=auth_at, usage_at=usage_at):
+                reader = self.reader(enabled=True)
+                with patch.object(reader, "clock", side_effect=[auth_at, usage_at, 130]):
+                    reader.step(50)
+                result = next(row for row in reader.drain() if row["provider"] == "claude")
+                self.assertEqual(result["account"]["state"], "signed_in")
+                self.assertTrue(result["meters"])
+                self.assertEqual(result["read_at"], 100)
+                self.assertEqual(result["attempt_at"], 120)
+                self.assertEqual(result["error"], "identity_unverified")
+
     def test_shutdown_does_not_start_more_commands(self):
         stop = threading.Event()
         reader = self.reader(enabled=True)
@@ -654,6 +670,39 @@ class ObserverTests(unittest.TestCase):
         result = self.invoke("agy", dict(quota={"gemini": dict(disabled=True, remaining_fraction=.5)}))[0]["data"]
         self.assertEqual(result["error"], "unsupported")
 
+    def test_count_only_agy_bucket_alone_marks_unsupported(self):
+        result = self.invoke("agy", dict(quota={"claude": dict(remaining_amount=7)}))[0]["data"]
+        self.assertEqual(result.get("error"), "unsupported")
+        self.assertEqual(result["meters"], [dict(group="Claude and GPT models",
+                                                label="Claude and GPT", window="quota")])
+
+    def test_agy_reset_duration_rejects_above_one_year_and_keeps_boundary(self):
+        payload = dict(quota={"gemini": dict(reset_in_seconds=31536001)})
+        self.assertEqual(self.invoke("agy", payload), [])
+        for duration in (31536000, 0):
+            with self.subTest(duration=duration):
+                result = self.invoke("agy", dict(quota={"gemini": dict(
+                    reset_in_seconds=duration)}))[-1]["data"]
+                self.assertEqual(result["meters"][0]["resets_at"], 100 + duration)
+
+    def test_agy_quota_key_cap_counts_unknown_keys_too(self):
+        quota = {"unknown-%d" % index: {} for index in range(65)}
+        self.assertEqual(self.invoke("agy", dict(quota=quota)), [])
+        quota.pop("unknown-64")
+        rows = self.invoke("agy", dict(quota=quota))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["data"]["error"], "unsupported")
+        self.assertEqual(rows[0]["data"]["meters"], [])
+
+    def test_claude_observer_rejects_iso_reset_but_keeps_unix_seconds(self):
+        payload = dict(rate_limits={"five_hour": dict(
+            used_percentage=12, resets_at="2033-05-18T03:33:20Z")})
+        self.assertEqual(self.invoke("claude", payload), [])
+        payload["rate_limits"]["five_hour"]["resets_at"] = 2000000000
+        rows = self.invoke("claude", payload)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["data"]["meters"][0]["resets_at"], 2000000000)
+
     def test_actual_fifo_receives_no_observer_bytes(self):
         inbox = self.home / "inbox"
         inbox.mkdir(parents=True, mode=0o700)
@@ -766,6 +815,41 @@ class ObserverTests(unittest.TestCase):
 
 
 class CollectorAccountTests(CollectorCase):
+    def test_collector_rechecks_wire_mask_initials_and_tld_bound(self):
+        self.config()
+        writer = self.spool()
+        for value in INVALID_WIRE_MASKS + (LONG_VALID_WIRE_MASK,):
+            with self.subTest(value=value):
+                writer.emit("accounts.reading", reading(account=dict(
+                    state="signed_in", email_masked=value)), 100, 50, adapter="account-reader")
+                expected = {"state": "signed_in"}
+                if value == LONG_VALID_WIRE_MASK:
+                    expected["email_masked"] = value
+                self.assertEqual(self.events()[-1]["data"]["account"], expected)
+
+    def test_token_observed_at_spool_boundary_keeps_only_finite_numbers_or_null(self):
+        self.config()
+        writer = self.spool()
+        invalid = ("private-marker", True, False, [], {}, float("nan"),
+                   float("inf"), float("-inf"), 10 ** 1000)
+        for value in invalid:
+            with self.subTest(value=value):
+                data = dict(harness="codex", observed_at=value, last_input_tokens=17)
+                clean = self.collector._clean_data("token.usage", data)
+                self.assertNotIn("observed_at", clean)
+                writer.emit("token.usage", data, 100, 50, adapter="codex-rollout")
+                self.assertEqual(self.events()[-1]["data"],
+                                 dict(harness="codex", last_input_tokens=17))
+        for value in (None, 0, -1, 90, 90.5):
+            with self.subTest(value=value):
+                writer.emit("token.usage", dict(harness="codex", observed_at=value),
+                            100, 50, adapter="codex-rollout")
+                event = self.events()[-1]
+                self.assertEqual(event["data"], dict(harness="codex", observed_at=value))
+                self.assertEqual(event["ts"], 100)
+        writer.emit("token.usage", dict(harness="codex"), 100, 50, adapter="codex-rollout")
+        self.assertNotIn("observed_at", self.events()[-1]["data"])
+
     def setUp(self):
         super().setUp()
         self.config()
@@ -977,6 +1061,8 @@ class CollectorAccountTests(CollectorCase):
         sessions = self.home / "claude"
         sessions.mkdir()
         (sessions / "202.json").write_text(json.dumps(dict(pid=202, sessionId="synthetic-trigger", status="idle")))
+        (sessions / "101.json").write_text(json.dumps(dict(pid=101, sessionId="synthetic-reader", status="idle")))
+        groups = [dict(pids=[101, 202], tool="claude", label="lane-1")]
         original_emit = self.collector.Spool.emit
         attempts = []
         def flaky(spool, kind, *args, **kwargs):
@@ -987,7 +1073,7 @@ class CollectorAccountTests(CollectorCase):
             return original_emit(spool, kind, *args, **kwargs)
         with patch.object(self.collector.ar, "Reader", Worker), \
                 patch.object(self.collector.Spool, "emit", flaky), redirect_stderr(io.StringIO()):
-            result = self.collector.run(home=self.home, probe_mod=fake_probe(), darwin=False,
+            result = self.collector.run(home=self.home, probe_mod=fake_probe(groups), darwin=False,
                 claude_dir=self.home / "claude", codex_root=self.home / "codex", boot_id_value="boot-alpha",
                 start_key=lambda pid: "250", start_value=lambda key: 1002.5,
                 clock=self.clock.wall, mono=self.clock.mono, sleep=self.clock.sleep,
@@ -999,13 +1085,22 @@ class CollectorAccountTests(CollectorCase):
         self.assertEqual(len(attempts), 2)
         self.assertEqual(sum(e["kind"] == "accounts.reading" for e in self.events()), 1)
         self.assertEqual(sum(e["kind"] == "heartbeat" for e in self.events()), 1)
+        self.assertEqual([e["data"]["session_id"] for e in self.events()
+                          if e["kind"] == "session.start"], ["synthetic-trigger"])
+        self.assertEqual([e["data"]["pid"] for e in self.events()
+                          if e["kind"] == "proc.start"], [202])
+        samples = [e for e in self.events() if e["kind"] == "host.sample"]
+        self.assertTrue(samples)
+        for event in samples:
+            self.assertEqual(event["data"]["procs"], [dict(groups[0], pids=[202])])
 
     def test_tagged_usage_checks_excluded_from_sampler_register_and_hooks(self):
         writer = self.spool()
-        groups = [{"tool": "claude", "label": "lane-1", "pids": [101, 202]}]
+        groups = [{"tool": "claude", "label": "lane-1", "pids": [101, 202]},
+                  {"tool": "agy", "label": "lane-2", "pids": [101]}]
         self.collector.sample_once(writer, fake_probe(groups), False, lambda pid: "250",
                                    lambda key: 1002.5, 100, 50, ignored=lambda pid: pid == 101)
-        self.assertEqual(self.events()[0]["data"]["procs"][0]["pids"], [202])
+        self.assertEqual(self.events()[0]["data"]["procs"], [dict(groups[0], pids=[202])])
         self.assertEqual([e["data"]["pid"] for e in self.events() if e["kind"] == "proc.start"], [202])
         sessions = self.home / "sessions"
         sessions.mkdir()
@@ -1019,6 +1114,24 @@ class CollectorAccountTests(CollectorCase):
         (inbox / "claude-session-1.jsonl").write_text(json.dumps(dict(v=1, kind="tool.start", ts=100, data=data)) + "\n")
         self.collector.ClaudeHooks(inbox).poll(writer, 101)
         self.assertFalse(any(e["kind"] == "tool.start" for e in self.events()))
+
+    def test_collector_run_polls_statusline_inbox(self):
+        observer = load("statusline_observer")
+        payload = dict(rate_limits={"five_hour": dict(used_percentage=12)})
+        self.assertEqual(observer.main("claude", stream=io.BytesIO(json.dumps(payload).encode()),
+            environ={"LAB_COLLECTOR_HOME": str(self.home)}, clock=lambda: 100), 0)
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("no account command")):
+            result = self.collector.run(home=self.home, probe_mod=fake_probe(), darwin=False,
+                claude_dir=self.home / "claude", codex_root=self.home / "codex", boot_id_value="boot-alpha",
+                start_key=lambda pid: "250", start_value=lambda key: 1002.5,
+                clock=self.clock.wall, mono=self.clock.mono, sleep=self.clock.sleep,
+                max_loops=1, install_signals=False)
+        self.assertEqual(result, 0)
+        readings = [e for e in self.events() if e["kind"] == "accounts.reading"]
+        self.assertEqual(len(readings), 1)
+        self.assertEqual(readings[0]["source"]["adapter"], "account-statusline")
+        self.assertEqual(readings[0]["data"], reading(source="statusline",
+            meters=[dict(group="session", label="all", window="5h", used_percent=12)]))
 
     def test_flag_is_strict_boolean_and_default_off(self):
         writer = self.spool()
@@ -1067,10 +1180,13 @@ class HubAccountTests(unittest.TestCase):
 
     def test_hub_rechecks_near_miss_masks(self):
         for seq, value in enumerate(("u•••@example.com", "a***@b***.com", "u•••@e•••.com/path",
-                                      "alice•••@e•••.com", "a•••@b•••.c", "a•••@b•••.123"), 1):
+                                      "alice•••@e•••.com", "a•••@b•••.c", "a•••@b•••.123") + INVALID_WIRE_MASKS, 1):
             self.ingest(seq, reading(account=dict(state="signed_in", email_masked=value)))
             data = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["claude"]["command"]
             self.assertEqual(data["account"], {"state": "signed_in"})
+        self.ingest(seq + 1, reading(account=dict(state="signed_in", email_masked=LONG_VALID_WIRE_MASK)))
+        data = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["claude"]["command"]
+        self.assertEqual(data["account"]["email_masked"], LONG_VALID_WIRE_MASK)
 
     def test_hub_refuses_codex_identity_and_logout_meters(self):
         dirty = [reading("codex", account={"state": state}) for state in ("signed_in", "signed_out")]
@@ -1106,6 +1222,11 @@ class HubAccountTests(unittest.TestCase):
         for seq, observed in enumerate((80, None, -1, True, "private-marker"), 2):
             self.assertEqual(self.ingest(seq, dict(token, observed_at=observed), kind="token.usage", ts=100 + seq), (1, 0, False))
             self.assertEqual(current()["read_at"], 90)
+            stored = self.store.events_since(0, 20)[-1]["data"]["observed_at"]
+            if observed == 80:
+                self.assertEqual(stored, 80)
+            else:
+                self.assertIsNone(stored)
         # A pre-AI1c envelope lacking observation metadata has unknown time.
         event = self.store.events_since(0, 20)[0]
         event["data"].pop("observed_at")
@@ -1124,10 +1245,21 @@ class HubAccountTests(unittest.TestCase):
                 token = dict(harness="codex", observed_at=80 + seq, rate_limits={"primary": bad, "secondary": good})
                 self.assertEqual(self.ingest(seq, token, kind="token.usage"), (1, 0, False))
                 current = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"]
+                self.assertEqual(current["read_at"], 80 + seq)
                 self.assertEqual(current["error"], "unsupported")
                 self.assertEqual([row["label"] for row in current["meters"]], ["secondary"])
         self.ingest(8, dict(harness="codex", observed_at=99, rate_limits={"primary": bad_parts[0]}), kind="token.usage")
         self.assertEqual(self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"], current)
+
+    def test_codex_epoch_zero_never_populates_an_empty_account_cache(self):
+        for index, observed in enumerate((0, "1970-01-01T00:00:00Z")):
+            with self.subTest(observed=observed):
+                self.store = self.module.Store(Path(self.temp.name) / ("empty-%d.sqlite" % index))
+                self.addCleanup(self.store.db.close)
+                token = dict(harness="codex", observed_at=observed,
+                             rate_limits={"primary": dict(window_minutes=300, used_percent=12)})
+                self.assertEqual(self.ingest(1, token, kind="token.usage"), (1, 0, False))
+                self.assertNotIn("accounts", self.store.snapshot(100, 3)["hosts"]["alpha"])
 
     def test_codex_reset_equal_reply_time_does_not_replace_current(self):
         def token(observed, reset, percent):
@@ -1137,6 +1269,20 @@ class HubAccountTests(unittest.TestCase):
         self.ingest(2, token(95, 100, 99), kind="token.usage")
         current = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"]
         self.assertEqual(current["meters"][0]["used_percent"], 12)
+
+    def test_codex_equal_observation_keeps_existing_reading(self):
+        token = dict(harness="codex", observed_at=90,
+                     rate_limits={"primary": dict(window_minutes=300, used_percent=12)})
+        self.assertEqual(self.ingest(1, token, kind="token.usage"), (1, 0, False))
+        current = lambda: self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"]
+        original = current()
+        token["rate_limits"]["primary"]["used_percent"] = 99
+        self.assertEqual(self.ingest(2, token, kind="token.usage"), (1, 0, False))
+        self.assertEqual(current(), original)
+        self.assertEqual(self.store.events_since(0, 10)[-1]["data"]["rate_limits"]["primary"]["used_percent"], 99)
+        self.assertEqual(self.ingest(3, dict(token, observed_at=91), kind="token.usage"), (1, 0, False))
+        self.assertEqual(current()["read_at"], 91)
+        self.assertEqual(current()["meters"][0]["used_percent"], 99)
 
     def test_token_without_codex_harness_never_populates_account_cache(self):
         for seq, harness in enumerate((None, "claude", "agy"), 1):
@@ -1209,6 +1355,38 @@ class CommandLifecycleTests(unittest.TestCase):
         argv = (sys.executable, "-I", "-c", code)
         self.stack.enter_context(patch.object(self.module.af, "FIXED_COMMANDS", (argv,)))
         return argv
+
+    def test_runner_pid_cache_evicts_oldest_at_4096(self):
+        runner = self.module.CommandRunner(start_key=lambda pid: "250")
+        runner.pids = {pid: "250" for pid in range(1, 4097)}
+        process = Mock(pid=5000, returncode=0, stdout=io.BytesIO(b""))
+        process.wait.return_value = 0
+        with patch.object(subprocess, "Popen", return_value=process), \
+                patch.object(self.module.selectors, "DefaultSelector") as selector:
+            selector.return_value.__enter__.return_value.select.return_value = [True]
+            self.assertEqual(runner(self.module.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp), (0, b""))
+        self.assertEqual(len(runner.pids), 4096)
+        self.assertNotIn(1, runner.pids)
+        self.assertFalse(runner.ignored(1))
+        self.assertTrue(runner.ignored(2))
+        self.assertTrue(runner.ignored(5000))
+
+    def test_closed_runner_does_not_spawn_another_command(self):
+        runner = self.module.CommandRunner()
+        runner.close()
+        process = Mock(pid=321, returncode=0, stdout=io.BytesIO(b""))
+        with patch.dict(os.environ, {"LAB_ROLE": "synthetic"}, clear=True), \
+                patch.object(subprocess, "Popen", return_value=process) as spawn:
+            self.assertEqual(runner(self.module.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp), (None, b""))
+        self.assertEqual(spawn.call_count, 0)
+
+    def test_tracked_pid_with_missing_current_start_key_stays_ignored(self):
+        runner = self.module.CommandRunner(start_key=lambda pid: None)
+        runner.pids[321] = "old"
+        with patch.object(self.module.os, "getpgid", side_effect=AssertionError("direct pid needs no group lookup")):
+            self.assertTrue(runner.ignored(321))
+        runner.start_key = lambda pid: "new"
+        self.assertFalse(runner.ignored(321))
 
     def test_normal_completion_never_signals_reaped_group(self):
         argv = self.command("print('ok')")
