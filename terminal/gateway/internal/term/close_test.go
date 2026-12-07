@@ -70,7 +70,7 @@ func TestSignalNeverUsesAStaleGroup(t *testing.T) {
 	var sent []int
 	p.sendSignal = func(g int, _ syscall.Signal) error { sent = append(sent, g); return nil }
 	groups := map[int]bool{777: true}
-	p.signalJob(syscall.SIGTERM, groups)
+	p.signalJob(syscall.SIGTERM, groups, time.Time{})
 	if len(sent) != 1 || sent[0] != -102 {
 		t.Fatalf("signalled groups without session membership: %v", sent)
 	}
@@ -82,10 +82,125 @@ func TestEnumerationFailureUsesForegroundFallback(t *testing.T) {
 	p.foreground = func() (int, error) { return 102, nil }
 	var sent []int
 	p.sendSignal = func(g int, _ syscall.Signal) error { sent = append(sent, g); return nil }
-	p.signalJob(syscall.SIGTERM, map[int]bool{})
-	if len(sent) != 2 {
+	// A prior successful round cached a group that has since left the session.
+	p.signalJob(syscall.SIGTERM, map[int]bool{777: true}, time.Time{})
+	if len(sent) != 2 || (sent[0] != -101 && sent[0] != -102) || (sent[1] != -101 && sent[1] != -102) {
 		t.Fatalf("fallback groups: %v", sent)
 	}
+}
+
+// The kill-timer round sees no members. A new group appears only after that
+// round; the deadline's own kill must reach it before closing the master.
+func TestDeadlineKillsGroupAppearingAfterKillRound(t *testing.T) {
+	p := fakeProcess(t)
+	p.closeLimit = 400 * time.Millisecond
+	started := time.Now()
+	maskedKillRound := false
+	p.enumerate = func(int) ([]sessionProcess, error) {
+		elapsed := time.Since(started)
+		if elapsed >= 180*time.Millisecond && elapsed < 350*time.Millisecond {
+			maskedKillRound = true
+			return nil, nil
+		}
+		return []sessionProcess{{102, 102}}, nil
+	}
+	kills := 0
+	p.sendSignal = func(group int, sig syscall.Signal) error {
+		if sig == syscall.SIGKILL {
+			kills++
+			if !maskedKillRound || group != -102 {
+				t.Error("SIGKILL came from the early timer or wrong group")
+			}
+			if err := p.pair.Resize(24, 80); err != nil {
+				t.Errorf("master closed before deadline kill: %v", err)
+			}
+		}
+		return nil
+	}
+	if err := p.Close(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline result: %v", err)
+	}
+	if !maskedKillRound || kills != 1 {
+		t.Fatalf("deadline did not kill newly appeared group: masked=%v kills=%d", maskedKillRound, kills)
+	}
+}
+
+func TestCloseManyGroupsEnumeratesOncePerRound(t *testing.T) {
+	p := fakeProcess(t)
+	p.closeLimit = 150 * time.Millisecond
+	members := make([]sessionProcess, 300)
+	for i := range members {
+		members[i] = sessionProcess{pid: 1000 + i, group: 1000 + i}
+	}
+	calls, kills := 0, 0
+	p.enumerate = func(int) ([]sessionProcess, error) {
+		calls++
+		time.Sleep(time.Millisecond)
+		return members, nil
+	}
+	p.sendSignal = func(_ int, sig syscall.Signal) error {
+		if sig == syscall.SIGKILL {
+			kills++
+			if kills == 300 {
+				members = nil
+				close(p.childDone)
+				close(p.readDone)
+			}
+		}
+		return nil
+	}
+	started := time.Now()
+	err := p.Close()
+	if calls > 6 || time.Since(started) > 200*time.Millisecond || err != nil || kills != 300 {
+		t.Fatalf("unbounded group scans: calls=%d elapsed=%v kills=%d err=%v", calls, time.Since(started), kills, err)
+	}
+}
+
+func TestCloseCountsInitialRoundAgainstDeadline(t *testing.T) {
+	p := fakeProcess(t)
+	p.closeLimit = 50 * time.Millisecond
+	first := true
+	p.enumerate = func(int) ([]sessionProcess, error) {
+		if first {
+			first = false
+			time.Sleep(70 * time.Millisecond)
+		}
+		return []sessionProcess{{102, 102}}, nil
+	}
+	p.sendSignal = func(_ int, sig syscall.Signal) error {
+		if sig == syscall.SIGKILL {
+			close(p.childDone)
+			close(p.readDone)
+			p.enumerate = func(int) ([]sessionProcess, error) { return nil, nil }
+		}
+		return nil
+	}
+	if err := p.Close(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("overrun returned success: %v", err)
+	}
+}
+
+func TestSignalRoundBudget(t *testing.T) {
+	p := fakeProcess(t)
+	members := make([]sessionProcess, 300)
+	for i := range members {
+		members[i] = sessionProcess{1000 + i, 1000 + i}
+	}
+	calls, sent := 0, 0
+	p.enumerate = func(int) ([]sessionProcess, error) { calls++; return members, nil }
+	p.sendSignal = func(int, syscall.Signal) error { sent++; time.Sleep(time.Millisecond); return nil }
+	started := time.Now()
+	p.signalJob(syscall.SIGHUP, make(map[int]bool), started.Add(10*time.Millisecond))
+	if calls != 1 || sent == 0 || sent >= 300 || time.Since(started) > 100*time.Millisecond {
+		t.Fatalf("round ignored budget: scans=%d signals=%d elapsed=%v", calls, sent, time.Since(started))
+	}
+}
+
+func TestSignalRoundRejectsExpiredBudget(t *testing.T) {
+	p := fakeProcess(t)
+	p.enumerate = func(int) ([]sessionProcess, error) { t.Error("enumerated after budget ended"); return nil, nil }
+	p.sendSignal = func(int, syscall.Signal) error { t.Error("signalled after budget ended"); return nil }
+	p.signalJob(syscall.SIGHUP, make(map[int]bool), time.Now().Add(-time.Second))
 }
 
 type delayedTail struct {
@@ -159,9 +274,11 @@ func TestDeadlineKillsAndInterruptsPendingRead(t *testing.T) {
 }
 
 func TestRejectTinyCloseLimits(t *testing.T) {
-	p, err := Start(context.Background(), []string{"/bin/sh", "-c", "exit"}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Nanosecond})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	p, err := Start(ctx, []string{"/bin/sh", "-c", "exit"}, Options{Rows: 24, Cols: 80, CloseTimeout: time.Nanosecond})
 	if err == nil {
-		defer cleanupProcess(t, p)
+		guardProcess(t, p)
 		t.Fatal("accepted unworkable close limit")
 	}
 }

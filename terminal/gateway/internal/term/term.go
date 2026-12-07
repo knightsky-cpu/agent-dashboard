@@ -46,8 +46,9 @@ type Process struct {
 }
 
 var childSignals sync.Once
+var childSignalsErr error
 
-func defaultChildSignals() {
+func defaultChildSignals() error {
 	childSignals.Do(func() {
 		// The runtime's sigInstallGoHandler preserves inherited SIG_IGN for
 		// HUP and INT. Keeping Notify active makes exec reset them to default,
@@ -57,7 +58,21 @@ func defaultChildSignals() {
 				signal.Notify(make(chan os.Signal, 1), sig)
 			}
 		}
+		// The runtime does not record inherited SIG_IGN for these default
+		// job-control signals. Query their dispositions directly, so an
+		// originally default gateway disposition is left alone.
+		for _, sig := range []syscall.Signal{syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU} {
+			ignored, err := jobControlIgnored(sig)
+			if err != nil {
+				childSignalsErr = err
+				return
+			}
+			if ignored {
+				signal.Notify(make(chan os.Signal, 1), sig)
+			}
+		}
 	})
+	return childSignalsErr
 }
 
 func Start(ctx context.Context, args []string, options Options) (*Process, error) {
@@ -74,7 +89,9 @@ func start(ctx context.Context, args []string, options Options, enumerate func(i
 	if options.CloseTimeout == 0 {
 		options.CloseTimeout = 2 * time.Second
 	}
-	defaultChildSignals()
+	if err := defaultChildSignals(); err != nil {
+		return nil, err
+	}
 	pair, err := pty.Open()
 	if err != nil {
 		return nil, err
@@ -194,8 +211,11 @@ func (p *Process) Resize(rows, cols uint16) error { return p.pair.Resize(rows, c
 
 // Each round takes a fresh session snapshot; cached group IDs must never be
 // used after their last member has left the session (PID/group reuse).
-func (p *Process) signalJob(signal syscall.Signal, groups map[int]bool) {
+func (p *Process) signalJob(signal syscall.Signal, groups map[int]bool, deadline time.Time) {
 	clear(groups)
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return
+	}
 	members, err := p.enumerate(p.PID())
 	if err != nil {
 		// If enumeration is unavailable, retain the previous foreground/shell
@@ -208,29 +228,20 @@ func (p *Process) signalJob(signal syscall.Signal, groups map[int]bool) {
 		default:
 			groups[p.PID()] = true
 		}
-		for group := range groups {
-			_ = p.sendSignal(-group, signal)
-		}
-		return
-	}
-	for _, member := range members {
-		if member.group > 1 {
-			groups[member.group] = true
+	} else {
+		for _, member := range members {
+			if member.group > 1 {
+				groups[member.group] = true
+			}
 		}
 	}
 	for group := range groups {
-		// Revalidate immediately before signalling, including after another
-		// group was signalled: exit/reap may have removed this group meanwhile.
-		current, e := p.enumerate(p.PID())
-		if e != nil {
-			continue
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return
 		}
-		for _, member := range current {
-			if member.group == group {
-				_ = p.sendSignal(-group, signal)
-				break
-			}
-		}
+		// One fresh membership snapshot per round avoids quadratic table
+		// scans. No group ID is retained for use in a later round.
+		_ = p.sendSignal(-group, signal)
 	}
 }
 
@@ -247,6 +258,21 @@ func (p *Process) sessionAlive() bool {
 func (p *Process) Close() error {
 	p.closeOnce.Do(func() {
 		defer close(p.closeDone)
+		limit := time.Now().Add(p.closeLimit)
+		terminate := time.NewTimer(p.closeLimit / 4)
+		kill := time.NewTimer(p.closeLimit / 2)
+		deadline := time.NewTimer(time.Until(limit))
+		defer terminate.Stop()
+		defer kill.Stop()
+		defer deadline.Stop()
+		groups := make(map[int]bool)
+		finishDeadline := func() {
+			// The final kill is mandatory even if an OS enumeration or signal
+			// syscall consumed the remaining budget. It uses one fresh snapshot.
+			p.signalJob(syscall.SIGKILL, groups, time.Time{})
+			p.closeErr = context.DeadlineExceeded
+			p.pair.Master.Close()
+		}
 		close(p.closing)
 		child, reader := p.childDone, p.readDone
 		select {
@@ -260,36 +286,39 @@ func (p *Process) Close() error {
 		default:
 		}
 		if child == nil && reader == nil && !p.sessionAlive() {
+			if !time.Now().Before(limit) {
+				finishDeadline()
+				return
+			}
 			p.closeErr = p.pair.Master.Close()
 			return
 		}
-		groups := make(map[int]bool)
-		p.signalJob(syscall.SIGHUP, groups)
-		terminate := time.NewTimer(p.closeLimit / 4)
-		kill := time.NewTimer(p.closeLimit / 2)
-		deadline := time.NewTimer(p.closeLimit)
-		defer terminate.Stop()
-		defer kill.Stop()
-		defer deadline.Stop()
+		p.signalJob(syscall.SIGHUP, groups, limit)
 		poll := time.NewTicker(5 * time.Millisecond)
 		defer poll.Stop()
 		for child != nil || reader != nil || p.sessionAlive() {
+			if !time.Now().Before(limit) {
+				finishDeadline()
+				return
+			}
 			select {
 			case <-child:
 				child = nil
 			case <-reader:
 				reader = nil
 			case <-terminate.C:
-				p.signalJob(syscall.SIGTERM, groups)
+				p.signalJob(syscall.SIGTERM, groups, limit)
 			case <-kill.C:
-				p.signalJob(syscall.SIGKILL, groups)
+				p.signalJob(syscall.SIGKILL, groups, limit)
 			case <-poll.C:
 			case <-deadline.C:
-				p.signalJob(syscall.SIGKILL, groups)
-				p.closeErr = context.DeadlineExceeded
-				p.pair.Master.Close()
+				finishDeadline()
 				return
 			}
+		}
+		if !time.Now().Before(limit) {
+			finishDeadline()
+			return
 		}
 		p.closeErr = p.pair.Master.Close()
 	})

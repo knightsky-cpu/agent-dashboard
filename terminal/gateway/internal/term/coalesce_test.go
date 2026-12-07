@@ -32,6 +32,7 @@ func TestTinyWritesCoalesceOnDarwin(t *testing.T) {
 	cmd.Stdout = p.pair.Slave
 	cmd.Stderr = p.pair.Slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -59,9 +60,9 @@ func TestTinyWritesCoalesceOnDarwin(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("tiny writes: reads=%d total CPU=%dus", reader.count.Load(), cpuTime(after)-cpuTime(before))
-	// Prior four-byte measurements separate about 6.6k from 222k reads.
-	// A broad 50k ceiling detects removing the pause without timing assertions.
-	if reader.count.Load() > 50000 {
+	// Both ordinary and race runs separate under 6.2k real reads from
+	// at least 24k without coalescing; 15k retains a scheduling margin.
+	if reader.count.Load() > 15000 {
 		t.Fatal("tiny writes were not coalesced")
 	}
 }

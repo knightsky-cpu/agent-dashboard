@@ -121,13 +121,13 @@ func TestLeadRunCloseEverySessionGroup(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer cleanupProcess(t, p)
+				guardProcess(t, p)
 				pid := readJobPID(t, p)
 				// Ensure the child's ignore dispositions have been installed before HUP.
 				time.Sleep(50 * time.Millisecond)
 				done := make(chan error, 1)
 				go func() { _, err := io.Copy(io.Discard, p); done <- err }()
-				if err := p.Close(); err != nil {
+				if err := closeProcess(p); err != nil {
 					t.Fatal(err)
 				}
 				requireGone(t, pid)
@@ -161,11 +161,11 @@ func TestLeadRunLinuxLingeringSlaveHolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cleanupProcess(t, p)
+	guardProcess(t, p)
 	if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Close(); err != nil {
+	if err := closeProcess(p); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "held" {

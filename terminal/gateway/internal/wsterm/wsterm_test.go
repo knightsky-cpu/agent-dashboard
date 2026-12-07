@@ -496,6 +496,57 @@ func TestStalledPeerShutdownBound(t *testing.T) {
 	}
 }
 
+type inputStoppedTerminal struct {
+	*testTerminal
+	stopped chan struct{}
+	once    sync.Once
+}
+
+func (f *inputStoppedTerminal) Close() error {
+	f.once.Do(func() { close(f.stopped) })
+	return f.testTerminal.Close()
+}
+
+// Lead-run: the real library must also abort its handshake when readInput
+// has already returned and a peer never reads the policy close.
+func TestStalledPeerAfterInputStopBoundsShutdown(t *testing.T) {
+	terminal := &inputStoppedTerminal{testTerminal: newTerminal(t), stopped: make(chan struct{})}
+	bridge, _, origin := setup(t, terminal)
+	c := dial(t, origin)
+	if err := c.Write(testContext(t), websocket.MessageText, []byte(`{"type":"resize","rows":0,"cols":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-terminal.stopped:
+	case <-time.After(time.Second):
+		t.Fatal("input did not initiate policy close")
+	}
+	// Deliberately no c.Read: cancellation alone cannot finish this handshake.
+	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	defer cancel()
+	if err := bridge.Shutdown(ctx); err != nil {
+		t.Fatalf("stopped input held handler/Shutdown past close window: %v", err)
+	}
+}
+
+func TestBinaryMessagesThrough64KiBAccepted(t *testing.T) {
+	terminal := newTerminal(t)
+	_, _, origin := setup(t, terminal)
+	c := dial(t, origin)
+	var want []byte
+	for _, size := range []int{32769, 65536} {
+		data := bytes.Repeat([]byte{0xa5}, size)
+		if err := c.Write(testContext(t), websocket.MessageBinary, data); err != nil {
+			t.Fatal(err)
+		}
+		awaitInput(t, terminal)
+		want = append(want, data...)
+		if !bytes.Equal(terminal.inputBytes(), want) {
+			t.Fatalf("valid binary message of %d bytes was not preserved", size)
+		}
+	}
+}
+
 type shutdownWriter struct {
 	http.ResponseWriter
 	bridge *Bridge

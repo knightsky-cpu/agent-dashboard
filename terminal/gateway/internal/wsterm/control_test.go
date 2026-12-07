@@ -3,6 +3,7 @@ package wsterm
 import (
 	"context"
 	"io"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -86,6 +87,35 @@ func TestCloseWindowAbortsStalledHandshake(t *testing.T) {
 	}
 	if time.Since(started) > 750*time.Millisecond {
 		t.Fatal("unbounded close")
+	}
+}
+
+// Unlike a pending Read(ctx), a close handshake with no reader left is not
+// interrupted by cancelling ctx. Removing transport.Close must fail this test.
+func TestCloseWindowAfterInputStopsWithoutListener(t *testing.T) {
+	s, terminal, conn, codes := unitSocket(t, funcGate(func(string) bool { return true }))
+	transport, peer := net.Pipe()
+	t.Cleanup(func() { peer.Close(); transport.Close() })
+	s.transport = transport
+	conn.read = func(context.Context) (websocket.MessageType, []byte, error) {
+		return websocket.MessageText, []byte(`{"type":"resize","rows":0,"cols":0}`), nil
+	}
+	closeCode := conn.close
+	conn.close = func(code websocket.StatusCode) error {
+		_ = closeCode(code)
+		_, err := transport.Read(make([]byte, 1))
+		return err
+	}
+	started := time.Now()
+	s.readInput() // Returns before waiting: no Read(ctx) remains to cancel.
+	unitClose(t, codes)
+	select {
+	case <-s.closed:
+	case <-time.After(750 * time.Millisecond):
+		t.Fatal("transport close did not bound the reader-free handshake")
+	}
+	if time.Since(started) > 750*time.Millisecond || len(terminal.sizes) != 0 {
+		t.Fatal("unbounded close or invalid resize applied")
 	}
 }
 

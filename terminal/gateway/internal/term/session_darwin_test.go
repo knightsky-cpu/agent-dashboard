@@ -22,3 +22,11 @@ func TestDarwinProcessRecords(t *testing.T) {
 		t.Fatal("truncated record accepted")
 	}
 }
+
+func TestDarwinEmptyProcessTableIsAnError(t *testing.T) {
+	for _, data := range [][]byte{nil, {}} {
+		if _, err := darwinProcessIDs(data); err == nil {
+			t.Fatal("empty process table masqueraded as an empty session")
+		}
+	}
+}

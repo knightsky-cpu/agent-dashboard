@@ -15,7 +15,7 @@ import (
 const darwinProcessSize = 648
 
 func darwinProcessIDs(data []byte) ([]int, error) {
-	if len(data)%darwinProcessSize != 0 {
+	if len(data) == 0 || len(data)%darwinProcessSize != 0 {
 		return nil, errors.New("truncated kern.proc record")
 	}
 	var ids []int
