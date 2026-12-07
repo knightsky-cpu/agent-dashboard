@@ -381,3 +381,23 @@ The lead's run passed the new parallel test: 10 lanes × 40 trials, no same-grou
 3. **Production note, for the report only.** Close has the same short window between a fresh scan and its signal. Under the owner's best-effort decision this is accepted. State in the report how Close treats `EPERM` there today, and confirm that it never retries a signal to a group id that a fresh scan no longer lists.
 
 Report to `.tmp/lane-w/report-t2c-j.md`.
+
+### Pass T2b-l · a split device revoke fails a test; OnEnd survives a seam panic (lead, 2026-12-07)
+
+Branch `t3/t2b-gate`, base T2b-k as committed (8307d5d). Same files as T2b-i. Evidence: `.tmp/lane-g/evidence-t2b-k/`, holding `agy-53.md` and `crosscheck-t2b-k.json`. The cross-check found base and HEAD behaviour identical over 400 seeds × 220 random operations, so production is correct. Tests only, under the owner's T2b-k standard.
+
+1. **A RevokeDevice split into two locked phases fails a test (blocking; review 53 F2, XC54-1).**
+   - The mutant: collect the device's ids in one `with`, then end them in a second `with`.
+   - A Rotate between the two phases leaves a revoked device's session alive after RevokeDevice returns.
+   - Today it survives the whole suite (the cross-check's stress repro fails it only 5 times in 10).
+   - Write a test that fails on it **every time**. Prefer a deterministic interleaving through an existing seam: pause inside Rotate's `with` so it is certain to run between the two phases. Use bounded stress only if no seam can force the order, and then report a 10 out of 10 failure rate. Also cover the inline variant and the variant through a package helper.
+2. **OnEnd is delivered even when a seam panics (minor; XC54-1, first finding).**
+   - Make the audit writer, the random source and AfterFunc each panic, in turn, during Kill, Revoke, RevokeDevice and Rotate.
+   - The test recovers, then asserts three things: the lock is released (the next call returns), the session is refused, and OnEnd ran exactly once.
+   - It must fail on the cross-check's mutant: `finish` called without `defer`.
+3. **Review 53's minors (F3 to F5).**
+   - F3: the rule's two static gaps, timer bypass and goroutines in state methods. Add them only if they stay small; otherwise give each a behaviour test.
+   - F4: `TestRevocationBarrierForFrameCalls` gets coordinated rounds.
+   - F5: give `TestGetTouchOverlap` a timeout with headroom under load.
+
+Run the session package `-count=200`, and `-race -count=20` under load. Report to `.tmp/lane-g/report-t2b-l.md`. Its review goes to the Echo, which has Go; the Bravo lanes have none.
