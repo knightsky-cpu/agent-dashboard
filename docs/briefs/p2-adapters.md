@@ -59,3 +59,11 @@ Files (new only): `skill/scripts/agy_hook.py`, `tests/test_agy_hook.py`.
 The collector gets `codex-hook` and `agy-hook` adapters on the same inbox, with source prefixes `codex-` and `agy-`. The hub accepts `harness` values `codex` and `agy` under this contract, with the optional fields above.
 
 Report each pass to `.tmp/lane-<x>/report-<pass>.md`. Verification as in `docs/briefs/p4-lane-p.md` (both Python versions available on the Charlie; say which).
+
+### A1b · the macOS failure (lead, 2026-12-07)
+
+The lead ran A1 on macOS, under Python 3.9.6 and 3.15.2. One test fails on both, and passes on Linux: `test_mapped_events_are_metadata_only`, case `kind='subagent.start', fields={'agent_id': 'child-1', 'parent': 'session-1'}`. It reads back `'turn.stop'` instead of `'subagent.start'`. Find the cause with the six questions. It may be order dependence (macOS lists directory entries in a different order from Linux), or something in the hook itself.
+- If the hook is wrong, fix the hook, RED first.
+- If the test depends on listing order or on an earlier case's files, make it order-independent, and add a test that fails if order ever matters again (for example, list entries in reverse).
+
+The lead reruns the suite on the Mac. Keep everything else from A1. Report to `.tmp/lane-a/report-a1b.md`.
