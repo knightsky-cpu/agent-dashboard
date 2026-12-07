@@ -125,3 +125,40 @@ Base LH2f as committed (the lead names the hash). Same files as LH2f. Evidence: 
 Files: `dock.js`, `views.js`, `main.js` (keys), `ui-state.js` (the `tree` to `holo` migration only), `index.html` only if a stylesheet must be listed, the help text, their tests, and removing `tree-view.js`, `tree-layout.js` and their tests. The switch reads Holo | Ring everywhere; T becomes H for Holo (T kept as an alias); `/ops` and `/view/graph` both work in every dock state, including LP8's expanded view.
 
 Report each pass to `.tmp/lane-h/report-<pass>.md`. Verification as in `docs/briefs/p4-lane-p.md`. The lead checks LH2 and LH3 visually at 382×562, 704×786, 786×669 and 1440×900, against the prototype.
+
+### LH3 additions (lead, 2026-12-07)
+
+Branch `p4/holo`, worktree `.worktrees/lane-h`, base `main` at the hash the lead names (LH2g and lane P's LP10c are merged). The owner has put the mission graph first, so this pass wires Holo Space into the page and retires the Tree.
+
+**Files.** Besides the LH3 list above, the pass may change:
+- `tiers.js` (the modes, the default mode and the dock heights) and `legend.js` (the help text);
+- the dock and Tree rules in `dock.css` and `chrome.css`;
+- `holo-view.js`, `holo-layout.js` and `holo.css`, only for the wiring and item 4;
+- every test of these files, and `docs/p4-design.md`.
+
+It removes `tree-view.js`, `tree-layout.js` and `tests/js/ops-tree-layout.test.mjs`, and drops their entries from `index.html`'s boot lists. If another file needs a change, stop and report.
+
+1. **Holo | Ring everywhere.**
+   - The switch, labels, icons, keys, aria text, key strip and help read Holo where they read Tree.
+   - H selects Holo, and T stays as an alias. The radio group's arrow, Home and End keys work as before.
+   - Holo takes the Tree's place in the default-mode rule: Holo on a desktop, Ring in portrait (or square) below one, Holo in landscape.
+   - The Ring is unchanged.
+2. **One stored state, migrated.**
+   - `mode: 'tree'` in storage, and `#graph=tree` in the hash, both read as `holo`.
+   - `#graph=holo` is accepted.
+   - The saved panel height `h.tree` carries over to `h.holo`.
+   - No new storage key. Unknown modes still fall back as they do today.
+3. **Every place and state works.**
+   - `/ops` in collapsed, expanded and max (F), and `/view/graph` in page flow and transient max.
+   - Holo mounts through the dock like the Ring and stops its frame loop while hidden or collapsed (LH2's rule).
+   - Tapping a node opens the same card or inspector as LP7. Scroll lock and Escape behave as LP8 set up.
+   - In page flow, the scene's height comes from its width (LP5).
+   - Tests cover each place and state, the migration, the keys, and that no Tree module is imported or listed.
+4. **LH2g carry-overs (minor, from Echo review 39 and the LH2g cross-check; evidence in `.tmp/lane-h/evidence-lh3/`).** Each is a fix with the six questions and a regression test.
+   - XC31-I1: a triple click or tap on a node no longer cancels the fly-in started by the double click.
+   - XC31-1: a pulse receipt keeps its clock cap when the host offset moves the corrected time below the receipt.
+   - XC31-2: Auto's eased resume skips only an overview flight. A fly-in whose machine vanished mid-flight is not one.
+   - Take the nits where they are cheap, and list the rest in the report: review 39 F1 and F2, and XC31-I2, I3, 3 and 4.
+5. **Nothing else changes.** The store, the feed, the pipeline, machines and accounts views, and the scroll code stay as they are. The Run Log work is parked by the owner.
+
+The lead then checks it visually at 382×562, 704×786, 786×669 and 1440×900, on `/ops` and `/view/graph`, against the prototype. Report to `.tmp/lane-h/report-lh3.md`.
