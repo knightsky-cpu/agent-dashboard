@@ -16,27 +16,27 @@ export function tierInfo(w, h, coarse) {
   return { tier: widthTier(w), sub, touch: sub || !!coarse, short: sub && h <= 700, rootPx: w >= 2300 ? 20 : 16 };
 }
 
-export const MODES = ['tree', 'ring'];
+export const MODES = ['holo', 'ring'];
 
-// Until the user picks a mode: Tree on a desktop; below one, Ring when portrait (or square), Tree when landscape.
+// Until the user picks a mode: Holo on a desktop; below one, Ring when portrait (or square), Holo when landscape.
 export function autoMode(w, h, saved) {
   const s = saved || {};
   if (s.chosen && MODES.includes(s.mode)) return s.mode;
-  return w < SUB_W && w <= h ? 'ring' : 'tree';
+  return w < SUB_W && w <= h ? 'ring' : 'holo';
 }
 
 // Dock heights in CSS px at a 16px root; they scale with the root font (20px from 2300px).
 export const SPEC = {
-  tree: { vh: 0.34, min: 240, max: 420, low: 180 },
+  holo: { vh: 0.34, min: 240, max: 420, low: 180 },
   ring: { vh: 0.56, min: 380, max: 760, low: 300 },
 };
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const num = (v, d) => (Number.isFinite(+v) && v !== null && v !== '' ? +v : d);
 
-// s: {mode, state, h: {tree, ring} (0 = default), w, chrome, bodyW, headerH, stripH}; measured values are optional.
+// s: {mode, state, h: {holo, ring} (0 = default), w, chrome, bodyW, headerH, stripH}; measured values are optional.
 // Returns {height, low, cap} for the dock's total height in px.
 export function dockHeight(s, vh, rem) {
-  const mode = MODES.includes(s.mode) ? s.mode : 'tree';
+  const mode = MODES.includes(s.mode) ? s.mode : 'holo';
   const w = num(s.w, 0), u = num(rem, 16) / 16, spec = SPEC[mode];
   vh = num(vh, 0);
   const sub = w < SUB_W, fold = w < 520;
@@ -46,7 +46,7 @@ export function dockHeight(s, vh, rem) {
   if (s.state === 'collapsed') return { height: Math.round(num(s.stripH, 44 * u)), low, cap };
   let def;
   if (!sub) def = clamp(vh * spec.vh, spec.min * u, spec.max * u) + num(s.chrome, 0);
-  else if (mode === 'tree') def = clamp(vh * 0.34, 190 * u, Math.min(420 * u, vh * 0.42));
+  else if (mode === 'holo') def = clamp(vh * 0.34, 190 * u, Math.min(420 * u, vh * 0.42));
   else if (fold) def = clamp(num(s.bodyW, w) + num(s.headerH, 0) + 2, 300 * u, vh * 0.8);
   else def = clamp(vh * 0.44, 300 * u, Math.min(760 * u, vh * 0.56));
   const user = num((s.h || {})[mode], 0);
@@ -118,9 +118,8 @@ function graph(L, w, h, saved) {
   if (right >= least && right >= below) ring = { size: right, side: 'right', sideW: Math.min(360, W - right - gap), sideH: H };
   else if (below >= least) ring = { size: below, side: 'below', sideW: W, sideH: H - below - gap };
   else ring = { size: full, side: 'none', sideW: 0, sideH: 0 };
-  const minW = L.tier === 'wide' || L.tier === 'wall' ? 0 : 1216; // 76rem: below a desktop the tree scrolls sideways
   return { ...L, mode: autoMode(w, h, saved), ring,
-    tree: { w: W, h: H, minW, scroll: minW > W ? 'x' : 'none' } };
+    holo: { w: W, h: H, minW: 0, scroll: 'none' } };
 }
 
 // opts: {count: machines shown (default 5), saved: the stored UI state, for the graph's mode}

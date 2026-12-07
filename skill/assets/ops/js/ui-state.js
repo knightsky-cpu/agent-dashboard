@@ -4,10 +4,10 @@ import { MODES, ROLES, autoMode } from './tiers.js';
 export const KEY = 'lab-ops-ui';
 export const STATES = ['collapsed', 'expanded', 'max'];
 
-// #graph=tree|ring&state=collapsed|expanded|max&legend=hidden|shown; #graph=<state> is accepted as a state alias.
+// #graph=holo|ring (tree is a legacy alias)&state=collapsed|expanded|max&legend=hidden|shown; #graph=<state> is accepted as a state alias.
 export function parseHash(hash) {
   const p = new URLSearchParams(String(hash || '').replace(/^#/, ''));
-  const g = p.get('graph'), st = p.get('state'), lg = p.get('legend'), out = {};
+  const g = p.get('graph') === 'tree' ? 'holo' : p.get('graph'), st = p.get('state'), lg = p.get('legend'), out = {};
   if (MODES.includes(g)) out.mode = g;
   if (STATES.includes(st)) out.state = st;
   else if (STATES.includes(g)) out.state = g;
@@ -16,7 +16,7 @@ export function parseHash(hash) {
 }
 
 export function defaults() {
-  return { mode: 'tree', chosen: false, state: 'expanded', prev: 'expanded', h: { tree: 0, ring: 0 }, legend: true,
+  return { mode: 'holo', chosen: false, state: 'expanded', prev: 'expanded', h: { holo: 0, ring: 0 }, legend: true,
     role: null, logCollapsed: false, activityCollapsed: false };
 }
 
@@ -39,14 +39,15 @@ export function load(storage, opts) {
   const o = opts || {}, raw = storage ? read(storage) : {};
   const w = Number.isFinite(o.w) ? o.w : Infinity, vh = Number.isFinite(o.h) ? o.h : 0;
   const s = defaults();
-  s.chosen = raw.chosen === true && MODES.includes(raw.mode);
-  s.mode = autoMode(w, vh, { mode: raw.mode, chosen: s.chosen });
+  const mode = raw.mode === 'tree' ? 'holo' : raw.mode;
+  s.chosen = raw.chosen === true && MODES.includes(mode);
+  s.mode = autoMode(w, vh, { mode, chosen: s.chosen });
   s.prev = raw.prev === 'collapsed' ? 'collapsed' : 'expanded';
   if (raw.state === 'collapsed' || raw.state === 'expanded') s.state = raw.state;
   else if (raw.state === 'max') s.state = s.prev;
   else if (w < 520) s.state = 'collapsed';
   const hh = raw.h && typeof raw.h === 'object' ? raw.h : {};
-  s.h = { tree: height(hh.tree), ring: height(hh.ring) };
+  s.h = { holo: height(hh.holo === undefined ? hh.tree : hh.holo), ring: height(hh.ring) };
   if (typeof raw.legend === 'boolean') s.legend = raw.legend;
   s.role = role(raw.role);
   s.logCollapsed = raw.logCollapsed === true;
@@ -64,7 +65,7 @@ export function save(storage, s) {
   const h = s.h || {};
   try {
     storage.setItem(KEY, JSON.stringify({ mode: s.mode, chosen: !!s.chosen, state, prev: s.prev,
-      h: { tree: height(h.tree), ring: height(h.ring) }, legend: s.legend !== false,
+      h: { holo: height(h.holo), ring: height(h.ring) }, legend: s.legend !== false,
       role: role(s.role), logCollapsed: s.logCollapsed === true, activityCollapsed: s.activityCollapsed === true }));
     return true;
   } catch (e) {
@@ -72,7 +73,7 @@ export function save(storage, s) {
   }
 }
 
-const KEYS = { __proto__: null, l: 'legend', t: 'tree', r: 'ring', g: 'dock', f: 'max', escape: 'escape' };
+const KEYS = { __proto__: null, l: 'legend', h: 'holo', t: 'holo', r: 'ring', g: 'dock', f: 'max', escape: 'escape' };
 
 // evt: {key, ctrlKey, metaKey, altKey, repeat, targetTag, editable}. Shift is allowed (capital letters).
 export function keyAction(evt) {
@@ -86,7 +87,7 @@ export function keyAction(evt) {
 export function step(s, action) {
   const to = (state) => ({ ...s, state, prev: state === 'max' ? (s.state === 'collapsed' ? 'collapsed' : 'expanded') : s.prev });
   switch (action) {
-    case 'tree': case 'ring': return { ...s, mode: action, chosen: true };
+    case 'holo': case 'ring': return { ...s, mode: action, chosen: true };
     case 'legend': return { ...s, legend: !s.legend };
     case 'dock': return to(s.state === 'collapsed' ? 'expanded' : 'collapsed');
     case 'max': return to(s.state === 'max' ? s.prev : 'max');

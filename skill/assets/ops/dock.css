@@ -1,8 +1,8 @@
 /* Mission graph dock (contract §5), ported from the Option D prototype (option-d-tree-ring.html, dock section).
    DOCK    fixed at the bottom of /ops; the page reserves its height as --dock-h (chrome.css). In /view/graph it fills the view.
    STATES  collapsed (the live strip) · expanded · max (a full-screen overlay; the rest of the page is inert)
-   SWITCH  Tree | Ring radiogroup with a sliding thumb; each mode keeps its own height
-   P1      no traces, chords or beads: only observed events pulse; inferred is dashed orange with ≈. Nothing loops: every transition runs once. */
+   SWITCH  Holo | Ring radiogroup with a sliding thumb; each mode keeps its own height
+   P1      observed events only: Holo core comets, Ring pulses; inferred is dashed orange with ≈. Holo owns its gated frame loop. */
 :root{--dk-foot:2.5rem;--dk-ease:cubic-bezier(.3,.7,.2,1)}
 .dock .vh{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;margin:-1px}
 html.dk-max:not(.is-scroll-view),html.dk-max:not(.is-scroll-view) body{overflow:hidden}
@@ -23,7 +23,7 @@ html.dk-max .insp{max-height:calc(100vh - 8rem)}
 .app.view:not(.scroll-view)>#dock.dock.fill[data-state="max"]{position:fixed;inset:0;height:auto;border:0;border-radius:0}
 .dock.fill .dk-grip,.dock.fill .dk-edge,.dock.fill .dk-col{display:none}
 
-/* header card: drag handle, live dot, title, Tree | Ring switch, counters, last event, maximise and collapse */
+/* header card: drag handle, live dot, title, Holo | Ring switch, counters, last event, maximise and collapse */
 .dk-hd{flex:none;position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:.4rem .85rem;padding:.72rem .7rem .5rem .85rem;border-bottom:1px solid #1f2850;background:#0b0f26e8}
 .dock[data-state="collapsed"] .dk-hd{border-bottom-color:#1a2147}
 .dock[data-state="max"] .dk-hd{padding-top:.6rem}
@@ -73,7 +73,7 @@ html.dk-max .insp{max-height:calc(100vh - 8rem)}
 /* status bar: the mode key on the left, the legend chip, the keys on the right */
 .dk-ft{flex:none;height:var(--dk-foot);display:flex;align-items:center;gap:1rem;padding:0 .85rem;border-top:1px solid #1f2850;background:#070a1ae6;font:400 .5625rem/1.45 var(--mono);color:#7b84ad;white-space:nowrap;overflow:hidden}
 .dk-key{display:none;gap:.1rem .7rem;align-items:center}
-@media (min-width:1640px){.dock[data-mode="tree"] .dk-key[data-for="tree"],.dock[data-mode="ring"] .dk-key[data-for="ring"]{display:flex}}
+@media (min-width:1640px){.dock[data-mode="holo"] .dk-key[data-for="holo"],.dock[data-mode="ring"] .dk-key[data-for="ring"]{display:flex}}
 .dk-key i{display:inline-block;width:14px;height:0;border-top:2px solid;vertical-align:2px;margin-right:.28rem}
 .dk-key .ch{display:inline-block;width:12px;height:7px;border:1px solid var(--n1);border-radius:2px;margin-right:.28rem;vertical-align:-1px;background:#00e5ff14}
 .dk-key .pr{display:inline-block;width:8px;height:8px;border-radius:50%;border:1.5px solid var(--n1);margin-right:.28rem;vertical-align:-1px}
@@ -94,36 +94,8 @@ html.lg-off .dk-key,html.lg-off .rg-side section.key{display:none!important}
 .dock .chip.on{border-color:var(--cc);box-shadow:0 0 8px color-mix(in srgb,var(--cc) 60%,transparent)}
 .dock .chip svg{width:.65rem;height:.65rem;overflow:visible}
 
-/* ---------- TREE: one chip per agent over two canvases; scrolls sideways when narrow ---------- */
-.tr{position:relative;width:100%;height:100%;overflow:auto;scrollbar-width:thin;scrollbar-color:#2b3670 transparent}
-.tr-in{position:relative;width:100%;height:100%;min-width:56rem;min-height:8.5rem}
-.tr-in canvas,.rg-stage canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block;pointer-events:none}
-.tr-base,.rg-base{z-index:0} .tr-fx,.rg-fx{z-index:1}
-.tr-nodes{position:absolute;inset:0;z-index:2;pointer-events:none}
-.nd{--c:var(--n1);all:unset;box-sizing:border-box;position:absolute;pointer-events:auto;display:flex;flex-direction:column;justify-content:center;gap:.05rem;
-  padding:0 .3rem 0 calc(var(--gs,13px) + .45rem);cursor:pointer;color:var(--ink);background:#060914;border:1px solid color-mix(in srgb,var(--c) 42%,#1c2340);border-radius:3px;
-  transition:border-color .35s,box-shadow .35s,opacity .25s,background-color .35s}
-.nd::before,.nd::after{content:"";position:absolute;left:.55rem;right:.55rem;height:3px;pointer-events:none;
-  background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--c) 50%,#2a3150) 0 2px,transparent 2px 7px)}
-.nd::before{top:-4px} .nd::after{bottom:-4px}
-.nd .sh{position:absolute;left:.3rem;top:50%;width:var(--gs,13px);height:var(--gs,13px);transform:translateY(-50%)}
-.nd .dz{font:600 var(--dzf,11px)/1.05 var(--mono);letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:clip;color:color-mix(in srgb,var(--c) 30%,#fff)}
-.nd .nn{font:400 var(--nnf,9px)/1.15 var(--mono);color:#8891bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tr-nodes.compact .nd .nn{display:none}
-.nd .ld{position:absolute;right:3px;top:3px;width:4px;height:4px;border-radius:1px;background:#1d2340}
-.nd.s-busy{border-color:var(--c);box-shadow:0 0 0 1px color-mix(in srgb,var(--c) 22%,transparent),0 0 14px color-mix(in srgb,var(--c) 42%,transparent);background:color-mix(in srgb,var(--c) 7%,#060914)}
-.nd.s-review{border-color:var(--review);box-shadow:0 0 10px #ffd21f38} .nd.s-review .dz{color:#ffe466}
-.nd.s-wait{border-color:var(--wait);box-shadow:0 0 10px #ff7a2f30} .nd.s-wait .dz{color:#ffae7a}
-.nd.s-idle,.nd.s-off,.nd.s-check{border-color:#283055} .nd.s-idle .dz,.nd.s-off .dz,.nd.s-check .dz{color:#a5adcf} .nd.s-idle::before,.nd.s-idle::after{opacity:.55}
-.nd.s-off{opacity:.6}
-.nd.prov-inferred{border-style:dashed;border-color:var(--wait);background:repeating-linear-gradient(135deg,#060914 0 6px,#0d0f1f 6px 7px)}
-.nd.prov-inferred .nn{color:var(--wait)}
-.nd.stale{opacity:.5;box-shadow:none;border-style:dashed}
-.nd.sel{outline:1.5px solid var(--c);outline-offset:3px}
-.nd:hover{border-color:var(--c)}
-.nd:focus-visible{outline:2px solid var(--c);outline-offset:3px}
-.tr-nodes.hl .nd:not(.nb):not(.sel){opacity:.24}
-.tr-nodes.hl.soft .nd:not(.nb):not(.sel){opacity:.5}
+.rg-stage canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block;pointer-events:none}
+.rg-base{z-index:0}.rg-fx{z-index:1}
 
 /* ---------- RING: a square ring area plus a side column using the remaining width ---------- */
 .rg{display:grid;grid-template-columns:var(--sq,20rem) minmax(0,1fr);height:100%}
@@ -172,8 +144,8 @@ html.lg-off .rg-side section.keyc{display:block}
 .sgk{display:grid;grid-template-columns:2.1rem minmax(0,1fr);gap:.25rem .55rem;align-items:center;font-size:.6875rem;color:var(--dim)}
 .sgk svg{width:2.1rem;height:.9rem;overflow:visible}
 
-@media (prefers-reduced-motion:reduce){.dock,.dk-sw .thumb,.dk-live,.nd{transition:none}}
-html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live,html.rm .nd{transition:none}
+@media (prefers-reduced-motion:reduce){.dock,.dk-sw .thumb,.dk-live{transition:none}}
+html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live{transition:none}
 
 /* ---------- below a desktop (the Duo, tablets, phones) ---------- */
 @media (max-width:1180px),(pointer:coarse){
@@ -181,7 +153,6 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live,html.rm .nd{transition:none
 }
 @media (max-width:1180px){
   .rg-tip,.rg-side h4 span,.sgr .n,.sgr .r,.dk-cts,.dk-last,.dk-note{font-size:.6875rem}
-  .tr-in{min-width:76rem}
   html.dk-max .insp{max-height:min(72vh,calc(100vh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)));max-height:min(72dvh,calc(100dvh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)))}
   .dock{padding-bottom:env(safe-area-inset-bottom,0px);left:max(.75rem,env(safe-area-inset-left,0px));right:max(.75rem,env(safe-area-inset-right,0px))}
   .dock[data-state="max"]{left:0;right:0;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
@@ -203,7 +174,6 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live,html.rm .nd{transition:none
   .dk-grip{width:6.5rem;height:1rem}
   .rg-side{grid-template-columns:repeat(auto-fill,minmax(min(11rem,100%),1fr));padding:.3rem .6rem .6rem}
   .rg-core .k,.rg-core .rw span,.rg-core .ft{font-size:max(.72em,11px)}
-  .nd .nn{font-size:max(var(--nnf,9px),11px)}
 }
 @media (min-width:521px) and (max-width:899px){
   .dk-tt{display:none}
@@ -235,13 +205,10 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live,html.rm .nd{transition:none
 .sgr .blk u.inf{outline:1px dashed #ff7a2f;outline-offset:1px}
 
 /* LP5: the focused graph's page view stays in document flow. Its drawing height is
-   derived from width by main.js; the full tree scales down, and the ring roster follows below. */
+   derived from width by main.js; Holo owns its width-derived scene; the ring roster follows below. */
 .app.scroll-view>#dock.dock.fill{position:relative;inset:auto;height:auto!important;overflow:visible}
 .app.scroll-view .dk-body{flex:none;overflow:visible}
 .app.scroll-view .dk-view{height:var(--graph-height,20rem);overflow:visible}
-.app.scroll-view .tr{overflow:clip}
-.app.scroll-view .tr-in{min-width:0;min-height:0;width:var(--tree-width,76rem);height:var(--tree-height,20rem);
-  transform:scale(var(--tree-scale));transform-origin:top left}
 .app.scroll-view .dk-view[data-v="ring"]{height:auto;min-height:var(--graph-height,20rem)}
 .app.scroll-view .rg{height:auto!important;grid-template-columns:minmax(0,1fr)}
 .app.scroll-view .rg-side{overflow:visible;border-left:0;border-top:1px solid #1c2340;
@@ -255,6 +222,4 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live,html.rm .nd{transition:none
   padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
 .app.scroll-view>#dock.dock.fill[data-state="max"] .dk-body{flex:1 1 auto;min-height:0;overflow:hidden}
 .app.scroll-view>#dock.dock.fill[data-state="max"] .dk-view{height:100%;min-height:0;overflow:hidden}
-.app.scroll-view>#dock.dock.fill[data-state="max"] .tr{height:100%;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y}
-.app.scroll-view>#dock.dock.fill[data-state="max"] .tr-in{min-width:76rem;min-height:20rem;transform:none}
 .app.scroll-view>#dock.dock.fill[data-state="max"] .dk-view[data-v="ring"]{height:100%;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}

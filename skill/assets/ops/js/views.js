@@ -40,15 +40,11 @@ export function planFor(view) {
     scroll: v !== 'ops' && v !== 'terminal', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
 }
 
-// Focused graph geometry uses the region width, never viewport height. Keep the tree's intrinsic
-// columns (including large rosters) and scale the complete drawing to the available width.
+// Ring's page drawing height derives only from width. Holo owns its aspect ratio in CSS.
 export function graphFrame(width, contentWidth, rem) {
   const positive = (v, fallback) => Number.isFinite(v) && v > 0 ? v : fallback;
   const w = positive(width, 320), r = positive(rem, 16);
-  const height = Math.max(20 * r, w * .65);
-  const treeWidth = Math.max(w, 76 * r, positive(contentWidth, 0));
-  const scale = w / treeWidth;
-  return { height, treeWidth, treeHeight: height / scale, scale };
+  return { height: Math.max(20 * r, w * .65) };
 }
 
 // Which dirty keys a state change touches. Slices are compared by reference (the store never mutates).

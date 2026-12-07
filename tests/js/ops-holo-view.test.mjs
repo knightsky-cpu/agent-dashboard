@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { layoutHolo } from '../../skill/assets/ops/js/holo-layout.js';
 import { camera, project } from '../../skill/assets/ops/js/holo-math.js';
+import { mount as mountDock } from '../../skill/assets/ops/js/dock.js';
+import { defaults } from '../../skill/assets/ops/js/ui-state.js';
 import { reduce } from '../../skill/assets/ops/js/store.js';
 const holo = await import('../../skill/assets/ops/js/holo-view.js').catch(e => {
   if (e.code === 'ERR_MODULE_NOT_FOUND' && /holo-view/.test(e.message)) return {};
@@ -106,7 +108,7 @@ const state = () => ({ machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff'
   agents: [{ id: 'one', name: 'lane-001', kind: 'build', status: 'busy', provenance: 'reported', procs: [] },
     { id: 'two', name: 'lane-002', kind: 'review', status: 'off', provenance: 'reported', procs: [] }],
   unrecorded: [{ name: 'scratch', tool: 'codex', proc: { cpu: 4 } }] }], hosts: {}, hostMap: {}, log: [], pulses: [], lastId: 0 });
-function setup({ view = 'graph', width = 382, reduced = false, initialRender = true, perfAhead = 0 } = {}) {
+function setup({ view = 'graph', width = 382, reduced = false, initialRender = true, perfAhead = 0, docked = false } = {}) {
   assert.equal(typeof holo.mount, 'function', 'Holo renderer mount is available');
   const x = dom(), { doc, el } = x, win = doc.defaultView;
   let now = NOW, shown = true, rm = reduced, next = 0, perf = 0;
@@ -127,14 +129,17 @@ function setup({ view = 'graph', width = 382, reduced = false, initialRender = t
   const picked = [];
   const ctx = { view, active: () => shown, reducedMotion: () => rm, now: () => now,
     openInspector: ref => picked.push(ref), selected: () => null, dockState: () => 'expanded' };
-  let handle = holo.mount(el, ctx), s = state();
+  ctx.ui = { ...defaults(), mode: 'holo' };
+  ctx.setUi = patch => { ctx.ui = { ...ctx.ui, ...patch }; };
+  const mount = () => docked ? mountDock(el, ctx) : holo.mount(el, ctx);
+  let handle = mount(), s = state();
   const size = () => { const scene = el.querySelector('.hv-scene'); scene.clientWidth = width; scene.clientHeight = width < 520 ? width : width * 10 / 16; };
   size();
   const render = () => handle.render(s, new Set(['machines', 'agents', 'hosts', 'log', 'pulses', 'ui']));
   const tick = (dt = 20) => { now += dt; perf += dt; const fns = [...queue.values()]; queue.clear(); for (const fn of fns) fn(perf);
     for (const [id, timer] of [...timers]) if (timer.at <= now && timers.has(id)) { timers.delete(id); timer.fn(); }
   };
-  const remount = () => { handle.destroy(); handle = holo.mount(el, ctx); size(); render(); };
+  const remount = () => { handle.destroy(); handle = mount(); size(); render(); };
   if (initialRender) render();
   return { ...x, win, ctx, draws, queue, observers, timers, picked, render, tick, remount,
     get handle() { return handle; }, get s() { return s; }, set s(v) { s = v; },
@@ -421,7 +426,7 @@ test('mount owns a scrolling host; focused page stays natural height and expande
   const x = setup({ reduced: true });
   assert.equal(x.el.classList.contains('hv-host'), true);
   const css = readFileSync(new URL('../../skill/assets/ops/holo.css', import.meta.url), 'utf8');
-  assert.match(css, /\.app\.scroll-view \.dk-view\.hv-host\{[^}]*height:auto[^}]*overflow:visible/);
+  assert.match(css, /\.app\.scroll-view \.dk-view\[data-v="holo"\]\.hv-host\{[^}]*height:auto[^}]*overflow:visible/);
   assert.match(css, /\[data-state="max"\] \.dk-view\.hv-host\{[^}]*overflow-y:auto/);
   x.handle.destroy(); assert.equal(x.el.classList.contains('hv-host'), false);
 });
@@ -1227,3 +1232,97 @@ for (const [view, width] of [['graph', 382], ['ops', 704], ['ops', 1440]])
     if (view === 'ops' && width > 1180) assert.equal(x.picked.length, 1, 'later fresh tap still opens inspector');
     else assert.equal(x.q('.hv-pop').hidden, false, 'later fresh tap still opens card');
   });
+
+for (const pointerType of ['mouse','touch','pen']) for (const delay of [60,250])
+  test(`LH3 third ${pointerType} tap at ${delay}ms preserves double-tap fly-in`, t => {
+    const x = setup(); t.after(() => x.handle.destroy()); settle(x);
+    const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), {width:382,height:382});
+    tapAt(x,p,pointerType); x.tick(100); tapAt(x,p,pointerType); x.tick(delay); tapAt(x,p,pointerType);
+    settle(x);
+    assert.equal(radiusOf(x),430); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'),'true');
+    assert.equal(x.q('.hv-pop').hidden,true); assert.equal(x.picked.length,0);
+  });
+
+test('LH3 Auto eases an orphaned machine fly-in back to overview', t => {
+  const x = setup({width:786,initialRender:false}); t.after(() => x.handle.destroy());
+  idleClouds(x,3); x.render(); settle(x); click(x,'[data-machine="cloud-1"]');
+  for (let i=0;i<10;i++) x.tick(20);
+  x.s.machines = x.s.machines.filter(m => m.id !== 'cloud-1'); x.render();
+  click(x,'[data-action="auto"]');
+  let prior = radiusOf(x);
+  for (let i=0;i<80;i++) { x.tick(20); const r=radiusOf(x); assert.ok(Math.abs(r-prior)<25, `${prior} -> ${r}`); prior=r; }
+});
+
+for (const which of ['width','height']) test(`LH3 zero ${which} stops busy Auto frames independently`, t => {
+  const x=setup(); t.after(() => x.handle.destroy()); settle(x);
+  x.q('.hv-scene')[which === 'width' ? 'clientWidth' : 'clientHeight']=0; x.handle.resize();
+  for(let i=0;i<200;i++) x.tick(20);
+  assert.equal(x.queue.size,0);
+  x.q('.hv-scene').clientWidth=382; x.q('.hv-scene').clientHeight=382; x.draws.length=0; x.handle.resize();
+  assert.ok(x.draws.some(d=>d.op==='clearRect'));
+});
+
+for (const pointerType of ['mouse','touch','pen']) for (const press of [1,2])
+  for (const cancel of ['Escape','0','ArrowRight','wheel','chord']) test(`LH3 ${cancel} cancels held press ${press} ${pointerType}`, t => {
+    const x=setup({reduced:true}); t.after(() => x.handle.destroy());
+    const p=project(layoutHolo(x.s,NOW).byId.one.position,overviewCam(x),{width:382,height:382});
+    const e={pointerId:1,pointerType,button:0,buttons:1,clientX:p.x,clientY:p.y}, cv=x.q('canvas');
+    if(press===2){tapAt(x,p,pointerType); x.tick(100);}
+    fire(cv,'pointerdown',e); x.tick(30);
+    if(cancel==='wheel') fire(x.q('.hv-scene'),'wheel',{deltaY:1});
+    else if(cancel==='chord'){fire(cv,'pointermove',{...e,button:2,buttons:3}); fire(cv,'contextmenu');}
+    else fire(x.q('.hv-scene'),'keydown',{key:cancel});
+    fire(cv,'pointerup',e); x.tick(500);
+    assert.equal(x.q('.hv-pop').hidden,true); assert.equal(x.picked.length,0); assert.equal(x.timers.size,0);
+    assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'),'false');
+  });
+
+
+for (const [view,width] of [['graph',382],['graph',704],['graph',786],['graph',1440],['ops',382],['ops',704],['ops',786],['ops',1440]])
+  test(`LH3 mounted Holo dock lifecycle and cards in ${view} ${width}`, t => {
+    const x=setup({view,width,docked:true}); t.after(()=>x.handle.destroy());
+    const mode=m=>{x.ctx.ui.mode=m; x.render();};
+    const setState=s=>{x.ctx.ui.state=s; x.render();};
+    assert.equal(x.el.dataset.mode,'holo'); assert.equal(x.q('[data-v="holo"]').hidden,false);
+    assert.ok(x.q('.hv-scene')); assert.equal(x.queue.size,1,'Holo animates while expanded');
+    if(view==='ops') {
+      setState('collapsed'); assert.equal(x.queue.size,0,'collapse stops immediately');
+      for(let i=0;i<20;i++)x.tick(); assert.equal(x.queue.size,0);
+      setState('expanded'); x.tick(); assert.equal(x.queue.size,1,'expansion resumes');
+    } else {setState('collapsed'); assert.equal(x.el.dataset.state,'expanded','focused page never collapses');}
+    setState('max'); assert.equal(x.el.dataset.state,'max');
+    if(view==='graph') assert.equal(x.doc.documentElement.classList.contains('card-open'),true);
+    for(const key of ['ArrowRight','Home','End','ArrowLeft']) {
+      const e=fire(x.q('.dk-sw'),'keydown',{key}); assert.equal(e.defaultPrevented,true); x.render();
+      const want=key==='ArrowRight'||key==='End'?'ring':'holo'; assert.equal(x.el.dataset.mode,want);
+    }
+    mode('ring'); assert.equal(x.queue.size,0,'switching stops Holo immediately');
+    mode('holo'); x.tick(); assert.equal(x.queue.size,1);
+    const row=x.q('[data-node="one"]'); fire(row,'click',{detail:0});
+    if(view==='ops'&&width>1180) assert.deepEqual(x.picked[0],{type:'agent',machine:'alpha',name:'lane-001',kbd:true});
+    else {
+      assert.equal(x.q('.hv-pop').hidden,false); assert.equal(x.doc.documentElement.classList.contains('card-open'),true);
+      fire(x.doc,'keydown',{key:'Escape'}); assert.equal(x.q('.hv-pop').hidden,true);
+      assert.equal(x.doc.activeElement,row);
+      if(view==='graph') assert.equal(x.doc.documentElement.classList.contains('card-open'),true,'expanded graph retains its lock');
+    }
+    setState('expanded'); assert.equal(x.doc.documentElement.classList.contains('card-open'),false);
+    x.doc.hidden=true; fire(x.doc,'visibilitychange'); assert.equal(x.queue.size,0);
+    x.doc.hidden=false; fire(x.doc,'visibilitychange'); x.tick(); assert.equal(x.queue.size,1);
+    x.handle.destroy(); assert.equal(x.queue.size,0);
+  });
+
+
+test('LH3 a drag on the third press still takes camera control', t => {
+  const x=setup(); t.after(()=>x.handle.destroy()); settle(x);
+  const p=project(layoutHolo(x.s,NOW).byId.one.position,overviewCam(x),{width:382,height:382});
+  tapAt(x,p,'mouse'); x.tick(100); tapAt(x,p,'mouse'); x.tick(60);
+  const e={pointerId:1,pointerType:'mouse',button:0,buttons:1,clientX:p.x,clientY:p.y};
+  const cv=x.q('canvas'); fire(cv,'pointerdown',e);
+  const before=readout(x); fire(cv,'pointermove',{...e,clientX:p.x+2});
+  assert.equal(readout(x),before,'small movement stays absorbed');
+  fire(cv,'pointermove',{...e,clientX:p.x+30});
+  fire(cv,'pointerup',{...e,clientX:p.x+30}); settle(x);
+  assert.notEqual(radiusOf(x),430,'deliberate drag interrupted the flight');
+  assert.equal(x.q('.hv-pop').hidden,true);
+});

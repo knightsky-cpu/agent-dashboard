@@ -250,7 +250,7 @@ test('legendHTML: provenance group explains solid, outlined and dashed ≈', () 
   assert.match(html, /Status/);
   assert.match(html, /Harness/);
   assert.match(html, /check/);
-  assert.match(html, /data-lg="tree"/);
+  assert.match(html, /data-lg="holo"/);
   assert.match(html, /data-lg="ring"/);
 });
 

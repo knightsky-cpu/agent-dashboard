@@ -154,13 +154,15 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
     // Remember a last-resort cap while this malformed event remains in the log;
     // recapping it at each new `now` would keep it reading as just observed.
     const stored = clockCaps.get(event.id);
-    const priorCap = receipt === null && stored?.ts === event.ts ? stored?.at : null;
+    const sameCap = stored?.ts === event.ts ? stored?.at : null;
+    const priorCap = receipt === null ? sameCap : null;
     const cap = number(priorCap) ? priorCap : receipt ?? (number(now) ? now : null);
     const time = number(ms) ? (number(cap) ? Math.min(ms, cap) : ms) : null;
     // Fresh receipt/ingest clocks supersede an old cap, including after id reuse.
-    // A receipt cap is retained for the same event when its pulse is pruned.
+    // Retain the same receipt ceiling even if an offset correction puts the
+    // event below it for a frame, so pruning the pulse cannot advance its age.
     clockCaps.delete(event.id);
-    if (ingest === null && number(time) && (number(priorCap) || time < ms)) clockCaps.set(event.id, { ts: event.ts, at: cap });
+    if (ingest === null && number(time) && (number(priorCap) || time < ms || (ingest === null && number(sameCap) && receipt === sameCap))) clockCaps.set(event.id, { ts: event.ts, at: cap });
     eventTimes.set(event.id, time);
     if (cluster.stale && cluster.staleSince !== null && time !== null && time > cluster.staleSince) continue;
     attributed.set(event.id, node);

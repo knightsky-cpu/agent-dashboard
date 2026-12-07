@@ -1,5 +1,5 @@
-// dock.js (the mission graph dock), tree-view.js and ring-view.js: the pure helpers are tested here.
-// Canvas drawing and the DOM wiring inside mount() are covered by the headless checks (.tmp/shots.mjs).
+// dock.js (the mission graph dock) and ring-view.js: the pure helpers are tested here.
+// Mounted Holo and dock lifecycle are covered by the synthetic DOM tests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -8,13 +8,11 @@ import { initial, reduce } from '../../skill/assets/ops/js/store.js';
 import { esc } from '../../skill/assets/ops/js/fmt.js';
 import { dockHeight } from '../../skill/assets/ops/js/tiers.js';
 import { buildModel as pipelineModel } from '../../skill/assets/ops/js/pipeline.js';
-import { layoutTree } from '../../skill/assets/ops/js/tree-layout.js';
 import { allocRing } from '../../skill/assets/ops/js/ring-layout.js';
 import {
   agentId, graphModel, selectedId, effState, dockSize, headerCounts, summary, lastEvent, pulseFx, newPulses,
   glyph, SUB, PULSE_LIFE, STILL_LIFE, NO_FLIGHT, mount,
 } from '../../skill/assets/ops/js/dock.js';
-import { chipHTML, columnTags, treeOpts, KEY_TREE } from '../../skill/assets/ops/js/tree-view.js';
 import {
   ringInput, portRanges, arcsHTML, chipsHTML, readoutHTML, tipHTML, nodeLabel, sideFit, isBig, KEY_RING, TALKERS,
   levels, remember,
@@ -74,9 +72,6 @@ test('model: harness, tiers input and provenance; unrecorded procs are inferred,
   assert.equal(u.kind, 'build');
   assert.equal(ag(m, 'builder-1').provenance, 'reported');
   assert.equal(ag(m, 'builder-1').inferred, false);
-  assert.deepEqual(m.tree.edges, [], 'no edges in P1');
-  assert.deepEqual(Object.keys(m.tree.agents[0]).sort(), ['harness', 'id', 'kind', 'machine', 'name', 'provenance']);
-  assert.deepEqual(m.tree.machines.map(x => x.id), ['alpha', 'bravo', 'charlie', 'delta', 'echo']);
 });
 
 test('model: status fill is the machine colour when busy, the status colour otherwise; colours through hex', () => {
@@ -104,10 +99,8 @@ test('model: a stale host carries "stale since HH:MM"; host is never read; no ma
   assert.deepEqual(graphModel(undefined).agents, []);
 });
 
-test('model: the tree input lays out with tree-layout, and the ring input allocates with ring-layout', () => {
+test('model: the ring input allocates with ring-layout', () => {
   const m = graphModel(snap());
-  const g = layoutTree(m.tree, 1400, 300, 1, {});
-  for (const a of m.agents) assert.ok(g.N[a.id], 'placed: ' + a.name);
   const r = allocRing(ringInput(m));
   assert.equal(Object.keys(r.ang).length, 15);
   assert.deepEqual(r.list.map(x => x.id), ['alpha', 'bravo', 'charlie', 'delta', 'echo']);
@@ -135,10 +128,11 @@ test('LP8: focused graph can maximise but never collapses; ops retains both stat
 
 test('LP8: Max is visible on graph and ops, and only max makes the header inert', () => {
   for (const view of ['graph', 'ops']) {
-    const doc = { hidden: true };
+    const doc = { hidden: true, addEventListener() {}, removeEventListener() {} };
     const node = () => {
       const children = new Map();
       return { ownerDocument: doc, dataset: {}, hidden: false, inert: false, style: { setProperty() {} },
+        getContext() { return null; }, getBoundingClientRect() { return {width:0,height:0}; },
         innerHTML: '', textContent: '', clientWidth: 0, clientHeight: 0, offsetHeight: 0,
         classList: { add() {}, remove() {}, toggle() {} },
         setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
@@ -153,13 +147,13 @@ test('LP8: Max is visible on graph and ops, and only max makes the header inert'
     doc.documentElement.style.removeProperty = () => {};
     doc.defaultView = { innerWidth: 669, innerHeight: 786, setTimeout: () => 1, clearTimeout() {},
       scrollTo() {}, addEventListener() {}, removeEventListener() {}, getComputedStyle: () => ({ fontSize: '16px' }) };
-    const ctx = { view, ui: { state: 'max', mode: 'tree' } }; // also covers an initial #state=max
+    const ctx = { view, ui: { state: 'max', mode: 'holo' } }; // also covers an initial #state=max
     const handle = mount(el, ctx);
     handle.render({}, new Set(['ui']));
     assert.equal(el.querySelector('.dk-max').hidden, false, view + ' Max visibility');
     assert.equal(header.inert, true, view + ' header accessibility');
     assert.equal(doc.activeElement, el, view + ' focus');
-    ctx.ui = { state: 'expanded', mode: 'tree' };
+    ctx.ui = { state: 'expanded', mode: 'holo' };
     handle.render({}, new Set(['ui']));
     assert.equal(header.inert, false);
     handle.destroy();
@@ -168,10 +162,10 @@ test('LP8: Max is visible on graph and ops, and only max makes the header inert'
 });
 
 test('dockSize: expanded uses tiers.dockHeight; the body is the total minus header and footer', () => {
-  const ui = { mode: 'tree', state: 'expanded', h: { tree: 0, ring: 0 } };
+  const ui = { mode: 'holo', state: 'expanded', h: { holo: 0, ring: 0 } };
   const o = { ui, fill: false, vw: 1440, vh: 900, rem: 16, headerH: 52, footH: 40, bodyW: 1400 };
   const s = dockSize(o);
-  const want = dockHeight({ mode: 'tree', state: 'expanded', h: ui.h, w: 1440, chrome: 0, bodyW: 1400, headerH: 52 }, 900, 16);
+  const want = dockHeight({ mode: 'holo', state: 'expanded', h: ui.h, w: 1440, chrome: 0, bodyW: 1400, headerH: 52 }, 900, 16);
   assert.equal(s.total, want.height);
   assert.equal(s.body, want.height - 52 - 40 - 1);
   assert.equal(s.low, want.low);
@@ -181,7 +175,7 @@ test('dockSize: expanded uses tiers.dockHeight; the body is the total minus head
 });
 
 test('dockSize: a tall header adds its extra chrome; a user height is kept, clamped', () => {
-  const ui = { mode: 'ring', state: 'expanded', h: { tree: 0, ring: 5000 } };
+  const ui = { mode: 'ring', state: 'expanded', h: { holo: 0, ring: 5000 } };
   const s = dockSize({ ui, fill: false, vw: 1440, vh: 900, rem: 16, headerH: 120, footH: 40, bodyW: 1400 });
   assert.equal(s.total, s.cap, 'clamped to the cap');
   const t = dockSize({ ui: { ...ui, h: { ring: 0 } }, fill: false, vw: 1440, vh: 900, rem: 16, headerH: 120, footH: 40, bodyW: 1400 });
@@ -190,7 +184,7 @@ test('dockSize: a tall header adds its extra chrome; a user height is kept, clam
 });
 
 test('dockSize: collapsed is the strip; max is the viewport and leaves --dock-h alone; fill is sized by CSS', () => {
-  const ui = { mode: 'tree', state: 'collapsed', h: {} };
+  const ui = { mode: 'holo', state: 'collapsed', h: {} };
   const c = dockSize({ ui, fill: false, vw: 382, vh: 562, rem: 16, headerH: 44, footH: 0, bodyW: 360 });
   assert.equal(c.total, 45);
   assert.equal(c.body, 0);
@@ -203,7 +197,7 @@ test('dockSize: collapsed is the strip; max is the viewport and leaves --dock-h 
   assert.equal(f.state, 'expanded');
   assert.equal(f.total, null);
   assert.equal(f.dockVar, 0);
-  const bad = dockSize({ ui: { mode: 'tree', state: 'expanded', h: {} }, fill: false, vw: NaN, vh: undefined, rem: 'x', headerH: null, footH: NaN });
+  const bad = dockSize({ ui: { mode: 'holo', state: 'expanded', h: {} }, fill: false, vw: NaN, vh: undefined, rem: 'x', headerH: null, footH: NaN });
   assert.ok(Number.isFinite(bad.total) && Number.isFinite(bad.body) && bad.body >= 0);
 });
 
@@ -222,8 +216,8 @@ test('summary: a sentence for screen readers, naming the view and the state, hon
   const t = summary('ring', 'max', { busy: 3, waiting: 1 });
   assert.match(t, /^Ring view, maximised: 3 busy, 1 waiting\./);
   assert.match(t, /P2/);
-  assert.match(summary('tree', 'collapsed', { busy: 0, waiting: 0 }), /^Tree view, collapsed: 0 busy, 0 waiting\./);
-  assert.ok(SUB.tree && SUB.ring);
+  assert.match(summary('holo', 'collapsed', { busy: 0, waiting: 0 }), /^Holo view, collapsed: 0 busy, 0 waiting\./);
+  assert.ok(SUB.holo && SUB.ring);
   assert.doesNotMatch(SUB.ring, /every declared route is a chord/);
 });
 
@@ -296,45 +290,6 @@ test('glyph: harness shapes, colours through hex, inferred dashed orange', () =>
   assert.match(glyph('person', '#00e5ff'), /<rect (?![^>]*rotate)/);
   assert.match(glyph('claude', 'x" onload="y'), /fill="#00e5ff"/);
   assert.match(glyph('claude', '#00e5ff', true), /stroke="#ff7a2f"[^>]*stroke-dasharray/);
-});
-
-/* ---------------------------------------------------------------- tree-view.js ---------------------------------------------------------------- */
-
-test('tree chip: a button with glyph, designator and name; inferred dashed with "≈ inferred, not in records"; escaped', () => {
-  const m = graphModel(snap());
-  const h = chipHTML(ag(m, 'builder-1'), esc);
-  assert.match(h, /^<button type="button" class="nd s-busy prov-reported"/);
-  assert.match(h, /data-id="bravo\|agent\|builder-1"/);
-  assert.match(h, /aria-haspopup="dialog"/);
-  assert.match(h, /<span class="dz">BUILDER-1<\/span>/, 'the full name: an 8-character designator would make builder-1 and builder-2 identical');
-  assert.match(h, /<span class="nn">busy<\/span>/, 'the second line is the status, not the name again');
-  assert.match(chipHTML(ag(m, 'lane-2'), esc), /<span class="nn">≈ in review<\/span>/, 'an inferred status basis keeps its ≈');
-  const u = chipHTML(ag(m, 'scratch-lane'), esc);
-  assert.match(u, /prov-inferred/);
-  assert.match(u, /≈ inferred, not in records/);
-  assert.match(u, /aria-label="[^"]*inferred, not in records/);
-  const stale = chipHTML(ag(m, 'builder-3'), esc);
-  assert.match(stale, /class="nd [^"]*\bstale\b/);
-  assert.match(stale, /aria-label="[^"]*stale since/);
-  const evil = { ...ag(m, 'builder-1'), name: '<img src=x onerror=1>', machineName: '"><b>' };
-  assert.doesNotMatch(chipHTML(evil, esc), /<img|"><b>/);
-});
-
-test('tree column tags: full names when they fit, short ones otherwise, in flow order', () => {
-  const cols = { x1: 0, x2: 100, x3: 200, x3r: 400, x4: 410, x4r: 500, x5: 510, x5r: 600, x6: 620, x0: 720 };
-  const wide = columnTags(cols, 90, 10, t => t.length * 5);
-  assert.deepEqual(wide.map(t => t.text), ['COMMAND', 'COORDINATION', 'BUILDERS · CODEX LANES', 'FIRST PASS', 'VERDICT', 'MERGE', 'OWNER APPROVAL']);
-  const narrow = columnTags(cols, 20, 2, t => t.length * 5);
-  assert.equal(narrow[0].text, 'CMD');
-  assert.ok(narrow.every(t => Number.isFinite(t.x)));
-});
-
-test('tree options: big in max, touch below a desktop; the key says there are no routes until P2', () => {
-  assert.deepEqual(treeOpts(1440, 'expanded'), { big: false, touch: false });
-  assert.deepEqual(treeOpts(1440, 'max'), { big: true, touch: false });
-  assert.deepEqual(treeOpts(669, 'expanded'), { big: false, touch: true });
-  assert.match(KEY_TREE, /P2/);
-  assert.match(KEY_TREE, /≈ inferred, not in records/);
 });
 
 /* ---------------------------------------------------------------- ring-view.js ---------------------------------------------------------------- */
@@ -422,12 +377,12 @@ test('ring: the key and the talkers are honest about P1', () => {
 /* ---------------------------------------------------------------- source rules ---------------------------------------------------------------- */
 
 test('source rules: no own rAF loop, DPR capped, no remote fonts, no infinite CSS animation', () => {
-  for (const f of ['dock.js', 'tree-view.js', 'ring-view.js']) {
+  for (const f of ['dock.js', 'ring-view.js']) {
     const s = src(f);
     assert.doesNotMatch(s, /requestAnimationFrame\(/, f + ' leaves the frame loop to main.js');
     assert.doesNotMatch(s, /https?:\/\//, f);
   }
-  for (const f of ['tree-view.js', 'ring-view.js']) assert.match(src(f), /1\.5/, f + ' caps the DPR');
+  for (const f of ['holo-view.js', 'ring-view.js']) assert.match(src(f), /1\.5/, f + ' caps the DPR');
   assert.doesNotMatch(css, /infinite/);
   assert.doesNotMatch(css, /@import|url\(\s*['"]?https?:/);
   assert.match(css, /prefers-reduced-motion/);

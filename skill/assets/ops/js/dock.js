@@ -1,16 +1,15 @@
 // The mission graph dock (contract §5, §6, §8), ported from the Option D prototype's GRAPH controller.
-// One panel, two views (Tree | Ring), three states on /ops. /view/graph has page flow and transient max.
+// One panel, two views (Holo | Ring), three states on /ops. /view/graph has page flow and transient max.
 // P1 honesty: no edges, nothing travels, no approval holds, so the counters are busy and waiting only; the live dot
 // and every pulse come from observed events only (the store makes pulses for nothing else); stale hosts never pulse.
-// The helpers above mount() are pure and unit tested; mount() (DOM) is covered by the headless checks.
+// Pure helpers and mounted DOM/canvas behavior have synthetic tests; the lead checks rendered layout.
 import { esc as escape, hex } from './fmt.js';
 import { counters, emptyText } from './derive.js';
 import { dockHeight, SUB_W } from './tiers.js';
 import { STATES, step, gripKey } from './ui-state.js';
 import { INFERRED, norm } from './provenance.js';
 import { machineOf, hostOf, graphFrame } from './views.js';
-import { layoutTree } from './tree-layout.js';
-import * as treeView from './tree-view.js';
+import * as holoView from './holo-view.js';
 import * as ringView from './ring-view.js';
 import { lockCardScroll } from './inspector.js';
 
@@ -18,7 +17,7 @@ export const PULSE_LIFE = 1100; // ms an observed pulse ring animates
 export const STILL_LIFE = 1300; // ms a reduced-motion still highlight stays
 export const NO_FLIGHT = 'hand-offs in flight: n/a until P2';
 export const SUB = Object.freeze({
-  tree: 'command ▸ coordination ▸ lanes by machine ▸ first pass ▸ verdict ▸ merge ▸ owner',
+  holo: 'free-floating machine clouds · stage ↕ · observed idle time ↔ · size = CPU · glow = status',
   ring: 'every agent on a ring of machine arcs · routes arrive with P2',
 });
 
@@ -61,9 +60,9 @@ export function glyph(harness, fill, inferred) {
   return '<svg class="sh" viewBox="-6.5 -6.5 13 13" aria-hidden="true">' + el + '</svg>';
 }
 
-// store state -> the graph model both views draw. Ports follow the pipeline's order (role, then machine, records
-// before unrecorded procs), so "port 07" is the same agent on the bus, the tree and the ring.
-// {machines: [{id, name, os, color, stale, staleText, breaks, ids}], agents: [...], byId, tree: {machines, agents, edges: []}}
+// Store state -> Ring model and shared dock header. Ports follow the pipeline's order (role, then machine, records
+// before unrecorded procs), so "port 07" is the same agent on the bus and the ring.
+// {machines: [{id, name, os, color, stale, staleText, breaks, ids}], agents: [...], byId}
 export function graphModel(state) {
   const s = state || {}, by = {}, byId = Object.create(null);
   for (const r of ROLES) by[r] = [];
@@ -104,23 +103,7 @@ export function graphModel(state) {
     byId[a.id] = a;
     const m = mIndex.get(a.machine); if (m) m.ids.push(a.id);
   });
-  return { machines, agents, byId,
-    tree: { machines: machines.map(m => ({ id: m.id, color: m.color })),
-      agents: agents.map(a => ({ id: a.id, name: a.name, kind: a.kind, machine: a.machine, provenance: a.provenance, harness: a.harness })),
-      edges: [] } };
-}
-
-// Start from the current region width and model, never a previously assigned DOM width.
-// Dense rosters can exceed the minimum chip width; remeasure until their bounded gaps also fit.
-export function treeFrame(model, width, rem, opts) {
-  const u = Number.isFinite(rem) && rem > 0 ? rem / 16 : 1;
-  let f = graphFrame(width, 0, rem);
-  for (;;) {
-    const g = layoutTree(model, f.treeWidth, f.treeHeight, u, opts);
-    const needed = Math.ceil(g.contentW - .001); // ignore floating-point noise at the right edge
-    if (needed <= f.treeWidth) return f;
-    f = graphFrame(width, needed, rem);
-  }
+  return { machines, agents, byId };
 }
 
 // The focused graph has no collapsed strip; max is an explicit, transient overlay.
@@ -132,7 +115,7 @@ export function effState(ui, fill) {
 // o: {ui, fill, vw, vh, rem, headerH, footH, bodyW}. total: the dock's height in px (null: CSS sizes it);
 // body: the graph body's height; dockVar: the --dock-h the page reserves (null: leave it as it is).
 export function dockSize(o) {
-  const ui = (o && o.ui) || {}, state = effState(ui, o && o.fill), mode = ui.mode === 'ring' ? 'ring' : 'tree';
+  const ui = (o && o.ui) || {}, state = effState(ui, o && o.fill), mode = ui.mode === 'ring' ? 'ring' : 'holo';
   const rem = num(o && o.rem, 16), u = rem / 16, hh = Math.max(0, num(o && o.headerH, 0)), fh = Math.max(0, num(o && o.footH, 0));
   const vw = num(o && o.vw, 0), vh = num(o && o.vh, 0), strip = Math.round(hh + fh + 1);
   const d = dockHeight({ mode, state, h: ui.h || {}, w: vw, chrome: Math.max(0, hh + fh - Math.round(92 * u)),
@@ -151,7 +134,7 @@ export function headerCounts(state) {
 }
 
 export function summary(mode, state, c) {
-  return (mode === 'ring' ? 'Ring' : 'Tree') + ' view, ' + (state === 'max' ? 'maximised' : state) + ': ' + c.busy + ' busy, '
+  return (mode === 'ring' ? 'Ring' : 'Holo') + ' view, ' + (state === 'max' ? 'maximised' : state) + ': ' + c.busy + ' busy, '
     + c.waiting + ' waiting. Routes and hand-offs between agents arrive with P2.';
 }
 
@@ -214,14 +197,15 @@ export function newPulses(state, seen, now) {
 
 /* ------------------------------------------------------------------ DOM ------------------------------------------------------------------ */
 
-const TREE_ICON = '<svg viewBox="0 0 18 14" aria-hidden="true"><rect x=".8" y="5.4" width="3.6" height="3.2" fill="currentColor"/><path d="M4.4 7h3.4M7.8 2.6v8.8M7.8 2.6h3M7.8 11.4h3" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="10.8" y="1" width="6" height="3.2" rx=".5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="10.8" y="9.8" width="6" height="3.2" rx=".5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+const HOLO_ICON = '<svg viewBox="0 0 18 14" aria-hidden="true"><path d="M3 10 9 2 15 10 3 10 9 13 15 10M9 2v11" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="9" cy="7" r="2" fill="currentColor"/></svg>';
 const RING_ICON = '<svg viewBox="-8 -7 16 14" aria-hidden="true"><circle r="5.9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-dasharray="6.6 2.6"/><path d="M-4.1 -2.6Q0 0 3.4 3.4M-4.6 2.2Q0 0 4.4 -2.4" fill="none" stroke="currentColor" stroke-width=".9"/></svg>';
 const FOOT_RING = '<span><i class="k-arc"></i>machine arc</span><span><b class="pr"></b>pulse = 1 observed event</span>'
   + '<span><i class="k-inf"></i>≈ inferred, not in records</span><span>no chords until P2</span>';
-const DESC = 'One mission graph in two views. Tree: agents in tiers by their recorded kind, from the main coordinator through the coordinators, '
-  + 'builders and Codex lanes in one row per machine, first-pass and verdict reviewers, to the merger and the owner. Ring: every agent on a ring '
-  + 'of machine arcs. Routes between agents arrive with P2. Each agent is a button: Enter opens it in the inspector. '
-  + 'Keys: T tree, R ring, ';
+const DESC = 'One mission graph in two views. Holo: free-floating machine clouds; height is role or kind, '
+  + 'distance is time since observed activity, size is CPU or a no-sample floor, and glow is status. '
+  + 'Observed events send comets from the machine core; event-order ribbons are not messages. '
+  + 'Ring: every agent on a ring of machine arcs. Routes between agents arrive with P2. '
+  + 'Enter opens an agent card or inspector. Keys: H Holo (T alias), R ring, ';
 
 export function mount(el, ctx) {
   const doc = el.ownerDocument, win = doc.defaultView, html = doc.documentElement;
@@ -236,8 +220,8 @@ export function mount(el, ctx) {
     + 'aria-label="Resize the mission graph. Up and down arrow keys change its height; Enter resets it." title="Drag to resize · double-click resets"><i></i></div>'
     + '<span class="dk-live" aria-hidden="true" title="Lights once per observed event"></span>'
     + '<div class="dk-tt"><b>Mission graph</b><span class="dk-sub"></span></div>'
-    + '<div class="dk-sw" role="radiogroup" aria-label="Graph type: T for tree, R for ring"><i class="thumb" aria-hidden="true"></i>'
-    + '<button type="button" role="radio" data-mode="tree" aria-checked="true" tabindex="0" title="Command tree (T)">' + TREE_ICON + '<span class="t">Tree</span><kbd>T</kbd></button>'
+    + '<div class="dk-sw" role="radiogroup" aria-label="Graph type: H for Holo (T alias), R for ring"><i class="thumb" aria-hidden="true"></i>'
+    + '<button type="button" role="radio" data-mode="holo" aria-keyshortcuts="H T" aria-checked="true" tabindex="0" title="Holo Space (H; T alias)">' + HOLO_ICON + '<span class="t">Holo</span><kbd>H</kbd></button>'
     + '<button type="button" role="radio" data-mode="ring" aria-checked="false" tabindex="-1" title="Signal ring (R)">' + RING_ICON + '<span class="t">Ring</span><kbd>R</kbd></button></div>'
     + '<div class="dk-cts" aria-hidden="true" title="' + esc(NO_FLIGHT) + '"><span data-k="bsy" title="busy agents"><b>0</b>busy</span>'
     + '<span data-k="wai" title="waiting agents"><b>0</b>wait<i class="lf">ing</i></span></div>'
@@ -250,19 +234,19 @@ export function mount(el, ctx) {
     + '<p id="dkDesc" class="vh">' + DESC + (fill ? 'F maximise, ' : 'G collapse, F maximise, ')
     + 'L shows or hides the legends, Escape back.</p>'
     + '<div class="dk-body" id="dkBody"><p class="dk-note" role="status" hidden></p>'
-    + '<div class="dk-view" data-v="tree"></div><div class="dk-view" data-v="ring" hidden></div></div>'
+    + '<div class="dk-view" data-v="holo"></div><div class="dk-view" data-v="ring" hidden></div></div>'
     + '<div class="dk-ft">'
-    + '<span class="dk-key" data-for="tree" role="note" aria-label="Tree view key">' + treeView.KEY_TREE + '</span>'
+    + '<span class="dk-key" data-for="holo" role="note" aria-label="Holo view key"><span>↕ stage · ↔ observed idle time · size CPU · ≈ inferred · no links until P2</span></span>'
     + '<span class="dk-key" data-for="ring" role="note" aria-label="Ring view key">' + FOOT_RING + '</span>'
     + '<button type="button" class="lgb dk-lgc" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend<kbd aria-hidden="true">L</kbd></span></button>'
-    + '<span class="dk-keys" aria-hidden="true"><kbd>T</kbd>tree <kbd>R</kbd>ring ' + (fill ? '<kbd>F</kbd>max ' : '<kbd>G</kbd>hide <kbd>F</kbd>max ')
+    + '<span class="dk-keys" aria-hidden="true"><kbd>H</kbd>Holo <kbd>R</kbd>ring ' + (fill ? '<kbd>F</kbd>max ' : '<kbd>G</kbd>hide <kbd>F</kbd>max ')
     + '<kbd>L</kbd>legend <kbd>Esc</kbd>back</span>'
     + '</div>';
   const q = s => el.querySelector(s);
   const R = { hd: q('.dk-hd'), grip: q('.dk-grip'), edge: q('.dk-edge'), live: q('.dk-live'), sub: q('.dk-sub'), sw: q('.dk-sw'),
     bsy: q('[data-k="bsy"] b'), wai: q('[data-k="wai"] b'), last: q('.dk-last'), sum: q('.dk-sum'), max: q('.dk-max'), col: q('.dk-col'),
     body: q('.dk-body'), note: q('.dk-note'), ft: q('.dk-ft'), lgc: q('.dk-lgc'),
-    views: { tree: q('.dk-view[data-v="tree"]'), ring: q('.dk-view[data-v="ring"]') } };
+    views: { holo: q('.dk-view[data-v="holo"]'), ring: q('.dk-view[data-v="ring"]') } };
   const radios = [...R.sw.querySelectorAll('[role="radio"]')];
   if (fill) { R.col.hidden = true; R.grip.hidden = true; R.edge.hidden = true; }
 
@@ -276,7 +260,7 @@ export function mount(el, ctx) {
   const rm = () => !!(ctx.reducedMotion && ctx.reducedMotion());
   const invalidate = k => { if (ctx.invalidate) ctx.invalidate(k); };
   const state = () => effState(ui(), fill);
-  const mode = () => (ui().mode === 'ring' ? 'ring' : 'tree');
+  const mode = () => (ui().mode === 'ring' ? 'ring' : 'holo');
   const showing = () => state() !== 'collapsed' && !doc.hidden;
 
   // the views share this ctx: the model, the pulses to draw, the selection and whether they are on screen
@@ -286,7 +270,7 @@ export function mount(el, ctx) {
     pick: { value: (id, kbd) => pick(id, kbd) },
     legendShown: { value: () => ui().legend !== false },
   });
-  const views = { tree: treeView.mount(R.views.tree, Object.create(sub, { active: { value: () => mode() === 'tree' && showing() } })),
+  const views = { holo: holoView.mount(R.views.holo, Object.create(sub, { active: { value: () => mode() === 'holo' && showing() } })),
     ring: ringView.mount(R.views.ring, Object.create(sub, { active: { value: () => mode() === 'ring' && showing() } })) };
 
   // Opens (or, for the open agent, closes) the inspector; a node pulsed in the last 5 s carries its source event id.
@@ -319,7 +303,7 @@ export function mount(el, ctx) {
     if (st !== 'max' && unlock) { unlock(); unlock = null; }
     setInert(st === 'max');
     radios.forEach(b => { const on = b.dataset.mode === md; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
-    R.views.tree.hidden = md !== 'tree'; R.views.ring.hidden = md !== 'ring';
+    R.views.holo.hidden = md !== 'holo'; R.views.ring.hidden = md !== 'ring';
     R.sub.textContent = SUB[md];
     const col = st === 'collapsed';
     R.col.setAttribute('aria-expanded', String(!col));
@@ -329,7 +313,7 @@ export function mount(el, ctx) {
     R.max.setAttribute('aria-pressed', String(st === 'max')); R.max.querySelector('.t').textContent = st === 'max' ? 'Restore' : 'Max';
     R.max.title = st === 'max' ? 'Restore (F or Esc)' : 'Maximise (F); Esc returns';
     R.max.setAttribute('aria-label', st === 'max' ? 'Restore the mission graph' : 'Maximise the mission graph');
-    el.setAttribute('aria-label', 'Mission graph, ' + (md === 'tree' ? 'command tree' : 'signal ring') + ', ' + (st === 'max' ? 'maximised' : st));
+    el.setAttribute('aria-label', 'Mission graph, ' + (md === 'holo' ? 'Holo Space' : 'signal ring') + ', ' + (st === 'max' ? 'maximised' : st));
     // focus never falls back to the page body
     const restoreFocus = switching && (swFocus || contentFocus) ? modeFocus.get(md) : null;
     if (restoreFocus && R.views[md].contains(restoreFocus)) restoreFocus.focus({ preventScroll: true });
@@ -353,10 +337,10 @@ export function mount(el, ctx) {
     if (s.total == null) el.style.height = ''; else el.style.height = s.total + 'px';
     if (s.dockVar != null) html.style.setProperty('--dock-h', s.dockVar + 'px');
     const bodyH = s.body == null ? '' : s.body + 'px';
-    for (const k of ['tree', 'ring']) if (R.views[k].style.height !== bodyH) R.views[k].style.height = bodyH;
+    for (const k of ['holo', 'ring']) if (R.views[k].style.height !== bodyH) R.views[k].style.height = bodyH;
     R.grip.setAttribute('aria-valuemin', String(s.low)); R.grip.setAttribute('aria-valuemax', String(s.cap));
     R.grip.setAttribute('aria-valuenow', String(s.state === 'expanded' && s.total ? s.total : 0));
-    R.grip.setAttribute('aria-valuetext', (s.mode === 'tree' ? 'Tree' : 'Ring') + ' panel ' + (s.total || 0) + ' pixels high');
+    R.grip.setAttribute('aria-valuetext', (s.mode === 'holo' ? 'Holo' : 'Ring') + ' panel ' + (s.total || 0) + ' pixels high');
     size = s;
     return s;
   }
@@ -396,11 +380,14 @@ export function mount(el, ctx) {
       if (Number.isFinite(end)) { win.clearTimeout(stillT); stillT = later(() => invalidate('pulses'), end - now() + 30); }
     }
     last = st;
-    if (state() === 'collapsed') return;
-    const v = views[mode()];
     const d = new Set(dirty || []);
     if (all || uiChanged) ['machines', 'agents', 'hosts', 'ui', 'pulses', 'log'].forEach(k => d.add(k));
-    try { v.render(st, d); } catch (e) { /* one view never stops the dock */ }
+    // Notify Holo even when hidden so it stops its own frame loop immediately.
+    // Keep each renderer isolated, as the previous dock did for its active view.
+    try { views.holo.render(st, d); } catch (e) { /* one view never stops the dock */ }
+    if (showing() && mode() === 'ring') {
+      try { views.ring.render(st, d); } catch (e) { /* one view never stops the dock */ }
+    }
   }
 
   /* ---- controls ---- */
@@ -416,8 +403,8 @@ export function mount(el, ctx) {
   const onSwKey = e => {
     const k = e.key;
     let m = null;
-    if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'ArrowRight' || k === 'ArrowDown') m = mode() === 'tree' ? 'ring' : 'tree';
-    else if (k === 'Home') m = 'tree'; else if (k === 'End') m = 'ring';
+    if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'ArrowRight' || k === 'ArrowDown') m = mode() === 'holo' ? 'ring' : 'holo';
+    else if (k === 'Home') m = 'holo'; else if (k === 'End') m = 'ring';
     if (m) { e.preventDefault(); setUi(step(ui(), m)); }
   };
   // drag the grip or the top edge; each mode keeps its own height, saved when the drag ends
@@ -480,7 +467,7 @@ export function mount(el, ctx) {
 
   return {
     render,
-    frame(width, rem) { return treeFrame(model.tree, width, rem, treeView.treeOpts(win.innerWidth, state())); },
+    frame(width, rem) { return graphFrame(width, 0, rem); },
     resize(w, h) {
       size = null;
       if (last) render(last, new Set(['ui']));
@@ -502,7 +489,7 @@ export function mount(el, ctx) {
       win.removeEventListener('pointermove', onMove);
       win.removeEventListener('pointerup', onUp);
       win.removeEventListener('pointercancel', onCancel);
-      views.tree.destroy(); views.ring.destroy();
+      views.holo.destroy(); views.ring.destroy();
       el.innerHTML = '';
     },
   };

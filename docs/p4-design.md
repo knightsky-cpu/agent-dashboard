@@ -78,8 +78,7 @@ Relative module imports do not carry `?k=`, and live.py answers a request withou
 | `store.js` | `initial()`, `reduce(state, action, deps)`, `PACKET_KINDS` | See §6. Pure. `now` in actions is epoch **milliseconds**; envelope `ts`, `ts_ingest` and `stale_since` stay epoch **seconds** (floats) |
 | `derive.js` | `emptyText`, `counters`, `dispatch`, `rate(log, nowMs, windowS)`, `tokens`, `contexts` | No event ⇒ "No recent events", never 0; Claude and agy tokens/context ⇒ "not available until P2"; Codex context % = `last_input_tokens / context_window` (newest turn), carries `≈`, and is not shown when `last_input_tokens` is absent; the cumulative `input_tokens` is never divided by the window (F4); counters include `check` and `other` and sum to `all`; `rate` uses `ts_ingest` (hub clock) |
 | `tiers.js` | `SUB_W`, `widthTier(w)`, `tierInfo(w, h, coarse)`, `MODES`, `autoMode(w, h, saved)`, `SPEC`, `dockHeight(s, vh, rem)`, `AREAS`, `ROLES`, `viewLayout(area, w, h, {count, saved})` | Tiers per §7; every boundary tested; NaN-safe |
-| `ui-state.js` | `KEY`, `STATES`, `parseHash`, `defaults`, `load(storage, {hash, w, h})`, `save(storage, s)`, `keyAction(evt)`, `step(s, action)`, `gripKey(...)` | Hash overrides storage; bad JSON ⇒ defaults; `max` never restored; an automatic mode is never saved as the user's choice; `L` legend, `T`/`R` mode, `G` hide dock, `F` max, `Escape` close; modifiers, repeat and inputs ignored |
-| `tree-layout.js` | `buildBands`, `layoutTree(model, W, H, u, opts)`, `prep`, `route`, `jumper`, `junctions`, `designator` | Tiers from `kind`; works with no edges and no parents (P1); empty machine ⇒ thin band; deterministic; no NaN; prototype-safe maps |
+| `ui-state.js` | `KEY`, `STATES`, `parseHash`, `defaults`, `load(storage, {hash, w, h})`, `save(storage, s)`, `keyAction(evt)`, `step(s, action)`, `gripKey(...)` | Hash overrides storage; bad JSON ⇒ defaults; `max` never restored; an automatic mode is never saved as the user's choice; `L` legend, `H`/`R` mode (`T` aliases Holo), `G` hide dock, `F` max, `Escape` close; modifiers, repeat and inputs ignored |
 | `ring-layout.js` | `wrapPi`, `GAP`, `MIN_ARC`, `allocRing(machines)`, `nodeAngles`, `geo(R, opts)`, `fitRing(W, H, opts)`, `chordPts` | Arcs clockwise from −π/2; slots sum to 2π; empty machine gets `MIN_ARC`; deterministic; finite for degenerate input |
 | `feed.js` | `SSE_KINDS`, `createFeed({fetch, EventSource, onAction, now, withKey, search, setTimeout, clearTimeout, events})` → `{start, stop, stats}` | See below |
 
@@ -96,7 +95,7 @@ Relative module imports do not carry `?k=`, and live.py answers a request withou
 
 **Mount interface.** Every DOM module except `main.js` exports `mount(el, ctx)` returning `{render(state, dirty), resize(w, h), destroy()}`. `ctx = {esc, hex, ui, setUi(patch), select(id), selected(), openInspector(ref), now(), reducedMotion(), view, withKey(path)}`. `render` is called by `main.js` inside its single rAF loop only when something changed (`dirty` is a Set of `'machines' | 'agents' | 'log' | 'pulses' | 'hosts' | 'ui'`). Each DOM module owns its own stylesheet (`machines.css`, `pipeline.css`, `panels.css`, `dock.css`; `chrome.css` for header, legend, inspector and views). Markup strings never contain `style="..."` (§2); per-element sizes and colours are applied through the CSSOM after insertion.
 
-The dock also exposes `frame(width, rem)`, bound to its mount handle by `mountRegions`, so the focused graph can measure its current tree model without reading a previously assigned DOM width.
+The dock also exposes `frame(width, rem)`, bound to its mount handle by `mountRegions`, so the focused graph can supply the Ring drawing height from current width; Holo owns its scene aspect ratio in CSS.
 
 LP10c keeps the reader's place through the shared `ctx.keepPlace(fn)` boundary: it wraps the
 frame's chrome, region renders and graph sizing, synchronous store subscribers when present,
@@ -129,7 +128,7 @@ content or choosing a role retains its existing behavior. LP9's focus restoratio
 scrollers and document-end clamping; rendered browser and WebKit checks remain the lead's
 responsibility.
 
-`main.js` (wires feed → store → render, one rAF loop with dirty flags, nothing drawn while hidden, DPR capped at 1.5, live `matchMedia('(prefers-reduced-motion: reduce)')`, stops the feed while hidden), `header.js` (its links to other views use `ctx.withKey`), `machines.js`, `pipeline.js` (Agent Activity column + role columns), `panels.js`, `dock.js` (Tree | Ring controller), `tree-view.js`, `ring-view.js`, `inspector.js`, `legend.js`, `views.js` (per-area plan and mounting), `terminal-view.js`, `accounts-slot.js` (dynamic `import('./accounts-panel.js')`; on failure an empty state "Accounts panel not installed").
+`main.js` (wires feed → store → render, one rAF loop with dirty flags, nothing drawn while hidden, DPR capped at 1.5, live `matchMedia('(prefers-reduced-motion: reduce)')`, stops the feed while hidden), `header.js` (its links to other views use `ctx.withKey`), `machines.js`, `pipeline.js` (Agent Activity column + role columns), `panels.js`, `dock.js` (Holo | Ring controller), `holo-view.js`, `ring-view.js`, `inspector.js`, `legend.js`, `views.js` (per-area plan and mounting), `terminal-view.js`, `accounts-slot.js` (dynamic `import('./accounts-panel.js')`; on failure an empty state "Accounts panel not installed").
 
 **`terminal-view.js`** is permanently a static link to the terminal's own origin (D44 a): a bare `https://` origin set at deploy time, rendered as a plain `<a href>` without the page key; when none is configured, an empty state saying so. It never hosts, frames or connects to a terminal, and nothing on this page reads or runs a shell (D46 b).
 
@@ -169,26 +168,26 @@ LP7 removes the unused `--ah` write from `/ops` too. On views without a dock, F 
 an initial or changed `#state=max` (including `#graph=max`) is normalised to the previous saved dock state,
 so one Escape can clear role focus and a later save preserves the `/ops` dock preference.
 
-The focused graph's page view stays expanded in the scrolling document; a collapsed state is treated as expanded. Its drawing height derives from available width (`max(20rem, width × 0.65)`), never viewport height. `views.graphFrame` supplies the geometry through CSSOM custom properties. The tree retains an intrinsic drawing width of at least 76rem, enlarged for its current model's column content, and scales the whole drawing to the region width. `dock.treeFrame` starts from the current region width each time, using `layoutTree` to account for minimum chip widths and gaps; it grows and shrinks on resize and roster changes without feeding back `.tr-in.scrollWidth`. Ring draws within the available width with its roster and legends below, in natural page flow.
+The focused graph's page view stays expanded in the scrolling document; a collapsed state is treated as expanded. Holo's scene is square below 520px and 16:10 above, with controls, machine chips and every agent name in natural flow below. Its scene height comes only from width. Ring retains its width-derived drawing height (`max(20rem, width × 0.65)`) through `views.graphFrame` and CSSOM, with its roster and legends below. Neither page drawing derives its height from viewport height.
 
-**LP8 focused graph expansion:** the visible Max button has a minimum 44×44 target. It and F open a screen-filling view inside all four safe areas. The same button changes to Restore with `aria-pressed="true"`; it and Escape return to the page. Tree/Ring buttons and T/R remain available. Escape closes the inspector first, then restores the graph. Expansion uses the existing transient `max` state: saving stores its previous page state, and opening/reloading the focused graph starts in page view even with an initial max hash. There is no new storage or UI-state module change. This explicit expansion is the graph's only viewport-height exception. It shares LP7's scroll lock with the inspector and restores the original page position after the last layer closes, including on dock unmount. The header behind the overlay is inert; the inspector remains usable above it.
+**LP8 focused graph expansion:** the visible Max button has a minimum 44×44 target. It and F open a screen-filling view inside all four safe areas. The same button changes to Restore with `aria-pressed="true"`; it and Escape return to the page. Holo/Ring buttons and H/R (T alias) remain available. Escape closes the inspector first, then restores the graph. Expansion uses the existing transient `max` state: saving stores its previous page state, and opening/reloading the focused graph starts in page view even with an initial max hash. There is no new storage or UI-state module change. This explicit expansion is the graph's only viewport-height exception. It shares LP7's scroll lock with the inspector and restores the original page position after the last layer closes, including on dock unmount. The header behind the overlay is inert; the inspector remains usable above it.
 
 LP8b captures the graph's opening scroll position before any fixed-layout state or class write, for
 button, F and changed max-hash entry. Rejecting an initial graph max uses the stored previous dock
 state internally (collapsed still draws as the expanded page), preserving the owner's `/ops` preference.
 Switching away from focused content inside the expanded graph moves focus to the visible mode switch;
-switching back restores the still-mounted content target, so Tree arrow-key panning continues after T.
+switching back restores the still-mounted content target, so Holo camera arrows remain reachable after H or T.
 A removed target falls back to the selected mode button. Inspector sheets keep LP7's safe-area-aware
 height cap inside max too, including both viewport-unit fallbacks.
 
-Expanded Tree keeps an unscaled drawing at least 76rem wide and 20rem tall, with max boxes at least 100×48 CSS px at a 16px root. Its model can grow the drawing in either direction; touch swipes, trackpad scrolling and left/right arrow keys pan inside its own scroll container, never the page. Page Tree and `/ops` do not opt into these minimum boxes. Expanded Ring uses the pre-LP5 max sizing and label thresholds: port/name labels when the stage is at least 560×480 CSS px at a 16px root, port numbers only below that threshold, with names available through busy chips and node inspection. Busy/waiting lists, Reading the ring and Machine arcs follow below; the expanded Ring scrolls vertically inside its frame. `/ops` retains its existing graph dock sizing, maximisation, G and Escape order. Rendered fit and readability are checked by the lead at 382×562, 669×786, 786×669 and 1440×900 against the owner's reference screenshots; source, canvas and geometry tests are not visual evidence.
+Expanded Holo keeps the same scene, camera controls and accessible roster inside a vertically scrolling host. Expanded Ring uses the pre-LP5 max sizing and label thresholds: port/name labels when the stage is at least 560×480 CSS px at a 16px root, port numbers only below that threshold, with names available through busy chips and node inspection. Busy/waiting lists, Reading the ring and Machine arcs follow below; the expanded Ring scrolls vertically inside its frame. `/ops` retains its existing graph dock sizing, maximisation, G and Escape order. Rendered fit and readability are checked by the lead at 382×562, 669×786, 786×669 and 1440×900 against the owner's reference screenshots; source, canvas and geometry tests are not visual evidence.
 
 | View | Shows | Feed |
 |---|---|---|
 | `/ops` | everything | `/live.json` + `/snapshot` + events |
 | machines | machine blocks with bars and details | `/live.json` + `/snapshot` + events |
 | pipeline | Agent Activity column and the role columns (Plan, Build, Review, Merge, Human approval), labelled as roles, not live stages | `/live.json` + `/snapshot` + events |
-| graph | the mission graph, Tree \| Ring, sized from width in the scrolling page | `/live.json` + `/snapshot` + events |
+| graph | the mission graph, Holo \| Ring, sized from width in the scrolling page | `/live.json` + `/snapshot` + events |
 | terminal | a static link to the terminal origin (§5), permanently | none |
 | accounts | the P4b panel when installed, else an empty state | `/live.json` + `/snapshot` + bounded `/history` every 15 s (+ `/accounts.json` from P4b); no `/events` |
 
@@ -204,7 +203,7 @@ the desktop layout kept their existing rules in LP4 (focused sizing is supersede
 390×844, 1440×900 and 2560×1440. The disabled accounts panel says "Account readings are off on this server";
 account approval was granted before LP4.
 
-**LP5 visual verification (lead-owned exception):** 382×562 and 562×382 folded; 669×786, 786×669 and 951×669 unfolded; 1440×900 desktop. Check page scrolling, natural-height regions, wrapped columns, no horizontal scrolling, and both Tree and Ring. Builders run source regressions in `ops-responsive.test.mjs` and the full required suites, without starting a browser or server.
+**LP5 visual verification (lead-owned exception):** 382×562 and 562×382 folded; 669×786, 786×669 and 951×669 unfolded; 1440×900 desktop. Check page scrolling, natural-height regions, wrapped columns, no horizontal scrolling, and both Holo and Ring. Builders run source regressions in `ops-responsive.test.mjs` and the full required suites, without starting a browser or server.
 
 **LP6 pipeline readability and interaction:** applies to both `/view/pipeline` and `/ops`.
 Agent cards grow with their content and wrap every field, including long names, tasks, status and stale labels.
@@ -282,14 +281,21 @@ Observed: solid. Reported (and declared): outlined. Inferred: dashed, orange, wi
 Fixtures use machines `alpha`, `bravo`, `charlie`, `delta`, `echo` (host_ids include `bravo-1` and an unmapped `foxtrot`) and labels like `lane-1`. No real hosts, users, paths, emails or usage figures anywhere. The machine `host` field is never rendered; the SSH alias never reaches the browser.
 
 
-## 10. Holo Space renderer (LH2; dock integration remains LH3)
+## 10. Holo Space renderer and dock (LH2–LH3)
 
 The owner decision in `docs/briefs/p4-holo.md` supersedes D11 for the Graph tab and
-ops graph dock: Holo Space will replace Tree everywhere; Ring stays. LH2 supplies
-`holo-view.js` and `holo.css` and registers those two resources in the boot lists.
-It does **not** change the mounted Tree/Ring switch, shortcuts, persisted mode or
-retire Tree; those are LH3. The renderer uses only the existing store and shared
-inspector renderer/scroll lock, with no library, network call or new storage key.
+ops graph dock: Holo Space replaces Tree everywhere; Ring stays. LH3 mounts
+`holo-view.js` through the dock and retires the Tree modules and their boot entries.
+The switch is Holo | Ring; H selects Holo and T remains an alias. Radio arrows,
+Home and End retain their behavior. Defaults are Holo on desktops and landscape
+sub-desktop screens, Ring on portrait or square sub-desktop screens. The existing
+UI record migrates mode `tree` and height `h.tree` to `holo` and `h.holo` (an existing
+`h.holo` wins); both legacy `#graph=tree` and `#graph=holo` select Holo. Unknown
+modes retain fallback behavior. No new storage key is added. Dock height defaults
+carry over to Holo. The dock explicitly renders inactive Holo state too, so a
+collapse or mode switch stops its frame loop and releases its pop-out immediately.
+The renderer uses only the existing store and shared inspector renderer/scroll
+lock, with no library or network call.
 
 `mount(el, ctx)` returns `render`, `resize` and `destroy` like Ring. Camera, focused
 machine, stable slots and historical scene evidence are transient per-document
@@ -437,3 +443,14 @@ Node synthetic DOM, camera/canvas, footprint, lifecycle, CSS and security checks
 are automated evidence only. The lead owns visual comparison with the rings-removed
 prototype at 382×562, 704×786, 786×669 and 1440×900, plus actual phone smoothness
 and WebKit acceptance. No browser or server is started by the builder.
+
+
+LH3 input and clock carry-overs: a third stationary press within 330ms of a
+completed double press is absorbed, preserving the machine flight without opening
+a card. Dragging still takes camera control. Escape, camera actions, engaged wheel,
+non-primary and chorded buttons cancel held tap releases as well as pending opens.
+Auto preserves an existing overview flight's ease; an orphaned machine fly-in is
+replaced by an eased overview resume. A receipt cap survives a corrected-clock
+round trip below that receipt and later pulse pruning. Caps for replacement
+clocks or timestamps are cleaned up. Single-axis zero-area stages stop the loop
+and resume when both dimensions have area.

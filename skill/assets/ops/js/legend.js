@@ -22,12 +22,12 @@ export function legendHTML() {
     + '<div class="grp"><b>Machines</b><span>bars: cpu, gpu, memory from the latest sample</span>'
     + '<span class="lg-dim">dimmed with "stale since HH:MM": the host stopped reporting; it never animates</span>'
     + '<span><span class="brk"></span>break marker: a gap or a collector reset, never filled in</span></div>'
-    + '<div class="grp"><b>Mission graph dock</b><span>one panel, two views: <kbd class="mgk">T</kbd> tree · <kbd class="mgk">R</kbd> ring</span>'
+    + '<div class="grp"><b>Mission graph dock</b><span>one panel, two views: <kbd class="mgk">H</kbd> Holo (T alias) · <kbd class="mgk">R</kbd> ring</span>'
     + '<span><kbd class="mgk">G</kbd> collapse · <kbd class="mgk">F</kbd> maximise · <kbd class="mgk">Esc</kbd> back · <kbd class="mgk">L</kbd> legend</span>'
-    + '<span>selecting a node or card opens the inspector</span></div>'
-    + '<div class="grp" data-lg="tree"><b>Tree view · Command tree</b><span>tiers left to right by record kind: command ▸ coordination ▸ builders and Codex lanes, one row band per machine ▸ reviewers ▸ merger ▸ owner</span>'
-    + '<span>chip = one agent; glow = busy in its machine colour, amber = in review, orange = waiting, grey = idle</span>'
-    + '<span>no traces until P2: the records hold no delegation links yet</span></div>'
+    + '<span>selecting a node or card opens its card or inspector</span></div>'
+    + '<div class="grp" data-lg="holo"><b>Holo Space · 3D clouds</b><span>one cloud per machine; height = role or kind; distance = observed idle time; size = CPU or no-sample floor; glow = status</span>'
+    + '<span>observed events send comets from the machine core; event-order ribbons are not messages between agents</span>'
+    + '<span>drag to orbit; pinch or engaged wheel to zoom; right drag or two fingers to pan; double-tap or choose a machine to fly in; Reset view shows all</span></div>'
     + '<div class="grp" data-lg="ring"><b>Ring view · Signal matrix</b><span>ring = every agent in its machine\'s arc, port numbers outside</span>'
     + '<span>an arc pulses once per observed event on that machine</span><span>no chords until P2: the records hold no routes yet</span></div>'
     + '</div>';
@@ -45,7 +45,7 @@ export function mount(el, ctx) {
   tab.addEventListener('click', onClick);
   let last = null;
   const render = () => {
-    const shown = ctx.ui.legend !== false, mode = ctx.ui.mode === 'ring' ? 'ring' : 'tree';
+    const shown = ctx.ui.legend !== false, mode = ctx.ui.mode === 'ring' ? 'ring' : 'holo';
     const key = shown + mode;
     if (key === last) return;
     last = key;

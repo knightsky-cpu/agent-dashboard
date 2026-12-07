@@ -5,7 +5,6 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as views from '../../skill/assets/ops/js/views.js';
 import * as dock from '../../skill/assets/ops/js/dock.js';
-import { layoutTree } from '../../skill/assets/ops/js/tree-layout.js';
 
 const sheet = name => readFileSync(new URL('../../skill/assets/ops/' + name + '.css', import.meta.url), 'utf8');
 
@@ -145,64 +144,24 @@ test('LP5: the pipeline log grows naturally up to its allowed 60vh cap', () => {
   assert.doesNotMatch(log, /flex:1/);
 });
 
-test('LP5: graph frames derive from width, including a scaled tree that fits all its columns', () => {
-  assert.equal(typeof views.graphFrame, 'function');
-  for (const width of [320, 382, 562, 669, 786, 951, 1440]) {
-    for (const contentWidth of [0, 1216, 2400]) {
-      const f = views.graphFrame(width, contentWidth, 16);
-      assert.ok(f.height >= 320 && f.height >= width * .65);
-      assert.ok(Math.abs(f.treeWidth * f.scale - width) < .001);
-      assert.ok(Math.abs(f.treeHeight * f.scale - f.height) < .001);
-      assert.ok(f.treeWidth >= contentWidth);
-    }
+test('LH3: graph page height follows width and Holo keeps its natural reading flow', () => {
+  for (const width of [320,382,562,669,786,951,1440]) {
+    assert.equal(views.graphFrame(width,0,16).height, Math.max(320,width*.65), 'Ring geometry unchanged');
   }
-  for (const width of [0, undefined, NaN, Infinity, -1]) {
-    for (const n of Object.values(views.graphFrame(width, NaN, NaN))) assert.ok(Number.isFinite(n) && n > 0);
-  }
-  const css = sheet('dock');
-  assert.match(rule(css, '.app.scroll-view .tr-in'), /transform:scale\(var\(--tree-scale\)\)/);
-  assert.match(rule(css, '.app.scroll-view .tr'), /overflow:clip/);
-  assert.match(rule(css, '.app.scroll-view .dk-view[data-v="ring"]'), /height:auto/);
-  assert.match(rule(css, '.app.scroll-view .rg-side'), /overflow:visible/);
-  assert.match(rule(css, '.app.scroll-view .rg'), /height:auto!important/);
-  const main = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
-  assert.match(main, /graphFrame\(/);
-  assert.match(main, /r\.frame\(/);
-  assert.match(main, /setProperty\('--tree-scale'/);
-});
-
-test('LP5b F3: graph fitting shrinks after a wide layout and after a large roster is removed', () => {
-  const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
-  const start = source.indexOf('function fitGraph('), end = source.indexOf('const sized =', start);
-  const fit = vm.runInNewContext(source.slice(start, end) + '\nfitGraph', {
-    plan: { view: 'graph' }, root: {}, getComputedStyle: () => ({ fontSize: '16px' }), graphFrame: views.graphFrame,
+  const h = sheet('holo');
+  assert.match(rule(h, '.hv-scene'), /aspect-ratio:1 \/ 1/);
+  assert.match(h, /min-width:520px[^}]*aspect-ratio:16 \/ 10/);
+  assert.match(rule(h, '.app.scroll-view .dk-view[data-v="holo"].hv-host'), /height:auto[^}]*overflow:visible/);
+  const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url),'utf8');
+  const start=source.indexOf('function fitGraph('), end=source.indexOf('const sized =',start);
+  const fit=vm.runInNewContext(source.slice(start,end)+'\nfitGraph', {
+    plan:{view:'graph'},root:{},getComputedStyle:()=>({fontSize:'16px'}),graphFrame:views.graphFrame,
   });
-  const props = new Map(), small = { machines: [{ id: 'alpha' }], agents: [], edges: [] };
-  let model = small;
-  const style = { getPropertyValue: k => props.get(k) || '', setProperty: (k, v) => props.set(k, v) };
-  // scrollWidth includes the assigned CSS width, reproducing the LP5 feedback without a browser.
-  const tree = { get scrollWidth() { return Math.max(parseFloat(props.get('--tree-width')) || 0,
-    layoutTree(model, 1216, 320, 1, {}).contentW); } };
-  const region = { region: { id: 'dock' }, el: { clientWidth: 1416, style, querySelector: () => tree },
-    frame(w, rem) { return dock.treeFrame(model, w, rem, { touch: w < 1180 }); } };
-  fit(region);
-  assert.equal(parseFloat(props.get('--tree-width')), 1416);
-  for (const width of [366, 762, 645, 927, 538, 1416, 304]) {
-    region.el.clientWidth = width;
-    fit(region);
-    assert.equal(parseFloat(props.get('--tree-width')), Math.max(width, 1216), 'fresh natural width at ' + width);
-    assert.ok(Math.abs(Number(props.get('--tree-scale')) * parseFloat(props.get('--tree-width')) - width) < .001);
-  }
-  model = { ...small, agents: Array.from({ length: 80 }, (_, i) => ({ id: 'lane-' + i, kind: 'build', machine: 'alpha' })) };
-  fit(region);
-  const large = parseFloat(props.get('--tree-width'));
-  assert.ok(large > 1216, 'large rosters retain every tree column');
-  const laid = layoutTree(model, large, parseFloat(props.get('--tree-height')), 1, { touch: true });
-  assert.ok(laid.contentW <= large + .01, 'the model fits the independently measured frame');
-  model = small;
-  fit(region);
-  assert.equal(parseFloat(props.get('--tree-width')), 1216, 'removing roster columns shrinks the frame');
-  assert.equal(fit(region), false, 'stable frames cause no repeated CSS writes');
+  const props=new Map();
+  const region={region:{id:'dock'},el:{clientWidth:1440,style:{getPropertyValue:k=>props.get(k)||'',setProperty:(k,v)=>props.set(k,v)}},frame:w=>views.graphFrame(w,0,16)};
+  for(const w of [1440,382,786,320]) {region.el.clientWidth=w; fit(region); assert.equal(props.get('--graph-height'),Math.max(320,w*.65)+'px');}
+  assert.equal(fit(region),false,'unchanged geometry writes nothing');
+  assert.deepEqual([...props.keys()],['--graph-height'],'no retired Tree sizing');
 });
 
 test('LP5b F3: region mounting preserves the graph frame method and its handle binding', async () => {
@@ -212,24 +171,6 @@ test('LP5b F3: region mounting preserves the graph frame method and its handle b
   });
   assert.equal(typeof region.frame, 'function');
   assert.deepEqual(region.frame(669, handle.rem), [669, 20]);
-});
-
-test('LP5b F3 coverage: model frames fit current columns at both root font sizes without mutating the model', () => {
-  for (const rem of [16, 20]) for (const count of [0, 5, 30, 80]) {
-    const model = { machines: [{ id: 'alpha' }], edges: [], agents: Array.from({ length: count }, (_, i) => ({
-      id: 'lane-' + i, kind: ['build', 'agy', 'verify'][i % 3], machine: 'alpha',
-    })) };
-    const before = JSON.stringify(model);
-    for (const width of [304, 366, 538, 645, 762, 927, 1416, 2300]) {
-      const opts = { touch: width < 1180 }, f = dock.treeFrame(model, width, rem, opts);
-      const g = layoutTree(model, f.treeWidth, f.treeHeight, rem / 16, opts);
-      assert.ok(g.contentW <= f.treeWidth + .01);
-      assert.ok(f.treeWidth >= 76 * rem);
-      assert.ok(Math.abs(f.treeWidth * f.scale - width) < .001);
-      assert.deepEqual(dock.treeFrame(model, width, rem, opts), f, 'deterministic geometry');
-    }
-    assert.equal(JSON.stringify(model), before);
-  }
 });
 
 test('LP8: F maximises graph and ops, while dock-less views ignore it', () => {

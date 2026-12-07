@@ -296,13 +296,11 @@ function fitGraph(r) {
   const rem = parseFloat(getComputedStyle(root).fontSize) || 16;
   const f = r.frame ? r.frame(r.el.clientWidth, rem) : graphFrame(r.el.clientWidth, 0, rem);
   const st = r.el.style;
-  const values = { '--graph-height': f.height + 'px', '--tree-width': f.treeWidth + 'px', '--tree-height': f.treeHeight + 'px' };
+  const values = { '--graph-height': f.height + 'px' };
   let changed = false;
   for (const [k, value] of Object.entries(values)) {
     if (st.getPropertyValue(k) !== value) { st.setProperty(k, value); changed = true; }
   }
-  const scale = String(f.scale);
-  if (st.getPropertyValue('--tree-scale') !== scale) { st.setProperty('--tree-scale', scale); changed = true; }
   return changed;
 }
 const sized = new WeakMap();

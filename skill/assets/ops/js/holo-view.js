@@ -168,7 +168,7 @@ export function mount(el, ctx) {
   let last = null, destroyed = false, visible = true, raf = 0, frameAt = null, lastLayout = 0, stillTimer = 0, tapTimer = 0;
   let velocity = {}, flight = null, projected = [], popId = null, opener = null, unlock = null, domSig = '';
   let lastDrawAt = -Infinity, drawWanted = false;
-  let width = 0, height = 0, dpr = 1, touched = false, pointers = new Map(), gesture = null, lastTap = null;
+  let width = 0, height = 0, dpr = 1, touched = false, pointers = new Map(), gesture = null, lastTap = null, absorbedTap = null;
   const bindings = [], marks = new Map(), nameSlots = new Map(), clusterSlots = new Map();
   let effects = [], previousEvent = null;
   const labelsSettling = () => width > 0 && height > 0 && [nameSlots, clusterSlots].some(slots => [...slots.values()].some(p =>
@@ -418,10 +418,10 @@ export function mount(el, ctx) {
   function refresh() { dom(); draw(); if (!rm() && animating()) request(); else stop(); }
   function interact() { touched = true; mem.fit = false; flight = null; velocity = {}; }
   const rotating = () => mem.auto && !touched && !rm() && !!mem.scene?.clusters.some(m => !m.stale);
-  function move(target) {
+  function move(target, overview = false) {
     interact();
     if (rm()) mem.cam = camera(target);
-    else flight = { from: mem.cam, to: camera(target), at: perf() };
+    else flight = { from: mem.cam, to: camera(target), at: perf(), overview };
     refresh();
   }
   function fly(id) {
@@ -433,7 +433,7 @@ export function mount(el, ctx) {
   function overview(reset = false) {
     cancelTap();
     mem.focus = null; mem.node = null;
-    move(fitOverview(mem.scene, { ...camera(), azimuth: reset ? camera().azimuth : mem.cam.azimuth }, viewport()));
+    move(fitOverview(mem.scene, { ...camera(), azimuth: reset ? camera().azimuth : mem.cam.azimuth }, viewport()), true);
     mem.fit = true; mem.fitKey = null;
   }
   function action(name) {
@@ -443,7 +443,7 @@ export function mount(el, ctx) {
       mem.auto = !rotating();
       // Keep an overview flight's target and easing clock. Otherwise ease back
       // from a manual camera; focused rotation keeps its target and radius.
-      if (mem.auto && touched && !mem.focus && !flight) move(fitOverview(mem.scene, mem.cam, viewport()));
+      if (mem.auto && touched && !mem.focus && !flight?.overview) move(fitOverview(mem.scene, mem.cam, viewport()), true);
       touched = false; refresh(); return;
     }
     if (name === 'order') { mem.order = !mem.order; effects = []; previousEvent = null; refresh(); return; }
@@ -514,10 +514,7 @@ export function mount(el, ctx) {
   });
   // Modal keyboard ownership is checked before page shortcuts (LP8b).
   on(doc, 'keydown', e => {
-    if (e.key === 'Escape') {
-      cancelTap();
-      if (gesture?.double) gesture.primary = false;
-    }
+    if (e.key === 'Escape') cancelTap();
     if (!popId) return;
     if (e.key === 'Escape') { e.preventDefault(); closeCard(); }
     else if (e.key === 'Tab') {
@@ -542,9 +539,14 @@ export function mount(el, ctx) {
     // original deadline. Movement/cancel still discards both pending clicks.
     const double = primary && !!lastTap;
     if (double) { win.clearTimeout(tapTimer); tapTimer = 0; }
-    interact(); stage.focus({ preventScroll: true });
+    // A third stationary press belongs to the completed double press. A drag
+    // still takes control, but a tap must not abort its flight or open a card.
+    const absorb = primary && !!absorbedTap && perf() - absorbedTap.at < 330
+      && Math.hypot(p.x - absorbedTap.x, p.y - absorbedTap.y) < 34;
+    if (!absorb) { absorbedTap = null; interact(); }
+    stage.focus({ preventScroll: true });
     cv.setPointerCapture(e.pointerId); pointers.set(e.pointerId, point(e));
-    if (pointers.size === 1) gesture = { primary, double, pan: e.button === 2, moved: 0, multi: false, at: perf(), start: perf(), last: perf() };
+    if (pointers.size === 1) gesture = { primary: primary && !absorb, double, absorb, pan: e.button === 2, moved: 0, multi: false, at: perf(), start: perf(), last: perf() };
     else {
       const [a, b] = [...pointers.values()];
       cancelTap(); gesture.multi = true; gesture.pinch = Math.hypot(a.x - b.x, a.y - b.y) || 1;
@@ -554,7 +556,9 @@ export function mount(el, ctx) {
     const old = pointers.get(e.pointerId); if (!old || !gesture) return;
     const p = point(e), dx = p.x - old.x, dy = p.y - old.y;
     pointers.set(e.pointerId, p); gesture.moved += Math.abs(dx) + Math.abs(dy);
-    if (gesture.moved >= 8) cancelTap();
+    if (e.buttons !== undefined && e.buttons !== 1 && !gesture.pan) cancelTap();
+    if (gesture.absorb && gesture.moved < 8) return;
+    if (gesture.moved >= 8) { if (gesture.absorb) { gesture.absorb = false; interact(); } cancelTap(); }
     const dt = Math.max(8, perf() - gesture.last); gesture.last = perf();
     if (pointers.size > 1) {
       const [a, b] = [...pointers.values()], distance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
@@ -568,7 +572,10 @@ export function mount(el, ctx) {
     }
     refresh();
   });
-  function cancelTap() { win.clearTimeout(tapTimer); tapTimer = 0; lastTap = null; }
+  function cancelTap() {
+    win.clearTimeout(tapTimer); tapTimer = 0; lastTap = null; absorbedTap = null;
+    if (gesture) gesture.primary = false;
+  }
   function endPointer(e) {
     if (!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
@@ -583,7 +590,7 @@ export function mount(el, ctx) {
             const sc = project(m.centre, mem.cam, viewport()); return sc ? [{ ...sc, id: m.id, radius: m.radius * sc.scale }] : [];
           });
           const hit = clouds.filter(c => Math.hypot(c.x - p.x, c.y - p.y) <= Math.max(22, c.radius)).sort((a, b) => a.depth - b.depth)[0];
-          if (hit) fly(hit.id); lastTap = null;
+          if (hit) { fly(hit.id); absorbedTap = { ...p, at }; } lastTap = null;
         } else {
           cancelTap();
           const node = pickNode(projected, p, e.pointerType === 'mouse' ? 14 : 22);
@@ -601,7 +608,7 @@ export function mount(el, ctx) {
     refresh();
   }
   on(cv, 'pointerup', endPointer); on(cv, 'pointercancel', endPointer); on(cv, 'lostpointercapture', endPointer);
-  on(cv, 'contextmenu', e => e.preventDefault());
+  on(cv, 'contextmenu', e => { e.preventDefault(); cancelTap(); });
   on(doc, 'pointerdown', e => { if (e.target !== cv) cancelTap(); }, true);
   on(stage, 'wheel', e => {
     if (!e.ctrlKey && !stage.contains(doc.activeElement)) return;

@@ -99,7 +99,7 @@ test('hostOf: state.hosts is keyed by machine id; prototype keys and missing hos
 
 test('no DOM module reads the /live.json collector block or a machine host field', async () => {
   const { readFileSync } = await import('node:fs');
-  const mods = ['main', 'views', 'terminal-view', 'header', 'machines', 'pipeline', 'panels', 'dock', 'tree-view',
+  const mods = ['main', 'views', 'terminal-view', 'header', 'machines', 'pipeline', 'panels', 'dock', 'holo-view',
     'ring-view', 'inspector', 'legend', 'accounts-slot'];
   for (const f of mods) {
     const src = readFileSync(new URL('../../skill/assets/ops/js/' + f + '.js', import.meta.url), 'utf8');

@@ -24,24 +24,24 @@ test('tierInfo: touch targets, short chrome and root font', () => {
 test('autoMode: below 1180 follows the aspect until the user chose', () => {
   assert.equal(autoMode(382, 562, {}), 'ring');
   assert.equal(autoMode(669, 786, {}), 'ring');
-  assert.equal(autoMode(951, 669, {}), 'tree');
+  assert.equal(autoMode(951, 669, {}), 'holo');
   assert.equal(autoMode(700, 700, {}), 'ring', 'square counts as portrait');
   assert.equal(autoMode(1179, 1300, {}), 'ring');
-  assert.equal(autoMode(382, 562, { mode: 'tree' }), 'ring', 'a saved but unchosen mode is ignored below a desktop');
-  assert.equal(autoMode(382, 562, { mode: 'tree', chosen: true }), 'tree');
+  assert.equal(autoMode(382, 562, { mode: 'holo' }), 'ring', 'a saved but unchosen mode is ignored below a desktop');
+  assert.equal(autoMode(382, 562, { mode: 'holo', chosen: true }), 'holo');
   assert.equal(autoMode(951, 669, { mode: 'ring', chosen: true }), 'ring');
 });
 
-test('autoMode: desktop keeps a chosen mode, else Tree', () => {
-  assert.equal(autoMode(1180, 1400, {}), 'tree', 'portrait desktop still defaults to Tree');
-  assert.equal(autoMode(1440, 900, { mode: 'ring' }), 'tree', 'regression: an unchosen (auto) saved mode is not a choice');
+test('autoMode: desktop keeps a chosen mode, else Holo', () => {
+  assert.equal(autoMode(1180, 1400, {}), 'holo', 'portrait desktop still defaults to Holo');
+  assert.equal(autoMode(1440, 900, { mode: 'ring' }), 'holo', 'regression: an unchosen (auto) saved mode is not a choice');
   assert.equal(autoMode(1440, 900, { mode: 'ring', chosen: true }), 'ring');
-  assert.equal(autoMode(1440, 900, { mode: 'bogus', chosen: true }), 'tree');
-  assert.equal(autoMode(1440, 900), 'tree');
+  assert.equal(autoMode(1440, 900, { mode: 'bogus', chosen: true }), 'holo');
+  assert.equal(autoMode(1440, 900), 'holo');
   assert.equal(autoMode(382, 562, null), 'ring');
 });
 
-const dock = (o) => ({ mode: 'tree', state: 'expanded', h: { tree: 0, ring: 0 }, ...o });
+const dock = (o) => ({ mode: 'holo', state: 'expanded', h: { holo: 0, ring: 0 }, ...o });
 
 test('dockHeight: desktop defaults clamp vh by mode', () => {
   assert.deepEqual(dockHeight(dock({ w: 1440 }), 900, 16), { height: 306, low: 180, cap: 804 });
@@ -63,10 +63,10 @@ test('dockHeight: below a desktop the defaults keep the pipeline in view', () =>
 });
 
 test('dockHeight: user heights per mode are clamped to [low, cap]', () => {
-  assert.equal(dockHeight(dock({ w: 1440, h: { tree: 500, ring: 0 } }), 900, 16).height, 500);
-  assert.equal(dockHeight(dock({ w: 1440, h: { tree: 5000, ring: 0 } }), 900, 16).height, 804);
-  assert.equal(dockHeight(dock({ w: 1440, h: { tree: 50, ring: 0 } }), 900, 16).height, 180);
-  assert.equal(dockHeight(dock({ w: 1440, mode: 'ring', h: { tree: 500, ring: 0 } }), 900, 16).height, 504, 'each mode keeps its own');
+  assert.equal(dockHeight(dock({ w: 1440, h: { holo: 500, ring: 0 } }), 900, 16).height, 500);
+  assert.equal(dockHeight(dock({ w: 1440, h: { holo: 5000, ring: 0 } }), 900, 16).height, 804);
+  assert.equal(dockHeight(dock({ w: 1440, h: { holo: 50, ring: 0 } }), 900, 16).height, 180);
+  assert.equal(dockHeight(dock({ w: 1440, mode: 'ring', h: { holo: 500, ring: 0 } }), 900, 16).height, 504, 'each mode keeps its own');
 });
 
 test('dockHeight: collapsed is the strip, max is the viewport', () => {
@@ -172,9 +172,9 @@ test('viewLayout pipeline: mid and up show activity plus five columns, Build wid
 test('viewLayout graph: default mode follows autoMode, a chosen mode wins', () => {
   assert.equal(viewLayout('graph', 382, 562).mode, 'ring');
   assert.equal(viewLayout('graph', 669, 786).mode, 'ring');
-  assert.equal(viewLayout('graph', 951, 669).mode, 'tree');
-  assert.equal(viewLayout('graph', 1440, 900).mode, 'tree');
-  assert.equal(viewLayout('graph', 382, 562, { saved: { mode: 'tree', chosen: true } }).mode, 'tree');
+  assert.equal(viewLayout('graph', 951, 669).mode, 'holo');
+  assert.equal(viewLayout('graph', 1440, 900).mode, 'holo');
+  assert.equal(viewLayout('graph', 382, 562, { saved: { mode: 'holo', chosen: true } }).mode, 'holo');
 });
 
 test('viewLayout graph: the ring square and its side column fit the body', () => {
@@ -190,12 +190,12 @@ test('viewLayout graph: the ring square and its side column fit the body', () =>
   assert.equal(viewLayout('graph', 1440, 900).ring.side, 'right');
 });
 
-test('viewLayout graph: the tree fills the body and scrolls sideways below a desktop', () => {
+test('viewLayout graph: Holo fits the body without sideways overflow', () => {
   const s = viewLayout('graph', 951, 669), d = viewLayout('graph', 1440, 900);
-  assert.deepEqual([s.tree.w, s.tree.h], [s.bodyW, s.bodyH]);
-  assert.equal(s.tree.scroll, 'x');
-  assert.ok(s.tree.minW > s.bodyW);
-  assert.equal(d.tree.scroll, 'none');
+  assert.deepEqual([s.holo.w, s.holo.h], [s.bodyW, s.bodyH]);
+  assert.equal(s.holo.scroll, 'none');
+  assert.equal(s.holo.minW, 0);
+  assert.equal(d.holo.scroll, 'none');
 });
 
 test('viewLayout terminal and accounts: the body scrolls internally', () => {
@@ -213,5 +213,5 @@ test('regression: a short fold viewport never gives the pipeline a negative heig
 test('regression: NaN viewport input gives finite layouts', () => {
   assert.equal(widthTier(NaN), 'fold');
   for (const area of AREAS) finite(viewLayout(area, NaN, NaN));
-  for (const n of Object.values(dockHeight({ mode: 'tree', state: 'expanded', w: 1440 }, NaN, 16))) assert.ok(Number.isFinite(n));
+  for (const n of Object.values(dockHeight({ mode: 'holo', state: 'expanded', w: 1440 }, NaN, 16))) assert.ok(Number.isFinite(n));
 });

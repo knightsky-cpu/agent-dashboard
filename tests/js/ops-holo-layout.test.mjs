@@ -677,3 +677,26 @@ test('LH2g history with neither timestamp nor cap keeps its observed age unknown
   assert.equal(next.nodes[0].distance, 118);
   assert.equal(next.clockCaps.size, 0);
 });
+
+for (const receipt of [true, false]) test(`LH3 offset round trip retains the original cap, receipt=${receipt}`, () => {
+  const event = { ...envelope(1, 42, NOW + 60000), ts_ingest: null };
+  let s = receipt ? liveEvent(reducerState(), event, NOW)
+    : reduce(reducerState(), { type: 'history', body: { events: [event] }, now: NOW });
+  const first = holo.layoutHolo(s, NOW);
+  s.hosts.alpha.offset = -61;
+  const shifted = holo.layoutHolo(s, NOW + 1000, first);
+  assert.equal(shifted.clockCaps.get(1)?.at, NOW, 'corrected clock below receipt must retain its ceiling');
+  if (receipt) s = liveEvent(s, envelope(2, 43, NOW + 6000), NOW + 6000);
+  s.hosts.alpha.offset = 0;
+  const back = holo.layoutHolo(s, NOW + 300000, shifted);
+  assert.equal(back.nodes[0].lastObserved, NOW);
+});
+
+for (const replacement of ['ingest', 'changed time']) test(`LH3 clock cap cleans up a replacement event with ${replacement}`, () => {
+  let s = reduce(reducerState(), { type: 'history', body: { events: [{ ...envelope(1,42,NOW+60000), ts_ingest:null }] }, now:NOW });
+  const first = holo.layoutHolo(s, NOW);
+  const at = NOW + 120000;
+  s = reduce(reducerState(), {type:'history', body:{events:[{ ...envelope(1,42,at), ts_ingest: replacement === 'ingest' ? at/1000 : null }]}, now:at});
+  const next = holo.layoutHolo(s, at, first);
+  assert.equal(next.clockCaps.has(1), false, 'unused old cap removed');
+});
