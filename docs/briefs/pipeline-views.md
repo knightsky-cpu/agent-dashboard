@@ -124,3 +124,47 @@ Base PW2 as committed. Review 100 (`.tmp/lane-pw-c/evidence/agy-100.md`) found t
 5. **The sweep, so the next review finds nothing new.** For every condition PW2 added or changed in `probe.py`, `collector.py` and `hub_store.py`, apply these mutants: flip each boundary, negate each comparison, drop each `and`/`or` operand and each regex quantifier bound, and replace each early return or raise with fall-through. Every non-equivalent survivor gets a killing test. In the report, list every mutant as killed, killed by a new test, or equivalent, with a one-line reason; review 100's equivalence notes may be reused.
 
 Python 3.9 syntax; memory rule and test commands as in PW2. Report to `.tmp/lane-pw-c/report-pw2b.md`.
+
+## Pass PW3 · the Board view (lane PW-B; page bar; stacked on PW2)
+
+Branch `p4/pipeline-board`, stacked on `p4/pipeline-git` (PW2), so the `git.worktrees` and `wt` contract and the hub's `/snapshot` `worktrees` field are in the tree. It merges after PW2. No server, route or collector change.
+
+Files:
+- `skill/assets/ops/js/board.js` (new);
+- `pipeline.js` (the `/view/pipeline` mount only), `views.js`, `main.js` (wiring), `store.js` and `derive.js` (worktrees from the snapshot and the `wt` links);
+- `inspector.js` (a worktree card), `tap.js` (reuse it, do not change it), `pipeline.css`;
+- `index.html` (add `board` to `data-modules` only);
+- `tests/js/` and `tests/fixtures/p4/` (extend `snapshot-basic.json` with an invented `worktrees` inventory and `wt` links, so the lead's dev server shows them).
+
+Visual reference (private, sample data, not code to copy): `.tmp/lane-pw-b/reference/c-board.js` with `shared/`. Take its look from there: layout, glyphs, animation and the needs-you rail.
+
+1. **`/view/pipeline` becomes one fixed-size drawn region (blocking).**
+   - Below the strip header, one canvas fills the rest of the viewport down to the tab bar and safe area. The page does not scroll. Nothing outside the canvas changes size when data changes; this is what fixes the jump.
+   - The stage cards, the per-role event traces and the Agent Activity bus are no longer rendered on `/view/pipeline`.
+   - `/ops` is unchanged in this pass.
+2. **The Board (blocking).** Everything the prototype shows, from live data:
+   - **NEEDS YOU rail:** approval waits (the existing waiting state and `approval.wait` hook events) as pulsing amber tiles with agent, machine and wait time. Recent tool failures (`tool.end` with `ok` false) appear as red tiles that fade over 20 s. When the rail is empty it shows a calm "all clear" sweep.
+   - **Machines × stages matrix:** one row per machine; columns Plan, Build, Review and Merge, from the agent's role. The person role is a YOU pod on its machine row.
+   - **Pods:** a short tag of 3 to 6 characters for each agent.
+     - Busy pods are filled in the machine colour and flicker on each tool event, with a tool letter.
+     - Waiting pods breathe amber.
+     - Idle pods are dim outlines.
+     - Off agents fold into a "+N off" count per row.
+     - A stale machine row is dimmed and marked stale.
+   - **Branch bays:** under each row, one chip per worktree from `worktrees` (short branch name, or "@" plus the 7-hex detached id, or the folder name). A line links each pod to its bay through `wt`. Orphans (kind not `main`, with no agent linked) sit in a hatched "dry dock" with their age from `head_mtime`; a `missing` worktree is marked.
+   - **No branch data** (old collectors, or no inventory yet): bays show "branch data not available"; pods still render.
+   - **Layouts:** text is at least 11px, nothing overlaps, and overflow becomes "+N" at 382 × 562, 669 × 951, 786 × 669 and 1440 × 900. The outer screen uses the compact layout (stage counts and mini pods), as in the reference.
+   - **Reduce motion:** a still, correct frame.
+3. **Header (blocking).** The strip header gets a view switch, Board, Systems and Circuit, beside the existing Run Log button, built with `withKey` as Run Log is. In PW3 only Board is shown, as active; Systems and Circuit are added in PW4. The choice is held in `#board`, `#systems` or `#circuit` on the URL.
+4. **Cards (blocking).**
+   - Tapping a pod or a needs-you tile opens the existing agent card through the shared inspector: top-centre on phones, by PW1.
+   - Tapping a bay or a dry-dock chip opens a worktree card: repo, folder name, branch or detached id, missing, linked agents, age.
+   - Taps use `tap.js`, so scrolling never opens a card. Outside-tap dismissal works as today.
+5. **Keyboard and screen reader (blocking).** The canvas is not the only path. A visually hidden but focusable list mirrors every pod, tile and bay, in order. Enter opens the same card. The canvas region has an accessible name and a live summary of counts.
+6. **No content (D8).** Only names, kinds, status, tool names and counts. Every string is escaped or set as text.
+
+Tests: RED first.
+- Behaviour: the fixed region (the document height is constant across feed updates, so no jump); pods by stage, status and machine; needs-you tiles and the fade of failures; bays and `wt` links; dry dock and missing; no-data state; the "+N" overflow; the keyboard list; card opening through the tap guard.
+- Geometry at the four sizes.
+
+Lead visual check in the Duo simulator before review. Page bar. Report to `.tmp/lane-pw-b/report-pw3.md`.
