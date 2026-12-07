@@ -111,6 +111,14 @@ Base LH2e as committed (the lead names the hash). Same files as LH2e. Evidence: 
    - Tests for each, including a double-click whose release-to-release time is about 400 ms with a 100 ms press.
 6. **The HUD keeps its plates (nit; XC24-F1).** Reserve the top-left HUD box in the overview fit's top margin, so that at 382 wide with 2 machines no cluster plate is hidden for seconds each half-turn. Keep every disc on the canvas, as LH2e requires. A test at 382×562 with 2 machines over a full turn: every cluster plate is placed in at least 95% of frames.
 
+### LH2g · the zero-area guard is tested; Auto during Reset; cap scope (lead, 2026-12-06)
+Base LH2f as committed (the lead names the hash). Same files as LH2f. Evidence: `.tmp/lane-h/evidence-lh2f/` (`agy-37.md` is Echo review 37, PASS with F1 and F2; `crosscheck-lh2f.json` is the lead's cross-check). Six questions and RED first. Show each mutant in a scratch copy.
+1. **The `measure()` zero-area guard fails without itself (blocking, test only; review 37 F1, XC29-T1, XC29-1).** An idle scene with Auto rotate off is settled. An ordinary `render()` (or two renders inside one frame budget) leaves `drawWanted` set. The stage then goes to 0×0 with `resize()`. Over 4 s the queue empties. The test must fail when `if (!width || !height) drawWanted = false;` is removed.
+2. **No frame loop at zero area at all (minor; XC29-5, existing since LH2e).** `animating()` is false while the stage has no area, even with a busy agent or Auto rotate on. Drawing resumes on the next resize with an area. Test both cases.
+3. **Auto rotate during a Reset or All-machines flight keeps that flight's elevation (minor; XC29-C1).** Fit from `flight.to` when an overview flight is running, or let it finish and then rotate. Never restart the ease from rest. Also test review 37 F2: Auto off then straight back on, with no camera move, starts no flight.
+4. **A clock cap applies only to the event it was made for (minor; XC29-2).** Apply a stored cap only to an event that still has neither a receipt nor an ingest time, and whose own corrected time is the one the cap was made for. Key by event id plus that time, never by anything that includes the host offset. A valid event that reuses an id after an undetected hub restart is never clamped. Test it.
+5. **Escape on a held second press (nit; XC29-I1).** Escape while the second press is down cancels both the pending open and that press's release: no card opens 330 ms later.
+
 ### LH3 · wiring and retiring the Tree
 Files: `dock.js`, `views.js`, `main.js` (keys), `ui-state.js` (the `tree` to `holo` migration only), `index.html` only if a stylesheet must be listed, the help text, their tests, and removing `tree-view.js`, `tree-layout.js` and their tests. The switch reads Holo | Ring everywhere; T becomes H for Holo (T kept as an alias); `/ops` and `/view/graph` both work in every dock state, including LP8's expanded view.
 
