@@ -131,3 +131,15 @@ Tests only, no production change. Built on the Bravo in lane clones (`~/lab-lane
 4. **Minors:** the post-lock `os.stat(..., follow_symlinks=False)` (X61-4); `test_persistent_contention_has_a_small_bounded_wait` must not depend on the real 0.5 s alarm under CPU load: patch the runtime budget or `setitimer` in that subtest (X61-5).
 
 Each lane: report every mutant above with the test that kills it, idle and under 8 CPU burners you start and stop by exact pid. Run the hook tests 10 times, the full Python suite and Node. Report to `.tmp/lane-<c3|a4>/report.md`.
+
+## Pass K2b · the K2 controls each fail a behaviour test (lane K2, Charlie; lead, 2026-12-07)
+
+Base K2 as committed (720d4a7, on branch `p2/k2`). Tests only. Evidence: `.tmp/lane-k2/evidence/agy-77.md` (review 77: FAIL on F1 to F5; production sound). Each item: show the mutant in a scratch copy and the behaviour test that kills it, with the parity tests excluded, on both interpreters.
+1. **The collector refuses an unknown hook kind (F1):** a `message.send` line from Codex must not reach the spool.
+2. **The hub's `adapter.unsupported` exception (F2):** test through `Store.ingest` with the real adapter name, not `_data` with the default.
+3. **The hub's hook-adapter set and the shared-kinds check (F3):** an `agy-hook` envelope with a kind outside the shared list is refused; dropping `agy-hook` from the set or the kinds check fails a test.
+4. **`agent=False` for Codex and agy metadata (F4):** an `agent_id` in a Codex or agy hook event is never stored where an agent id from a trusted source would be.
+5. **The mixed-separator rule scans every match (F5):** `2026-10.0-0-1` and the review's other cases are refused; a first-match-only scan and a consuming (non-lookahead) match each fail a test.
+6. **Minors:** F6's defence-in-depth guards where reachable; record F7 (versions such as `1.2.3-1` or `python-3.9.6-1` are refused, fail closed) as a known limit with one pinning test.
+
+**Memory rule:** run every test command inside `bash -c 'ulimit -v 6000000; exec timeout 600 python3 -I -B -m unittest ...'`, at most two at a time, mutants one after another. Report to `.tmp/lane-k2/report-k2b.md`.
