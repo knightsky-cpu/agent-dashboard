@@ -364,3 +364,20 @@ Branch `t3/t2c-pty`, base T2c-h as committed (8c0656b). Same files as T2c. Evide
 5. **Minors and nits.** Review F8 and F10, review F9 (the measuring hopper test also requires the session leader gone), and the cross-check nits, where cheap. List the rest.
 
 Report to `.tmp/lane-w/report-t2c-i.md`.
+
+### Pass T2c-j · the changing-group test survives a recycled group; the drain failure explained (lead, 2026-12-07)
+
+Branch `t3/t2c-pty`, base T2c-i as committed (39a79b1). Same files as T2c. Evidence: `.tmp/lane-w/evidence-t2c-i/leadrun-d1.log`, the lead's real-process run of T2c-i on macOS under heavy load. Tests only, unless item 2 proves a production cause.
+
+The lead's run passed the new parallel test: 10 lanes × 40 trials, no same-group survivors. But `TestLeadRunCloseGroupHopperTwentyTimes` failed 3 of 20 runs in both race runs. Close behaved as designed for a changing-group hopper: it hit the deadline, and the survivors were measured, which the owner accepts. The failures come from the test's own cleanup: "cleanup group kill: operation not permitted". A group found by a fresh session scan died, and its id was reused by a process the test may not signal, before the kill.
+
+1. **The test cleanup treats that race as an observation (blocking, tests).**
+   - In the cleanup loop, `EPERM` from killing a group that a fresh scan just found is logged and counted. It is not an error. The loop keeps rescanning until 50 quiet scans, as now.
+   - Any other error, or a loop that never reaches quiet, still fails.
+   - Never widen what is signalled. Only groups from the current fresh scan, as now.
+   - Do the same in every lead-run test's cleanup that kills scanned groups.
+   - Add a seam test showing that `EPERM` after a fresh scan is tolerated, and that `EINVAL`, say, is not.
+2. **The concurrent drain-test failure in your report (blocking, investigate).** Reproduce it (`TestCloseDrainsBeforeMasterClose` under parallel load and `-race`), find the cause, and fix it, RED first. If the cause is in production code, answer the six questions. If it is test-only, say so with the evidence.
+3. **Production note, for the report only.** Close has the same short window between a fresh scan and its signal. Under the owner's best-effort decision this is accepted. State in the report how Close treats `EPERM` there today, and confirm that it never retries a signal to a group id that a fresh scan no longer lists.
+
+Report to `.tmp/lane-w/report-t2c-j.md`.
