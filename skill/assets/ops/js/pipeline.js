@@ -11,6 +11,7 @@ import { INFERRED } from './provenance.js';
 import { machineOf, hostOf } from './views.js';
 import { inspectorHTML, lockCardScroll } from './inspector.js';
 import { keyAction } from './ui-state.js';
+import { stackColumns, trackCount } from './machines.js';
 
 export const TITLE = 'Agent Activity';
 export const CAPTION = 'by role, not live stage';
@@ -265,6 +266,22 @@ export function mount(el, ctx) {
       trace: s.querySelector('[data-trace]'), button: s.querySelector('[data-role-focus]'), html: null, tHtml: null };
   }
 
+  const cardPositions = new Map(ROLES.map(r => [r.id, new Map()]));
+  const rolePositions = new Map(ROLES.map((r, i) => [r.id, i]));
+  // Band: a wide Build lane beside the short roles. No spanning row or intrinsic row height.
+  const bandPositions = new Map([['plan', 0], ['build', 1], ['review', 2], ['merge', 4], ['approval', 6]]);
+  function columns() {
+    const focused = !!model.roles.find(r => r.id === ui().role);
+    const cols = q('.pl-cols');
+    const n = focused || A.mode === 'stack' ? 1 : A.mode === 'band' ? 2 : trackCount(cols);
+    stackColumns(cols, ROLES.map(r => R.roles[r.id].el), n,
+      !focused && A.mode === 'band' ? bandPositions : rolePositions, 'pl-column');
+    for (const r of ROLES) {
+      const cards = R.roles[r.id].cards;
+      stackColumns(cards, [...cards.querySelectorAll('.ag')], focused ? 1 : trackCount(cards), cardPositions.get(r.id), 'ag-column');
+    }
+  }
+
   let model = buildModel({}), last = null, seen = 0, size = { w: 0, h: 0 }, A = null, G = null, drawSig = '', mlHtml = '';
   const joins = new Map(), timers = new Set(), pulsedAt = new Map();
   let popId = null, returnTarget = null, returnKind = null, unlock = null, portsHTML = '';
@@ -374,9 +391,14 @@ export function mount(el, ctx) {
   let railSize = '';
   const ro = win.ResizeObserver ? new win.ResizeObserver(() => {
     const k = R.rail.clientWidth + 'x' + R.rail.clientHeight;
+    if (A) columns();
     if (k !== railSize) { railSize = k; if (last) draw(); }
   }) : null;
-  if (ro) ro.observe(R.rail);
+  if (ro) {
+    ro.observe(R.rail);
+    ro.observe(q('.pl-cols'));
+    for (const r of ROLES) ro.observe(R.roles[r.id].cards);
+  }
 
   function layout() {
     const fit = ctx.view === 'pipeline';
@@ -535,6 +557,7 @@ export function mount(el, ctx) {
       ref.button.setAttribute('aria-expanded', String(shown));
       ref.button.setAttribute('aria-pressed', String(!!focus && shown));
     }
+    columns();
     const collapsed = ui().activityCollapsed === true;
     root.classList.toggle('activity-collapsed', collapsed);
     R.activity.hidden = collapsed;

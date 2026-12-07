@@ -198,6 +198,40 @@ export function gridStyle(w, h, count) {
   return 'grid-template-columns:repeat(' + L.cols + ',minmax(0,1fr))';
 }
 
+// CSS chooses track widths; each track contains its own natural-height stack.
+export function trackCount(el) {
+  const win = el.ownerDocument.defaultView;
+  const tracks = win && win.getComputedStyle ? win.getComputedStyle(el).gridTemplateColumns : '';
+  return tracks && tracks !== 'none' ? Math.max(1, tracks.trim().split(/\s+/).length) : 1;
+}
+
+// First-seen order is retained across refreshes. Heights never enter assignment.
+// DOM and keyboard order both run down each column, then across to the next.
+export function stackColumns(el, nodes, count, positions, className) {
+  if (!nodes.length) return;
+  for (const node of nodes) {
+    const key = node.dataset.m ?? node.dataset.id ?? node.dataset.role;
+    if (!positions.has(key)) positions.set(key, positions.size);
+  }
+  const ordinal = node => positions.get(node.dataset.m ?? node.dataset.id ?? node.dataset.role);
+  const groups = Array.from({ length: Math.max(1, Math.min(count, nodes.length)) }, () => []);
+  for (const node of nodes.slice().sort((a, b) => ordinal(a) - ordinal(b))) groups[ordinal(node) % groups.length].push(node);
+  const old = [...el.children];
+  if (old.length === groups.length && old.every((col, i) => col.className === className
+      && col.children.length === groups[i].length && groups[i].every((n, j) => col.children[j] === n))) return;
+  const active = el.ownerDocument.activeElement;
+  const restore = active && el.contains(active);
+  for (const node of nodes) node.remove();
+  for (const col of [...el.children]) col.remove();
+  for (const group of groups) {
+    const col = el.ownerDocument.createElement('div');
+    col.className = className;
+    col.append(...group);
+    el.append(col);
+  }
+  if (restore && el.ownerDocument.activeElement !== active) active.focus({ preventScroll: true });
+}
+
 function ensureSheet(doc) {
   if (!doc || !doc.head || doc.querySelector('link[href*="/ops/assets/machines.css"]')) return;
   const link = doc.createElement('link');
@@ -218,6 +252,8 @@ export function mount(el, ctx) {
   ensureSheet(doc);
   el.classList.add('mcol', grid ? 'mgrid' : 'mstack');
   let state = null, expanded = expandedSet(readUi()), order = '', pulsing = new Set();
+  const positions = new Map();
+  const columns = () => stackColumns(el, [...el.querySelectorAll('[data-m]')], trackCount(el), positions, 'mc-column');
   const cache = new Map(); // id -> the parts last written
 
   const cardEl = id => [...el.querySelectorAll('[data-m]')].find(n => n.dataset.m === id) || null;
@@ -229,6 +265,7 @@ export function mount(el, ctx) {
       order = key;
       cache.clear();
       el.innerHTML = listHTML(state, { expanded, pulsing });
+      columns();
       return;
     }
     for (const v of vs) {
@@ -244,7 +281,7 @@ export function mount(el, ctx) {
       cache.set(v.id, p);
     }
   }
-  // Focused cards keep their normal detail; the CSS auto-fill grid owns wrapping at the region width.
+  // Expansion changes only this column's natural height.
   function toggle(id) {
     const list = toggleDetails([...expanded], id);
     expanded = new Set(list);
@@ -270,6 +307,10 @@ export function mount(el, ctx) {
   el.addEventListener('click', onClick);
   el.addEventListener('keydown', onKey);
 
+  const win = doc.defaultView;
+  const ro = win && win.ResizeObserver ? new win.ResizeObserver(() => columns()) : null;
+  if (ro) ro.observe(el);
+
   return {
     render(s, dirty) {
       const d = dirty instanceof Set ? dirty : new Set(['machines', 'hosts', 'ui', 'log', 'pulses']);
@@ -286,8 +327,9 @@ export function mount(el, ctx) {
       if (first || d.has('machines') || d.has('hosts') || d.has('log') || d.has('ui')) paint();
       else if (changed.size) paint(changed);
     },
-    resize() {},
+    resize() { columns(); },
     destroy() {
+      if (ro) ro.disconnect();
       el.removeEventListener('click', onClick);
       el.removeEventListener('keydown', onKey);
       el.classList.remove('mcol', 'mgrid', 'mstack', 'rm');

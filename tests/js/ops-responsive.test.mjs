@@ -55,14 +55,15 @@ test('LP4: folded collapsed metrics share one row in three groups; expanded metr
   assert.match(rule(fold, '.mstack .mc[aria-expanded="true"] .kv .x'), /display:block/);
 });
 
-test('LP4: intermediate machine rows auto-fit any count and retain five compact cards at 669px', () => {
+test('LP4: intermediate machine columns auto-fit any count and retain five compact cards at 669px', () => {
   const css = sheet('machines');
   const compact = media(css, '(min-width:521px) and (max-width:1180px)');
   assert.match(rule(compact, '.mcol.mstack'), /grid-template-columns:repeat\(auto-fit,minmax\(min\(7\.5rem,100%\),1fr\)\)/);
   for (const [, selectors, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (selectors.includes('.mcol.mstack')) assert.doesNotMatch(declarations, /grid-template-columns:repeat\([35],/);
   }
-  assert.match(rule(compact, '.mstack .mc[aria-expanded="true"]'), /grid-column:1\/-1/);
+  assert.doesNotMatch(compact, /\.mstack \.mc\[aria-expanded="true"\]\{[^}]*grid-column:/);
+  assert.match(rule(compact, '.mcol.mstack'), /align-items:start/);
   // Source-level arithmetic at the default 16px root, not a rendered-layout claim.
   const available = 669 - 2 * 0.75 * 16, min = 7.5 * 16, gap = 0.45 * 16;
   assert.equal(Math.floor((available + gap) / (min + gap)), 5);
@@ -188,4 +189,20 @@ test('LP8: F maximises graph and ops, while dock-less views ignore it', () => {
     assert.equal(changed, enabled ? 1 : 0, view);
     assert.equal(prevented, enabled ? 1 : 0, view);
   }
+});
+
+test('FX1: card stacks and role traces cannot stretch into shared grid rows', () => {
+  const m = sheet('machines'), p = sheet('pipeline');
+  for (const [css, selector] of [[m,'.mc-column'],[p,'.pl-column,.ag-column']]) {
+    assert.match(rule(css,selector), /display:flex;flex-direction:column;gap:inherit/);
+    assert.match(rule(css,selector), /align-self:start/);
+  }
+  assert.match(rule(m,'.mcol.mstack .mc-column'), /align-self:auto/);
+  assert.match(rule(p,'.pl .cards'), /gap:.75rem/);
+  assert.match(rule(p,'.pl .cards'), /align-items:start/);
+  assert.doesNotMatch(p, /grid-template-rows:repeat\(2,minmax\(0,1fr\)\)|grid-area:(?:plan|build|review|merge|approval)/);
+  for (const [,sel,decl] of p.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/\.trace(?:\s|$|\{)/.test(sel)) {
+    assert.doesNotMatch(decl, /flex:1|position:absolute|height:auto|min-height:/);
+  }
+  assert.match(rule(p,'.pl .trace ol'), /position:static/);
 });

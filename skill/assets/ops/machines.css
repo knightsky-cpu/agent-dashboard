@@ -9,6 +9,9 @@
 /* /view/machines: width-tier columns; cards grow naturally in the scrolling page. */
 .mcol.mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(16.25rem,100%),1fr));gap:.75rem;align-content:start;align-items:start;
   height:auto;overflow:visible}
+.mc-column{display:flex;flex-direction:column;gap:inherit;min-width:0;align-self:start}
+.mcol.mstack .mc-column{align-self:auto}
+.mc-column>.mc{flex:none;min-width:0}
 .mcol .mempty{margin:0;padding:.75rem;color:var(--mc-dim);font:400 .8125rem/1.4 var(--mc-mono)}
 
 .mc{--c:#00e5ff;position:relative;border:1px solid color-mix(in srgb,var(--c) 50%,var(--mc-edge));border-radius:8px;padding:.45rem .625rem .4rem;cursor:pointer;
@@ -66,13 +69,12 @@
   .mc .tg2,.mc .kv .x,.mc .nl{font-size:.6875rem}
 }
 @media (min-width:521px) and (max-width:1180px){
-  .mcol.mstack{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(7.5rem,100%),1fr));gap:.45rem;align-items:stretch}
+  .mcol.mstack{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(7.5rem,100%),1fr));gap:.45rem;align-items:start}
   .mstack .mc{min-width:0;padding:.38rem .5rem .42rem}
   .mstack .mc header{flex-wrap:wrap;gap:0 .45rem}
   .mstack .mc h3{font-size:1rem;max-width:none}
   .mstack .mc .os,.mstack .mc .nl,.mstack .mc .kv .x{display:none}
   .mstack .mc .kv{grid-template-columns:1.7rem minmax(0,1fr) 2.2rem;gap:.08rem .35rem;margin-top:.22rem}
-  .mstack .mc[aria-expanded="true"]{grid-column:1/-1}
   .mstack .mc[aria-expanded="true"] .os{display:block}
   .mstack .mc[aria-expanded="true"] .nl{display:flex}
   .mstack .mc[aria-expanded="true"] .kv{grid-template-columns:1.8rem minmax(0,1fr) 2.3rem minmax(0,10rem)}

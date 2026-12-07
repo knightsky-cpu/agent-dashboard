@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { mount as machines, stackColumns } from '../../skill/assets/ops/js/machines.js';
 import { mount as pipeline } from '../../skill/assets/ops/js/pipeline.js';
 import { mount as panels } from '../../skill/assets/ops/js/panels.js';
 import { mount as inspector } from '../../skill/assets/ops/js/inspector.js';
@@ -1122,4 +1123,89 @@ test('LP8: expanded Ring draws port/name labels at historical max widths, folded
     assert.ok(sq <= width && sq <= height);
     handle.destroy();
   }
+});
+
+// FX1: catches flattened row grids, reassignment on refresh, and lost expansion handlers.
+for (const view of ['machines', 'ops']) test(`FX1: independent machine columns survive expansion and refresh on ${view}`, () => {
+  const { doc, el } = dom();
+  doc.querySelector = () => true;
+  let tracks = '300px 300px';
+  doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: tracks });
+  let changed = 0, disconnected = false;
+  doc.defaultView.ResizeObserver = class {
+    constructor(fn) { changed = fn; } observe() {} disconnect() { disconnected = true; }
+  };
+  const handle = machines(el, { view });
+  const s = { machines: ['alpha','bravo','charlie','delta'].map(id => ({ id, agents: [] })) };
+  handle.render(s);
+  const groups = () => el.children.map(c => c.children.map(n => n.dataset.m));
+  assert.deepEqual(groups(), [['alpha','charlie'],['bravo','delta']]);
+  const alpha = el.querySelector('[data-m="alpha"]');
+  fire(alpha, 'keydown', { key: 'Enter' });
+  assert.equal(alpha.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(groups(), [['alpha','charlie'],['bravo','delta']]);
+  s.machines.reverse(); handle.render(s, new Set(['machines']));
+  assert.deepEqual(groups(), [['alpha','charlie'],['bravo','delta']], 'refresh keeps column and reading order');
+  assert.equal(el.querySelector('[data-m="alpha"]').getAttribute('aria-expanded'), 'true');
+  tracks = '600px'; changed();
+  assert.deepEqual(groups(), [['alpha','bravo','charlie','delta']], 'one column restores original reading order');
+  tracks = '300px 300px'; changed();
+  assert.deepEqual(groups(), [['alpha','charlie'],['bravo','delta']]);
+  handle.destroy(); assert.equal(disconnected, true);
+});
+
+// FX1: catches row-coupled role sections and card lists on every arrangement.
+for (const view of ['pipeline', 'ops']) for (const width of [382,704,786,1440]) {
+  test(`FX1: role and agent columns on ${view} at ${width}`, () => {
+    const x = setup(view); x.doc.defaultView.innerWidth = width;
+    x.doc.defaultView.getComputedStyle = el => ({ fontSize: '16px', gridTemplateColumns:
+      el.classList.contains('cards') ? '160px 160px' : '200px 200px 200px 200px 200px' });
+    const kinds = [['plan',3],['build',18],['verify',2],['merge',1],['human',1]];
+    x.s.machines[0].agents = kinds.flatMap(([kind,n]) => Array.from({length:n}, (_,i) => ({
+      name: kind + '-' + i, kind, title: 'Synthetic '.repeat(i % 4 + 1),
+      status: ['busy','idle','wait'][i % 3], procs: [] })));
+    x.s.machines[0].unrecorded = [{ name:'inferred',tool:'claude',proc:{cpu:0,rss:0} }];
+    x.handle.resize(width,786); x.handle.render(x.s, new Set(['agents']));
+    const cols = x.el.querySelector('.pl-cols');
+    const roleGroups = cols.children.map(c => c.children.map(r => r.dataset.role));
+    if (width === 704 || width === 786) assert.deepEqual(roleGroups,
+      [['plan','review','merge','approval'],['build']]);
+    else if (width === 382) assert.deepEqual(roleGroups, [['plan','build','review','merge','approval']]);
+    else assert.deepEqual(roleGroups, [['plan'],['build'],['review'],['merge'],['approval']]);
+    const cards = x.el.querySelector('.sg[data-role="build"] [data-cards]');
+    assert.equal(cards.children.length, 2);
+    assert.equal(cards.children[0].children.length, 10);
+    assert.equal(cards.children[1].children.length, 9);
+    const before = cards.children.map(c => c.children.map(a => a.dataset.id));
+    x.s.machines[0].agents.reverse(); x.handle.render(x.s,new Set(['agents']));
+    assert.deepEqual(cards.children.map(c => c.children.map(a => a.dataset.id)), before);
+    fire(x.el.querySelector('[data-role-focus="build"]'), 'click'); x.render();
+    assert.equal(x.el.querySelectorAll('.sg').filter(r => !r.hidden).length, 1);
+    assert.equal(cards.children.length, 1, 'role focus is a single reading column');
+    assert.equal(cards.querySelectorAll('.ag').length, 19);
+    x.handle.destroy();
+  });
+}
+
+test('FX1: spare auto-fit tracks do not create empty columns', () => {
+  const { doc, el } = dom(), positions = new Map();
+  const nodes = ['alpha','bravo'].map(id => { const n = doc.createElement('section'); n.dataset.m = id; return n; });
+  el.append(...nodes);
+  stackColumns(el, nodes, 5, positions, 'mc-column');
+  assert.equal(el.children.length, 2);
+  assert.ok(el.children.every(c => c.children.length === 1));
+});
+
+test('FX1: regrouping preserves keyboard focus without scrolling', () => {
+  const { doc, el } = dom(), positions = new Map();
+  const nodes = ['alpha','bravo'].map(id => {
+    const n = doc.createElement('section'); n.dataset.m = id;
+    const remove = n.remove.bind(n);
+    n.remove = () => { if (doc.activeElement === n) doc.activeElement = doc.body; remove(); };
+    return n;
+  });
+  el.append(...nodes); nodes[0].focus();
+  stackColumns(el, nodes, 2, positions, 'mc-column');
+  assert.equal(doc.activeElement, nodes[0]);
+  assert.equal(nodes[0].focusOptions.preventScroll, true);
 });
