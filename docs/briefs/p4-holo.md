@@ -212,3 +212,23 @@ Branch `p4/holo`, base LH3c as committed (2a38b52). Same files as LH3. Evidence:
 4. **Nits:** review 52 F2 to F4, and the cross-check's nits, where cheap. List the rest.
 
 The lead re-checks it in the browser (with cache busting) before review. Report to `.tmp/lane-h/report-lh3d.md`.
+
+### LH3e · an off-screen stage keeps the list live; the LH3d controls pinned (lead, 2026-12-07)
+
+Branch `p4/holo`, base LH3d as committed (d49252b before the rebase). Evidence: `.tmp/lane-h/evidence-lh3e/`, holding `agy-57.md` (Echo review 57: FAIL, F1 and F2 blocking) and `crosscheck-lh3d.json` (XC57-B, -1, -2, -3 blocking; XC57-A minor; XC57-4 and -5 nits). Each verified finding there has a reproduction.
+
+1. **An off-screen stage stops the canvas only (blocking; XC57-B; lead resolution of a brief conflict).** LH3d's brief named "the stage off screen" as inactive, so `render()` skips all DOM when only the canvas has scrolled away. But the agent list, machine bar, key and an open card sit below the stage in the same flow (`/view/graph` at 382 px; the `/ops` dock's scroll), so they freeze while on screen. LH3 updated them. Resolution: two kinds of inactive.
+   - **Hidden** (Ring mode, a collapsed dock, a hidden page): unchanged from LH3d, fold evidence only, no layout, no DOM, no drawing.
+   - **Stage off screen** (the IntersectionObserver alone): no frame loop and no drawing, but every render still updates the list, machine bar and an open card from the store, with new agents added and removed ones gone. If the DOM needs the scene, run the layout; it is cheap. Never draw.
+   - Tests: the cross-check's three XC57-B cases (382 px `/view/graph`, 704 px docked `/ops`, the card), failing on d49252b and passing after. Also a test that the off-screen stage still schedules no frames.
+2. **The LH3d controls fail a test each (blocking; review 57 F1 and F2; XC57-1, -2, -3).**
+   - The `mem.resetEvidence` latch, both ways: deleting `mem.resetEvidence = false;` must fail a test (the stale freeze after a store reset), and so must never setting it.
+   - The LH2b reset control on the stale freeze ("a store reset keeps the previous placement, but never its evidence or freeze") gets a kill again (XC57-2).
+   - `foldHoloEvidence`: the first-occurrence-wins guard (XC57-3), the duplicate machine id merge (F5), and the null-prototype `byMachine` with a hostile id such as `__proto__` (F2).
+3. **Minors.**
+   - XC57-A and review 57 F3: the stale freeze uses evidence folded while hidden. Freeze at the hidden-folded age, not the pre-hide scene's distance; compare `lastObserved` too. A test for each direction in the cross-check (observed while hidden; aged while hidden).
+   - Review 57 F4: a test that a hide through `render()` cancels `stillTimer`.
+   - XC57-4: a hide by `visibilitychange` or the IntersectionObserver also cancels deferred taps, as docs/p4-design.md says; test it.
+4. **Nits:** XC57-5 where cheap.
+
+The lead re-checks it in the browser (with cache busting) before review. Report to `.tmp/lane-h/report-lh3e.md`.
