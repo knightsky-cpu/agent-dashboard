@@ -6,6 +6,8 @@ import { camera, project } from '../../skill/assets/ops/js/holo-math.js';
 import { mount as mountDock } from '../../skill/assets/ops/js/dock.js';
 import { defaults } from '../../skill/assets/ops/js/ui-state.js';
 import { reduce } from '../../skill/assets/ops/js/store.js';
+import { mount as mountPipeline } from '../../skill/assets/ops/js/pipeline.js';
+import { mount as mountLegend } from '../../skill/assets/ops/js/legend.js';
 const holo = await import('../../skill/assets/ops/js/holo-view.js').catch(e => {
   if (e.code === 'ERR_MODULE_NOT_FOUND' && /holo-view/.test(e.message)) return {};
   throw e;
@@ -40,6 +42,8 @@ class Element {
     const attrs = [...sel.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
     if (!attrs.every(([, k, v]) => this.getAttribute(k) !== null && (v === undefined || this.getAttribute(k) === v))) return false;
     const plain = sel.replace(/\[[^\]]+\]/g, '');
+    const id = plain.match(/#([\w-]+)/);
+    if (id && this.getAttribute('id') !== id[1]) return false;
     const tag = plain.match(/^[\w-]+/);
     if (tag && tag[0].toUpperCase() !== this.tagName) return false;
     return [...plain.matchAll(/\.([\w-]+)/g)].every(([, c]) => this.classList.contains(c));
@@ -85,20 +89,22 @@ function dom() {
   doc.createElement = tag => new Element(tag, doc);
   doc.documentElement = doc.createElement('html'); doc.append(doc.documentElement);
   doc.body = doc.createElement('body'); doc.documentElement.append(doc.body);
-  doc.defaultView = { scrollX: 0, scrollY: 375, scrollTo(o) { this.scrollX = o.left; this.scrollY = o.top; }, addEventListener: (...args) => doc.addEventListener(...args), removeEventListener: (...args) => doc.removeEventListener(...args), innerWidth: 669, setTimeout, clearTimeout, getComputedStyle: () => ({ fontSize: '16px', getPropertyValue: () => '' }) };
+  const win = new Element('window', doc); win.append(doc);
+  doc.defaultView = Object.assign(win, { scrollX: 0, scrollY: 375, scrollTo(o) { this.scrollX = o.left; this.scrollY = o.top; }, innerWidth: 669, setTimeout, clearTimeout, getComputedStyle: () => ({ fontSize: '16px', getPropertyValue: () => '' }) });
   const el = doc.createElement('div'); doc.body.append(el);
   return { doc, el };
 }
 function fire(target, type, extra = {}) {
-  const e = { target, type, key: '', preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra };
+  const e = { target, type, key: '', preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; },
+    stopImmediatePropagation() { this.stopped = true; this.immediate = true; }, ...extra };
   const path = [];
   for (let n = target; n; n = n.parentNode) path.push(n);
   for (const n of path.slice().reverse()) {
-    for (const fn of n.captureHandlers[type] || []) fn(e);
+    for (const fn of n.captureHandlers[type] || []) { fn(e); if (e.immediate) break; }
     if (e.stopped) return e;
   }
   for (const n of path) {
-    for (const fn of n.handlers[type] || []) fn(e);
+    for (const fn of n.handlers[type] || []) { fn(e); if (e.immediate) break; }
     if (e.stopped) break;
   }
   return e;
@@ -1326,3 +1332,184 @@ test('LH3 a drag on the third press still takes camera control', t => {
   assert.notEqual(radiusOf(x),430,'deliberate drag interrupted the flight');
   assert.equal(x.q('.hv-pop').hidden,true);
 });
+
+for (const order of ['pipeline first', 'Holo first'])
+  test(`LH3b Escape closes only the narrow ops Holo card with ${order}`, t => {
+    const x = setup({ view: 'ops', width: 704, docked: true, reduced: true });
+    const region = x.doc.createElement('section'); x.doc.body.append(region);
+    const pipeline = mountPipeline(region, x.ctx);
+    t.after(() => { x.handle.destroy(); pipeline.destroy(); });
+    if (order === 'pipeline first') x.remount();
+    x.ctx.setUi({ role: 'build' }); x.render(); pipeline.render(x.s);
+    assert.equal(region.querySelector('[data-role-focus="build"]').getAttribute('aria-pressed'), 'true');
+    const row = x.q('[data-node="one"]'); fire(row, 'click', { detail: 0 });
+    assert.equal(x.q('.hv-pop').hidden, false);
+    fire(x.doc.activeElement, 'keydown', { key: 'Escape' });
+    assert.equal(x.q('.hv-pop').hidden, true, 'first Escape closes the Holo card');
+    assert.equal(x.ctx.ui.role, 'build', 'first Escape preserves the role');
+    assert.equal(x.doc.activeElement, row, 'card returns focus to its opener');
+    fire(row, 'keydown', { key: 'Escape' });
+    assert.equal(x.ctx.ui.role, null, 'second Escape reaches the pipeline');
+    assert.equal(x.doc.activeElement, region.querySelector('[data-role-focus="build"]'));
+  });
+
+for (const path of ['render', 'resize', 'observer', 'mark timer'])
+  test(`LH3b inactive Holo skips scene input and measurements through ${path}`, t => {
+    const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+    seenEvent(x.s); x.render();
+    let reads = 0, rects = 0;
+    const machines = x.s.machines;
+    Object.defineProperty(x.s, 'machines', { get() { reads++; return machines; } });
+    const stage = x.q('.hv-scene'), rect = stage.getBoundingClientRect.bind(stage);
+    stage.getBoundingClientRect = () => { rects++; return rect(); };
+    x.shown = false; x.draws.length = 0;
+    if (path === 'render') x.render();
+    else if (path === 'resize') x.handle.resize();
+    else if (path === 'observer') x.observers[0].fn();
+    else x.tick(5100);
+    assert.equal(reads, 0, 'inactive Holo must not build a scene');
+    assert.equal(rects, 0, 'inactive Holo must not measure its canvas');
+    assert.equal(x.draws.length, 0);
+    assert.equal(x.queue.size, 0);
+    x.shown = true; x.render();
+    assert.ok(reads > 0 && rects > 0, 'resuming lays out the latest state');
+    assert.ok(x.draws.some(d => d.op === 'clearRect'));
+  });
+
+for (const hiddenBy of ['ring', 'collapsed'])
+  test(`LH3b hidden dock Holo stays dormant behind ${hiddenBy} and resumes latest data`, t => {
+    const x = setup({ view: 'ops', width: 704, docked: true }); t.after(() => x.handle.destroy());
+    x.ctx.setUi(hiddenBy === 'ring' ? { mode: 'ring' } : { state: 'collapsed' }); x.render();
+    const stage = x.q('.hv-scene'), rect = stage.getBoundingClientRect.bind(stage);
+    let rects = 0; stage.getBoundingClientRect = () => { rects++; return rect(); };
+    const before = x.q('.hv-agents').innerHTML;
+    for (let i = 0; i < 5; i++) {
+      x.s.machines[0].agents[0].name = 'lane-new-' + i;
+      x.render(); x.tick();
+    }
+    assert.equal(rects, 0, 'hidden Holo never measures');
+    assert.equal(x.q('.hv-agents').innerHTML, before, 'hidden Holo never rebuilds its list');
+    assert.equal(x.queue.size, 0, 'no hidden Holo frame remains');
+    x.ctx.setUi({ mode: 'holo', state: 'expanded' }); x.render(); x.tick();
+    assert.ok(rects > 0);
+    assert.match(x.q('.hv-agents').textContent, /lane-new-4/);
+    assert.equal(x.queue.size, 1, 'visible busy Holo resumes');
+  });
+
+for (const [view, width] of [['ops', 704], ['ops', 1440], ['graph', 382]])
+  test(`LH3b dock visibility and accessible mode labels follow each switch in ${view} ${width}`, t => {
+    const x = setup({ view, width, docked: true, reduced: true }); t.after(() => x.handle.destroy());
+    for (const [mode, label, subtitle, grip] of [
+      ['holo', 'Holo Space', 'free-floating machine clouds · stage ↕ · observed idle time ↔ · size = CPU · glow = status', 'Holo'],
+      ['ring', 'signal ring', 'every agent on a ring of machine arcs · routes arrive with P2', 'Ring'],
+      ['holo', 'Holo Space', 'free-floating machine clouds · stage ↕ · observed idle time ↔ · size = CPU · glow = status', 'Holo'],
+    ]) {
+      x.ctx.setUi({ mode }); x.render();
+      assert.equal(x.q('[data-v="holo"]').hidden, mode !== 'holo');
+      assert.equal(x.q('[data-v="ring"]').hidden, mode !== 'ring');
+      assert.equal(x.el.getAttribute('aria-label'), `Mission graph, ${label}, expanded`);
+      assert.equal(x.q('.dk-sub').textContent, subtitle);
+      assert.match(x.q('.dk-grip').getAttribute('aria-valuetext'), new RegExp(`^${grip} panel \\d+ pixels high$`));
+    }
+  });
+
+for (const [key, start, want] of [
+  ['ArrowUp', 'holo', 'ring'], ['ArrowUp', 'ring', 'holo'],
+  ['ArrowDown', 'holo', 'ring'], ['ArrowDown', 'ring', 'holo'],
+  ['ArrowLeft', 'holo', 'ring'], ['ArrowRight', 'ring', 'holo'],
+  ['Home', 'ring', 'holo'], ['End', 'holo', 'ring'],
+]) test(`LH3b dock ${key} switches ${start} to ${want}`, t => {
+  const x = setup({ docked: true, reduced: true }); t.after(() => x.handle.destroy());
+  x.ctx.setUi({ mode: start }); x.render();
+  const radio = x.q(`[role="radio"][data-mode="${start}"]`); radio.focus();
+  const event = fire(radio, 'keydown', { key }); x.render();
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(x.ctx.ui.mode, want);
+  assert.equal(x.q(`[role="radio"][data-mode="${want}"]`).getAttribute('aria-checked'), 'true');
+  assert.equal(x.doc.activeElement, x.q(`[role="radio"][data-mode="${want}"]`));
+});
+
+test('LH3b mounted legend follows Holo and Ring with a Holo fallback', t => {
+  const { el } = dom(), ctx = { ui: { mode: 'ring', legend: true } };
+  const handle = mountLegend(el, ctx); t.after(() => handle.destroy());
+  for (const [mode, want] of [['ring', 'ring'], ['holo', 'holo'], ['unknown', 'holo'], ['ring', 'ring']]) {
+    ctx.ui.mode = mode; handle.render(null, new Set(['ui']));
+    assert.deepEqual(el.querySelectorAll('[data-lg]').filter(g => !g.hidden).map(g => g.dataset.lg), [want]);
+    assert.match(el.querySelector(`[data-lg="${want}"]`).textContent, want === 'holo' ? /Holo Space/ : /Ring view/);
+  }
+});
+
+for (const pointerType of ['mouse', 'touch', 'pen']) {
+  for (const [delay, absorbed] of [[329, true], [330, false]])
+    test(`LH3b absorption expires at 330ms: ${pointerType} at ${delay}`, t => {
+      const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false;
+      const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 382, height: 382 });
+      tapAt(x, p, pointerType); x.tick(100); tapAt(x, p, pointerType);
+      x.tick(delay); tapAt(x, p, pointerType); settle(x);
+      if (absorbed) assert.equal(radiusOf(x), 430, 'the third tap remains part of the double tap');
+      else assert.notEqual(radiusOf(x), 430, 'a fresh tap takes control before the flight ends');
+    });
+
+  for (const [distance, absorbed] of [[33, true], [34, false]])
+    test(`LH3b absorption ends at 34px: ${pointerType} at ${distance}`, t => {
+      const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false;
+      const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 382, height: 382 });
+      tapAt(x, p, pointerType); x.tick(100); tapAt(x, p, pointerType); x.tick(60);
+      tapAt(x, { x: p.x + distance, y: p.y }, pointerType); settle(x);
+      if (absorbed) assert.equal(radiusOf(x), 430);
+      else assert.notEqual(radiusOf(x), 430, 'a tap elsewhere takes camera control');
+    });
+
+  test(`LH3b fresh ${pointerType} tap after fly-in opens the nearby agent`, t => {
+    const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false;
+    const scene = layoutHolo(x.s, NOW), cam = camera({ ...overviewCam(x), pan: scene.byMachine.alpha.centre, elevation: .44, radius: 430 });
+    const p = project(scene.byId.two.position, cam, { width: 382, height: 382 });
+    tapAt(x, p, pointerType); x.tick(100); tapAt(x, p, pointerType); settle(x);
+    assert.equal(radiusOf(x), 430);
+    tapAt(x, p, pointerType); x.tick(340);
+    assert.equal(x.q('.hv-pop').hidden, false);
+    assert.match(x.q('.hv-pop').textContent, /lane-002/);
+  });
+
+  test(`LH3b fresh ${pointerType} tap on another node during fly-in opens that agent`, t => {
+    const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false;
+    const scene = layoutHolo(x.s, NOW), cam = overviewCam(x), view = { width: 382, height: 382 };
+    const p = project(scene.byId.one.position, cam, view), other = project(scene.byId.two.position, cam, view);
+    assert.ok(Math.hypot(other.x - p.x, other.y - p.y) > 34);
+    tapAt(x, p, pointerType); x.tick(100); tapAt(x, p, pointerType); x.tick(60);
+    tapAt(x, other, pointerType); x.tick(340);
+    assert.equal(x.q('.hv-pop').hidden, false);
+    assert.match(x.q('.hv-pop').textContent, /lane-002/);
+  });
+
+  for (const cancel of ['Escape', 'order'])
+    test(`LH3b ${cancel} clears absorbed ${pointerType} taps`, t => {
+      const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+      const scene = layoutHolo(x.s, NOW), cam = camera({ ...overviewCam(x), pan: scene.byMachine.alpha.centre, elevation: .44, radius: 430 });
+      const p = project(scene.byId.two.position, cam, { width: 382, height: 382 });
+      tapAt(x, p, pointerType); x.tick(100); tapAt(x, p, pointerType); x.tick(60);
+      if (cancel === 'Escape') fire(x.q('.hv-scene'), 'keydown', { key: 'Escape' });
+      else click(x, '[data-action="order"]');
+      tapAt(x, p, pointerType); x.tick(340);
+      assert.equal(x.q('.hv-pop').hidden, false, 'cancelled absorption permits the next fresh tap');
+      assert.match(x.q('.hv-pop').textContent, /lane-002/);
+    });
+}
+
+for (const pointerType of ['mouse', 'pen']) for (const press of [1, 2])
+  for (const cancel of ['chord move', 'contextmenu'])
+    test(`LH3b ${cancel} alone cancels held ${pointerType} press ${press}`, t => {
+      const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+      const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 382, height: 382 });
+      const cv = x.q('canvas'), e = { pointerId: 1, pointerType, button: 0, buttons: 1, clientX: p.x, clientY: p.y };
+      if (press === 2) { tapAt(x, p, pointerType); x.tick(100); }
+      fire(cv, 'pointerdown', { ...e, ctrlKey: cancel === 'contextmenu' });
+      if (cancel === 'chord move') {
+        fire(cv, 'pointermove', { ...e, button: 2, buttons: 3 });
+        fire(cv, 'pointermove', { ...e, button: 0, buttons: 2 });
+      } else fire(cv, 'contextmenu');
+      fire(cv, 'pointerup', { ...e, button: cancel === 'chord move' ? 2 : 0, buttons: 0 }); x.tick(500);
+      assert.equal(x.q('.hv-pop').hidden, true, 'no card opens');
+      assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false', 'no fly-in starts');
+      assert.equal(x.timers.size, 0, 'no pending open remains');
+    });

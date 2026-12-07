@@ -162,7 +162,7 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
     // Retain the same receipt ceiling even if an offset correction puts the
     // event below it for a frame, so pruning the pulse cannot advance its age.
     clockCaps.delete(event.id);
-    if (ingest === null && number(time) && (number(priorCap) || time < ms || (ingest === null && number(sameCap) && receipt === sameCap))) clockCaps.set(event.id, { ts: event.ts, at: cap });
+    if (ingest === null && number(time) && (number(priorCap) || time < ms || (number(sameCap) && receipt === sameCap))) clockCaps.set(event.id, { ts: event.ts, at: cap });
     eventTimes.set(event.id, time);
     if (cluster.stale && cluster.staleSince !== null && time !== null && time > cluster.staleSince) continue;
     attributed.set(event.id, node);

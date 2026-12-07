@@ -181,6 +181,7 @@ export function mount(el, ctx) {
   const stop = () => { if (raf) win.cancelAnimationFrame(raf); raf = 0; frameAt = null; };
   const request = () => { if (!raf && active() && !rm()) raf = win.requestAnimationFrame(frame); };
   function measure() {
+    if (!active()) return;
     const r = stage.getBoundingClientRect();
     width = Math.max(0, r.width); height = Math.max(0, r.height);
     dpr = Math.min(1.5, Math.max(1, ctx.dpr ? ctx.dpr() : win.devicePixelRatio || 1));
@@ -193,7 +194,7 @@ export function mount(el, ctx) {
     }
   }
   function layout() {
-    if (!last) return;
+    if (!last || !active()) return;
     const storeId = last.storeId ?? null;
     const resetEvidence = (storeId !== null && mem.storeId !== null && storeId !== mem.storeId)
       || (Number.isFinite(last.lastId) && Number.isFinite(mem.lastId) && last.lastId < mem.lastId);
@@ -415,7 +416,10 @@ export function mount(el, ctx) {
     if (now() - lastLayout >= 400 || effects.length) layout();
     draw(at); if (animating()) request();
   }
-  function refresh() { dom(); draw(); if (!rm() && animating()) request(); else stop(); }
+  function refresh() {
+    if (!active()) { stop(); return; }
+    dom(); draw(); if (!rm() && animating()) request(); else stop();
+  }
   function interact() { touched = true; mem.fit = false; flight = null; velocity = {}; }
   const rotating = () => mem.auto && !touched && !rm() && !!mem.scene?.clusters.some(m => !m.stale);
   function move(target, overview = false) {
@@ -512,8 +516,9 @@ export function mount(el, ctx) {
     else return;
     e.preventDefault();
   });
-  // Modal keyboard ownership is checked before page shortcuts (LP8b).
-  on(doc, 'keydown', e => {
+  // Window capture precedes document capture regardless of mount order, so an
+  // open Holo card consumes Escape before the pipeline can clear its role.
+  on(win, 'keydown', e => {
     if (e.key === 'Escape') cancelTap();
     if (!popId) return;
     if (e.key === 'Escape') { e.preventDefault(); closeCard(); }
@@ -524,7 +529,7 @@ export function mount(el, ctx) {
         e.preventDefault(); (e.shiftKey ? end : first).focus({ preventScroll: true });
       }
     }
-    e.stopPropagation();
+    e.stopImmediatePropagation();
   }, true);
   const point = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   function pan(dx, dy) {
@@ -618,19 +623,23 @@ export function mount(el, ctx) {
   }, { passive: false });
   function render(state) {
     if (destroyed) return;
-    last = state; layout(); measure(); dom();
+    last = state;
+    if (!active()) {
+      if (ctx.active && !ctx.active()) closeCard(false);
+      stop(); win.clearTimeout(stillTimer); stillTimer = 0; return;
+    }
+    layout(); measure(); dom();
     if (popId) cardHTML();
     if (rm()) { flight = null; velocity = {}; effects = []; stop(); }
-    if (!active()) { if (ctx.active && !ctx.active()) closeCard(false); stop(); return; }
     refresh();
     scheduleMarks();
   }
   function scheduleMarks() {
     win.clearTimeout(stillTimer); stillTimer = 0;
-    if (!destroyed && rm() && marks.size) {
+    if (active() && rm() && marks.size) {
       const end = Math.min(...marks.values()) + 5000;
       stillTimer = win.setTimeout(() => {
-        stillTimer = 0; if (!destroyed) { layout(); refresh(); scheduleMarks(); }
+        stillTimer = 0; if (active()) { layout(); refresh(); scheduleMarks(); }
       }, Math.max(1, end - now()));
     }
   }

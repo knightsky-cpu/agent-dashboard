@@ -75,7 +75,6 @@ html.dk-max .insp{max-height:calc(100vh - 8rem)}
 .dk-key{display:none;gap:.1rem .7rem;align-items:center}
 @media (min-width:1640px){.dock[data-mode="holo"] .dk-key[data-for="holo"],.dock[data-mode="ring"] .dk-key[data-for="ring"]{display:flex}}
 .dk-key i{display:inline-block;width:14px;height:0;border-top:2px solid;vertical-align:2px;margin-right:.28rem}
-.dk-key .ch{display:inline-block;width:12px;height:7px;border:1px solid var(--n1);border-radius:2px;margin-right:.28rem;vertical-align:-1px;background:#00e5ff14}
 .dk-key .pr{display:inline-block;width:8px;height:8px;border-radius:50%;border:1.5px solid var(--n1);margin-right:.28rem;vertical-align:-1px}
 .dk-keys{margin-left:auto;display:none;gap:.3rem;align-items:center}
 @media (min-width:1280px){.dk-keys{display:flex}}
@@ -199,7 +198,6 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live{transition:none}
 }
 
 /* CSP: key swatches and inferred blocks by class (no style="" in markup) */
-.dk-key i.k-trunk{border-color:#00e5ff}
 .dk-key i.k-arc{border-color:#00e5ff;border-top-width:3px}
 .dk-key i.k-inf{border-color:#ff7a2f;border-top-style:dashed}
 .sgr .blk u.inf{outline:1px dashed #ff7a2f;outline-offset:1px}

@@ -292,10 +292,18 @@ sub-desktop screens, Ring on portrait or square sub-desktop screens. The existin
 UI record migrates mode `tree` and height `h.tree` to `holo` and `h.holo` (an existing
 `h.holo` wins); both legacy `#graph=tree` and `#graph=holo` select Holo. Unknown
 modes retain fallback behavior. No new storage key is added. Dock height defaults
-carry over to Holo. The dock explicitly renders inactive Holo state too, so a
+carry over to Holo. The dock notifies inactive Holo of the latest state, so a
 collapse or mode switch stops its frame loop and releases its pop-out immediately.
+Inactive Holo skips scene layout, canvas measurement, drawing and DOM rebuilding,
+including resize callbacks and reduced-motion highlight timers. On resumption it
+lays out the latest state using its previous scene.
 The renderer uses only the existing store and shared inspector renderer/scroll
 lock, with no library or network call.
+
+Holo's open card owns keyboard input at window capture, before the pipeline's
+document capture listener regardless of registration order. The first Escape
+closes only that card and returns focus to its opener; the next Escape can clear
+the remembered role. Closed cards leave page keyboard handling available.
 
 `mount(el, ctx)` returns `render`, `resize` and `destroy` like Ring. Camera, focused
 machine, stable slots and historical scene evidence are transient per-document
