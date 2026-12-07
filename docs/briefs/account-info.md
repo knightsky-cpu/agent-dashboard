@@ -114,3 +114,20 @@ Minor (do them too): F9 (the 4096 pid bound), F10 (no spawn after close), F11 (`
 9. **F16, the one production change** (RED first, six questions): `collector.py` `_clean_data` checks `observed_at` on `token.usage` the way it checks `last_input_tokens`: only a finite number or `None` passes the spool.
 
 Python 3.9 syntax; memory rule and test commands as in AI1c. Report to `.tmp/lane-ai/report-ai1e.md`.
+
+## Pass AI1f · review 96's survivors and a condition sweep (lane AI, Bravo; lead, 2026-12-07)
+
+Base AI1e as committed. Review 96 (`.tmp/lane-ai/evidence/agy-96.md`) found the privacy and security code clean (12 hostile probes) and killed every earlier mutant (64 of 64). Five new blocking and three minor mutants survive. **Tests only**, in `tests/test_account_info.py` (other files under `tests/` only if a fixture truly needs it). Before and after shown for each, as in AI1e.
+
+Blocking:
+1. **F1** `hub_store.py:254`: the hub accepts `adapter.unsupported` from `account-reader` and `account-statusline`: ingest one of each and assert both are stored.
+2. **F2** `statusline_observer.py:110`: an inbox directory owned by another uid is refused (patch `os.getuid`), as `tests/test_lab_hook.py` does for the hook.
+3. **F3** `statusline_observer.py:147`: the retirement race: the inbox file renamed to `.draining-*` and recreated before the lock is taken: the line goes to the new file, not the retired one.
+4. **F4** `statusline_observer.py:149`: a sibling append between open and lock, then a short write: the rollback keeps the sibling's line.
+5. **F5** `hub_store.py:409`: an older `host_seq` in the same epoch never replaces a newer `latest_accounts` row.
+
+Minor: **F6** NaN or Infinity anywhere in status-line stdin is refused; **F7** an empty payload writes nothing; **F8** `account_time` refuses a value longer than 64 characters.
+
+9. **The sweep, so the next review finds nothing new.** For every condition the AI1 to AI1e commits add or change in `statusline_observer.py`, `accounts_feed.py` and the account code in `hub_store.py`: flip each boundary, negate each comparison, drop each `&&`/`and`/`or` operand and each clause of a SQL `WHERE`, replace each early return or raise with fall-through. Any mutant that survives the full Python suite and is not equivalent gets a test that kills it. List every mutant in the report as killed, killed by your new test, or equivalent (one-line reason). `account_reader.py` and `collector.py` are out of the sweep (reviews 90 to 96 mutated them heavily).
+
+Memory rule: run Python as `bash -c 'ulimit -v 6000000; exec timeout 600 python3 -I -m unittest …'`; the Node envelope test file runs directly under node with the same wrapper. Python 3.9 syntax. Report to `.tmp/lane-ai/report-ai1f.md`.
