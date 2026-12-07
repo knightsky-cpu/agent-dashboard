@@ -96,3 +96,7 @@ Tests: RED first for every control; mutants under the full bar (AGENTS.md sectio
 
 - **PW3 · Board:** the default view. A fixed canvas replaces the stage cards and the bus. The header gets Board, Systems and Circuit beside Run Log. It has the needs-you rail, machines × stages, branch bays and the dry dock.
 - **PW4 · Systems and Circuit:** the other two views, on the same data.
+
+### PW1 stop 1 resolution (lead, 2026-12-07)
+
+Registering `tap.js` is part of PW1. You may also change `skill/assets/ops/index.html`: add `tap` to the `data-modules` list, and change nothing else in that file. Change `tests/test_ops_routes.py` only if its module-list test needs the new name. Then finish verification as the brief says: full Node and Python suites, scratch mutants, and the report.
