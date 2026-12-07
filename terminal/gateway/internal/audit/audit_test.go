@@ -115,3 +115,29 @@ func TestAuditEntropyAndWriterFailures(t *testing.T) {
 		t.Fatalf("write error=%v", err)
 	}
 }
+
+// A fixed default key would link identifiers across gateway log instances.
+func TestDefaultEntropySeparatesLogs(t *testing.T) {
+	var tags []string
+	for range 2 {
+		var out bytes.Buffer
+		log, err := New(&out, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Record(SessionCreated, "same", "device-1", SessionRoute, NoReason); err != nil {
+			t.Fatal(err)
+		}
+		var event struct{ Session string }
+		if err := json.Unmarshal(out.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Session == "" {
+			t.Fatal("session tag missing")
+		}
+		tags = append(tags, event.Session)
+	}
+	if tags[0] == tags[1] {
+		t.Fatal("default entropy linked independent logs")
+	}
+}

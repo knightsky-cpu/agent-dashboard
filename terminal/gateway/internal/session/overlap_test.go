@@ -254,3 +254,164 @@ func TestOnEndRegistrationOverlapsSessionEnd(t *testing.T) {
 		t.Error("overlapping registration lost or duplicated a callback")
 	}
 }
+
+// A step-up (including one followed by pairing) cannot exempt a session from
+// device revocation. Keep an unrelated stepped-up device alive as a control.
+func TestRevokeDeviceEndsSteppedUpSessions(t *testing.T) {
+	for _, pairing := range []bool{false, true} {
+		name := "step-up"
+		if pairing {
+			name = "step-up-then-pairing"
+		}
+		t.Run(name, func(t *testing.T) {
+			table, _ := newTable(t)
+			var targets []Session
+			for _, device := range []string{"device-1", "device-2"} {
+				item, err := table.Create(device)
+				if err != nil {
+					t.Fatal(err)
+				}
+				item, err = table.Rotate(item.ID, StepUpRotation)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pairing {
+					item, err = table.Rotate(item.ID, PairingRotation)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if item.StepUp.IsZero() {
+					t.Fatal("fixture has no step-up")
+				}
+				targets = append(targets, item)
+			}
+			ended := make(map[string]int)
+			table.OnEnd(func(id string) { ended[id]++ })
+			table.RevokeDevice("device-1")
+			if table.Allowed(targets[0].ID) || ended[targets[0].ID] != 1 {
+				t.Error("stepped-up session survived device revocation")
+			}
+			if !table.Allowed(targets[1].ID) || ended[targets[1].ID] != 0 || len(ended) != 1 {
+				t.Error("revocation reached another device")
+			}
+		})
+	}
+}
+
+// Pause Kill after it marks the table killed but before it releases ownership.
+// A killed check moved before Lock returns early instead of serialising here.
+func TestIssuanceWaitsForInFlightKill(t *testing.T) {
+	for _, method := range []string{"Create", "NewBootstrap"} {
+		t.Run(method, func(t *testing.T) {
+			table, clock := newTable(t)
+			pause := newTablePause()
+			defer pause.unblock()
+			log, err := audit.New(pause, clock.Now, bytes.NewReader(bytes.Repeat([]byte{8}, 32)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			table.config.Audit = log
+			killed, issued := make(chan struct{}), make(chan struct{})
+			pause.armed.Store(true)
+			go func() { defer close(killed); table.Kill() }()
+			waitForSignal(t, pause.entered)
+			assertTableLocked(t, table)
+			var callErr error
+			var item Session
+			var code string
+			go func() {
+				defer close(issued)
+				if method == "Create" {
+					item, callErr = table.Create("device-1")
+				} else {
+					code, callErr = table.NewBootstrap()
+				}
+			}()
+			assertContenderBlocked(t, method, issued)
+			pause.unblock()
+			waitForSignal(t, killed)
+			waitForSignal(t, issued)
+			if callErr == nil || item.ID != "" || code != "" {
+				t.Error("issuance survived Kill")
+			}
+			table.ClearKill()
+			if (item.ID != "" && table.Allowed(item.ID)) || (code != "" && table.UseBootstrap(code)) {
+				t.Error("ClearKill revived in-flight issuance")
+			}
+		})
+	}
+}
+
+type pausedRandomReader struct {
+	reader *counterReader
+	pause  *tablePause
+}
+
+func (r *pausedRandomReader) Read(data []byte) (int, error) {
+	r.pause.wait()
+	return r.reader.Read(data)
+}
+
+// Random is read after old-session validation and before invalidation. Hold
+// that interval open so Kill must wait for the entire rotation transaction.
+func TestRotationEntropySerialisesWithKill(t *testing.T) {
+	table, _ := newTable(t)
+	old, err := table.Create("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pause := newTablePause()
+	defer pause.unblock()
+	table.config.Random = &pausedRandomReader{reader: table.config.Random.(*counterReader), pause: pause}
+	var next Session
+	var callErr error
+	rotated, killed := make(chan struct{}), make(chan struct{})
+	pause.armed.Store(true)
+	go func() { defer close(rotated); next, callErr = table.Rotate(old.ID, PairingRotation) }()
+	waitForSignal(t, pause.entered)
+	assertTableLocked(t, table)
+	go func() { defer close(killed); table.Kill() }()
+	assertContenderBlocked(t, "Kill", killed)
+	pause.unblock()
+	waitForSignal(t, rotated)
+	waitForSignal(t, killed)
+	if callErr != nil {
+		t.Fatal(callErr)
+	}
+	if table.Allowed(old.ID) || table.Allowed(next.ID) {
+		t.Error("Kill left rotation alive")
+	}
+}
+
+// Stop runs before the map delete. With a lookup moved before Lock, the second
+// call caches the live grant while the first call is held here, then reuses it.
+func TestTicketUseSerialisesBeforeDelete(t *testing.T) {
+	table, _ := newTable(t)
+	item, err := table.Create("device-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := table.MintTicket(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pause := newTablePause()
+	defer pause.unblock()
+	grant := table.tickets[value]
+	grant.timer = &pausedStopTimer{Timer: grant.timer, pause: pause}
+	var first, second bool
+	one, two := make(chan struct{}), make(chan struct{})
+	pause.armed.Store(true)
+	go func() { defer close(one); first = table.UseTicket(item.ID, value) }()
+	waitForSignal(t, pause.entered)
+	assertTableLocked(t, table)
+	go func() { defer close(two); second = table.UseTicket(item.ID, value) }()
+	assertContenderBlocked(t, "UseTicket", two)
+	pause.unblock()
+	waitForSignal(t, one)
+	waitForSignal(t, two)
+	if !first || second {
+		t.Fatalf("single-use winners before delete: first=%v second=%v", first, second)
+	}
+}

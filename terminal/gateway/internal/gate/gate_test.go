@@ -335,3 +335,41 @@ func TestGateSnapshotsAllowLists(t *testing.T) {
 		t.Fatal("late route was allowed")
 	}
 }
+
+// Host authorization is a byte-exact authority match, including an absent
+// port. None of these malformed or related authorities may reach a handler.
+func TestHostIsExactAuthority(t *testing.T) {
+	for _, allowed := range []string{"alpha.invalid:8843", "alpha.invalid"} {
+		t.Run(allowed, func(t *testing.T) {
+			for _, host := range []string{"evil.alpha.invalid:8843", "xalpha.invalid:8843", "", " alpha.invalid:8843", "alpha.invalid:8843 ", "\talpha.invalid:8843\t", "alpha.invalid:1", "alpha.invalid:8843"} {
+				if host == allowed {
+					continue
+				}
+				t.Run(host, func(t *testing.T) {
+					called := false
+					handler, err := New(Config{Hosts: []string{allowed}, Origin: "https://" + allowed, Routes: map[string][]string{"/session": {"GET"}}, MaxBodyBytes: 32}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+					if err != nil {
+						t.Fatal(err)
+					}
+					request := httptest.NewRequest("GET", "https://"+allowed+"/session", nil)
+					request.Host = host // Set even the empty value: NewRequest supplies one.
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					if called || response.Code != http.StatusForbidden {
+						t.Fatalf("called=%v status=%d want=403", called, response.Code)
+					}
+				})
+			}
+			// A portless allow-list must remain usable for its exact authority.
+			handler, err := New(Config{Hosts: []string{allowed}, Origin: "https://" + allowed, Routes: map[string][]string{"/session": {"GET"}}, MaxBodyBytes: 32}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest("GET", "https://"+allowed+"/session", nil))
+			if response.Code != 204 {
+				t.Fatal("exact authority refused")
+			}
+		})
+	}
+}

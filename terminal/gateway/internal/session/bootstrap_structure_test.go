@@ -231,6 +231,12 @@ func storedBootstrapDigest(expr ast.Expr, use *ast.FuncDecl) bool {
 					}
 				}
 			}
+			if loop, ok := n.(*ast.RangeStmt); ok && (sameObject(loop.Key, local) || sameObject(loop.Value, local)) {
+				reassigned = true
+			}
+			if address, ok := n.(*ast.UnaryExpr); ok && address.Op == token.AND && sameObject(address.X, local) {
+				reassigned = true
+			}
 			return true
 		})
 		if reassigned {
@@ -256,4 +262,39 @@ func storedBootstrapDigest(expr ast.Expr, use *ast.FuncDecl) bool {
 		return false
 	}
 	return sameObject(stored.X, use.Recv.List[0].Names[0])
+}
+
+// Alias provenance is lost on range writes and address-taking as well as '='.
+// Reject taking its address rather than trying to follow arbitrary pointers.
+func TestStoredDigestAliasProvenance(t *testing.T) {
+	for _, tc := range []struct {
+		name, setup, operand string
+		valid                bool
+	}{
+		{"local", `code := t.bootstrap;`, `code.digest[:]`, true},
+		{"var", `var code = t.bootstrap;`, `code.digest[:]`, true},
+		{"renamed", `stored := t.bootstrap;`, `stored.digest[:]`, true},
+		{"direct", ``, `t.bootstrap.digest[:]`, true},
+		{"assignment", `code := t.bootstrap; code = &bootstrap{};`, `code.digest[:]`, false},
+		{"range", `code := t.bootstrap; for _, code = range []*bootstrap{{}} {};`, `code.digest[:]`, false},
+		{"pointer-write", `code := t.bootstrap; p := &code; *p = &bootstrap{};`, `code.digest[:]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", "package session; func (t *Table) UseBootstrap(value string) bool {"+tc.setup+"; return subtle.ConstantTimeCompare("+tc.operand+", codeDigest(value)) == 1}", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fn := file.Decls[0].(*ast.FuncDecl)
+			var operand ast.Expr
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok && packageCall(call, "subtle", "ConstantTimeCompare", 2) {
+					operand = call.Args[0]
+				}
+				return true
+			})
+			if storedBootstrapDigest(operand, fn) != tc.valid {
+				t.Fatalf("alias provenance valid=%v want=%v", !tc.valid, tc.valid)
+			}
+		})
+	}
 }
