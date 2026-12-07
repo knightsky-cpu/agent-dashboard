@@ -48,3 +48,15 @@ Every hook event also carries `hook_pid` (the hook's parent process id, for the 
 1. **P2a (Codex lane K): the hook program, the collector adapter and the hub acceptance**, with tests on synthetic hook JSON, including adversarial content in every field that must never be copied. Nothing is installed.
 2. **P2b (after the Holo store change merges): the page.** The feed listens for the new kinds; the store builds edges (`delegate` from sub-agents, `message` from hand-offs), the awaiting-approval state and tool activity; Holo Space draws real agent-to-agent trails; the "Links" switch appears only when edges exist.
 3. **P2c (owner): the first install**, Claude on the Alpha: the lead deploys the reviewed collector and hub, then shows the owner the exact `~/.claude/settings.json` hook block and the hook file path; the owner approves, and the lead or owner adds it. Then one harness or machine at a time (Codex, agy, other machines), each with its own small adapter pass and approval.
+
+## Codex and agy (owner decisions, 2026-12-07)
+
+Research on the Bravo (`docs/briefs/p2-research-hooks.md`) ran lead-run experiments with throwaway sessions and recorded only metadata shapes. Its results:
+- **Codex 0.172:** its native hooks are asynchronous (`async: true`). Real runs fired SessionStart, Pre/PostToolUse, Pre/PostModelRequest, SubagentStart/Stop and Pre/PostCompact. **Stop never arrived** in seven runs, because background hooks are dropped when Codex exits.
+- **agy 1.5.25:** its native hooks (SessionStart, Pre/PostInvocation, Pre/PostToolUse, Stop) all fired, Stop included. They are **synchronous**: agy waits for each one, and it fails open on error. A sub-agent appears as a second SessionStart. Payloads carry content fields (for example the last user input), which must never be copied.
+
+The owner's decisions:
+- **D9, Codex: hooks only.** A dedicated Codex observer runs as an async command hook. Tool, sub-agent and compaction events are live. A turn whose Stop is lost has its outcome shown as **unknown**, never guessed. Reading Codex's JSON output stream is not part of this phase.
+- **D10, agy: a synchronous hook capped at 1 second.** A dedicated agy observer records metadata and exits at once. Its timeout is 1 s, it never returns a decision, an override or injected content, and agy carries on if it fails.
+
+Each harness gets its own hook program (`codex_hook.py`, `agy_hook.py`, following `lab_hook.py`'s rules), its own collector adapter (`codex-hook`, `agy-hook`) and its acceptance in the hub. They are built in two lanes on the Charlie, each reviewed and cross-checked. The rollout then follows the owner's up-front approval.
