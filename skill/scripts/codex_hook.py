@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Silent, metadata-only observer. Installation is a separate owner action."""
 import fcntl
-import ipaddress
 import json
 import os
 import re
@@ -9,6 +8,13 @@ import select
 import stat
 import sys
 import time
+
+try:
+    # Isolated command hooks trust only their own installed module directory.
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    from lab_address import _address_free
+except BaseException:
+    _address_free = None
 
 MAX_INPUT_BYTES = 1048576
 INPUT_WAIT = 0.5
@@ -18,95 +24,6 @@ APPEND_WAIT = 0.100
 APPEND_ATTEMPTS = 201
 APPEND_CEILING = 1.0
 RETRY_SLEEP = 0.0005
-
-
-def _address_free(value):
-    if not value.strip() or value != value.strip():
-        return False
-    # Bare integers and two/three-part numbers remain valid task ids.
-    number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
-    if re.search(number + r"(?:\." + number + r"){3}", value):
-        return False
-    if "ipv6-literal" in value.lower():
-        return False
-    # Extend each maximal numeric run symmetrically with glued edge digits.
-    # A left edge uses all trailing digits, even after punctuation or a space.
-    # Only glued edges may be dropped: full five-part version labels stay valid.
-    parts = re.split(r"[-_]", value)
-    start = 0
-    while start < len(parts):
-        if re.fullmatch(r"[0-9]+", parts[start]) is None:
-            start += 1
-            continue
-        stop = start + 1
-        while stop < len(parts) and re.fullmatch(r"[0-9]+", parts[stop]) is not None:
-            stop += 1
-        left = re.search(r"([0-9]+)$", parts[start - 1]) if start else None
-        right = re.match(r"[0-9]+", parts[stop]) if stop < len(parts) else None
-        extended = parts[start:stop]
-        if left is not None:
-            extended = [left.group(1)] + extended
-        if right is not None:
-            extended = extended + [right.group()]
-        starts = (0, 1) if left is not None else (0,)
-        ends = (len(extended), len(extended) - 1) if right is not None else (len(extended),)
-        for first in starts:
-            for last in ends:
-                chain = extended[first:last]
-                if len(chain) == 4 and all(int(part) <= 255 for part in chain):
-                    return False
-        start = stop
-    # Glued letters cannot be distinguished from ordinary hyphenated words;
-    # e.g. gaa-bb-cc-dd-ee-ff stays allowed, as does release-1-2-3-4-5.
-    if re.search(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{1,2}-){5}[0-9A-Fa-f]{1,2}(?![A-Za-z0-9])", value):
-        return False
-    # Every run is scanned, even glued to letters; a following %zone is
-    # outside the run. Windows include empty tokens so :: is preserved.
-    checked = set()
-    for match in re.finditer(r"[0-9A-Fa-f:.]+", value):
-        pieces = re.split(r"([.:])", match.group())
-        tokens, separators = pieces[::2], pieces[1::2]
-        # Count nonempty groups once: dense punctuation must not repeatedly
-        # rescan the same empty tokens in every bounded window.
-        counts = [0]
-        for token in tokens:
-            counts.append(counts[-1] + bool(token))
-        for start in range(len(tokens)):
-            for stop in range(start + 2, min(len(tokens), start + 10) + 1):
-                groups = counts[stop] - counts[start]
-                if not 1 <= groups <= 8:
-                    continue  # Only bare :: has no hex digits and remains allowed.
-                middle = tokens[start + 1:stop - 1]
-                joins = separators[start:stop - 1]
-                first, last = tokens[start], tokens[stop - 1]
-                # For MACs the existence of any endpoint cut is decided by
-                # lengths: choose 2 hex digits for colon, 4 for Cisco dots.
-                if (stop - start == 6 and all(join == ":" for join in joins)
-                        and first and last and all(1 <= len(token) <= 2 for token in middle)):
-                    return False
-                if (stop - start == 3 and joins == [".", "."]
-                        and len(first) >= 4 and len(last) >= 4 and len(middle[0]) == 4):
-                    return False
-                if (any(join != ":" for join in joins)
-                        or any(len(token) > 4 for token in middle)):
-                    continue
-                # Any 1..4 digit cut has the same IPv6 group validity. Thus
-                # the longest allowed cuts represent every endpoint variant.
-                candidate = ":".join([first[-4:]] + middle + [last[:4]])
-                if candidate in checked:
-                    continue
-                checked.add(candidate)
-                if (":::" in candidate or candidate.count("::") > 1
-                        or ("::" not in candidate and groups != 8)
-                        or ("::" in candidate and groups == 8)):
-                    continue
-                try:
-                    ipaddress.IPv6Address(candidate)
-                except ValueError:
-                    pass
-                else:
-                    return False
-    return True
 
 
 def _text(value, pattern):
@@ -269,6 +186,8 @@ def _read_input(stream):
 
 def main(stream=None, environ=None):
     try:
+        if _address_free is None:
+            return 0
         stream = sys.stdin.buffer if stream is None else stream
         environ = os.environ if environ is None else environ
         raw = _read_input(stream)

@@ -3,7 +3,6 @@
 from contextlib import ExitStack
 import fcntl
 import importlib.util
-import ipaddress
 import json
 import math
 import os
@@ -17,6 +16,10 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from lab_address import _address_free
 
 
 DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2,
@@ -45,6 +48,18 @@ HOOK_FIELDS = {
     "approval.wait": {}, "task.create": {"task_id": "id"}, "task.done": {"task_id": "id"},
     "turn.stop": {"ok": "bool"}, "compaction": {"trigger": "trigger"},
 }
+SHARED_HOOK_FIELDS = {
+    "tool.start": {"tool_name": "name", "tool_use_id": "id"},
+    "tool.end": {"tool_name": "name", "tool_use_id": "id"},
+    "subagent.start": {"agent_id": "id"}, "subagent.stop": {"agent_id": "id"},
+    "compaction": {"trigger": "trigger"}, "turn.stop": {},
+}
+SHARED_HOOK_OPTIONAL = {
+    "tool.end": {"ok": "bool"},
+    "subagent.start": {"agent_type": "name", "parent": "id"},
+    "subagent.stop": {"agent_type": "name", "parent": "id"},
+    "turn.stop": {"ok": "bool", "error_type": "outcome"},
+}
 for _kind, _fields in HOOK_FIELDS.items():
     DATA_KEYS.setdefault(_kind, set()).update(
         {"harness", "session_id", "hook_pid", "lab"} | set(_fields))
@@ -54,99 +69,8 @@ for _kind, _key in (("tool.end", "duration_ms"), ("approval.wait", "tool_name"),
                     ("task.create", "teammate_name"), ("task.done", "teammate_name"),
                     ("turn.stop", "error_type")):
     DATA_KEYS[_kind].add(_key)
-
-
-def _address_free(value):
-    if not value.strip() or value != value.strip():
-        return False
-    # Bare integers and two/three-part numbers remain valid task ids.
-    number = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
-    if re.search(number + r"(?:\." + number + r"){3}", value):
-        return False
-    if "ipv6-literal" in value.lower():
-        return False
-    # Whole numbers above 255 end a run, exposing adjacent address pieces.
-    # Extend each piece symmetrically with glued edge digits; a whole boundary
-    # token is never a glued edge. Full five-part low-number labels stay valid.
-    # A left edge uses all trailing digits, even after punctuation or a space.
-    parts = re.split(r"[-_]", value)
-    start = 0
-    while start < len(parts):
-        if re.fullmatch(r"[0-9]+", parts[start]) is None or int(parts[start]) > 255:
-            start += 1
-            continue
-        stop = start + 1
-        while (stop < len(parts) and re.fullmatch(r"[0-9]+", parts[stop]) is not None
-               and int(parts[stop]) <= 255):
-            stop += 1
-        left = (re.search(r"([0-9]+)$", parts[start - 1])
-                if start and re.fullmatch(r"[0-9]+", parts[start - 1]) is None else None)
-        right = (re.match(r"[0-9]+", parts[stop])
-                 if stop < len(parts) and re.fullmatch(r"[0-9]+", parts[stop]) is None else None)
-        extended = parts[start:stop]
-        if left is not None:
-            extended = [left.group(1)] + extended
-        if right is not None:
-            extended = extended + [right.group()]
-        starts = (0, 1) if left is not None else (0,)
-        ends = (len(extended), len(extended) - 1) if right is not None else (len(extended),)
-        for first in starts:
-            for last in ends:
-                chain = extended[first:last]
-                if len(chain) == 4 and all(int(part) <= 255 for part in chain):
-                    return False
-        start = stop
-    # Glued letters cannot be distinguished from ordinary hyphenated words;
-    # e.g. gaa-bb-cc-dd-ee-ff stays allowed, as does release-1-2-3-4-5.
-    if re.search(r"(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{1,2}-){5}[0-9A-Fa-f]{1,2}(?![A-Za-z0-9])", value):
-        return False
-    # Every run is scanned, even glued to letters; a following %zone is
-    # outside the run. Windows include empty tokens so :: is preserved.
-    checked = set()
-    for match in re.finditer(r"[0-9A-Fa-f:.]+", value):
-        pieces = re.split(r"([.:])", match.group())
-        tokens, separators = pieces[::2], pieces[1::2]
-        # Count nonempty groups once: dense punctuation must not repeatedly
-        # rescan the same empty tokens in every bounded window.
-        counts = [0]
-        for token in tokens:
-            counts.append(counts[-1] + bool(token))
-        for start in range(len(tokens)):
-            for stop in range(start + 2, min(len(tokens), start + 10) + 1):
-                groups = counts[stop] - counts[start]
-                if not 1 <= groups <= 8:
-                    continue  # Only bare :: has no hex digits and remains allowed.
-                middle = tokens[start + 1:stop - 1]
-                joins = separators[start:stop - 1]
-                first, last = tokens[start], tokens[stop - 1]
-                # For MACs the existence of any endpoint cut is decided by
-                # lengths: choose 2 hex digits for colon, 4 for Cisco dots.
-                if (stop - start == 6 and all(join == ":" for join in joins)
-                        and first and last and all(1 <= len(token) <= 2 for token in middle)):
-                    return False
-                if (stop - start == 3 and joins == [".", "."]
-                        and len(first) >= 4 and len(last) >= 4 and len(middle[0]) == 4):
-                    return False
-                if (any(join != ":" for join in joins)
-                        or any(len(token) > 4 for token in middle)):
-                    continue
-                # Any 1..4 digit cut has the same IPv6 group validity. Thus
-                # the longest allowed cuts represent every endpoint variant.
-                candidate = ":".join([first[-4:]] + middle + [last[:4]])
-                if candidate in checked:
-                    continue
-                checked.add(candidate)
-                if (":::" in candidate or candidate.count("::") > 1
-                        or ("::" not in candidate and groups != 8)
-                        or ("::" in candidate and groups == 8)):
-                    continue
-                try:
-                    ipaddress.IPv6Address(candidate)
-                except ValueError:
-                    pass
-                else:
-                    return False
-    return True
+for _kind in ("subagent.start", "subagent.stop"):
+    DATA_KEYS[_kind].add("parent")
 
 
 def _hook_check(value, form):
@@ -162,22 +86,32 @@ def _hook_check(value, form):
         return type(value) is int and 1 <= value <= 2147483647
     if form == "duration":
         return type(value) in (int, float) and 0 <= value <= 86400000 and math.isfinite(value)
+    if form == "outcome":
+        return value in ("NO_TOOL_CALL", "ERROR")
     return value in ("manual", "auto")
 
 
 def _hook_data(kind, data):
-    if not isinstance(data, dict) or data.get("harness") != "claude":
+    if not isinstance(data, dict) or data.get("harness") not in ("claude", "codex", "agy"):
         raise ValueError("invalid hook data")
-    fields = dict(HOOK_FIELDS[kind], session_id="id", hook_pid="pid")
-    result = {"harness": "claude"}
+    harness = data["harness"]
+    if harness == "claude":
+        fields = dict(HOOK_FIELDS[kind])
+        optional = {} if kind == "compaction" else {"agent_id": "id"}
+        optional.update({"tool.end": {"duration_ms": "duration"}, "approval.wait": {"tool_name": "name"},
+                         "task.create": {"teammate_name": "name"}, "task.done": {"teammate_name": "name"},
+                         "turn.stop": {"error_type": "error"}}.get(kind, {}))
+    else:
+        if kind not in SHARED_HOOK_FIELDS:
+            raise ValueError("invalid hook kind")
+        fields = dict(SHARED_HOOK_FIELDS[kind])
+        optional = SHARED_HOOK_OPTIONAL.get(kind, {})
+    fields.update(session_id="id", hook_pid="pid")
+    result = {"harness": harness}
     for key, form in fields.items():
         if not _hook_check(data.get(key), form):
             raise ValueError("invalid hook metadata")
         result[key] = data[key]
-    optional = {} if kind == "compaction" else {"agent_id": "id"}
-    optional.update({"tool.end": {"duration_ms": "duration"}, "approval.wait": {"tool_name": "name"},
-                     "task.create": {"teammate_name": "name"}, "task.done": {"teammate_name": "name"},
-                     "turn.stop": {"error_type": "error"}}.get(kind, {}))
     for key, form in optional.items():
         if key in data and _hook_check(data[key], form):
             result[key] = data[key]
@@ -208,8 +142,13 @@ def _depth(value):
     return 0
 
 
-def _clean_data(kind, data):
-    if kind in HOOK_FIELDS and (kind != "compaction" or data.get("harness") == "claude"):
+def _clean_data(kind, data, adapter=None):
+    if adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported":
+        if data.get("harness") != adapter[:-5]:
+            raise ValueError("invalid hook source")
+        return _hook_data(kind, data)
+    if kind in HOOK_FIELDS and (kind != "compaction" or data.get("harness") != "codex"
+                               or "window_number" not in data):
         return _hook_data(kind, data)
     if kind == "adapter.unsupported" and data.get("reason") not in (
             "missing or mistyped field", "first line not session_meta", "line too long"):
@@ -265,18 +204,20 @@ def _validate_state(state):
         raise ValueError("invalid state")
     state["codex"] = {name: entry for name, entry in state["codex"].items()
                       if _valid_codex_state(entry)}
-    if "claude_hooks" in state:
-        if not isinstance(state["claude_hooks"], dict):
-            raise ValueError("invalid hook state")
-        state["claude_hooks"] = {name: entry for name, entry in state["claude_hooks"].items()
-                                 if _valid_hook_state(name, entry)}
+    for harness in ("claude", "codex", "agy"):
+        key = harness + "_hooks"
+        if key in state:
+            if not isinstance(state[key], dict):
+                raise ValueError("invalid hook state")
+            state[key] = {name: entry for name, entry in state[key].items()
+                          if _valid_hook_state(name, entry, harness)}
     return state
 
 
-def _valid_hook_state(name, entry):
+def _valid_hook_state(name, entry, harness="claude"):
     # Keep quiet_since for K1 state compatibility; only in-process monotonic
     # observations age incomplete tails. A restart starts the quiet wait again.
-    return (_hook_source_name(name) is not None
+    return (_hook_source_name(name, harness) is not None
             and isinstance(entry, dict) and set(entry) == {"offset", "dev", "ino", "size", "mtime_ns", "quiet_since"}
             and all(type(entry[key]) is int and entry[key] >= 0
                     for key in ("offset", "dev", "ino", "size", "mtime_ns"))
@@ -285,12 +226,13 @@ def _valid_hook_state(name, entry):
             and math.isfinite(entry["quiet_since"]))
 
 
-def _hook_source_name(name):
+def _hook_source_name(name, harness="claude"):
     if not isinstance(name, str):
         return None
     source = re.sub(r"^\.draining-[0-9a-f]{16}-", "", name)
-    if (source.startswith("claude-") and source.endswith(".jsonl")
-            and _hook_check(source[7:-6], "id")):
+    prefix = harness + "-"
+    if (source.startswith(prefix) and source.endswith(".jsonl")
+            and _hook_check(source[len(prefix):-6], "id")):
         return source
     return None
 
@@ -432,7 +374,7 @@ class Spool:
                  "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],
                  "host_seq": sequence, "ts": float(round(now, 3)), "mono": float(round(mono, 3)),
                  "provenance": provenance, "source": {"adapter": adapter, "version": version[:64]},
-                 "data": _clean_data(kind, data)}
+                 "data": _clean_data(kind, data, adapter=adapter)}
         line = _json_line(event).encode("utf-8")
         if len(line) > 262144:
             raise ValueError("event line too long")
@@ -856,7 +798,11 @@ class CodexRollouts:
 
 class ClaudeHooks:
     """Tail observer inboxes; the spool remains the only event writer."""
-    def __init__(self, inbox, mono=time.monotonic):
+    def __init__(self, inbox, mono=time.monotonic, harness="claude"):
+        if harness not in ("claude", "codex", "agy"):
+            raise ValueError("invalid hook harness")
+        self.harness = harness
+        self.adapter = harness + "-hook"
         self.inbox = Path(inbox)
         self.mono = mono
         self.quiet_since = {}
@@ -909,22 +855,23 @@ class ClaudeHooks:
                             or not math.isfinite(value["ts"])):
                         raise ValueError("invalid hook line")
                     data = _hook_data(value["kind"], value.get("data"))
-                    if source != "claude-%s.jsonl" % data["session_id"]:
+                    if (data["harness"] != self.harness
+                            or source != "%s-%s.jsonl" % (self.harness, data["session_id"])):
                         raise ValueError("invalid hook session")
                     kind, timestamp = value["kind"], value["ts"]
                 except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
                     data = None
             if data is None:
-                data = {"adapter": "claude-hook", "reason": reason}
+                data = {"adapter": self.adapter, "reason": reason}
             state["offset"] = offset
             try:
-                spool.emit(kind, data, timestamp, self.mono(), adapter="claude-hook")
+                spool.emit(kind, data, timestamp, self.mono(), adapter=self.adapter)
             except Exception:
                 state["offset"] = before
                 raise
 
     def poll(self, spool, now):
-        tracked = spool.state.setdefault("claude_hooks", {})
+        tracked = spool.state.setdefault(self.harness + "_hooks", {})
         try:
             directory = os.open(self.inbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError:
@@ -933,7 +880,7 @@ class ClaudeHooks:
         try:
             seen = set()
             for name in sorted(os.listdir(directory)):
-                source = _hook_source_name(name)
+                source = _hook_source_name(name, self.harness)
                 if source is None:
                     continue
                 seen.add(name)
@@ -1112,6 +1059,8 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
         claude = ClaudeRegister(claude_dir, mono=mono)
         codex = CodexRollouts(codex_root, mono=mono)
         hooks = ClaudeHooks(Path(home) / "inbox", mono=mono)
+        codex_hooks = ClaudeHooks(Path(home) / "inbox", mono=mono, harness="codex")
+        agy_hooks = ClaudeHooks(Path(home) / "inbox", mono=mono, harness="agy")
         next_sample = mono()
         next_adapter = next_sample
         next_heartbeat = next_sample + 30
@@ -1126,7 +1075,8 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                 next_sample = mono() + spool.config["sample_interval"]
             if mono() >= next_adapter:
                 for adapter, name in ((claude, "claude-register"), (codex, "codex-rollout"),
-                                      (hooks, "claude-hook")):
+                                      (hooks, "claude-hook"), (codex_hooks, "codex-hook"),
+                                      (agy_hooks, "agy-hook")):
                     try:
                         adapter.poll(spool, clock())
                     except Exception as exc:

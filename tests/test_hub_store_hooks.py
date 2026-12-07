@@ -1,16 +1,11 @@
 """Independent hub validation of synthetic hook envelopes."""
-import ast
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
-import time
 import unittest
 
-from tests.test_lab_hook import (CONTENT, HOSTILE_METADATA, PLAIN_METADATA,
-                                 EVIDENCE_ADDRESSES, HOSTNAME_ADDRESSES, HOSTNAME_NEIGHBOURS,
-                                 MULTIRUN_ADDRESSES, TRAILING_ADDRESSES, PORT_ADDRESSES, K1K_BENIGN,
-                                 generated_address_matrix)
+from tests.test_lab_address import CONTENT, HOSTILE_METADATA
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
@@ -25,6 +20,20 @@ CASES = {
     "turn.stop": {"ok": False},
     "compaction": {"trigger": "auto"},
 }
+SHARED_CASES = {
+    "tool.start": {"tool_name": "Read", "tool_use_id": "use-1"},
+    "tool.end": {"tool_name": "Read", "tool_use_id": "use-1"},
+    "subagent.start": {"agent_id": "child-1"},
+    "subagent.stop": {"agent_id": "child-1"},
+    "compaction": {"trigger": "manual"},
+    "turn.stop": {},
+}
+SHARED_OPTIONAL = {
+    "tool.end": {"ok": False},
+    "subagent.start": {"agent_type": "builder", "parent": "parent-1"},
+    "subagent.stop": {"agent_type": "builder", "parent": "parent-1"},
+    "turn.stop": {"ok": False, "error_type": "ERROR"},
+}
 
 
 class HubHooksTests(unittest.TestCase):
@@ -36,6 +45,76 @@ class HubHooksTests(unittest.TestCase):
     def data(self, kind):
         return dict(harness="claude", session_id="session-1", hook_pid=101, **CASES[kind])
 
+    def test_shared_contract_accepts_minimum_and_only_typed_optional_fields(self):
+        for harness in ("codex", "agy"):
+            for kind, fields in SHARED_CASES.items():
+                with self.subTest(harness=harness, kind=kind):
+                    data = dict(harness=harness, session_id="session-1", hook_pid=101, **fields)
+                    self.assertEqual(self.hub._data(kind, dict(data, **CONTENT)), data)
+                    full = dict(data, **SHARED_OPTIONAL.get(kind, {}))
+                    full["lab"] = dict(agent_id="lane-1", role="builder", task_id="task-1", parent="lead")
+                    self.assertEqual(self.hub._data(kind, dict(full, **CONTENT)), full)
+                    for key in data:
+                        missing = dict(data)
+                        missing.pop(key)
+                        with self.assertRaises(ValueError, msg=(harness, kind, key)):
+                            self.hub._data(kind, missing)
+                    contaminated = dict(data, ok="true", agent_type="192.0.2.1", parent="10.0-0-1",
+                        error_type="free_text", duration_ms=25, recipient="lane-2",
+                        lab={"role": "192.0.2.1"})
+                    self.assertEqual(self.hub._data(kind, contaminated), data)
+                    for key in ("session_id", *fields):
+                        if key == "trigger":
+                            continue
+                        with self.assertRaises(ValueError):
+                            self.hub._data(kind, dict(data, **{key: "192.0.2.1"}))
+            for kind in ("message.send", "approval.wait", "task.create", "task.done"):
+                with self.assertRaises(ValueError):
+                    self.hub._data(kind, dict(self.data(kind), harness=harness))
+
+    def test_shared_adapter_unsupported_events_are_accepted(self):
+        for adapter in ("codex-hook", "agy-hook"):
+            data = dict(adapter=adapter, reason="line too long")
+            self.assertEqual(self.hub._data("adapter.unsupported", data), data)
+
+    def test_shared_compaction_source_cannot_bypass_hook_validation_as_a_rollout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = self.hub.Store(Path(directory) / "hub.sqlite")
+            self.addCleanup(store.db.close)
+            header = dict(v=1, host_id="alpha", epoch="a" * 32, boot_id="boot-1",
+                          first_seq=1, last_seq=3, now=1000.0)
+            good = dict(harness="codex", session_id="session-1", hook_pid=101, trigger="auto")
+            rows = []
+            for seq, data in enumerate((dict(good, window_number=2),
+                dict(harness="codex", session_id="../bad", window_number=2),
+                dict(good, harness="agy")), 1):
+                rows.append(json.dumps(dict(v=1, kind="compaction", host_id="alpha", epoch="a" * 32,
+                    boot_id="boot-1", host_seq=seq, ts=999.0, mono=50.0, provenance="observed",
+                    source=dict(adapter="codex-hook", version="1"), data=data)))
+            self.assertEqual(store.ingest("alpha", header, rows, 0, 1000.0), (1, 2, False))
+            self.assertEqual(store.events_since(0, 10)[0]["data"], good)
+
+    def test_codex_missing_stop_or_untyped_outcome_never_implies_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = self.hub.Store(Path(directory) / "hub.sqlite")
+            self.addCleanup(store.db.close)
+            header = dict(v=1, host_id="alpha", epoch="a" * 32, boot_id="boot-1",
+                          first_seq=1, last_seq=2, now=1000.0)
+            events = []
+            for seq, kind in enumerate(("tool.start", "tool.end"), 1):
+                data = dict(harness="codex", session_id="session-1", hook_pid=101, **SHARED_CASES[kind])
+                events.append(json.dumps(dict(v=1, kind=kind, host_id="alpha", epoch="a" * 32,
+                    boot_id="boot-1", host_seq=seq, ts=999.0, mono=50.0, provenance="observed",
+                    source=dict(adapter="codex-hook", version="1"), data=data)))
+            self.assertEqual(store.ingest("alpha", header, events, 0, 1000.0), (2, 0, False))
+            stored = store.events_since(0, 20)
+            self.assertEqual([event["kind"] for event in stored], ["tool.start", "tool.end"])
+            self.assertTrue(all("ok" not in event["data"] for event in stored))
+            stop = dict(harness="codex", session_id="session-1", hook_pid=101)
+            self.assertEqual(self.hub._data("turn.stop", stop), stop)
+            self.assertEqual(self.hub._data("turn.stop", dict(stop, ok="true", error_type="guessed")), stop)
+            self.assertEqual(self.hub._data("turn.stop", dict(stop, ok=True)), dict(stop, ok=True))
+
     def layers(self):
         modules = [self.hub]
         for name in ("lab_hook", "collector"):
@@ -44,188 +123,6 @@ class HubHooksTests(unittest.TestCase):
             spec.loader.exec_module(module)
             modules.append(module)
         return modules
-
-    def test_seeded_hostile_and_benign_address_matrices_at_every_layer(self):
-        hostile, benign = generated_address_matrix()
-        self.assertGreaterEqual(len(hostile), 5000)
-        self.assertGreaterEqual(len(benign), 2000)
-        for module in self.layers():
-            with self.subTest(layer=module.__name__):
-                accepted = [value for value in hostile if module._address_free(value)]
-                refused = [value for value in benign if not module._address_free(value)]
-                # Report a count and examples rather than constructing a large
-                # unittest diff when a privacy mutant admits thousands.
-                self.assertEqual(len(accepted), 0, accepted[:8])
-                self.assertEqual(len(refused), 0, refused[:8])
-
-    def test_all_review_address_examples_and_kept_forms_at_every_layer(self):
-        for module in self.layers():
-            with self.subTest(layer=module.__name__):
-                self.assertEqual([value for value in EVIDENCE_ADDRESSES if module._address_free(value)], [])
-                for value in (*EVIDENCE_ADDRESSES, ""):
-                    if hasattr(module, "_metadata"):
-                        self.assertIsNone(module._metadata(dict(hook_event_name="TaskCreated",
-                            session_id="session-1", task_id=value), {}))
-                        self.assertFalse(module._recipient(value))
-                    else:
-                        with self.assertRaises(ValueError, msg=value):
-                            clean = module._hook_data if hasattr(module, "_hook_data") else module._data
-                            clean("task.create", dict(self.data("task.create"), task_id=value))
-                for value in (*PLAIN_METADATA, "worker [3fa9c1]", "worker [0123456789ab]"):
-                    self.assertTrue(module._address_free(value), value)
-
-    def test_address_implementations_have_identical_ast(self):
-        trees = []
-        for name in ("lab_hook", "collector", "hub_store"):
-            module = ast.parse((ROOT / "skill/scripts" / (name + ".py")).read_text())
-            trees.append(ast.dump(next(node for node in module.body
-                if isinstance(node, ast.FunctionDef) and node.name == "_address_free")))
-        self.assertEqual(trees, [trees[0]] * 3)
-
-    def test_hostname_address_forms_and_numeric_near_misses_at_every_layer(self):
-        hostile = ("ip-192-0-2-1", "192_0_2_1", "192-0-2-1", "host_0_0_0_0",
-                   "node1-10-0-0-5", "node1_10_0_0_5", "ec2-192-0-2-1",
-                   "ipv4-192-0-2-1", "host1-192-0-2-1", "vm0_192_0_2_1",
-                   "v4-10-0-0-1x", "192-0-2-1-2a", "192-0-2-1-1st", "10-0-0-1-2host",
-                   "ip-255-255-255-255", "192-0_2-1", "255_255_255_255",
-                   "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net",
-                   "IPV6-LITERAL", "prefixipv6-literalsuffix") + HOSTNAME_ADDRESSES
-        benign = ("release-1-2-3-4-5", "1_2_3_4_5", "192-0-2", "192_0_2",
-                  "ip-256-0-2-1", "ip-192-256-2-1", "192_0_256_1", "192_0_2_256",
-                  "1192-0-2-1", "192-0-2-1256", "ip1192-0-2-1", "192-0-2-1256x",
-                  "lane-2", "v1.2:x", "v1-2-3")
-        for module in self.layers():
-            with self.subTest(layer=module.__name__):
-                self.assertEqual([value for value in hostile if module._address_free(value)], [])
-                self.assertEqual([value for value in benign if not module._address_free(value)], [])
-
-    def test_hostname_neighbour_matrix_at_every_layer(self):
-        self.assertEqual({case[0] for case in HOSTNAME_NEIGHBOURS},
-                         set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.: -_"))
-        self.assertEqual(len(HOSTNAME_NEIGHBOURS), 67 * 2 * 3 * 3)
-        for module in self.layers():
-            with self.subTest(layer=module.__name__):
-                wrong = [case for case in HOSTNAME_NEIGHBOURS
-                         if module._address_free(case[-1]) == case[-2]]
-                self.assertEqual(len(wrong), 0, wrong[:8])
-                # A reference suffix cannot disguise the same hostile recipient.
-                check = module._recipient if hasattr(module, "_recipient") else (
-                    lambda value: module._hook_check(value, "recipient"))
-                self.assertEqual([case[-1] for case in HOSTNAME_NEIGHBOURS
-                                  if case[-2] and check(case[-1] + " [abcd]")], [])
-
-    def assert_hostname_forms(self, hostile, benign=()):
-        for module in self.layers():
-            checks = {"address": module._address_free}
-            for form in ("id", "name", "recipient", "error"):
-                if hasattr(module, "_text"):
-                    pattern = {"id": r"[A-Za-z0-9._:-]{1,128}", "name": r"[A-Za-z0-9 ._:-]{1,64}",
-                               "recipient": r"[A-Za-z0-9._:-]{1,64}(?: \[[A-Fa-f0-9]{4,16}\])?",
-                               "error": r"[A-Za-z0-9_-]{1,64}"}[form]
-                    checks[form] = lambda value, pattern=pattern: module._text(value, pattern)
-                else:
-                    checks[form] = lambda value, form=form: module._hook_check(value, form)
-            for form, check in checks.items():
-                with self.subTest(layer=module.__name__, form=form):
-                    self.assertEqual([value for value in hostile if check(value)], [])
-                    # All benign controls use characters allowed by every form.
-                    self.assertEqual([value for value in benign if not check(value)], [])
-            check = checks["recipient"]
-            with self.subTest(layer=module.__name__, form="recipient reference"):
-                self.assertEqual([value for value in hostile if check(value + " [abcd]")], [])
-
-    def test_every_numeric_run_is_scanned_at_every_layer(self):
-        self.assert_hostname_forms(MULTIRUN_ADDRESSES)
-
-    def test_left_edge_uses_trailing_digits_at_every_layer(self):
-        self.assert_hostname_forms(TRAILING_ADDRESSES, ("1lan-192-0-2", "p2a-1-2-3", "v1a-2-3-4"))
-
-    def test_above_octet_numbers_split_runs_at_every_layer(self):
-        self.assert_hostname_forms(PORT_ADDRESSES, K1K_BENIGN)
-
-    def assert_allowed_task_labels(self, labels):
-        for module in self.layers():
-            for value in labels:
-                with self.subTest(layer=module.__name__, value=value):
-                    self.assertTrue(module._address_free(value))
-                    data = dict(self.data("task.create"), task_id=value,
-                                teammate_name=value, lab={"agent_id": value})
-                    message = dict(self.data("message.send"), recipient=value)
-                    if hasattr(module, "_metadata"):
-                        event = module._metadata(dict(hook_event_name="TaskCreated",
-                            session_id="session-1", task_id=value, teammate_name=value),
-                            {"LAB_AGENT_ID": value})
-                        self.assertEqual(event["data"]["task_id"], value)
-                        self.assertEqual(event["data"]["teammate_name"], value)
-                        self.assertEqual(event["data"]["lab"], {"agent_id": value})
-                        event = module._metadata(dict(hook_event_name="PreToolUse",
-                            session_id="session-1", tool_name="SendMessage",
-                            tool_use_id="use-1", tool_input={"to": value}), {})
-                        self.assertEqual(event["kind"], "message.send")
-                        self.assertEqual(event["data"]["recipient"], value)
-                    else:
-                        clean = module._hook_data if hasattr(module, "_hook_data") else module._data
-                        self.assertEqual(clean("task.create", data), data)
-                        self.assertEqual(clean("message.send", message), message)
-
-    def test_glued_left_edge_256_labels_remain_allowed_at_every_layer(self):
-        # Whole-token 256 controls end the run before the glued-edge bound.
-        self.assert_allowed_task_labels(("sha256-1-2-3", "ip256-0-2-1"))
-
-    def test_glued_right_edge_256_labels_remain_allowed_at_every_layer(self):
-        self.assert_allowed_task_labels(("192-0-2-256x", "1-2-3-256.lan"))
-
-    def test_glued_edges_at_255_remain_refused_at_every_layer(self):
-        self.assert_hostname_forms(("ip255-0-2-1", "192-0-2-255x"))
-
-    def test_four_low_parts_after_large_token_remain_refused_at_every_layer(self):
-        # These ordinary labels fail closed under the approved privacy rule.
-        self.assert_hostname_forms(("2026-12-07-10-30", "pr-1024-1-2-3-4"))
-
-    def test_five_low_parts_with_reference_remain_refused_at_every_layer(self):
-        self.assert_hostname_forms(("release-1-2-3-4-5 [3fa9c1]",))
-
-    def test_address_worst_case_128_char_values_under_two_ms(self):
-        # Dense separators, oversized groups and almost-addresses force full
-        # rejection scans; process time excludes unrelated scheduler stalls.
-        values = (":" * 128, ":." * 64, "a." * 64, "abcd:" * 25 + "abc",
-                  "a:b:c:d:e" + ":" * 119, "abcde:" * 21 + "ab",
-                  "aabb.ccd.eeff." * 9 + "xx", "f" * 128)
-        for module in self.layers():
-            for value in values:
-                self.assertLessEqual(len(value), 128)
-                started = time.process_time()
-                for _ in range(20):
-                    module._address_free(value)
-                self.assertLess((time.process_time() - started) / 20, 0.002,
-                                (module.__name__, value))
-
-    def test_address_rule_matches_all_layers_and_preserves_plain_metadata(self):
-        modules = [self.hub]
-        for name in ("lab_hook", "collector"):
-            spec = importlib.util.spec_from_file_location("synthetic_" + name, ROOT / "skill/scripts" / (name + ".py"))
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            modules.append(module)
-        for module in modules:
-            with self.subTest(layer=module.__name__):
-                # The outer text patterns reject emails and URLs independently.
-                self.assertEqual([value for value in HOSTILE_METADATA
-                    if value not in ("user@example.invalid", "https://example.invalid")
-                    and module._address_free(value)], [])
-            for value in (*PLAIN_METADATA, "worker [3fa9c1]", "worker [aabbccddeeff]"):
-                with self.subTest(layer=module.__name__, accepted=value):
-                    self.assertTrue(module._address_free(value))
-        for value in PLAIN_METADATA:
-            data = dict(self.data("task.create"), session_id=value, agent_id=value,
-                        task_id=value, teammate_name=value,
-                        lab=dict(agent_id=value, role=value, task_id=value, parent=value))
-            self.assertEqual(self.hub._data("task.create", data), data)
-            self.assertEqual(modules[2]._hook_data("task.create", data), data)
-        for value in ("worker [3fa9c1]", "worker [aabbccddeeff]", "worker [ABCD0123456789ef]"):
-            data = dict(self.data("message.send"), recipient=value)
-            self.assertEqual(self.hub._data("message.send", data), data)
-            self.assertEqual(modules[2]._hook_data("message.send", data), data)
 
     def test_each_kind_has_required_typed_fields_and_drops_content(self):
         for kind in CASES:

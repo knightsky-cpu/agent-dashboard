@@ -6,7 +6,6 @@ import importlib.util
 import io
 import json
 import os
-import random
 import signal
 from pathlib import Path
 import stat
@@ -19,146 +18,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PATH = ROOT / "skill/scripts/agy_hook.py"
-HOSTNAME_ADDRESSES = (
-    "ip192-0-2-1", "v10-0-0-1", "x192-0-2-1", "ip10-0-0-5", "host192_0_2_1",
-    "ip192-0-2-1.lan", "node1-10-0-0-5", "ec2-192-0-2-1", "ip192-0-2-1x",
-    "ip192-0-2-1-999host", "v1-2-3-4", "rc1-2-3-4", "1-2-3-4rc", "192-0-2-1x",
-    "v4-10-0-0-1x", "node12-10-0-0-5", "ec20-192-0-2-1", "host10-192-0-2-1",
-    "vm10_192_0_2_1", "lane2-10-0-1", "x.192-0-2-1", "x:192-0-2-1",
-    "build 192-0-2-1", "a.10-0-0-5.b", "n_.192-0-2-1", "x 192-0-2-1 y")
-
-
-def hostname_neighbour_cases():
-    # Every ASCII letter/digit, plus each punctuation/space neighbour the
-    # field patterns permit. Spaces exercise names; ids reject them earlier.
-    neighbours = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.: -_"
-    cases = []
-    for neighbour in neighbours:
-        for separator in ("-", "_"):
-            for parts, glued in ((("1", "2", "3", "4"), False),
-                                 (("1", "2", "3", "4", "5"), False),
-                                 (("1", "2", "3", "4", "9y"), True)):
-                address = separator.join(parts)
-                for side, left, right in (("left", "x" + neighbour, ""),
-                                          ("right", "", neighbour + "y"),
-                                          ("both", "x" + neighbour, neighbour + "y")):
-                    # A full five-part run remains benign. A glued endpoint
-                    # can be dropped; the five-part glued seed exercises that
-                    # even when the neighbouring character is - or _.
-                    hostile = len(parts) == 4 or glued or neighbour not in "-_"
-                    cases.append((neighbour, separator, len(parts), glued, side,
-                                  hostile, left + address + right))
-    return tuple(cases)
-
-
-HOSTNAME_NEIGHBOURS = hostname_neighbour_cases()
-HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invalid", "999.999.999.999",
-                    "192.0.2.1:8080", "2001:db8::1", "::1", "x-::1", "g::1", "mod::add",
-                    "::ffff:192.0.2.1",
-                    "aa:bb:cc:dd:ee:ff", "host 192.0.2.1", "192.0.2.1.", "   ",
-                    " alpha", "alpha ", "192.0.2.1:8080 [abcd]", "2001:db8::1 [abcd]",
-                    "host 2001:db8::1", "aa-bb-cc-dd-ee-ff",
-                    "host-192.0.2.1", "host_192.0.2.1", "host/192.0.2.1", "x:192.0.2.1",
-                    "lane-192.0.2.1", "a.192.0.2.1", "192.0.2.1-x", "host:192.0.2.1:22",
-                    "192.0.2.1:8080:9", "192.0.2.1:", "192.0.2.1..", "192.0.2.1:22.",
-                    "role 192.0.2.1..", "r:192.0.2.1", "192.0.2.1:8080.", "host 192.0.2.1:8080.",
-                    "2001:db8::1:", "0:1b:63:84:45:e6", "a:b:c:d:e:f", "aabb.ccdd.eeff",
-                    "0x0a.0.0.1", "0300.0250.0.1", "0192.0.2.1", "192.0.2.0001",
-                    "012.0.0.1", "192.000.002.001", "fe80::1%en0", "[::1]:22",
-                    "::ffff:c000:201", "AA:BB:CC:DD:EE:FF:22", "192.0.2.1.:22",
-                    "2001:db8::1.", "fe80::1:22", "v1.2.3.4",
-                    "[2001:db8::1%zone]:8080..", "[2001:db8::1]:8080.%zone",
-                    "label/[2001:db8::1]/label", "host [aabb.ccdd.eeff]:22.",
-                    "label 2001:db8::1%zone.:8080", "0xc0.0x00.0x02.0x01", "0300.0.02.01",
-                    "2001:db8::1.:8080", "aabb.ccdd.eeff:22.", "AA:BB:CC:DD:EE:FF:22.",
-                    "2001:db8::1/64", "label/2001:db8::1/label", "2001:db8::1.%zone",
-                    "2001:db8:0:0:0:0:0:1:8080%en0",
-                    "host-2001:db8::1", "host_2001:db8::1", "host:2001:db8::1", "lane:2001:db8::1",
-                    "x_2001:db8::1", "a.2001:db8::1", "2001:db8::1-x", "2001:db8::1.x",
-                    "x-::ffff:c000:201", "fe80::1.lan", "2001:db8::1-8080",
-                    "host-aa:bb:cc:dd:ee:ff", "host_aa:bb:cc:dd:ee:ff", "x:aa:bb:cc:dd:ee:ff",
-                    "eth0.aa:bb:cc:dd:ee:ff", "host-aa-bb-cc-dd-ee-ff", "host-aabb.ccdd.eeff",
-                    "aabb.ccdd.eeff.local", "nic_00-1b-63-84-45-e6",
-                    "host-2001:db8::1.:8080", "host_2001:db8::1.%zone", "host_aabb.ccdd.eeff:22.",
-                    "2001:db8:1234:5678:9abc:def0:1111:2222",
-                    "host-2001:db8:1234:5678:9abc:def0:1111:2222.dev",
-                    "cafe2001:db8:1234:5678:9abc:def0:1111:2222beef",
-                    "0-1b-63-84-45-e6", "00-1b-63-84-45-6", "a-b-c-d-e-f",
-                    "node1-10-0-0-5", "node1_10_0_0_5", "ec2-192-0-2-1",
-                    "ipv4-192-0-2-1", "host1-192-0-2-1", "eth0-192-0-2-1",
-                    "vm0_192_0_2_1", "v4-10-0-0-1x", "192-0-2-1-2a", "192-0-2-1-1st",
-                    "10-0-0-1-2host", "ip-192-0-2-1", "192_0_2_1",
-                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net") + HOSTNAME_ADDRESSES + tuple(sorted(
-                        {case[-1] for case in HOSTNAME_NEIGHBOURS if case[-2]}))
-PLAIN_METADATA = ("lane-2", "alpha", "v1.2:x", "release-1.2.3", "167772161", "10.1", "127.1",
-                  "0xc0a80001", "1.2.3", "toolu_01ABCdef", "mcp__srv__do_thing", "aabbccddeeff",
-                  "a" * 64, "release-1-2-3-4-5", "codex:lane-1", "mcp__srv__tool", "cafe-bead-face",
-                  "::", ":aa:bb:cc:dd:ee", "aa:bb:cc:dd:ee:", "aabb.ccd.eeff",
-                  "aabb.ccdde.eeff", "aab.ccdd.eeff", "aabb.ccdd.eef",
-                  "v1-2-3", "1192-0-2-1", "192-0-2-1256", "ip1192-0-2-1", "192-0-2-1256x",
-                  "v1..2", "lane..2", "build.1..3", "a.b.c.d.e.f.a.b",
-                  "1-2.lan-3-4", "1-2:x-3-4", "1-2--3-4", "1-2__3-4", "192-0-2-lan1",
-                  "ip-256-0-2-1", "ip-192-0-2-256", "release-1_2_3_4_5",
-                  "abc-01-02-03-04-05-def", "aa-bb-cc-dd-ee-ffg", "gaa-bb-cc-dd-ee-ff")
-# Bare :: remains allowed; dash MACs require alphanumeric boundaries.
-EVIDENCE_ADDRESSES = (
-    "2001:db8::1.com", "2001:db8::1.dev", "fe80::1.arpa", "aabb.ccdd.eeff.com",
-    "aabb.ccdd.eeff:dev", "aa:bb:cc:dd:ee:ff.dev", "0:1b:63:84:45:e6.com",
-    "host-2001:db8::1.dev", "host_aabb.ccdd.eeff.com", "aa:bb:cc:dd:ee:ff:cafe",
-    "2001:db8::1.com [3fa9c1]", "host-2001:db8::1%eth0:8080", "2001:db8::1.cafe",
-    "fe80::1.12", "::1.ad", "aa:bb:cc:dd:ee:ff.cafe", "aa:bb:cc:dd:ee:ff:beef",
-    "aabb.ccdd.eeff.12", "aabb.ccdd.eeff:ad", "2001:db8::1..12", "host2001::1",
-    "x::ffff:c000:201", "hostaa:bb:cc:dd:ee:ff", "xaabb.ccdd.eeff", "hostfe80::1",
-    "portAA:BB:CC:DD:EE:FF", "gaa:bb:cc:dd:ee:ff", "cafe.fe80::1",
-    "beef.aa:bb:cc:dd:ee:ff", "cafe:aa:bb:cc:dd:ee:ff", "beef:aabb.ccdd.eeff",
-    "a.aabb.ccdd.eeff", "a.2001:db8:0:0:0:0:0:1", "cafe:2001:db8:0:0:0:0:0:1",
-    "cafe2001:db8:0:0:0:0:0:1beef", "cafeaabb.ccdd.eeffbeef",
-    "2001:db8:0:0:0:0:0:1:8080%en0", "::1", "g::1", "x::1", "::1.ad", "[::1]:22", "mod::add",
-    "2001:db8:1234:5678:9abc:def0:1111:2222",
-    "cafe:2001:db8:1234:5678:9abc:def0:1111:2222.dev",
-    "cafe2001:db8:1234:5678:9abc:def0:1111:2222beef")
-
-
-def generated_address_matrix():
-    rng = random.Random(731)
-    addresses = ("192.0.2.1", "0xc0.0x00.0x02.0x01", "0300.0.02.01",
-                 "2001:db8:0:0:0:0:0:1", "2001:db8::1", "2001:DB8::ABCD",
-                 "2001:db8:1234:5678:9abc:def0:1111:2222",
-                 "2001:0db8:0000:0000:0000:0000:0000:0001",
-                 "::1", "::ffff:192.0.2.1", "::ffff:c000:201", "fe80::1%zone",
-                 "aa:bb:cc:dd:ee:ff", "AA:BB:CC:DD:EE:FF", "0:1b:63:84:45:e6",
-                 "a:b:c:d:e:f", "aabb.ccdd.eeff", "AABB.CCDD.EEFF", "aa-bb-cc-dd-ee-ff",
-                 "0-1b-63-84-45-e6", "00-1b-63-84-45-6", "a-b-c-d-e-f")
-    words = ("com", "dev", "lan", "cafe", "ad", "beef", "12")
-    hostile = set()
-    while len(hostile) < 6000:
-        address = rng.choice(addresses)
-        # Dash MACs deliberately need alphanumeric boundaries; glued letters
-        # are required for the other address families, including hex words.
-        joins = ("-", "_", ".", ":") if "-" in address else ("", "-", "_", ".", ":")
-        left = rng.choice(("", rng.choice(words) + rng.choice(joins)))
-        right = rng.choice(("", rng.choice(joins) + rng.choice(words)))
-        hostile.add(left + address + right)
-    # Exercise each hostname edge independently and together, including glued
-    # digit prefixes whose whole value must survive tokenization (no suffix cuts).
-    hostile.update(HOSTNAME_ADDRESSES)
-    hostile.update(case[-1] for case in HOSTNAME_NEIGHBOURS if case[-2])
-    for separator in ("-", "_"):
-        for parts in (("192", "0", "2", "1"), ("10", "0", "0", "5"),
-                      ("1", "2", "3", "4"), ("255",) * 4, ("0",) * 4):
-            address = separator.join(parts)
-            for left in ("", "ip", "x", "host", "rc", "node12" + separator):
-                for right in ("", "x", "rc", ".lan", ":x", separator + "999host"):
-                    hostile.add(left + address + right)
-    benign = set(PLAIN_METADATA)
-    while len(benign) < 2200:
-        digits = "".join(rng.choice("0123456789abcdef") for _ in range(rng.randint(7, 40)))
-        benign.add(rng.choice(("toolx-" + str(rng.randrange(10 ** 9)), digits,
-                               "version-%d.%d.%d" % tuple(rng.randrange(100) for _ in range(3)),
-                               "worker [" + digits[:rng.randint(4, 16)] + "]")))
-    # Add controls after generation so every earlier seeded case is retained.
-    benign.update(case[-1] for case in HOSTNAME_NEIGHBOURS if not case[-2])
-    return sorted(hostile), sorted(benign)
+from tests.test_lab_address import CONTENT, HOSTILE_METADATA, PLAIN_METADATA, EVIDENCE_ADDRESSES
 
 CONTENT = {key: "private-%s-marker" % key for key in (
     "lastUserInput", "cwd", "transcriptPath", "artifactDirectoryPath", "modelName",
@@ -1331,11 +1191,11 @@ class AgyHookTests(unittest.TestCase):
 
 
 
-    def test_address_rule_is_identical_to_reviewed_reference(self):
+    def test_append_and_field_patterns_match_reviewed_reference(self):
         def function(path, name):
             return next(node for node in ast.parse(path.read_text()).body
                         if isinstance(node, ast.FunctionDef) and node.name == name)
-        for name in ("_address_free", "_id", "_name"):
+        for name in ("_id", "_name"):
             self.assertEqual(ast.dump(function(PATH, name)),
                              ast.dump(function(ROOT / "skill/scripts/lab_hook.py", name)))
         reference = function(ROOT / "skill/scripts/lab_hook.py", "_append")
@@ -1344,14 +1204,6 @@ class AgyHookTests(unittest.TestCase):
                 node.value = "agy-%s.jsonl"
         self.assertEqual(ast.dump(function(PATH, "_append")), ast.dump(reference))
 
-    def test_seeded_hostile_and_benign_address_matrices(self):
-        hostile, benign = generated_address_matrix()
-        self.assertGreaterEqual(len(hostile), 5000)
-        self.assertGreaterEqual(len(benign), 2000)
-        for value in hostile:
-            self.assertFalse(self.hook._address_free(value), value)
-        for value in benign:
-            self.assertTrue(self.hook._address_free(value), value)
 
     def test_hostile_metadata_is_rejected_in_every_field(self):
         for value in HOSTILE_METADATA:

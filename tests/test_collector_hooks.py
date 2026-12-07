@@ -40,6 +40,201 @@ class HooksTests(CollectorCase):
         return [json.loads(line) for path in sorted((self.home / "spool").glob("*.jsonl"))
                 for line in path.read_bytes().splitlines()]
 
+    def test_shared_contract_revalidates_required_optional_and_lab_fields(self):
+        from tests.test_hub_store_hooks import SHARED_CASES, SHARED_OPTIONAL
+        for harness in ("codex", "agy"):
+            for kind, fields in SHARED_CASES.items():
+                with self.subTest(harness=harness, kind=kind):
+                    data = dict(harness=harness, session_id="session-1", hook_pid=101, **fields)
+                    self.assertEqual(self.collector._hook_data(kind, dict(data, **CONTENT)), data)
+                    full = dict(data, **SHARED_OPTIONAL.get(kind, {}))
+                    full["lab"] = dict(agent_id="lane-1", role="builder", task_id="task-1", parent="lead")
+                    self.assertEqual(self.collector._hook_data(kind, full), full)
+                    for key in data:
+                        missing = dict(data)
+                        missing.pop(key)
+                        with self.assertRaises(ValueError, msg=(harness, kind, key)):
+                            self.collector._hook_data(kind, missing)
+                    invalid = dict(data, ok=1, agent_type="192.0.2.1", parent="10_0.0.1",
+                        error_type="free_text", duration_ms=25, recipient="lane-2",
+                        lab={"parent": "192.0.2.1"})
+                    self.assertEqual(self.collector._hook_data(kind, invalid), data)
+
+    def test_shared_compaction_source_uses_hook_contract_even_with_rollout_fields(self):
+        writer = self.spool()
+        good = dict(harness="codex", session_id="session-1", hook_pid=101, trigger="auto")
+        writer.emit("compaction", dict(good, window_number=2), 1000, 50, adapter="codex-hook")
+        self.assertEqual(self.events()[-1]["data"], good)
+        with self.assertRaises(ValueError):
+            writer.emit("compaction", dict(harness="codex", session_id="../bad", window_number=2),
+                        1000, 50, adapter="codex-hook")
+
+    def test_shared_state_validation_prunes_wrong_prefixes_and_rejects_wrong_types(self):
+        writer = self.spool()
+        for harness in ("codex", "agy"):
+            key = harness + "_hooks"
+            writer.state[key] = {"../bad": {}, "claude-session-1.jsonl": {"offset": -1}}
+            writer.save_state()
+            writer.close()
+            writer = self.spool()
+
+            self.assertEqual(writer.state[key], {})
+            writer.state[key] = []
+            writer.save_state()
+            writer.close()
+            with self.assertRaisesRegex(RuntimeError, "state unreadable"):
+                self.spool()
+            # Repair only this invented test state for the next harness case.
+            state = json.loads((self.home / "state.json").read_text())
+            state[key] = {}
+            (self.home / "state.json").write_text(json.dumps(state))
+            writer = self.spool()
+
+    def test_shared_hooks_roundtrip_through_inbox_spool_read_and_hub(self):
+        from tests.test_lab_address import load
+        from tests.test_hub_store_hooks import SHARED_CASES
+        hub = load("hub_store")
+        codex = load("codex_hook")
+        agy = load("agy_hook")
+        expected = []
+        codex_names = {"tool.start": "PreToolUse", "tool.end": "PostToolUse",
+                      "subagent.start": "SubagentStart", "subagent.stop": "SubagentStop",
+                      "compaction": "PreCompact", "turn.stop": "Stop"}
+        for kind, fields in SHARED_CASES.items():
+            payload = dict(CONTENT, hook_event_name=codex_names[kind], session_id="session-1", **fields)
+            self.assertEqual(codex.main(io.BytesIO(json.dumps(payload).encode()),
+                {"LAB_COLLECTOR_HOME": str(self.home), "LAB_AGENT_ID": "lane-1"}), 0)
+            expected.append((kind, "codex"))
+        for name, kind, fields in (("PreToolUse", "tool.start", {}), ("PostToolUse", "tool.end", {}),
+            ("Stop", "turn.stop", {"terminationReason": "NO_TOOL_CALL"}),
+            ("SessionStart", "subagent.start", {"conversationId": "child-1", "rootConversationId": "session-1"})):
+            payload = dict(hookEventName=name, conversationId="session-1", rootConversationId="session-1",
+                toolCall={"name": "Read", "id": "use-1", "args": CONTENT}, lastUserInput="private-input-marker")
+            payload.update(fields)
+            self.assertEqual(agy.main(io.BytesIO(json.dumps(payload).encode()),
+                {"LAB_COLLECTOR_HOME": str(self.home), "LAB_AGENT_ID": "lane-1"}), 0)
+        writer = self.spool()
+        for harness in ("codex", "agy"):
+            self.collector.ClaudeHooks(self.inbox, mono=self.clock.mono, harness=harness).poll(writer, 1000)
+        # The child has its own file; compare semantic records independent of listing order.
+        expected.extend((kind, "agy") for kind in ("tool.start", "tool.end", "turn.stop", "subagent.start"))
+        self.assertCountEqual([(e["kind"], e["data"]["harness"]) for e in self.events()], expected)
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(self.collector.read_command("read 0", self.home, out, err, 1000), 0)
+        lines = out.getvalue().splitlines()
+        store = hub.Store(self.home / "hub.sqlite")
+        self.addCleanup(store.db.close)
+        self.assertEqual(store.ingest("alpha", json.loads(lines[0]), lines[1:], 0, 1000), (10, 0, False))
+        bodies = store.events_since(0, 20)
+        self.assertTrue(all(body["data"]["lab"] == {"agent_id": "lane-1"} for body in bodies))
+        self.assertNotIn("private-", json.dumps(bodies))
+        self.assertTrue(all("ok" not in body["data"] for body in bodies if body["data"]["harness"] == "codex"))
+
+    def test_shared_inboxes_restart_complete_partial_lines_and_retire(self):
+        writer = self.spool()
+        for harness in ("codex", "agy"):
+            with self.subTest(harness=harness):
+                path = self.inbox / (harness + "-session-1.jsonl")
+                data = dict(harness=harness, session_id="session-1", hook_pid=101,
+                            tool_name="Read", tool_use_id="use-1")
+                raw = self.line(data=data)
+                path.write_bytes(raw + raw[:-1])
+                adapter = self.collector.ClaudeHooks(self.inbox, mono=self.clock.mono, harness=harness)
+                before = len(self.events())
+                adapter.poll(writer, 1000)
+                self.assertEqual(len(self.events()), before + 1)
+                saved = json.loads((self.home / "state.json").read_text())
+                self.assertEqual(saved[harness + "_hooks"][path.name]["offset"], len(raw))
+                writer.close()
+                writer = self.spool()
+                adapter = self.collector.ClaudeHooks(self.inbox, mono=self.clock.mono, harness=harness)
+                adapter.poll(writer, 1001)
+                self.assertEqual(len(self.events()), before + 1)
+                with path.open("ab") as stream:
+                    stream.write(b"\nnot-json\n" + b"x" * 4096 + b"\n" + raw)
+                adapter.poll(writer, 1002)
+                added = self.events()[before:]
+                self.assertEqual([event["kind"] for event in added],
+                    ["tool.start", "tool.start", "adapter.unsupported", "adapter.unsupported", "tool.start"])
+                self.assertTrue(all(event["source"] == dict(adapter=harness + "-hook", version="1")
+                                    for event in added))
+                self.assertEqual([event["data"]["reason"] for event in added[2:4]],
+                                 ["missing or mistyped field", "line too long"])
+                self.assertFalse(path.exists())
+                self.assertEqual(list(self.inbox.glob(".draining-*")), [])
+
+    def test_shared_adapters_are_polled_by_run_loop_and_do_not_cross_consume(self):
+        for harness in ("claude", "codex", "agy"):
+            data = dict(harness=harness, session_id="session-1", hook_pid=101,
+                        tool_name="Read", tool_use_id="use-1", lab={"parent": "lead"}, **CONTENT)
+            (self.inbox / (harness + "-session-1.jsonl")).write_bytes(self.line(data=data))
+        self.assertEqual(self.collector.run(self.home, fake_probe(), False,
+            self.home / "register", self.home / "rollouts", "boot-alpha", lambda pid: "250",
+            lambda key: 1000.0, self.clock.wall, self.clock.mono, self.clock.sleep,
+            max_loops=1, install_signals=False), 0)
+        events = self.events()
+        self.assertEqual([event["kind"] for event in events],
+                         ["collector.start", "host.sample"] + ["tool.start"] * 3)
+        self.assertEqual([event["source"]["adapter"] for event in events[2:]],
+                         ["claude-hook", "codex-hook", "agy-hook"])
+        self.assertNotIn("private-", json.dumps(events))
+
+    def test_shared_retirement_drains_racing_append_and_preserves_fresh_file(self):
+        writer = self.spool()
+        rename = self.collector.os.rename
+        for harness in ("codex", "agy"):
+            with self.subTest(harness=harness):
+                path = self.inbox / (harness + "-session-1.jsonl")
+                data = dict(harness=harness, session_id="session-1", hook_pid=101,
+                            tool_name="Read", tool_use_id="use-1")
+                raw = self.line(data=data)
+                path.write_bytes(raw)
+                adapter = self.collector.ClaudeHooks(self.inbox, mono=self.clock.mono, harness=harness)
+                before = len(self.events())
+                def race(source, destination, **kwargs):
+                    saved = json.loads((self.home / "state.json").read_text())
+                    self.assertEqual(saved[harness + "_hooks"][destination]["offset"], len(raw))
+                    with path.open("ab") as stream:
+                        stream.write(self.line(data=dict(data, tool_use_id="use-2")))
+                    rename(source, destination, **kwargs)
+                    path.write_bytes(self.line(data=dict(data, tool_use_id="use-3")))
+                with patch.object(self.collector.os, "rename", side_effect=race):
+                    adapter.poll(writer, 1000)
+                self.assertEqual([e["data"]["tool_use_id"] for e in self.events()[before:]], ["use-1", "use-2"])
+                self.assertEqual(list(self.inbox.glob(".draining-*")), [])
+                adapter.poll(writer, 1001)
+                self.assertEqual([e["data"]["tool_use_id"] for e in self.events()[before:]], ["use-1", "use-2", "use-3"])
+
+    def test_shared_sources_reject_symlinks_and_mismatched_sessions_or_harnesses(self):
+        writer = self.spool()
+        for harness in ("codex", "agy"):
+            adapter = self.collector.ClaudeHooks(self.inbox, mono=self.clock.mono, harness=harness)
+            path = self.inbox / (harness + "-session-1.jsonl")
+            target = self.home / (harness + "-untouched")
+            target.write_bytes(self.line())
+            path.symlink_to(target)
+            adapter.poll(writer, 1000)
+            self.assertEqual(self.events(), [])
+            self.assertEqual(target.read_bytes(), self.line())
+            path.unlink()
+            os.mkfifo(path)
+            adapter.poll(writer, 1001)
+            self.assertEqual(self.events(), [])
+            path.unlink()
+        before = 0
+        for harness in ("codex", "agy"):
+            adapter = self.collector.ClaudeHooks(self.inbox, mono=self.clock.mono, harness=harness)
+            path = self.inbox / (harness + "-session-1.jsonl")
+            good = dict(harness=harness, session_id="session-1", hook_pid=101,
+                        tool_name="Read", tool_use_id="use-1")
+            path.write_bytes(self.line(data=dict(good, harness="claude")) +
+                             self.line(data=dict(good, session_id="session-2")))
+            adapter.poll(writer, 1002)
+            added = self.events()[before:]
+            self.assertEqual([e["kind"] for e in added], ["adapter.unsupported"] * 2)
+            self.assertTrue(all(e["data"]["adapter"] == harness + "-hook" for e in added))
+            before += 2
+
     def test_emit_restart_partial_line_and_content_allowlist(self):
         raw = self.line()
         self.path.write_bytes(raw + raw[:-1])
