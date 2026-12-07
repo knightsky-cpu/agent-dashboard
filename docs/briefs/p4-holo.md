@@ -78,6 +78,12 @@ Branch `p4/holo`, base LH2b as committed (the lead names the hash). Same files a
 5. **The lead's visual items (minor):** VR1 cluster labels use the same collision rule as agent labels (focused cluster first, then by busy count; a label that cannot be placed is dropped whole, never partly hidden behind another plate); VR2 the overview frames to the nodes' actual extent plus a margin, not to the never-observed shells, so at 704, 786 and 1440 wide the clouds use most of the canvas width. Keep 1 and 12 machines inside the frame.
 6. **Nits:** review N1 (`focusOutput` written only when its content changes), N2 (status rank lookups with a null-prototype map), N3 (remove the duplicate trailing tests; add one for `n.machine` in `domSig`); XC17-6 separate tests for the 8 px movement cancel and the pointercancel cancel.
 
+### LH2d · two tests that can fail (lead, 2026-12-06)
+Branch `p4/holo`, base LH2c as committed (the lead names the hash). Files: `tests/js/ops-holo-view.test.mjs` only (tests only; production unchanged unless a test shows a real defect). Echo review 26 found LH2c's production behaviour sound and two of its tests unable to fail; the lead reproduced F2. Evidence: `.tmp/lane-h/evidence-lh2c/agy-26.md`. Show each mutant in a scratch copy under `.tmp/lane-h/` and the test that fails on it.
+1. **Slot retention (blocking; review F1).** Drive `placeLabels` past the 3-draw residence hold (to draw 4 or later) so the test fails when `old && free(old) ? old :` is removed and the label jumps to another slot.
+2. **Hostile status ranks (blocking; review F2).** Use ids that do not already sort into the expected order (for example `aaa-hostile` with status `constructor`, `toString` and `__proto__`), so the test fails when `rank` is a plain object.
+3. **Nit (review F3):** pin `frame()`'s pre-check to the rAF timestamp with a 120 Hz case where `performance.now()` runs ahead.
+
 ### LH3 · wiring and retiring the Tree
 Files: `dock.js`, `views.js`, `main.js` (keys), `ui-state.js` (the `tree` to `holo` migration only), `index.html` only if a stylesheet must be listed, the help text, their tests, and removing `tree-view.js`, `tree-layout.js` and their tests. The switch reads Holo | Ring everywhere; T becomes H for Holo (T kept as an alias); `/ops` and `/view/graph` both work in every dock state, including LP8's expanded view.
 
