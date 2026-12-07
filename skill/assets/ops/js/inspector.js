@@ -246,16 +246,53 @@ export function bindOutsideCard(card, isOpen, close, target = card.ownerDocument
   return () => { for (const [name, handler] of bindings) target.removeEventListener(name, handler, options); };
 }
 
+// Inspector and Holo share the visible viewport, including WebKit viewport shifts.
+const cardViewports = new WeakMap();
+export function bindCardViewport(doc) {
+  let entry = cardViewports.get(doc);
+  if (!entry) {
+    const win = doc.defaultView, root = doc.documentElement;
+    const header = doc.querySelector?.('#hdr');
+    const update = () => {
+      const view = win.visualViewport;
+      const values = { '--card-vw': view?.width ?? win.innerWidth, '--card-vh': view?.height ?? win.innerHeight,
+        '--card-vx': view?.offsetLeft ?? 0, '--card-vy': view?.offsetTop ?? 0,
+        '--card-header-height': header?.getBoundingClientRect().height ?? 48 };
+      for (const [key, value] of Object.entries(values)) if (Number.isFinite(value)) root.style.setProperty(key, value + 'px');
+    };
+    const observer = header && win.ResizeObserver ? new win.ResizeObserver(update) : null;
+    observer?.observe(header);
+    win.addEventListener('resize', update);
+    win.visualViewport?.addEventListener('resize', update);
+    win.visualViewport?.addEventListener('scroll', update);
+    update();
+    entry = { count: 0, destroy() {
+      observer?.disconnect(); win.removeEventListener('resize', update);
+      win.visualViewport?.removeEventListener('resize', update); win.visualViewport?.removeEventListener('scroll', update);
+      for (const key of ['--card-vw', '--card-vh', '--card-vx', '--card-vy', '--card-header-height']) root.style.removeProperty(key);
+    } };
+    cardViewports.set(doc, entry);
+  }
+  entry.count++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--entry.count === 0) { entry.destroy(); cardViewports.delete(doc); }
+  };
+}
+
 // DOM: el is #insp (role dialog). ctx.selected() is the open ref; ctx.openInspector(null) closes it.
 export function mount(el, ctx) {
   const doc = el.ownerDocument, win = doc.defaultView;
+  const unbindViewport = bindCardViewport(doc);
   el.setAttribute('role', 'dialog');
   el.setAttribute('tabindex', '-1');
   el.hidden = true;
   let shown = null;
   let unlock = null;
   const syncLock = () => {
-    const sheet = !el.hidden && win.innerWidth <= 1180;
+    const sheet = !el.hidden && win.innerWidth < 900;
     el.setAttribute('aria-modal', String(sheet));
     if (sheet && !unlock) unlock = lockCardScroll(doc);
     else if (!sheet && unlock) { unlock(); unlock = null; }
@@ -296,6 +333,7 @@ export function mount(el, ctx) {
     resize() {},
     destroy() {
       unbindOutside();
+      unbindViewport();
       if (unlock) { unlock(); unlock = null; }
       el.removeAttribute('aria-modal');
       win.removeEventListener('resize', syncLock);

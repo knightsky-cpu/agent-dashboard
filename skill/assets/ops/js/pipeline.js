@@ -4,6 +4,7 @@
 // a pulse with an exact Claude pid join lights its card, every other pulse lights its machine's lane. Columns are
 // roles from the record's kind, not live stages. The helpers above mount() are pure and unit tested; mount()
 // (DOM, canvas) is covered by the headless checks.
+import { bindTapGuard } from './tap.js';
 import { esc as escape, hex, MB } from './fmt.js';
 import { ROLES, viewLayout, widthTier } from './tiers.js';
 import { rate as rateOf, emptyText } from './derive.js';
@@ -358,18 +359,19 @@ export function mount(el, ctx) {
     if (R.roles[role]) R.roles[role].button.focus({ preventScroll: true });
   }
 
+  const taps = bindTapGuard(root, '[data-port],.ag');
   const onClick = e => {
     if (e.target === R.popover || (R.dialog.contains(e.target) && e.target.closest('[data-close]'))) { closePopover(); return; }
     if (R.dialog.contains(e.target)) return;
     const port = e.target.closest('[data-port]');
-    if (port && root.contains(port)) { openCard(port, port.dataset.port, 'port'); return; }
+    if (port && root.contains(port)) { if (!taps.accept(e, port)) return; openCard(port, port.dataset.port, 'port'); return; }
     const role = e.target.closest('[data-role-focus]');
     if (role) { setUi({ role: role.dataset.roleFocus }); return; }
     if (e.target.closest('[data-all-roles]')) { clearRole(); return; }
     if (e.target.closest('[data-activity-toggle]')) { setUi({ activityCollapsed: !ui().activityCollapsed }); return; }
     if (e.target.closest('.pl-lgc')) { if (ctx.setUi) ctx.setUi({ legend: true }); return; }
     const a = e.target.closest('.ag');
-    if (a && root.contains(a)) pick(a, false);
+    if (a && root.contains(a) && taps.accept(e, a)) pick(a, e.detail === 0);
   };
   const onKey = e => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('ag')) { e.preventDefault(); pick(e.target, true); }
@@ -625,6 +627,7 @@ export function mount(el, ctx) {
       if (last) render(last, new Set(['ui']));
     },
     destroy() {
+      taps.destroy();
       closePopover();
       for (const t of timers) win.clearTimeout(t);
       timers.clear();

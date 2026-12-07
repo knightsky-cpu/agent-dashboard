@@ -1,9 +1,10 @@
 // Holo Space: machine clouds and observed delegate/message links from hook metadata.
+import { bindTapGuard } from './tap.js';
 import { esc, hex } from './fmt.js';
 import { layoutHolo, foldHoloEvidence } from './holo-layout.js';
 import { camera, cameraMatrix, orbit, inertia, flyTo, project, hitTest } from './holo-math.js';
 import { activityHTML } from './ring-view.js';
-import { inspectorHTML, lockCardScroll, bindOutsideCard } from './inspector.js';
+import { inspectorHTML, lockCardScroll, bindOutsideCard, bindCardViewport } from './inspector.js';
 
 const TAU = Math.PI * 2;
 const memories = new WeakMap(); // One graph per document; transient, never persisted.
@@ -159,7 +160,7 @@ export function mount(el, ctx) {
   let velocity = {}, flight = null, projected = [], popId = null, opener = null, unlock = null, domSig = '';
   let lastDrawAt = -Infinity, drawWanted = false;
   let width = 0, height = 0, dpr = 1, touched = false, pointers = new Map(), gesture = null, lastTap = null, absorbedTap = null;
-  const bindings = [], marks = new Map(), nameSlots = new Map();
+  const bindings = [bindCardViewport(doc)], marks = new Map(), nameSlots = new Map();
   let effects = [], previousEvent = null;
   const labelsSettling = () => width > 0 && height > 0 && [...nameSlots.values()].some(p =>
     (p.pending !== undefined && p.stable < 3) || (p.visible && p.shown < 3));
@@ -493,13 +494,15 @@ export function mount(el, ctx) {
     unlock = lockCardScroll(doc); pop.hidden = false; cardHTML(); dialog.scrollTop = 0; dialog.scrollLeft = 0;
     details.querySelector('[data-close]')?.focus({ preventScroll: true }); refresh();
   }
+  const taps = bindTapGuard(el, '[data-go],[data-node]');
+  bindings.push(() => taps.destroy());
   on(el, 'click', e => {
     const b = e.target.closest('button');
     if (b && el.contains(b)) {
       if (b.hasAttribute ? b.hasAttribute('data-close') : b.getAttribute('data-close') !== null) { closeCard(); return; }
       if (b.dataset.machine !== undefined) fly(b.dataset.machine);
-      else if (b.dataset.go !== undefined) openCard(b.dataset.go, e.detail === 0, b);
-      else if (b.dataset.node !== undefined) openCard(b.dataset.node, e.detail === 0, b);
+      else if (b.dataset.go !== undefined) { if (taps.accept(e, b)) openCard(b.dataset.go, e.detail === 0, b); }
+      else if (b.dataset.node !== undefined) { if (taps.accept(e, b)) openCard(b.dataset.node, e.detail === 0, b); }
       else if (b.dataset.action) action(b.dataset.action);
     }
   });
@@ -514,7 +517,7 @@ export function mount(el, ctx) {
     if (Object.hasOwn(actions, e.key)) action(actions[e.key]);
     else if (e.key === '0') overview();
     else if (/^[1-9]$/.test(e.key)) { const m = mem.scene?.clusters[Number(e.key) - 1]; if (m) fly(m.id); else return; }
-    else if (e.key === 'Enter') { const n = mem.scene?.byId[mem.node] || mem.scene?.nodes.find(n => !mem.focus || n.machine === mem.focus); if (n) openCard(n.id, true, e.target.closest('[data-node]') || stage); }
+    else if (e.key === 'Enter' || e.key === ' ') { const n = mem.scene?.byId[mem.node] || mem.scene?.nodes.find(n => !mem.focus || n.machine === mem.focus); if (n) openCard(n.id, true, e.target.closest('[data-node]') || stage); }
     else return;
     e.preventDefault();
   });
@@ -538,9 +541,13 @@ export function mount(el, ctx) {
     const matrix = cameraMatrix(mem.cam), factor = mem.cam.radius / Math.max(1, height);
     mem.cam = orbit(mem.cam, { pan: [0, 1, 2].map(i => (-matrix[i] * dx + matrix[i + 3] * dy) * factor) });
   }
+  const plotTaps = bindTapGuard(cv, e => e.target === cv
+    ? pickNode(projected, point(e), e.pointerType === 'mouse' ? 14 : 22)?.id || cv : null);
+  bindings.push(() => plotTaps.destroy());
+  on(doc, 'scroll', e => { if (e.target === doc || e.target === win || e.target?.contains?.(cv)) cancelTap(); }, true);
   on(cv, 'pointerdown', e => {
     const p = point(e);
-    const primary = e.button === undefined || e.button === 0;
+    const primary = e.isPrimary !== false && (e.button === undefined || e.button === 0);
     if (!primary || (lastTap && (perf() - lastTap.at >= 330 || Math.hypot(p.x - lastTap.x, p.y - lastTap.y) >= 34))) cancelTap();
     // The second press owns the decision until release, even across the timer's
     // original deadline. Movement/cancel still discards both pending clicks.
@@ -553,7 +560,7 @@ export function mount(el, ctx) {
     if (!absorb) { absorbedTap = null; interact(); }
     stage.focus({ preventScroll: true });
     cv.setPointerCapture(e.pointerId); pointers.set(e.pointerId, point(e));
-    if (pointers.size === 1) gesture = { primary: primary && !absorb, double, absorb, pan: e.button === 2, moved: 0, multi: false, at: perf(), start: perf(), last: perf() };
+    if (pointers.size === 1) gesture = { primary: primary && !absorb, double, absorb, pan: e.button === 2, origin: p, moved: 0, multi: false, at: perf(), start: perf(), last: perf() };
     else {
       const [a, b] = [...pointers.values()];
       cancelTap(); gesture.multi = true; gesture.pinch = Math.hypot(a.x - b.x, a.y - b.y) || 1;
@@ -562,10 +569,10 @@ export function mount(el, ctx) {
   on(cv, 'pointermove', e => {
     const old = pointers.get(e.pointerId); if (!old || !gesture) return;
     const p = point(e), dx = p.x - old.x, dy = p.y - old.y;
-    pointers.set(e.pointerId, p); gesture.moved += Math.abs(dx) + Math.abs(dy);
+    pointers.set(e.pointerId, p); gesture.moved = Math.max(gesture.moved, Math.hypot(p.x - gesture.origin.x, p.y - gesture.origin.y));
     if (e.buttons !== undefined && e.buttons !== 1 && !gesture.pan) cancelTap();
-    if (gesture.absorb && gesture.moved < 8) return;
-    if (gesture.moved >= 8) { if (gesture.absorb) { gesture.absorb = false; interact(); } cancelTap(); }
+    if (gesture.absorb && gesture.moved < 10) return;
+    if (gesture.moved >= 10) { if (gesture.absorb) { gesture.absorb = false; interact(); } cancelTap(); }
     const dt = Math.max(8, perf() - gesture.last); gesture.last = perf();
     if (pointers.size > 1) {
       const [a, b] = [...pointers.values()], distance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
@@ -589,7 +596,7 @@ export function mount(el, ctx) {
     if (cv.hasPointerCapture?.(e.pointerId)) cv.releasePointerCapture(e.pointerId);
     if (e.type !== 'pointerup') { velocity = {}; cancelTap(); }
     if (!pointers.size && gesture) {
-      if (e.type === 'pointerup' && gesture.primary && !gesture.multi && gesture.moved < 8 && perf() - gesture.start < 450 && !gesture.pan) {
+      if (e.type === 'pointerup' && gesture.primary && !gesture.multi && gesture.moved < 10 && !gesture.pan && plotTaps.accept(e)) {
         velocity = {}; const p = point(e), at = perf();
         if (gesture.double && lastTap && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 34) {
           cancelTap();

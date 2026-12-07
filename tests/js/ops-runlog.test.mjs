@@ -43,6 +43,7 @@ function scroller(view, overrides = {}) {
     removeEventListener(k, fn) { if (listeners.get(k) === fn) listeners.delete(k); },
   };
   const el = {
+    ownerDocument: { defaultView: {}, addEventListener() {}, removeEventListener() {} },
     get innerHTML() { return html; }, set innerHTML(v) { html = v; },
     querySelector(sel) {
       const name = /data-part="([\w-]+)"/.exec(sel)?.[1];
@@ -59,7 +60,7 @@ function scroller(view, overrides = {}) {
     render(s, dirty = ['log']) { h.render(s, new Set(dirty)); },
     replay(value) { replay = value; },
     scroll(value) { log.scrollTop = value; listeners.get('scroll')?.(); },
-    click(selector, id) { handlers.click({ target: { closest: s => s === selector ? { dataset: { ev: String(id) } } : null } }); },
+    click(selector, id) { handlers.click({ type: 'click', detail: 0, target: { closest: s => s === selector ? { dataset: { ev: String(id) } } : null } }); },
     anchor() { const r = rows.find(r => r.getBoundingClientRect().bottom > 51); return r && [r.id, r.getBoundingClientRect().top]; },
   };
 }

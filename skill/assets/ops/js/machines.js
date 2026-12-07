@@ -2,6 +2,7 @@
 // Option D prototype. The HTML builders are pure and exported for node tests; mount() is the thin
 // DOM part. Never renders the machine `host` field. No sparkline (no history route yet) and no
 // tailnet/RTT row (nothing measures it). All data text through esc, all colours through hex.
+import { bindTapGuard } from './tap.js';
 import { esc, hex, GB, MB, RATE, dur, withKey } from './fmt.js';
 import { viewLayout } from './tiers.js';
 import { machineOf, hostOf } from './views.js';
@@ -290,15 +291,17 @@ export function mount(el, ctx) {
     if (typeof c.setUi === 'function') c.setUi({ machineDetails: list });
     paint(new Set([id]));
   }
+  const taps = bindTapGuard(el, '[data-ev],.mc');
   const onClick = e => {
     const ev = e.target.closest('[data-ev]');
     if (ev && el.contains(ev)) {
+      if (!taps.accept(e, ev)) return;
       if (typeof c.openInspector === 'function') c.openInspector({ type: 'event', id: Number(ev.dataset.ev), host: ev.dataset.host });
       return;
     }
     if (e.target.closest('.hd')) return;
     const m = e.target.closest('.mc');
-    if (m && el.contains(m)) toggle(m.dataset.m);
+    if (m && el.contains(m) && taps.accept(e, m)) toggle(m.dataset.m);
   };
   const onKey = e => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('mc')) {
@@ -331,6 +334,7 @@ export function mount(el, ctx) {
     },
     resize() { columns(); },
     destroy() {
+      taps.destroy();
       if (ro) ro.disconnect();
       el.removeEventListener('click', onClick);
       el.removeEventListener('keydown', onKey);

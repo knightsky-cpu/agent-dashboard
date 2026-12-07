@@ -89,7 +89,7 @@ function dom() {
   return { doc, el };
 }
 function fire(target, type, extra = {}) {
-  const e = { target, key: '', preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra };
+  const e = { target, type, detail: 0, key: '', preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra };
   const path = [];
   for (let n = target; n; n = n.parentNode) path.push(n);
   for (const n of path.slice().reverse()) {
@@ -375,7 +375,7 @@ test('LP8b: inspector sheets block page shortcuts while side inspectors and clos
   x.ctx.openInspector({ type: 'machine', id: 'alpha' }); handle.render(x.s);
   win.innerWidth = 1181; fire(x.doc, 'resize');
   fire(x.doc.body, 'keydown', { key: 'r' }); assert.equal(x.ctx.ui.mode, 'ring', 'side inspector permits shortcuts');
-  win.innerWidth = 1180; fire(x.doc, 'resize');
+  win.innerWidth = 899; fire(x.doc, 'resize');
   fire(x.doc.body, 'keydown', { key: 't' }); assert.equal(x.ctx.ui.mode, 'ring', 'sheet boundary resumes after resize');
   handle.destroy();
   fire(x.doc.body, 'keydown', { key: 't' }); assert.equal(x.ctx.ui.mode, 'holo', 'unmount releases modal boundary');
@@ -815,7 +815,7 @@ test('LP7: side inspector stays unlocked and becomes a locked sheet on resize', 
   const x = setup('ops'), root = x.doc.documentElement, win = x.doc.defaultView;
   win.innerWidth = 1440; const ins = sheetInspector(x);
   assert.equal(root.classList.contains('card-open'), false);
-  win.innerWidth = 1180; fire(x.doc, 'resize');
+  win.innerWidth = 899; fire(x.doc, 'resize');
   assert.equal(root.classList.contains('card-open'), true);
   ins.handle.destroy(); assert.equal(root.classList.contains('card-open'), false);
   x.handle.destroy();
@@ -834,8 +834,9 @@ test('LP7: CSS puts scrolling inside the bounded card with safe-area clearance a
   assert.match(chrome, /html\.card-open body\{[^}]*position:fixed[^}]*top:var\(--card-scroll-top/);
   const insp = chrome.match(/\.insp\{([^}]+)\}/)[1];
   assert.match(insp, /overscroll-behavior:contain/);
-  const sheet = [...chrome.matchAll(/\.insp\{([^}]+)\}/g)].at(-1)[1];
-  assert.match(sheet, /bottom:calc\([^;]*safe-area-inset-bottom/);
+  const sheet = chrome.match(/\.insp,html\.dk-max #insp\{([^}]+)\}/)[1];
+  assert.match(sheet, /max-height:calc\([^;]*safe-area-inset-bottom/);
+  assert.match(sheet, /top:calc\([^;]*card-header-height/);
   assert.match(sheet, /box-sizing:border-box/);
   const spans = chrome.match(/\.evl li span\{([^}]+)\}/)[1];
   assert.match(spans, /white-space:normal/); assert.match(spans, /overflow-wrap:anywhere/);
@@ -843,29 +844,7 @@ test('LP7: CSS puts scrolling inside the bounded card with safe-area clearance a
   assert.match(chrome, /\.evl li>span:only-child\{grid-column:1\/-1/);
 });
 
-test('LP8b: winning expanded inspector sheet height clears both safe areas even on a short phone', () => {
-  // Source/cascade arithmetic only. Browser scrolling and WebKit remain lead-owned checks.
-  const rules = [...(css('chrome') + '\n' + css('dock')).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-    .filter(([, selector]) => ['.insp', 'html.dk-max .insp'].includes(selector.trim()));
-  for (const dynamic of [false, true]) for (const height of [320, 382, 562]) for (const rem of [16, 20]) {
-    let winner = '', specificity = -1;
-    for (const [, selector, block] of rules) {
-      const score = selector.trim() === 'html.dk-max .insp' ? 2 : 1;
-      for (const [, value] of block.matchAll(/(?:^|;)\s*max-height:([^;]+)/g)) {
-        if (!dynamic && value.includes('dvh')) continue;
-        if (score >= specificity) { winner = value; specificity = score; }
-      }
-    }
-    const numeric = winner.replace(/env\(safe-area-inset-top,0px\)/g, '44')
-      .replace(/env\(safe-area-inset-bottom,0px\)/g, '34')
-      .replace(/([\d.]+)(?:dvh|vh)/g, (_, n) => Number(n) * height / 100)
-      .replace(/([\d.]+)rem/g, (_, n) => Number(n) * rem);
-    const cap = vm.runInNewContext(numeric, { min: Math.min, calc: n => n });
-    const bottom = 4.5 * rem + 34, top = height - bottom - cap;
-    assert.ok(top >= 44 + rem, `top ${top}px intrudes into safe area with ${winner}`);
-    assert.ok(cap > 0 && cap <= .72 * height);
-  }
-});
+// PW1 computed cascade geometry, including maximised dock specificity, lives in ops-card-geometry.test.mjs.
 
 test('LP7: layout never writes the unused --ah property on either surface', () => {
   for (const view of ['pipeline', 'ops']) {

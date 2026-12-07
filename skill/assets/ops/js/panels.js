@@ -2,6 +2,7 @@
 // accounts slot that accounts-slot.js fills. The HTML builders are pure; mount() writes the shell
 // once and then rebuilds only the parts whose dirty keys changed. Every data string goes through
 // esc and every colour through hex. The machine `host` field is never read.
+import { bindTapGuard } from './tap.js';
 import { esc, hex } from './fmt.js';
 import { norm } from './provenance.js';
 import { emptyText, dispatch, tokens, contexts } from './derive.js';
@@ -255,6 +256,7 @@ export function mount(el, ctx = {}) {
   if (P.log && typeof P.log.addEventListener === 'function') P.log.addEventListener('scroll', onScroll);
   countButton();
 
+  const taps = bindTapGuard(el, '[data-ev]');
   const onClick = e => {
     if (e.target.closest('[data-log-new]')) { newest(); return; }
     if (e.target.closest('[data-log-toggle]')) {
@@ -263,7 +265,7 @@ export function mount(el, ctx = {}) {
       return;
     }
     const row = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-ev]') : null;
-    if (!row || !row.dataset) return;
+    if (!row || !row.dataset || !taps.accept(e, row)) return;
     const id = Number(row.dataset.ev);
     if (Number.isInteger(id) && id > 0 && typeof ctx.openInspector === 'function') ctx.openInspector({ type: 'event', id }, displayed.find(e => e.id === id));
   };
@@ -303,6 +305,7 @@ export function mount(el, ctx = {}) {
     },
     resize() {},
     destroy() {
+      taps.destroy();
       el.removeEventListener('click', onClick);
       if (P.log && typeof P.log.removeEventListener === 'function') P.log.removeEventListener('scroll', onScroll);
       if (acct && typeof acct.destroy === 'function') { try { acct.destroy(); } catch (e) { /* the panel owns its errors */ } }

@@ -3,6 +3,7 @@
 // side column. Observed hook links are chords; observed events pulse a joined node or its machine arc.
 // Two canvases: static geometry/links and event pulse rings.
 // The helpers above mount() are pure and unit tested; mount() (DOM, canvas) is covered by the headless checks.
+import { bindTapGuard } from './tap.js';
 import { esc as escape, hex } from './fmt.js';
 import { allocRing, nodeAngles, fitRing, chordPts } from './ring-layout.js';
 import { rate as rateOf, emptyText, counters } from './derive.js';
@@ -447,7 +448,8 @@ export function mount(el, ctx) {
     if (model && ctx.invalidate) ctx.invalidate('ui');
   };
   const nodeOf = e => { const b = e.target.closest && e.target.closest('.rg-n'); return b && nodesEl.contains(b) ? b : null; };
-  const onClick = e => { const b = nodeOf(e); if (b) ctx.pick(b.dataset.id, e.detail === 0); };
+  const taps = bindTapGuard(el, '.rg-n,[data-go]');
+  const onClick = e => { const b = nodeOf(e); if (b && taps.accept(e, b)) ctx.pick(b.dataset.id, e.detail === 0); };
   const onOver = e => { const b = nodeOf(e); if (b) setHov(b.dataset.id, true); };
   const onOut = e => { const b = nodeOf(e); if (b && !(e.relatedTarget && b.contains(e.relatedTarget)) && doc.activeElement !== b) setHov(null); };
   const onFocus = e => { const b = nodeOf(e); if (b) { setRove(b.dataset.id); setHov(b.dataset.id, true); } };
@@ -466,7 +468,7 @@ export function mount(el, ctx) {
     const lg = e.target.closest('[data-lg]');
     if (lg && ctx.setUi) { ctx.setUi({ legend: lg.dataset.lg === 'show' }); return; }
     const b = e.target.closest('[data-go]');
-    if (b) ctx.pick(b.dataset.go, e.detail === 0);
+    if (b && taps.accept(e, b)) ctx.pick(b.dataset.go, e.detail === 0);
   };
   const onSideOver = e => { const b = e.target.closest('[data-go]'); setHov(b ? b.dataset.go : null, false); };
   const onSideLeave = () => setHov(null);
@@ -484,6 +486,7 @@ export function mount(el, ctx) {
     render,
     resize() { layoutSig = ''; },
     destroy() {
+      taps.destroy();
       nodesEl.removeEventListener('click', onClick);
       nodesEl.removeEventListener('pointerover', onOver);
       nodesEl.removeEventListener('pointerout', onOut);

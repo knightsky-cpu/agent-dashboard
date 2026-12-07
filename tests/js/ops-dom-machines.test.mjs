@@ -226,7 +226,7 @@ test('grid for /view/machines from tiers.viewLayout: one column at 382x562', () 
 // Exercise the real mount lifecycle; this fake has no layout engine and proves no rendered fit.
 function mountedMachines(view) {
   const win = { innerWidth: 382, innerHeight: 562 }, writes = [];
-  const el = { ownerDocument: { defaultView: win, querySelector: () => true }, dataset: {}, innerHTML: '',
+  const el = { ownerDocument: { defaultView: win, querySelector: () => true, addEventListener() {}, removeEventListener() {} }, dataset: {}, innerHTML: '',
     style: new Proxy({}, { set(o, k, v) { writes.push([k, v]); o[k] = v; return true; } }),
     classList: { add() {}, toggle() {}, remove() {} },
     addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [] };

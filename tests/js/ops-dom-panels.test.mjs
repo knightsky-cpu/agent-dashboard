@@ -196,6 +196,7 @@ const fakeEl = () => {
   const part = sel => (parts[sel] = parts[sel] || { innerHTML: '', textContent: '', set: 0, setAttribute() {} });
   return {
     parts, handlers, _html: '', writes: 0,
+    ownerDocument: { defaultView: {}, addEventListener() {}, removeEventListener() {} },
     get innerHTML() { return this._html; },
     set innerHTML(v) { this._html = v; this.writes++; },
     querySelector(sel) { return /data-part|#acctSlot/.test(sel) && this._html.includes(sel.replace(/^#/, 'id="').replace(/^\[data-part="(\w+)"\]$/, 'data-part="$1"')) ? part(sel) : null; },
@@ -241,9 +242,9 @@ test('mount: clicking a log row with an id opens the inspector with that event',
   const el = fakeEl(), ctx = ctxOf(), h = mount(el, ctx);
   h.render(full(), new Set(['log']));
   const row = id => ({ closest: sel => (sel === '[data-ev]' && id !== null ? { dataset: { ev: String(id) } } : null) });
-  el.handlers.click({ target: row(21) });
-  el.handlers.click({ target: row(null) });
-  el.handlers.click({ target: { closest: () => ({ dataset: { ev: 'abc' } }) } });
+  el.handlers.click({ type: 'click', detail: 0, target: row(21) });
+  el.handlers.click({ type: 'click', detail: 0, target: row(null) });
+  el.handlers.click({ type: 'click', detail: 0, target: { closest: () => ({ dataset: { ev: 'abc' } }) } });
   assert.deepEqual(ctx.opened, [{ type: 'event', id: 21 }]);
   h.destroy();
   assert.equal(el.handlers.click, undefined);

@@ -107,7 +107,7 @@ function dom() {
   return { doc, el };
 }
 function fire(target, type, extra = {}) {
-  const e = { target, type, key: '', preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; },
+  const e = { target, type, detail: 0, key: '', preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; },
     stopImmediatePropagation() { this.stopped = true; this.immediate = true; }, ...extra };
   const path = [];
   for (let n = target; n; n = n.parentNode) path.push(n);
@@ -222,7 +222,7 @@ test('LH3c real page Escape closes the Holo card before clearing its remembered 
   assert.equal(saved.at(-1).role, 'plan');
   const row = doc.querySelector('.hv-node');
   assert.ok(row, 'feed and real dock render the Holo agent list');
-  fire(row, 'click', { detail: 1 });
+  pointerClick(row);
   const pop = doc.querySelector('.hv-pop');
   assert.equal(pop.hidden, false);
   assert.equal(doc.activeElement.getAttribute('data-close'), '');
@@ -282,7 +282,11 @@ function setup({ view = 'graph', width = 382, reduced = false, initialRender = t
     set shown(v) { shown = v; }, set rm(v) { rm = v; }, set now(v) { now = v; },
     q: sel => el.querySelector(sel) || doc.querySelector(sel) };
 }
-const click = (x, selector) => { const b = x.q(selector); assert.ok(b, selector); fire(b, 'click', { detail: 1 }); };
+const pointerClick = target => {
+  const point = { pointerId: 91, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 40, clientY: 40 };
+  fire(target, 'pointerdown', point); fire(target, 'pointerup', point); fire(target, 'click', { detail: 1 });
+};
+const click = (x, selector) => { const b = x.q(selector); assert.ok(b, selector); pointerClick(b); };
 const readout = x => x.q('.hv-camera').textContent;
 const seenEvent = (s, id = 1, pid = 42, at = NOW) => {
   const a = s.machines[0].agents[0];
@@ -987,7 +991,7 @@ for(const how of ['movement','pointercancel']) test(`LH2c pending tap cancels on
   tapAt(x,p);
   const e={pointerId:2,pointerType:'touch',button:0,clientX:p.x,clientY:p.y};
   fire(x.q('canvas'),'pointerdown',e);
-  if(how==='movement') fire(x.q('canvas'),'pointermove',{...e,clientX:p.x+8});
+  if(how==='movement') fire(x.q('canvas'),'pointermove',{...e,clientX:p.x+10});
   else fire(x.q('canvas'),'pointercancel',e);
   x.tick(400); assert.equal(x.q('.hv-pop').hidden,true);
 });
@@ -2332,7 +2336,7 @@ for (const mode of ['ring', 'holo']) test(`HP1 real page ${mode} card opens and 
   fire(dock.querySelector('.dk-max .ic'), 'click'); flush();
   assert.equal(dock.dataset.state, 'max');
   const opener = dock.querySelector(mode === 'ring' ? '.rg-n' : '[data-node]');
-  fire(opener, 'click', { detail: 1 }); flush();
+  pointerClick(opener); flush();
   assert.equal(dock.dataset.state, 'max');
   assert.equal(doc.documentElement.classList.contains('dk-max'), true);
   const card = mode === 'ring' ? doc.getElementById('insp') : doc.querySelector('.hv-pop');
@@ -2525,4 +2529,88 @@ test('HP1b inspector does not steal a tap from an upper pipeline card', t => {
   assert.equal(x.doc.documentElement.classList.contains('card-open'), true);
   iosTap(x.q('.hv-scene')); inspector.render(x.s);
   assert.equal(el.hidden, true, 'outside dismissal resumes once the upper card closes');
+});
+
+// PW1: real mounted openers receive complete pointer and scroll sequences.
+async function pwOpener(t, kind) {
+  const x = setup({ reduced: true, docked: kind.startsWith('ring'), width: 786 });
+  t.after(() => x.handle.destroy());
+  let target, opened, extra;
+  if (kind.startsWith('ring')) {
+    x.ctx.setUi({ mode: 'ring' }); x.render();
+    target = x.q(kind === 'ring node' ? '.rg-n' : '.rg-side [data-go]');
+    opened = () => x.picked.length > 0;
+  } else if (kind.startsWith('pipeline') || kind === 'machines agent') {
+    extra = x.doc.createElement('div'); x.doc.body.append(extra);
+    const h = mountPipeline(extra, { ...x.ctx, view: kind === 'machines agent' ? 'machines' : 'pipeline' });
+    t.after(() => h.destroy()); h.render(x.s);
+    target = extra.querySelector(kind === 'pipeline port' ? '[data-port]' : '.ag');
+    opened = () => !extra.querySelector('.pl-popover').hidden;
+  } else if (kind === 'run log' || kind === 'machine event' || kind === 'machine details') {
+    extra = x.doc.createElement('div'); x.doc.body.append(extra);
+    const module = await import(kind === 'run log' ? '../../skill/assets/ops/js/panels.js' : '../../skill/assets/ops/js/machines.js');
+    if (kind !== 'run log') { x.win.location = { search: '' }; x.doc.head = x.doc.createElement('head'); x.doc.documentElement.append(x.doc.head); }
+    x.s.log = [{ id: 1, host: 'alpha', kind: 'proc.start', ts: 100, text: 'Synthetic event', provenance: 'observed' }];
+    x.s.machines[0].metrics = { ok: true };
+    const h = module.mount(extra, { ...x.ctx, ui: { machineDetails: kind === 'machine event' ? ['alpha'] : [] } });
+    t.after(() => h.destroy()); h.render(x.s);
+    target = extra.querySelector(kind === 'machine details' ? '.mc' : '[data-ev]');
+    opened = kind === 'machine details' ? () => target.getAttribute('aria-expanded') === 'true' : () => x.picked.length > 0;
+  } else {
+    target = x.q(kind === 'holo chip' ? '.hv-info [data-go]' : kind === 'holo plot' ? 'canvas' : '[data-node]');
+    opened = () => !x.q('.hv-pop').hidden;
+  }
+  assert.ok(target, kind + ' has a real opener');
+  const p = kind === 'holo plot' ? project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x),
+    { width: 786, height: 786 * 10 / 16 }) : { x: 40, y: 40 };
+  return { ...x, target, opened, p, scroll: extra || x.el };
+}
+const pwKinds = ['machines agent', 'pipeline role', 'pipeline port', 'run log', 'machine event', 'machine details',
+  'ring node', 'ring chip', 'holo chip', 'holo key', 'holo plot'];
+for (const kind of pwKinds) for (const gesture of ['scroll gesture', 'momentum stop', 'real tap'])
+  test(`PW1 ${kind}: ${gesture}`, async t => {
+    const x = await pwOpener(t, kind), { target, p } = x;
+    const e = { pointerId: 81, pointerType: 'touch', isPrimary: true, button: 0, clientX: p.x, clientY: p.y };
+    if (gesture === 'momentum stop') { fire(x.scroll, 'scroll'); fire(x.scroll, 'scrollend'); x.tick(100); }
+    fire(target, 'pointerdown', e);
+    if (gesture === 'scroll gesture') {
+      fire(target, 'pointermove', { ...e, clientY: p.y + 25 }); fire(x.scroll, 'scroll');
+    }
+    fire(target, 'pointerup', e);
+    if (kind !== 'holo plot') fire(target, 'click', { detail: 1 });
+    x.tick(340);
+    assert.equal(x.opened(), gesture === 'real tap', kind + ' only opens for a real tap');
+  });
+
+for (const [width, expected] of [[899, true], [900, false], [1180, false], [1440, false]])
+  test(`PW1 inspector modality boundary ${width}`, t => {
+    const x = inspectorSetup(t, width);
+    assert.equal(x.card.getAttribute('aria-modal'), String(expected));
+    assert.equal(x.doc.documentElement.classList.contains('card-open'), expected);
+  });
+test('PW1 measured visible viewport and header drive both cards and clean up on destroy', async t => {
+  const module = await import('../../skill/assets/ops/js/inspector.js');
+  assert.equal(typeof module.bindCardViewport, 'function', 'shared viewport measurement exists');
+  const { doc } = dom(), win = doc.defaultView;
+  win.innerWidth = 786; win.innerHeight = 669;
+  const header = doc.createElement('header'); header.setAttribute('id', 'hdr'); header.clientHeight = 44; doc.body.append(header);
+  doc.getElementById = id => doc.querySelector('#' + id);
+  win.visualViewport = new Element('viewport', doc);
+  Object.assign(win.visualViewport, { width: 382, height: 500, offsetLeft: 12, offsetTop: 20 });
+  let resizeHeader, disconnected = 0;
+  win.ResizeObserver = class { constructor(fn) { resizeHeader = fn; } observe(n) { assert.equal(n, header); } disconnect() { disconnected++; } };
+  const first = module.bindCardViewport(doc), second = module.bindCardViewport(doc), style = doc.documentElement.style;
+  assert.equal(style.getPropertyValue('--card-vw'), '382px'); assert.equal(style.getPropertyValue('--card-vh'), '500px');
+  assert.equal(style.getPropertyValue('--card-vx'), '12px'); assert.equal(style.getPropertyValue('--card-vy'), '20px');
+  assert.equal(style.getPropertyValue('--card-header-height'), '44px');
+  header.clientHeight = 70; resizeHeader(); assert.equal(style.getPropertyValue('--card-header-height'), '70px');
+  win.visualViewport.height = 420; fire(win.visualViewport, 'resize'); assert.equal(style.getPropertyValue('--card-vh'), '420px');
+  first(); assert.equal(disconnected, 0, 'other card retains measurement'); second(); assert.equal(disconnected, 1);
+});
+
+test('PW1 canvas Space opens the selected card without scrolling', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  const e = fire(x.q('.hv-scene'), 'keydown', { key: ' ' });
+  assert.equal(x.q('.hv-pop').hidden, false);
+  assert.equal(e.defaultPrevented, true);
 });
