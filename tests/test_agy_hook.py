@@ -51,6 +51,16 @@ class AgyHookTests(unittest.TestCase):
         return [json.loads(line) for path in self.home.glob("inbox/*.jsonl")
                 for line in path.read_bytes().splitlines()]
 
+    def test_main_refuses_mixed_separator_tool_names_and_keeps_plain_labels(self):
+        for tool_name in ("10.0-0_1", "ip-10_0.0-1", "2026-10.0-0_1"):
+            with self.subTest(tool_name=tool_name):
+                before = self.lines()
+                self.call(dict(payload(), toolCall={"name": tool_name, "id": "use-1"}))
+                self.assertEqual(self.lines(), before)
+        self.call(dict(payload(), toolCall={"name": "release-1.2.3", "id": "use-1"}))
+        self.assertEqual([(event["kind"], event["data"]["tool_name"]) for event in self.lines()],
+                         [("tool.start", "release-1.2.3")])
+
     def test_mapped_events_are_metadata_only(self):
         cases = (
             (payload(), "tool.start", {"tool_name": "Read", "tool_use_id": "use-1"}),

@@ -122,7 +122,7 @@ Hub events have:
   - Folders: `os.makedirs(..., exist_ok=True)` followed by `os.chmod(path, 0o700)`.
   - Files: created with mode 0600.
   - Tests always set the home to a temporary folder.
-- **Installed files:** `bin/collector.py` and `bin/probe.py` are installed together by the lead.
+- **Installed files:** `bin/collector.py`, `bin/probe.py` and `bin/lab_address.py` are installed together by the lead. Both `run` and `read` import the shared address rule from beside `collector.py`.
 - **`config.json`:** `{"host_id": ..., "sample_interval": 15, "adapter_interval": 2, "max_segment_bytes": 20971520, "max_segments": 5}`. Only `host_id` is required.
 - **`state.json`**, written atomically (temp file, then `os.replace`):
   - `{"epoch", "boot_id", "host_seq", "claude": {"<pid>:<sessionId>": {...last full set}}, "codex": {<path>: {"offset", "session_id", "version", "unsupported", "last_usage_ts", "pending_usage"}}, "procs": {"<pid>:<raw start key>": {"pid", "start", "tool", "label"}}}`
@@ -276,7 +276,7 @@ Hub events have:
 ## 8. Lead runbook (in order; not Codex)
 
 1. **Install approval:** the owner approves installing the collector files on each machine.
-2. **Install:** put `collector.py` and `probe.py` together into `~/.lab-collector/bin`, with config `host_id` and mode 700. `collector.start` reports the version.
+2. **Install:** put `collector.py`, `probe.py` and `lab_address.py` together into `~/.lab-collector/bin`, with config `host_id` and mode 700. When installing an approved observer hook (`lab_hook.py`, `codex_hook.py` or `agy_hook.py`), also copy `lab_address.py` beside that hook script. The shared module must be in each script's real directory, including when the script is reached through a symlink. `collector.start` reports the version.
 3. **E6:** run the collector for 24 h on the Bravo, Charlie and Echo, by a method the owner approves. On Linux that is linger plus a user unit, or a transient run. Measure against the targets: < 1 % of a core, < 50 MB RSS, < 1 MB/h of spool. Also measure the cost of one `read 0` on a full spool, and the CPU of a `read` every 3 s.
 4. **The restricted key:**
    - create `~/.ssh/lab_collector_ed25519` on the hub;
@@ -284,7 +284,7 @@ Hub events have:
      `restrict,from="<hub tailnet address>",command="/usr/bin/python3 -I -B ~/.lab-collector/bin/collector.py read" ssh-ed25519 … lab-collector`
    - add aliases with `IdentityFile` set to that key, `IdentitiesOnly yes` and tailnet HostNames;
    - check that `ssh <alias> read 0 1` returns a header and `ssh <alias> id` prints `refused`.
-5. **Deploy** H1–H4 to the live dashboard; no machine is enabled yet, and nothing changes visibly.
+5. **Deploy** H1–H4 to the live dashboard, including `lab_address.py` beside `hub_store.py` in its real directory; no machine is enabled yet, and nothing changes visibly.
 6. **Enable** one machine in `dashboard.json`, restart, verify, then the next.
 7. **E7:** read the clock offsets from `/snapshot`.
 8. **D17:** resident services on every machine.

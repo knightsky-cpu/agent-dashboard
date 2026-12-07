@@ -45,6 +45,14 @@ class HubHooksTests(unittest.TestCase):
     def data(self, kind):
         return dict(harness="claude", session_id="session-1", hook_pid=101, **CASES[kind])
 
+    def test_agy_no_tool_call_outcome_survives_ingest(self):
+        data = dict(harness="agy", session_id="session-1", hook_pid=101,
+                    ok=True, error_type="NO_TOOL_CALL")
+        result, stored = self.ingest_cases("agy-hook", [("turn.stop", data)])
+        self.assertEqual(result, (1, 0, False))
+        self.assertEqual([(event["kind"], event["data"]) for event in stored], [("turn.stop", data)])
+        self.assertEqual(stored[0]["source"]["adapter"], "agy-hook")
+
     def test_shared_contract_accepts_minimum_and_only_typed_optional_fields(self):
         for harness in ("codex", "agy"):
             for kind, fields in SHARED_CASES.items():

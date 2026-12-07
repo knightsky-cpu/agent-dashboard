@@ -39,6 +39,18 @@ class HookTests(unittest.TestCase):
         return [json.loads(line) for path in self.home.glob("inbox/*.jsonl")
                 for line in path.read_bytes().splitlines()]
 
+    def test_main_refuses_mixed_separator_tool_names_and_keeps_plain_labels(self):
+        for tool_name in ("10.0-0_1", "ip-10_0.0-1", "2026-10.0-0_1"):
+            with self.subTest(tool_name=tool_name):
+                before = self.lines()
+                self.call(dict(hook_event_name="PreToolUse", session_id="session-1",
+                               tool_name=tool_name, tool_use_id="use-1"))
+                self.assertEqual(self.lines(), before)
+        self.call(dict(hook_event_name="PreToolUse", session_id="session-1",
+                       tool_name="release-1.2.3", tool_use_id="use-1"))
+        self.assertEqual([(event["kind"], event["data"]["tool_name"]) for event in self.lines()],
+                         [("tool.start", "release-1.2.3")])
+
     def test_symlinks_nonregular_files_and_size_cap_are_refused(self):
         self.home.mkdir()
         inbox = self.home / "inbox"

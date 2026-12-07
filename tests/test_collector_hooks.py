@@ -40,6 +40,57 @@ class HooksTests(CollectorCase):
         return [json.loads(line) for path in sorted((self.home / "spool").glob("*.jsonl"))
                 for line in path.read_bytes().splitlines()]
 
+    def test_shared_non_subagent_inbox_metadata_drops_claude_agent_id(self):
+        writer = self.spool()
+        cases = (("tool.start", dict(tool_name="Read", tool_use_id="use-1")),
+                 ("tool.end", dict(tool_name="Read", tool_use_id="use-1", ok=True)),
+                 ("compaction", dict(trigger="auto")), ("turn.stop", dict(ok=False)))
+        for harness in ("codex", "agy", "claude"):
+            with self.subTest(harness=harness):
+                common = dict(harness=harness, session_id="session-1", hook_pid=101,
+                              lab={"agent_id": "lane-1"})
+                contaminated = [(kind, dict(common, agent_id="agent-1", **fields))
+                                for kind, fields in cases]
+                expected = []
+                for kind, data in contaminated:
+                    clean = dict(data)
+                    if harness != "claude" or kind == "compaction":
+                        clean.pop("agent_id")
+                    expected.append((kind, clean))
+                path = self.inbox / (harness + "-session-1.jsonl")
+                path.write_bytes(b"".join(self.line(kind=kind, data=data) for kind, data in contaminated))
+                before = len(self.events())
+                adapter = self.collector.ClaudeHooks(self.inbox, mono=self.clock.mono, harness=harness)
+                adapter.poll(writer, 1000)
+                added = self.events()[before:]
+                self.assertEqual([(event["kind"], event["data"]) for event in added], expected)
+                self.assertTrue(all(event["source"]["adapter"] == harness + "-hook" for event in added))
+                self.assertFalse(path.exists())
+
+    def test_agy_no_tool_call_outcome_survives_inbox_to_spool(self):
+        writer = self.spool()
+        data = dict(harness="agy", session_id="session-1", hook_pid=101,
+                    ok=True, error_type="NO_TOOL_CALL")
+        (self.inbox / "agy-session-1.jsonl").write_bytes(self.line(kind="turn.stop", data=data))
+        self.collector.ClaudeHooks(self.inbox, mono=self.clock.mono, harness="agy").poll(writer, 1000)
+        events = self.events()
+        self.assertEqual([(event["kind"], event["data"]) for event in events], [("turn.stop", data)])
+        self.assertEqual(events[0]["source"]["adapter"], "agy-hook")
+
+    def test_claude_unknown_kind_is_rejected_and_next_good_line_arrives(self):
+        writer = self.spool()
+        self.path.write_bytes(self.line(kind="future.event") + self.line())
+        adapter = self.adapter()
+        adapter.poll(writer, 1000)
+        events = self.events()
+        self.assertEqual([event["kind"] for event in events], ["adapter.unsupported", "tool.start"])
+        self.assertEqual(events[0]["data"], dict(adapter="claude-hook", reason="missing or mistyped field"))
+        self.assertEqual(events[1]["data"], json.loads(self.line())["data"])
+        self.assertTrue(all(event["source"]["adapter"] == "claude-hook" for event in events))
+        self.assertEqual(list(self.inbox.iterdir()), [])
+        adapter.poll(writer, 1001)
+        self.assertEqual(self.events(), events)
+
     def test_shared_contract_revalidates_required_optional_and_lab_fields(self):
         from tests.test_hub_store_hooks import SHARED_CASES, SHARED_OPTIONAL
         for harness in ("codex", "agy"):
