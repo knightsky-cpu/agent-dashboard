@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Silent status-line side observer; no transcript or harness files are read."""
+import fcntl
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+
+MAX_INPUT_BYTES = 1024 * 1024
+MAX_LINE_BYTES = 4096
+MAX_FILE_BYTES = 1024 * 1024
+APPEND_ATTEMPTS = 201
+APPEND_WAIT = 0.1
+APPEND_CEILING = 1.0
+RETRY_SLEEP = 0.0005
+
+_spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).with_name("accounts_feed.py"))
+af = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(af)
+
+
+def _reject_constant(value):
+    raise ValueError("non-finite JSON number")
+
+
+def _metadata(provider, payload, now):
+    account, meters, unsupported = {"state": "unknown"}, [], False
+    if provider == "claude":
+        limits = payload.get("rate_limits")
+        if not isinstance(limits, dict):
+            return None
+        for key, group, window in (("five_hour", "session", "5h"), ("seven_day", "weekly", "7d")):
+            if key not in limits:
+                continue
+            part = limits[key]
+            if not isinstance(part, dict):
+                raise ValueError("invalid quota")
+            item = dict(group=group, label="all", window=window, used_percent=part["used_percentage"])
+            if part.get("resets_at") is not None:
+                # Claude documents Unix seconds here, never a path or ISO text.
+                if not af.account_number(part["resets_at"]):
+                    raise ValueError("invalid reset")
+                item["resets_at"] = part["resets_at"]
+            meters.append(item)
+    elif provider == "agy":
+        email = payload.get("email")
+        if isinstance(email, str) and email:
+            account = dict(state="signed_in", email_masked=af.mask_email(email))
+            plan = payload.get("plan_tier")
+            if isinstance(plan, str) and plan in af.ACCOUNT_PLANS:
+                account["plan"] = plan
+        quota = payload.get("quota", {})
+        if not isinstance(quota, dict):
+            raise ValueError("invalid quota")
+        buckets = {"gemini": ("Gemini Models", "Gemini"),
+                   "gemini_pro": ("Gemini Models", "Gemini Pro"),
+                   "gemini_flash": ("Gemini Models", "Gemini Flash"),
+                   "claude": ("Claude and GPT models", "Claude and GPT"),
+                   "claude_gpt": ("Claude and GPT models", "Claude and GPT")}
+        if len(quota) > 64:
+            raise ValueError("too many quotas")
+        for name, part in quota.items():
+            if name not in buckets:
+                unsupported = True
+                continue
+            if not isinstance(part, dict):
+                raise ValueError("invalid quota")
+            group, label = buckets[name]
+            # Never infer a duration or a percentage from a count-only quota.
+            item = dict(group=group, label=label, window="quota")
+            if "remaining_fraction" in part:
+                fraction = part["remaining_fraction"]
+                if not af.account_number(fraction, high=1):
+                    raise ValueError("invalid quota fraction")
+                item["used_percent"] = round((1 - fraction) * 100, 1)
+            if part.get("reset_time") is not None:
+                item["resets_at"] = af.account_time(part["reset_time"])
+            elif "reset_in_seconds" in part:
+                if not af.account_number(part["reset_in_seconds"], high=31536000):
+                    raise ValueError("invalid reset duration")
+                item["resets_at"] = now + part["reset_in_seconds"]
+            if part.get("disabled") is True or "remaining_amount" in part:
+                unsupported = True
+            meters.append(item)
+    else:
+        return None
+    if not meters and account["state"] == "unknown" and not unsupported:
+        return None
+    result = dict(provider=provider, source="statusline", account=account, meters=meters,
+                  read_at=now, attempt_at=now)
+    if unsupported:
+        result["error"] = "unsupported"
+    return af.clean_account_reading(result)
+
+
+def _append(home, provider, raw):
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    root = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            os.mkdir("inbox", 0o700, dir_fd=root)
+        except FileExistsError:
+            pass
+        inbox = os.open("inbox", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        try:
+            info = os.fstat(inbox)
+            if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+                return
+            name = "accounts-%s.jsonl" % provider
+            # Both floors precede one final nonblocking readiness attempt.
+            # Yield between retries throughout the budget. The ceiling wins
+            # if scheduler oversleeps prevent reaching the attempt floor.
+            started = time.monotonic()
+            attempts = 0
+            final_attempt = False
+            while True:
+                elapsed = time.monotonic() - started
+                if final_attempt or elapsed >= APPEND_CEILING:
+                    return
+                final_attempt = attempts >= APPEND_ATTEMPTS and elapsed >= APPEND_WAIT
+                if attempts and not final_attempt:
+                    time.sleep(min(RETRY_SLEEP, APPEND_CEILING - elapsed))
+                    if time.monotonic() - started >= APPEND_CEILING:
+                        return
+                attempts += 1
+                try:
+                    descriptor = os.open(name, os.O_RDWR | os.O_APPEND | os.O_CREAT |
+                                         os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=inbox)
+                except FileNotFoundError:
+                    continue
+                try:
+                    info = os.fstat(descriptor)
+                    if not stat.S_ISREG(info.st_mode):
+                        return
+                    try:
+                        # Keep a rollback from truncating another hook's append.
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                    try:
+                        current = os.stat(name, dir_fd=inbox, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+                        continue
+                    info = os.fstat(descriptor)
+                    # Under LOCK_EX, an unfinished line belongs to a dead writer.
+                    # Separate it in the same write so it cannot swallow this event.
+                    append_raw = raw
+                    separator_needed = info.st_size and os.pread(descriptor, 1, info.st_size - 1) != b"\n"
+                    if separator_needed:
+                        append_raw = b"\n" + raw
+                    if info.st_size + len(append_raw) > MAX_FILE_BYTES:
+                        # Close a dead writer's tail even if this event cannot
+                        # fit, so the collector can drain and retire the backlog.
+                        if not separator_needed or info.st_size + 1 > MAX_FILE_BYTES:
+                            return
+                        append_raw = b"\n"
+                    os.fchmod(descriptor, 0o600)
+                    try:
+                        if os.write(descriptor, append_raw) != len(append_raw):
+                            raise OSError("short write")
+                    except BaseException:
+                        os.ftruncate(descriptor, info.st_size)
+                        raise
+                    return
+                finally:
+                    os.close(descriptor)
+        finally:
+            os.close(inbox)
+    finally:
+        os.close(root)
+
+
+def main(provider=None, stream=None, environ=None, clock=time.time):
+    try:
+        if provider is None:
+            provider = sys.argv[1] if len(sys.argv) == 2 else None
+        if provider not in ("claude", "agy"):
+            return 0
+        stream = sys.stdin.buffer if stream is None else stream
+        environ = os.environ if environ is None else environ
+        raw = stream.read(MAX_INPUT_BYTES + 1)
+        if len(raw) > MAX_INPUT_BYTES:
+            return 0
+        payload = json.loads(raw, parse_constant=_reject_constant)
+        if not isinstance(payload, dict):
+            return 0
+        now = clock()
+        data = _metadata(provider, payload, now)
+        if data is None:
+            return 0
+        event = dict(v=1, kind="accounts.reading", ts=now, data=data)
+        line = (json.dumps(event, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+        if len(line) <= MAX_LINE_BYTES:
+            home = environ.get("LAB_COLLECTOR_HOME")
+            if home is None:
+                home = os.path.expanduser("~/.lab-collector")
+            _append(home, provider, line)
+    except BaseException:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

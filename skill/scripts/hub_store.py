@@ -1,4 +1,5 @@
 """Private SQLite storage for validated collector envelopes (Python 3.9)."""
+import importlib.util
 import json
 import math
 import os
@@ -14,6 +15,11 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lab_address import _address_free
 
 
+_account_spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).with_name("accounts_feed.py"))
+af = importlib.util.module_from_spec(_account_spec)
+_account_spec.loader.exec_module(af)
+
+
 HOST_PATTERN = r"[a-z0-9-]{1,32}"
 EPOCH_PATTERN = r"[0-9a-f]{32}"
 SAMPLE_KEYS = {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct",
@@ -22,7 +28,7 @@ COLLECTOR_KINDS = {"git.worktrees", "collector.start", "heartbeat", "host.sample
                    "session.start", "session.update", "session.end", "turn.start", "turn.end",
                    "token.usage", "compaction", "adapter.unsupported", "tool.start", "tool.end",
                    "subagent.start", "subagent.stop", "message.send", "approval.wait",
-                   "task.create", "task.done", "turn.stop"}
+                   "task.create", "task.done", "turn.stop", "accounts.reading"}
 _INTEGER_TOO_LONG = object()
 
 
@@ -250,7 +256,9 @@ def _data(kind, data, adapter=None):
 
     string = lambda value: isinstance(value, str)
     codex = lambda value: value == "codex"
-    if kind == "heartbeat":
+    if kind == "accounts.reading":
+        return af.clean_account_reading(data)
+    elif kind == "heartbeat":
         result = {}
     elif kind == "host.sample":
         _worktree_links(data)
@@ -307,7 +315,8 @@ def _data(kind, data, adapter=None):
             result = required({"harness": codex, "session_id": string, "window_number": _integer})
     elif kind == "adapter.unsupported":
         result = required({"adapter": lambda value: value in
-                           ("collector", "sampler", "claude-register", "codex-rollout", "claude-hook", "codex-hook", "agy-hook"),
+                           ("collector", "sampler", "claude-register", "codex-rollout", "claude-hook", "codex-hook", "agy-hook",
+                            "account-reader", "account-statusline"),
                            "reason": lambda value: value in ("missing or mistyped field",
                            "first line not session_meta", "line too long")})
     else:  # token.usage: optional fields survive only with their documented types.
@@ -385,6 +394,10 @@ class Store:
                     host_id TEXT, res INTEGER, bucket REAL, cpu_pct REAL, mem_pct REAL,
                     load1 REAL, n INTEGER, PRIMARY KEY(host_id, res, bucket)
                 );
+                CREATE TABLE IF NOT EXISTS latest_accounts (
+                    host_id TEXT, provider TEXT, source TEXT, host_seq INTEGER, body TEXT,
+                    PRIMARY KEY(host_id, provider, source)
+                );
             """)
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(hosts)")}
             for name, form in (("latest_worktrees", "TEXT"), ("latest_worktrees_seq", "INTEGER")):
@@ -419,6 +432,42 @@ class Store:
                       "boot_id": header["boot_id"], "host_seq": None, "ts": now,
                       "mono": None, "provenance": "observed",
                       "source": {"adapter": "hub", "version": "1"}, "data": data}, now)
+
+    def _account_latest(self, event, now):
+        if event["kind"] == "accounts.reading":
+            data = event["data"]
+        elif event["kind"] == "token.usage" and event["data"].get("harness") == "codex":
+            meters = []
+            for name, part in event["data"].get("rate_limits", {}).items():
+                if not (type(part.get("window_minutes")) is int and 1 <= part["window_minutes"] <= 525600):
+                    continue
+                row = dict(group="codex", label=name, window=part["window_minutes"])
+                if "used_percent" in part:
+                    if not af.account_number(part["used_percent"], high=100):
+                        continue
+                    row["used_percent"] = part["used_percent"]
+                if "resets_at" in part:
+                    if not af.account_number(part["resets_at"]):
+                        continue
+                    row["resets_at"] = part["resets_at"]
+                meters.append(row)
+            if (not meters or not af.account_number(event["ts"], low=0.001)
+                    or any(row.get("resets_at", now + 1) <= now for row in meters)):
+                return
+            data = af.clean_account_reading(dict(provider="codex", source="session", account={"state": "unknown"},
+                meters=meters, read_at=event["ts"], attempt_at=event["ts"]), session=True)
+        else:
+            return
+        if data["source"] == "session":
+            previous = self.db.execute("SELECT body FROM latest_accounts WHERE host_id = ? AND provider = ? AND source = ?",
+                (event["host_id"], data["provider"], data["source"])).fetchone()
+            if previous is not None and json.loads(previous["body"])["read_at"] >= data["read_at"]:
+                return
+        self.db.execute("""INSERT INTO latest_accounts (host_id, provider, source, host_seq, body)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT(host_id, provider, source) DO UPDATE SET
+            host_seq=excluded.host_seq, body=excluded.body
+            WHERE excluded.source = 'session' OR excluded.host_seq > latest_accounts.host_seq""",
+            (event["host_id"], data["provider"], data["source"], event["host_seq"], _json(data)))
 
     def ingest(self, host_id, header, raw_lines, since, now):
         _validate_host_id(host_id)
@@ -473,6 +522,7 @@ class Store:
             self.db.execute("UPDATE hosts SET epoch = ?, boot_id = ? WHERE host_id = ?",
                             (header["epoch"], header["boot_id"], host_id))
             if changed:
+                self.db.execute("DELETE FROM latest_accounts WHERE host_id = ?", (host_id,))
                 self.db.execute("""UPDATE hosts SET last_seq = 0, latest_sample = NULL,
                     latest_sample_seq = NULL, latest_sample_ts = NULL,
                     latest_worktrees = NULL, latest_worktrees_seq = NULL WHERE host_id = ?""", (host_id,))
@@ -490,6 +540,8 @@ class Store:
                 seq = body["host_seq"]
                 count = self._insert(body, now, serialized)
                 inserted += count
+                if count:
+                    self._account_latest(body, header["now"])
                 if count and body["kind"] == "host.sample":
                     self.db.execute("""UPDATE hosts SET latest_sample = ?, latest_sample_seq = ?,
                         latest_sample_ts = ? WHERE host_id = ? AND
@@ -560,6 +612,10 @@ class Store:
                     now - (row["latest_sample_ts"] + (row["offset_s"] or 0)) <= 90,
                     "latest_sample": json.loads(row["latest_sample"])
                     if row["latest_sample"] is not None else None}
+            for row in self.db.execute("SELECT host_id, provider, source, body FROM latest_accounts"):
+                if row["host_id"] in hosts:
+                    hosts[row["host_id"]].setdefault("accounts", {}).setdefault(row["provider"], {})[
+                        row["source"]] = json.loads(row["body"])
             maximum = self.db.execute("SELECT MAX(id) FROM events").fetchone()[0] or 0
             return {"last_id": maximum, "store_id": self.store_id(), "hosts": hosts}
 

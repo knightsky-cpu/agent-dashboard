@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -22,9 +23,15 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lab_address import _address_free
 
 
+_accounts_spec = importlib.util.spec_from_file_location("account_reader", Path(__file__).with_name("account_reader.py"))
+ar = importlib.util.module_from_spec(_accounts_spec)
+_accounts_spec.loader.exec_module(ar)
+
+
 DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2,
-                  "max_segment_bytes": 20971520, "max_segments": 5}
+                  "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False}
 DATA_KEYS = {
+    "accounts.reading": {"provider", "source", "account", "meters", "read_at", "attempt_at", "error"},
     "collector.start": {"version", "python", "os"},
     "heartbeat": set(),
     "git.worktrees": {"repos"},
@@ -203,6 +210,8 @@ def _worktree_links(data):
 
 
 def _clean_data(kind, data, adapter=None):
+    if kind == "accounts.reading":
+        return ar.af.clean_account_reading(data)
     if kind == "git.worktrees":
         if adapter != "sampler":
             raise ValueError("invalid worktree source")
@@ -277,13 +286,18 @@ def _validate_state(state):
                 raise ValueError("invalid hook state")
             state[key] = {name: entry for name, entry in state[key].items()
                           if _valid_hook_state(name, entry, harness)}
+    if "accounts_inbox" in state:
+        if not isinstance(state["accounts_inbox"], dict):
+            raise ValueError("invalid hook state")
+        state["accounts_inbox"] = {name: entry for name, entry in state["accounts_inbox"].items()
+                                   if _valid_hook_state(name, entry, source_name=_accounts_source_name)}
     return state
 
 
-def _valid_hook_state(name, entry, harness="claude"):
+def _valid_hook_state(name, entry, harness="claude", source_name=None):
     # Keep quiet_since for K1 state compatibility; only in-process monotonic
     # observations age incomplete tails. A restart starts the quiet wait again.
-    return (_hook_source_name(name, harness) is not None
+    return ((source_name(name) if source_name else _hook_source_name(name, harness)) is not None
             and isinstance(entry, dict) and set(entry) == {"offset", "dev", "ino", "size", "mtime_ns", "quiet_since"}
             and all(type(entry[key]) is int and entry[key] >= 0
                     for key in ("offset", "dev", "ino", "size", "mtime_ns"))
@@ -301,6 +315,13 @@ def _hook_source_name(name, harness="claude"):
             and _hook_check(source[len(prefix):-6], "id")):
         return source
     return None
+
+
+def _accounts_source_name(name):
+    if not isinstance(name, str):
+        return None
+    source = re.sub(r"^\.draining-[0-9a-f]{16}-", "", name)
+    return source if source in ("accounts-claude.jsonl", "accounts-agy.jsonl") else None
 
 
 def _valid_codex_state(entry):
@@ -367,6 +388,7 @@ class Spool:
         self.folder = self.home / "spool"
         self._lock = None
         self._damaged = False
+        self.account_reader = None
         for folder in (self.home, self.folder):
             os.makedirs(folder, exist_ok=True)
             os.chmod(folder, 0o700)
@@ -380,6 +402,8 @@ class Spool:
             if not isinstance(config, dict):
                 raise ValueError("invalid config")
             self.config = dict(DEFAULT_CONFIG, **config)
+            if type(self.config["accounts_enabled"]) is not bool:
+                raise ValueError("invalid accounts flag")
             host_id = self.config.get("host_id")
             if not isinstance(host_id, str) or re.fullmatch(r"[a-z0-9-]{1,32}", host_id) is None:
                 raise ValueError("invalid host_id")
@@ -469,6 +493,8 @@ class Spool:
                 raise
         finally:
             os.close(descriptor)
+        if self.account_reader is not None:
+            self.account_reader.observe(kind, event["data"], adapter)
         try:
             segments = _segments(self.folder)
         except OSError:
@@ -649,7 +675,7 @@ def _report_error(adapter, exc):
     sys.stderr.write("%s %s\n" % (adapter, type(exc).__name__))
 
 
-def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono):
+def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono, ignored=lambda pid: False):
     try:
         result = probe_mod.metrics_darwin() if darwin else probe_mod.metrics_linux()
     except (OSError, ValueError, KeyError) as exc:
@@ -669,6 +695,10 @@ def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono):
             result["procs"] = probe_mod.processes(darwin, worktrees=worktrees)
         else:
             result["procs"] = probe_mod.processes(darwin)
+        if isinstance(result["procs"], list):
+            result["procs"] = [dict(group, pids=[pid for pid in group["pids"] if not ignored(pid)])
+                               for group in result["procs"]]
+            result["procs"] = [group for group in result["procs"] if group["pids"]]
     except Exception as exc:
         _report_error("sampler", exc)
         result["procs"] = None
@@ -861,16 +891,21 @@ class CodexRollouts:
                             continue
                         kind, data = self._map(value, state)
                         if kind == "token.usage":
-                            state["pending_usage"] = _cap_strings(data)
+                            try:
+                                observed = ar.af.account_time(value.get("timestamp"))
+                            except ValueError:
+                                observed = 0  # No source event time: never label limits fresh.
+                            state["pending_usage"] = dict(_cap_strings(data), _observed_at=observed)
                         elif kind is not None and not first_sight:
                             self._emit(spool, state, kind, data, now)
                     checkpoint = dict(state)
                     if (state["pending_usage"] is not None
                             and (state["last_usage_ts"] is None or now - state["last_usage_ts"] >= 10)):
-                        data = state["pending_usage"]
+                        data = dict(state["pending_usage"])
+                        observed = data.pop("_observed_at", 0)
                         state["pending_usage"] = None
                         state["last_usage_ts"] = now
-                        self._emit(spool, state, "token.usage", data, now)
+                        self._emit(spool, state, "token.usage", data, observed)
             except (OSError, ValueError, UnicodeError, RecursionError) as exc:
                 if checkpoint is not None:
                     # Retry the failing line; keep earlier fully handled lines.
@@ -889,10 +924,24 @@ class ClaudeHooks:
         if harness not in ("claude", "codex", "agy"):
             raise ValueError("invalid hook harness")
         self.harness = harness
-        self.adapter = harness + "-hook"
+        self.adapter = getattr(self, "adapter_name", harness + "-hook")
+        self.state_key = getattr(self, "state_key", harness + "_hooks")
         self.inbox = Path(inbox)
         self.mono = mono
         self.quiet_since = {}
+
+    def source_name(self, name):
+        return _hook_source_name(name, self.harness)
+
+    def _decode(self, value, source):
+        if value.get("kind") not in HOOK_FIELDS:
+            raise ValueError("invalid hook kind")
+        data = _hook_data(value["kind"], value.get("data"))
+        if (data["harness"] != self.harness
+                or source != "%s-%s.jsonl" % (self.harness, data["session_id"])):
+            raise ValueError("invalid hook session")
+        kind = None if data.get("lab", {}).get("role") == "account-reader" else value["kind"]
+        return kind, data
 
     def _lock_quiet_tail(self, descriptor, state):
         # The caller releases this lock after retiring the canonical name. A
@@ -936,29 +985,27 @@ class ClaudeHooks:
                 try:
                     value = json.loads(raw, parse_constant=_reject_constant)
                     if (not isinstance(value, dict) or type(value.get("v")) is not int
-                            or value["v"] != 1 or value.get("kind") not in HOOK_FIELDS
+                            or value["v"] != 1
                             or type(value.get("ts")) not in (int, float)
                             or not 0 <= value["ts"] <= 10 ** 12
                             or not math.isfinite(value["ts"])):
                         raise ValueError("invalid hook line")
-                    data = _hook_data(value["kind"], value.get("data"))
-                    if (data["harness"] != self.harness
-                            or source != "%s-%s.jsonl" % (self.harness, data["session_id"])):
-                        raise ValueError("invalid hook session")
-                    kind, timestamp = value["kind"], value["ts"]
+                    kind, data = self._decode(value, source)
+                    timestamp = value["ts"]
                 except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
                     data = None
             if data is None:
                 data = {"adapter": self.adapter, "reason": reason}
             state["offset"] = offset
             try:
-                spool.emit(kind, data, timestamp, self.mono(), adapter=self.adapter)
+                if kind is not None:
+                    spool.emit(kind, data, timestamp, self.mono(), adapter=self.adapter)
             except Exception:
                 state["offset"] = before
                 raise
 
     def poll(self, spool, now):
-        tracked = spool.state.setdefault(self.harness + "_hooks", {})
+        tracked = spool.state.setdefault(self.state_key, {})
         try:
             directory = os.open(self.inbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError:
@@ -967,7 +1014,7 @@ class ClaudeHooks:
         try:
             seen = set()
             for name in sorted(os.listdir(directory)):
-                source = _hook_source_name(name, self.harness)
+                source = self.source_name(name)
                 if source is None:
                     continue
                 seen.add(name)
@@ -1051,9 +1098,25 @@ class ClaudeHooks:
             spool.save_state()
 
 
+class AccountsInbox(ClaudeHooks):
+    """Use the hook adapter's locking, checkpoint and rename protocol."""
+    state_key = "accounts_inbox"
+    adapter_name = "account-statusline"
+    source_name = staticmethod(_accounts_source_name)
+
+    def _decode(self, value, source):
+        if value.get("kind") != "accounts.reading":
+            raise ValueError("invalid reading kind")
+        data = ar.af.clean_account_reading(value.get("data"))
+        if data["source"] != "statusline" or source != "accounts-%s.jsonl" % data["provider"]:
+            raise ValueError("invalid reading source")
+        return "accounts.reading", data
+
+
 class ClaudeRegister:
-    def __init__(self, sessions_dir, mono=time.monotonic):
+    def __init__(self, sessions_dir, mono=time.monotonic, ignored=lambda pid: False):
         self.sessions_dir = Path(sessions_dir)
+        self.ignored = ignored
         self.mono = mono
         self.unsupported = set()
 
@@ -1091,6 +1154,8 @@ class ClaudeRegister:
                                adapter="claude-register", version="")
                 continue
             self.unsupported.discard(entry.name)
+            if self.ignored(register["pid"]):
+                continue
             data = {"harness": "claude", "pid": register["pid"],
                     "session_id": register["sessionId"], "status": register["status"]}
             for source, target in (("procStart", "proc_start"), ("kind", "kind"),
@@ -1127,6 +1192,8 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
         return 1
     stopped = False
     handlers = {}
+    accounts_stop = threading.Event()
+    accounts = None
 
     def stop(signum, frame):
         nonlocal stopped
@@ -1143,32 +1210,47 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                        "os": "Darwin" if darwin else "Linux"}, clock(), mono())
         except Exception as exc:
             _report_error("collector", exc)
-        claude = ClaudeRegister(claude_dir, mono=mono)
+        accounts = ar.Reader(Path(home) / "accounts", clock=clock, mono=mono,
+                             enabled=spool.config["accounts_enabled"], start_key=start_key)
+        spool.account_reader = accounts
+        accounts.start(accounts_stop)
+        claude = ClaudeRegister(claude_dir, mono=mono, ignored=accounts.ignored)
         codex = CodexRollouts(codex_root, mono=mono)
         hooks = ClaudeHooks(Path(home) / "inbox", mono=mono)
         codex_hooks = ClaudeHooks(Path(home) / "inbox", mono=mono, harness="codex")
         agy_hooks = ClaudeHooks(Path(home) / "inbox", mono=mono, harness="agy")
+        account_inbox = AccountsInbox(Path(home) / "inbox", mono=mono)
         next_sample = mono()
         next_adapter = next_sample
         next_heartbeat = next_sample + 30
         loops = 0
+        account_pending = {}
         while not stopped and (max_loops is None or loops < max_loops):
             current = mono()
             if current >= next_sample:
                 try:
-                    sample_once(spool, probe_mod, darwin, start_key, start_value, clock(), mono())
+                    sample_once(spool, probe_mod, darwin, start_key, start_value, clock(), mono(),
+                                ignored=accounts.ignored)
                 except Exception as exc:
                     _report_error("sampler", exc)
                 next_sample = mono() + spool.config["sample_interval"]
             if mono() >= next_adapter:
                 for adapter, name in ((claude, "claude-register"), (codex, "codex-rollout"),
                                       (hooks, "claude-hook"), (codex_hooks, "codex-hook"),
-                                      (agy_hooks, "agy-hook")):
+                                      (agy_hooks, "agy-hook"), (account_inbox, "account-statusline")):
                     try:
                         adapter.poll(spool, clock())
                     except Exception as exc:
                         _report_error(name, exc)
                 next_adapter = mono() + spool.config["adapter_interval"]
+            for data in accounts.drain():
+                account_pending[data["provider"]] = data
+            for provider, data in list(account_pending.items()):
+                try:
+                    spool.emit("accounts.reading", data, clock(), mono(), adapter="account-reader")
+                    del account_pending[provider]
+                except Exception as exc:
+                    _report_error("account-reader", exc)
             if mono() >= next_heartbeat:
                 try:
                     spool.emit("heartbeat", {}, clock(), mono())
@@ -1183,6 +1265,9 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                 sleep(delay)
         return 0
     finally:
+        accounts_stop.set()
+        if accounts is not None:
+            accounts.close()
         try:
             for signum, handler in handlers.items():
                 signal.signal(signum, handler)

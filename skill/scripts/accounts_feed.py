@@ -17,6 +17,7 @@ import math
 import re
 import subprocess
 import threading
+from datetime import datetime
 from pathlib import Path
 
 CLAUDE_ACCOUNT_ARGV = ("claude", "auth", "status", "--json")
@@ -44,7 +45,7 @@ def mask_email(value):
         return "hidden"
     local, domain = value.split("@")
     name, dot, tld = domain.rpartition(".")
-    if not local or not name or not dot or not tld or not _alnum(tld):
+    if not local or not name or not dot or re.fullmatch(r"[A-Za-z]{2,12}", tld) is None:
         return "hidden"
     if not _alnum(local[0]) or not _alnum(name[0]):
         return "hidden"
@@ -213,6 +214,149 @@ def parse_agy_usage(raw):
     if not meters:
         raise _Unsupported()
     return {"status": "ok", "meters": meters}
+
+
+# AI1 wire vocabulary. Never substitute free text for unknown vendor fields.
+ACCOUNT_PLANS = frozenset(("free", "pro", "max", "team", "enterprise", "ultra",
+                           "plus", "business", "education", "api"))
+ACCOUNT_ERRORS = frozenset(("timeout", "missing", "exit", "runner", "too_large",
+                            "unsupported", "identity_unverified"))
+METER_GROUPS = frozenset(("weekly", "session", "claude", "codex",
+                         "Gemini Models", "Claude and GPT models"))
+METER_LABELS = frozenset(("all", "primary", "secondary", "Gemini", "Claude and GPT",
+                         "Sonnet", "Opus", "Haiku", "Model-A", "Model-B",
+                         "Claude Sonnet", "Claude Opus", "Claude Haiku",
+                         "Gemini Pro", "Gemini Flash"))
+METER_WINDOWS = frozenset(("5h", "7d", "quota"))
+MASK_RE = re.compile(r"[A-Za-z0-9]•••@[A-Za-z0-9]•••\.[A-Za-z]{2,12}")
+
+
+def account_number(value, low=0, high=1e11):
+    try:
+        return type(value) in (int, float) and math.isfinite(value) and low <= value <= high
+    except OverflowError:
+        return False
+
+
+def account_time(value):
+    """Normalize only explicit seconds or timezone-aware ISO calendar times."""
+    if account_number(value):
+        return value
+    if not isinstance(value, str) or len(value) > 64:
+        raise ValueError("invalid reset")
+    try:
+        value = re.sub(r"\.([0-9]+)(?=Z$|[+-][0-9]{2}:[0-9]{2}$)",
+                       lambda match: "." + (match[1] + "000000")[:6], value)
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if result.tzinfo is None:
+            raise ValueError("missing timezone")
+        stamp = result.timestamp()
+        if account_number(stamp):
+            return stamp
+    except (ValueError, OverflowError, OSError):
+        pass
+    raise ValueError("invalid reset")
+
+
+def clean_account_reading(data, session=False):
+    """Rebuild an AI1 reading at every trust boundary; never copy free text.
+
+    `session` is hub-only, for derived passive Codex limits. Collector lines
+    can never claim that source. Null read_at means no successful reading yet.
+    """
+    if not isinstance(data, dict) or not all(key in data for key in (
+            "provider", "source", "account", "meters", "read_at", "attempt_at")):
+        raise ValueError("missing reading field")
+    provider, source = data["provider"], data["source"]
+    if (provider not in ("claude", "codex", "agy")
+            or source not in (("session",) if session else ("command", "statusline"))
+            or (session and provider != "codex")):
+        raise ValueError("invalid reading source")
+    account = data["account"]
+    if not isinstance(account, dict) or account.get("state") not in ("signed_in", "signed_out", "unknown"):
+        raise ValueError("invalid account state")
+    if provider == "codex" and (account["state"] != "unknown"
+            or "email_masked" in account or "plan" in account):
+        raise ValueError("codex identity unavailable")
+    clean_account = {"state": account["state"]}
+    if account["state"] == "signed_in" and provider != "codex":
+        email = account.get("email_masked")
+        if isinstance(email, str) and (email == "hidden" or MASK_RE.fullmatch(email)):
+            clean_account["email_masked"] = email
+        plan = account.get("plan")
+        if isinstance(plan, str) and plan in ACCOUNT_PLANS:
+            clean_account["plan"] = plan
+    elif provider == "codex":
+        clean_account = {"state": "unknown"}
+    read_at, attempt = data["read_at"], data["attempt_at"]
+    if (not account_number(attempt) or (read_at is not None
+            and (not account_number(read_at) or read_at > attempt))):
+        raise ValueError("invalid reading time")
+    rows = data["meters"]
+    if not isinstance(rows, list) or len(rows) > 64:
+        raise ValueError("invalid meters")
+    if account["state"] == "signed_out" and rows:
+        raise ValueError("logout has meters")
+    meters = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("invalid meter")
+        group, label, window = row.get("group"), row.get("label"), row.get("window")
+        if (not isinstance(group, str) or group not in METER_GROUPS
+                or not isinstance(label, str) or label not in METER_LABELS
+                or not ((type(window) is int and 1 <= window <= 525600)
+                        or (isinstance(window, str) and window in METER_WINDOWS))):
+            raise ValueError("unknown meter")
+        clean = dict(group=group, label=label, window=window)
+        for key, high in (("used_percent", 100), ("resets_at", 1e11)):
+            if key in row:
+                if not account_number(row[key], high=high):
+                    raise ValueError("invalid meter number")
+                clean[key] = row[key]
+        meters.append(clean)
+    result = dict(provider=provider, source=source, account=clean_account,
+                  meters=meters, read_at=read_at, attempt_at=attempt)
+    if "error" in data:
+        if not isinstance(data["error"], str) or data["error"] not in ACCOUNT_ERRORS:
+            raise ValueError("invalid reading error")
+        result["error"] = data["error"]
+    return result
+
+
+def account_command_meters(provider, rows):
+    """Translate the existing command parsers into the narrower wire contract."""
+    result = []
+    for row in rows:
+        kind = row.get("kind")
+        window = {"weekly_all": "7d", "weekly_scoped": "7d", "five_hour": "5h",
+                  "weekly": "7d", "5h": "5h"}.get(kind)
+        if window is None:
+            raise ValueError("unknown meter window")
+        if kind == "weekly_scoped" and not row.get("label"):
+            raise ValueError("unknown scoped meter")
+        item = dict(group=row.get("group") or "claude", label=row.get("label") or "all", window=window,
+                    used_percent=row["percent"])
+        if row.get("resets_at") is not None:
+            item["resets_at"] = account_time(row["resets_at"])
+        result.append(item)
+    return clean_account_reading(dict(provider=provider, source="command", account={"state": "unknown"},
+        meters=result, read_at=0, attempt_at=0))["meters"]
+
+
+@_fail_closed
+def parse_agy_reading(raw):
+    """Share the legacy parser, but expose coverage loss in the AI1 contract."""
+    result = parse_agy_usage(raw)
+    if result.get("status") != "ok":
+        return result
+    groups = _json(raw)["command"]["data"]["groups"]
+    for group in groups:
+        if group.get("name") not in AGY_GROUPS:
+            raise _Unsupported()
+        for bucket in group["buckets"]:
+            if bucket.get("window") not in AGY_WINDOWS:
+                raise _Unsupported()
+    return result
 
 
 # ---------------------------------------------------------------- runner
