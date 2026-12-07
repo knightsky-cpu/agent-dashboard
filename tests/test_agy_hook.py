@@ -332,6 +332,41 @@ class AgyHookTests(unittest.TestCase):
         event = json.loads((inbox / "agy-session-1.jsonl").read_bytes())
         self.assertEqual(event["kind"], "tool.start")
 
+    def test_explicitly_empty_collector_home_never_uses_default_home(self):
+        self.home.mkdir(mode=0o700)
+        with patch.dict(os.environ, {"HOME": str(self.home)}, clear=True):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                result = self.hook.main(io.BytesIO(json.dumps(payload()).encode()),
+                                        {"LAB_COLLECTOR_HOME": ""})
+        self.assertEqual((result, out.getvalue(), err.getvalue()), (0, "", ""))
+        self.assertFalse((self.home / ".lab-collector").exists())
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_new_collector_home_is_private_under_permissive_umask(self):
+        self.assertFalse(self.home.exists())
+        # A restrictive inherited umask must not mask an overly broad mode.
+        previous = os.umask(0o022)
+        try:
+            self.call(payload())
+        finally:
+            os.umask(previous)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
+
+    def test_append_tightens_existing_inbox_file_to_private_mode(self):
+        self.home.mkdir(mode=0o700)
+        inbox = self.home / "inbox"
+        inbox.mkdir(mode=0o700)
+        path = inbox / "agy-session-1.jsonl"
+        path.touch()
+        path.chmod(0o644)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+        self.call(payload())
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(self.lines()[0]["kind"], "tool.start")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
     def test_inbox_bytes_use_exact_compact_json_separators(self):
         with patch.object(self.hook.time, "time", return_value=1000.25):
             with patch.object(self.hook.os, "getppid", return_value=1234):
@@ -407,6 +442,23 @@ class AgyHookTests(unittest.TestCase):
             self.call(payload())
         self.assertTrue(stat.S_ISFIFO(path.stat().st_mode))
         self.assertEqual(write.call_count, 0)
+
+    def test_dangling_inbox_symlink_never_creates_target(self):
+        self.home.mkdir(mode=0o700)
+        inbox = self.home / "inbox"
+        inbox.mkdir(mode=0o700)
+        target = Path(self.temp.name) / "untouched"
+        path = inbox / "agy-session-1.jsonl"
+        path.symlink_to(target)
+        self.assertTrue(path.is_symlink())
+        self.assertFalse(target.exists())
+        self.call(payload())
+        # Even an empty target is a write outside the inbox. A later inode
+        # check can prevent append while still missing this O_CREAT effect.
+        self.assertFalse(target.exists())
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(os.readlink(path), str(target))
+        self.assertEqual(list(inbox.iterdir()), [path])
 
     def test_stat_enoent_after_lock_retries_and_preserves_retired_file(self):
         self.call(payload())
@@ -1138,6 +1190,34 @@ class AgyHookTests(unittest.TestCase):
             self.call(value)
             self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
             self.assertEqual(signal.getsignal(signal.SIGALRM), original)
+
+    def test_outer_guard_silences_setup_failures_and_escaping_base_exception(self):
+        class SyntheticFailure(BaseException):
+            pass
+
+        previous = signal.getsignal(signal.SIGALRM)
+        timer = signal.setitimer
+
+        def fail_to_arm(which, seconds):
+            if seconds:
+                raise OSError("synthetic timer setup failure")
+            return timer(which, seconds)
+
+        cases = (
+            (signal, "getitimer", ValueError("synthetic timer query failure")),
+            (signal, "signal", ValueError("synthetic handler setup failure")),
+            (signal, "setitimer", fail_to_arm),
+            (self.hook, "_observe", SyntheticFailure("synthetic stage failure")),
+        )
+        for target, name, failure in cases:
+            with self.subTest(stage=name):
+                with patch.object(target, name, side_effect=failure):
+                    with patch.object(self.hook.os, "write", wraps=os.write) as write:
+                        self.call(payload())
+                self.assertEqual(write.call_count, 0)
+                self.assertFalse(self.home.exists())
+                self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+                self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
 
     def test_alarm_during_disarm_still_restores_previous_handler(self):
         # An expiry between observation and disarming must not skip restoration.
