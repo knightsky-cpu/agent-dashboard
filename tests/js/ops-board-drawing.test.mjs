@@ -14,7 +14,7 @@ function recording() {
 }
 const s = () => ({ machines: ['alpha', 'bravo', 'charlie', 'delta', 'echo'].map((id, i) => ({ id, name: id, agents: [
   { name: 'lane-1', kind: 'codex', status: ['busy','wait','idle','off','idle'][i], procs: [{ wt: 'aaaaaaaaaaaa' }] },
-], unrecorded: [] })), hosts: { alpha: { worktrees: { repos: [{ repo: 'lab', worktrees: [
+], unrecorded: [] })), hosts: { alpha: { sample: { procs: [{ label: 'lane-1', wt: 'aaaaaaaaaaaa' }] }, worktrees: { repos: [{ repo: 'lab', worktrees: [
   { id: 'aaaaaaaaaaaa', name: 'lab', kind: 'main', branch: 'main', head_mtime: 900 },
   { id: 'bbbbbbbbbbbb', name: 'scratch', kind: 'clone', detached: 'abc1234', missing: true, head_mtime: 800 },
 ] }] } }, echo: { stale: true } }, log: [], pulses: [] });

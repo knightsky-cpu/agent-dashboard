@@ -11,7 +11,8 @@ export function sample() {
     .map(([name, kind, status]) => ({ name, kind, status, procs: [{ wt: WT }], hooks: name === 'lane-1' ? [{ key: 'hook-1', currentTool: 'Read' }] : [], hookKeys: name === 'lane-1' ? ['hook-1'] : [] }));
   agents[2].hooks = [{ key: 'hook-2', wait: { since: 940, id: 1 } }];
   return { machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff', agents, unrecorded: [] },
-    { id: 'bravo', name: 'Bravo', agents: [], unrecorded: [] }], hosts: { alpha: { worktrees: { repos: [{ repo: 'lab', worktrees: [
+    { id: 'bravo', name: 'Bravo', agents: [], unrecorded: [] }], hosts: { alpha: {
+      sample: { procs: agents.map(a => ({ label: a.name, wt: WT })) }, worktrees: { repos: [{ repo: 'lab', worktrees: [
       { id: WT, name: 'lane-1', kind: 'linked', branch: 'p4/demo', detached: null, missing: false, head_mtime: 900 },
       { id: 'bbbbbbbbbbbb', name: 'review-1', kind: 'clone', branch: null, detached: 'abc1234', missing: true, head_mtime: 600 },
       { id: 'cccccccccccc', name: 'lab', kind: 'main', branch: 'main', detached: null, missing: false, head_mtime: null },

@@ -27,6 +27,8 @@ export function buildBoard(state, nowMs) {
   const entries = [], tiles = [];
   const rows = base.machines.map(m => {
     const source = machines.find(x => x.id === m.id);
+    // Absence is an older collector, not evidence that every worktree is idle.
+    const linksReported = array(hostOf(state, m.id)?.sample?.procs).some(p => p && Object.hasOwn(p, 'wt'));
     const all = base.ports.filter(c => c.machine === m.id).map(c => {
       const a = source[c.notInRecords ? 'unrecorded' : 'agents'].find(x => x.name === c.name);
       const waits = array(c.hooks).filter(h => h.wait), since = waits.map(h => h.wait.since).filter(finite);
@@ -40,12 +42,12 @@ export function buildBoard(state, nowMs) {
     });
     const bays = worktreesOf(state, m.id).map(w => ({ ...w, kind: 'bay', worktreeKind: w.kind, key: 'bay:' + m.id + ':' + w.id,
       label: w.branch || (w.detached ? '@' + w.detached : w.name),
-      orphan: w.kind !== 'main' && !w.agents.length,
+      linksReported, orphan: linksReported && w.kind !== 'main' && !w.agents.length,
       ageS: finite(w.head_mtime) ? Math.max(0, now - w.head_mtime) : null,
       ref: { type: 'worktree', machine: m.id, id: w.id } }));
     for (const p of all) if (p.status === 'wait') tiles.push({ ...p, kind: 'wait', key: 'wait:' + p.id });
     return { ...m, all, pods: all.filter(p => p.status !== 'off'), off: all.filter(p => p.status === 'off').length,
-      bays, hasInventory: Array.isArray(hostOf(state, m.id)?.worktrees?.repos) };
+      bays, linksReported, hasInventory: Array.isArray(hostOf(state, m.id)?.worktrees?.repos) };
   });
   const pods = rows.flatMap(r => r.all);
   const byHook = new Map();
@@ -74,7 +76,7 @@ export function buildBoard(state, nowMs) {
 }
 
 const entryLabel = e => e.kind === 'bay' ? e.repo + ' / ' + e.name + ', ' + e.label + (e.missing ? ', missing' : '')
-  + (e.orphan ? ', dry dock' : '') + ', ' + ageText(e.ageS)
+  + (!e.linksReported ? ', links not reported' : e.orphan ? ', dry dock' : '') + ', ' + ageText(e.ageS)
   : e.name + ' on ' + e.machineName + (e.kind === 'failure' ? ', ' + e.tool + ' failed' : ', ' + e.status
     + (e.kind === 'wait' ? ', approval, ' + (e.waitS === null ? 'time unknown' : waitDur(Math.floor(e.waitS))) : ', ' + e.stage))
     + (e.stale ? ', stale' : '') + (e.inferred ? ', inferred, not in records' : '');
@@ -126,7 +128,9 @@ export function layoutBoard(model, width, height) {
       w: compact ? 32 : 48, h: compact ? 18 : 22,
     }, compact ? 32 : 48, 'pod', items);
     const ordered = [...row.bays.filter(b => !b.orphan), ...row.bays.filter(b => b.orphan)];
-    slots(ordered, { x: cellX, y: bayY, w: w - pad - 6 - cellX, h: 20 }, compact ? 98 : 128, 'bay', items);
+    r.linkNote = row.bays.length && !row.linksReported ? { x: cellX, y: bayY, w: 124, h: 20 } : null;
+    const bayX = cellX + (r.linkNote ? r.linkNote.w + 4 : 0);
+    slots(ordered, { x: bayX, y: bayY, w: w - pad - 6 - bayX, h: 20 }, compact ? 98 : 128, 'bay', items);
     rows.push(r);
   });
   for (const pod of items.filter(x => x.kind === 'pod' && x.entry.wt)) {
@@ -196,6 +200,7 @@ export function drawBoard(g, model, G, nowMs, reducedMotion) {
     g.fillStyle = C.edge;
     for (let yy = r.y + 30; yy < r.y + r.h - 28; yy += 12)
       for (let xx = G.gridX + 8; xx < r.x + r.w - 6; xx += 12) g.fillRect(xx, yy, 1, 1);
+    if (r.linkNote) label(g, 'links not reported', r.linkNote.x, r.linkNote.y + 10, r.linkNote.w);
     if (!row.bays.length) label(g, row.hasInventory ? 'no worktrees' : 'branch data not available', G.gridX + 7, r.y + r.h - 14, G.gridW - 16);
   }
   for (const { pod: p, bay: b } of G.links) {
@@ -243,7 +248,7 @@ export function drawBoard(g, model, G, nowMs, reducedMotion) {
       g.fillStyle = waiting ? '#211708' : '#210a10'; g.fillRect(b.x, b.y, b.w, b.h);
       g.strokeStyle = color; g.strokeRect(b.x + .5, b.y + .5, b.w - 1, b.h - 1);
       label(g, waiting ? e.name : e.tool + ' failed', b.x + 6, b.y + 12, b.w - 12, color, 'left', true);
-      label(g, waiting ? e.machineName + ' · ' + (e.waitS === null ? '?' : ageText(e.waitS)) : e.name + ' · ' + e.machineName,
+      label(g, waiting ? e.machineName + ' · ' + (e.waitS === null ? 'waiting' : ageText(e.waitS)) : e.name + ' · ' + e.machineName,
         b.x + 6, b.y + b.h - 11, b.w - 12, C.dim);
     }
   }
