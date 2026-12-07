@@ -215,9 +215,31 @@ func TestCloseDrainOutlastsTermGrace(t *testing.T) {
 	closeDrainsWithDelay(t, "/bin/sh", 0, "2.2", 8*time.Second)
 }
 
+// The 1 MiB shutdown write is intentionally back-pressured. Under contention,
+// completing it can exceed the old two-second KILL boundary even with TERM
+// ignored. Allow six seconds before KILL; this is a fixture budget, not a
+// promise that production Close waits until its deadline before escalating.
+// The smaller phase/grace limits remain exercised by the dedicated seam tests.
+const drainFixtureCloseTimeout = 12 * time.Second
+
+func TestCloseDrainSlowDashWriter(t *testing.T) {
+	shell, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("optional shell is not installed")
+	}
+	// Model a shutdown writer descheduled beyond the old two-second KILL
+	// boundary, without relying on a particular machine's current load.
+	for lane := 0; lane < 10; lane++ {
+		t.Run(strconv.Itoa(lane), func(t *testing.T) {
+			t.Parallel()
+			closeDrainsWithDelay(t, shell, 0, "2.2", drainFixtureCloseTimeout)
+		})
+	}
+}
+
 func closeDrainsBeforeMasterClose(t *testing.T, shell string, exitCode int) {
 	t.Helper()
-	closeDrainsWithDelay(t, shell, exitCode, "0", 4*time.Second)
+	closeDrainsWithDelay(t, shell, exitCode, "0", drainFixtureCloseTimeout)
 }
 
 func closeDrainsWithDelay(t *testing.T, shell string, exitCode int, delay string, closeLimit time.Duration) {
@@ -237,6 +259,12 @@ func closeDrainsWithDelay(t *testing.T, shell string, exitCode int, delay string
 	ready := make([]byte, 5)
 	if _, err := io.ReadFull(process, ready); err != nil || string(ready) != "ready" {
 		t.Fatalf("ready = %q, %v", ready, err)
+	}
+	started := time.Now()
+	sendSignal := process.sendSignal
+	process.sendSignal = func(group int, sig syscall.Signal) error {
+		t.Logf("shutdown signal %v at %v", sig, time.Since(started))
+		return sendSignal(group, sig)
 	}
 	if err := closeProcess(process); err != nil {
 		t.Fatal(err)

@@ -10,10 +10,14 @@ import (
 
 // Every signal target comes from this iteration's successful scan. Quiet
 // confirmation must continue even when an observed group disappears mid-kill.
+// until bounds active cleanup, not the cost of 50 successful quiet scans:
+// process-table enumeration can take most of that budget on a busy machine.
+// A member seen after until is still killed, then fails confirmation; quiet
+// scans cannot turn a recurring or persistent member into cleanup success.
 func cleanupSessionGroups(sid int, scan func(int) ([]sessionProcess, error), signal func(int, syscall.Signal) error, observe func(string, ...any), until time.Time) (int, error) {
 	var cleanupErr error
 	quiet, refused := 0, 0
-	for quiet < 50 && time.Now().Before(until) {
+	for quiet < 50 {
 		members, err := scan(sid)
 		if err != nil {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cleanup session scan: %w", err))
@@ -39,6 +43,9 @@ func cleanupSessionGroups(sid int, scan func(int) ([]sessionProcess, error), sig
 			} else if err != nil && !errors.Is(err, syscall.ESRCH) {
 				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cleanup group kill: %w", err))
 			}
+		}
+		if len(members) != 0 && !time.Now().Before(until) {
+			break
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
@@ -132,5 +139,44 @@ func TestCleanupScannedGroupsRestartsQuietConfirmation(t *testing.T) {
 	refused, err := cleanupSessionGroups(101, scan, func(int, syscall.Signal) error { signals++; return syscall.EPERM }, t.Logf, time.Now().Add(2*time.Second))
 	if err != nil || scans != 100 || signals != 1 || refused != 1 {
 		t.Fatalf("cleanup: scans=%d signals=%d refusals=%d err=%v", scans, signals, refused, err)
+	}
+}
+
+// Quiet verification costs one real process-table scan per observation. Its
+// progress must survive a busy machine even after the active kill budget ends.
+func TestCleanupSlowQuietScansCompleteConfirmation(t *testing.T) {
+	scans := 0
+	scan := func(int) ([]sessionProcess, error) {
+		scans++
+		time.Sleep(2 * time.Millisecond)
+		return nil, nil
+	}
+	_, err := cleanupSessionGroups(101, scan, func(int, syscall.Signal) error {
+		t.Error("empty scan authorized a signal")
+		return nil
+	}, t.Logf, time.Now().Add(20*time.Millisecond))
+	if err != nil || scans != 50 {
+		t.Fatalf("slow quiet confirmation: scans=%d want=50 err=%v", scans, err)
+	}
+}
+
+func TestCleanupLateMemberInvalidatesSlowQuietConfirmation(t *testing.T) {
+	scans, signals := 0, 0
+	scan := func(int) ([]sessionProcess, error) {
+		scans++
+		if scans == 50 {
+			return []sessionProcess{{202, 202}}, nil
+		}
+		return nil, nil
+	}
+	_, err := cleanupSessionGroups(101, scan, func(group int, sig syscall.Signal) error {
+		signals++
+		if group != -202 || sig != syscall.SIGKILL {
+			t.Error("wrong fresh target")
+		}
+		return nil
+	}, t.Logf, time.Now().Add(-time.Second))
+	if err == nil || scans != 50 || signals != 1 {
+		t.Fatalf("late member accepted: scans=%d signals=%d err=%v", scans, signals, err)
 	}
 }
