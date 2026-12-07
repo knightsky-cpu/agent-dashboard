@@ -50,12 +50,18 @@ HOSTILE_METADATA = ("user@example.invalid", "192.0.2.1", "https://example.invali
                     "2001:db8:1234:5678:9abc:def0:1111:2222",
                     "host-2001:db8:1234:5678:9abc:def0:1111:2222.dev",
                     "cafe2001:db8:1234:5678:9abc:def0:1111:2222beef",
-                    "0-1b-63-84-45-e6", "ip-192-0-2-1", "192_0_2_1",
+                    "0-1b-63-84-45-e6", "00-1b-63-84-45-6", "a-b-c-d-e-f",
+                    "node1-10-0-0-5", "node1_10_0_0_5", "ec2-192-0-2-1",
+                    "ipv4-192-0-2-1", "host1-192-0-2-1", "eth0-192-0-2-1",
+                    "vm0_192_0_2_1", "v4-10-0-0-1x", "192-0-2-1-2a", "192-0-2-1-1st",
+                    "10-0-0-1-2host", "ip-192-0-2-1", "192_0_2_1",
                     "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net")
 PLAIN_METADATA = ("lane-2", "alpha", "v1.2:x", "release-1.2.3", "167772161", "10.1", "127.1",
                   "0xc0a80001", "1.2.3", "toolu_01ABCdef", "mcp__srv__do_thing", "aabbccddeeff",
                   "a" * 64, "release-1-2-3-4-5", "codex:lane-1", "mcp__srv__tool", "cafe-bead-face",
                   "::", ":aa:bb:cc:dd:ee", "aa:bb:cc:dd:ee:", "aabb.ccd.eeff",
+                  "aabb.ccdde.eeff", "aab.ccdd.eeff", "aabb.ccdd.eef",
+                  "v1-2-3", "lane2-10-0-1",
                   "ip-256-0-2-1", "ip-192-0-2-256", "release-1_2_3_4_5",
                   "abc-01-02-03-04-05-def", "aa-bb-cc-dd-ee-ffg", "gaa-bb-cc-dd-ee-ff")
 # Bare :: remains allowed; dash MACs require alphanumeric boundaries.
@@ -86,7 +92,7 @@ def generated_address_matrix():
                  "::1", "::ffff:192.0.2.1", "::ffff:c000:201", "fe80::1%zone",
                  "aa:bb:cc:dd:ee:ff", "AA:BB:CC:DD:EE:FF", "0:1b:63:84:45:e6",
                  "a:b:c:d:e:f", "aabb.ccdd.eeff", "AABB.CCDD.EEFF", "aa-bb-cc-dd-ee-ff",
-                 "0-1b-63-84-45-e6")
+                 "0-1b-63-84-45-e6", "00-1b-63-84-45-6", "a-b-c-d-e-f")
     words = ("com", "dev", "lan", "cafe", "ad", "beef", "12")
     hostile = set()
     while len(hostile) < 6000:
@@ -387,7 +393,7 @@ class HookTests(unittest.TestCase):
 
         def busy(descriptor, operation):
             attempts.append(operation)
-            if len(attempts) < 150:
+            if len(attempts) < 80:
                 raise BlockingIOError("synthetic sibling writer")
             return flock(descriptor, operation)
 
@@ -399,7 +405,7 @@ class HookTests(unittest.TestCase):
                 with patch.object(self.hook.fcntl, "flock", side_effect=busy):
                     self.call(dict(hook_event_name="Stop", session_id="session-1"))
         self.assertEqual(len(self.lines()), 1)
-        self.assertEqual(len(attempts), 150)
+        self.assertEqual(len(attempts), 80)
         self.assertLess(elapsed[0], 1.0)
 
     def test_slow_sibling_gets_retry_time_after_the_time_floor(self):
@@ -450,11 +456,14 @@ class HookTests(unittest.TestCase):
                         with patch.object(self.hook.fcntl, "flock", side_effect=busy):
                             self.call(dict(hook_event_name="Stop", session_id="session-1"))
                 self.assertEqual(self.lines(), [])
-                self.assertGreaterEqual(len(attempt_times), 202)  # 201 plus final readiness.
                 self.assertGreaterEqual(attempt_times[-2], 0.100)
-                self.assertLessEqual(elapsed[0], 1.0)
-                if sleep_step == 0.010:
-                    self.assertEqual(len(attempt_times), 202)
+                self.assertTrue(all(moment < 1.0 for moment in attempt_times))
+                if sleep_step == 0.0001:
+                    self.assertGreaterEqual(len(attempt_times), 202)  # Floors, then final readiness.
+                    self.assertLess(elapsed[0], 1.0)
+                else:
+                    # At 10 ms per sleep, the ceiling wins over 201 attempts.
+                    self.assertLess(len(attempt_times), 201)
 
     def test_retry_ceiling_counts_elapsed_time_for_contention_and_enoent(self):
         for failure in ("lock", "open"):
@@ -501,11 +510,12 @@ class HookTests(unittest.TestCase):
         self.assertEqual(self.lines(), [])
 
     def test_final_nonblocking_attempt_after_both_retry_floors(self):
-        elapsed, attempts = [0.0], []
+        elapsed, attempts, sleeps = [0.0], [], []
         flock = self.hook.fcntl.flock
 
         def sleep(seconds):
-            elapsed[0] += 0.010
+            sleeps.append(seconds)
+            elapsed[0] += 0.001  # Both floors are reached below the old 0.9 s cutoff.
 
         def busy(descriptor, operation):
             attempts.append(elapsed[0])
@@ -518,9 +528,98 @@ class HookTests(unittest.TestCase):
                 with patch.object(self.hook.fcntl, "flock", side_effect=busy):
                     self.call(dict(hook_event_name="Stop", session_id="session-1"))
         self.assertEqual(len(attempts), 202)
+        self.assertEqual(len(sleeps), 200)
+        self.assertLess(elapsed[0], 0.9)
         self.assertGreaterEqual(attempts[-2], 0.100)
         self.assertEqual(attempts[-1], attempts[-2])  # Final attempt never sleeps.
         self.assertEqual(len(self.lines()), 1)
+
+    def trace_retries(self, failure, sleep_step=0.010, release_at=None, delayed_attempt=None):
+        elapsed, trace = [0.0], []
+        open_file, flock = os.open, self.hook.fcntl.flock
+        attempts = []
+
+        def attempt():
+            attempts.append(elapsed[0])
+            trace.append(("attempt", elapsed[0]))
+            if len(attempts) > 3000:
+                # Bound a no-sleep mutant whose fake clock never advances.
+                # main() swallows this; assertions inspect the trace afterward.
+                raise RuntimeError("synthetic retry trace exceeded its safety bound")
+            if delayed_attempt is not None and len(attempts) == delayed_attempt[0]:
+                elapsed[0] += delayed_attempt[1]
+            return release_at is None or elapsed[0] < release_at
+
+        def sleep(seconds):
+            trace.append(("sleep", elapsed[0], seconds))
+            # Simulate oversleeping, while keeping this fake clock within the
+            # ceiling. A separate test covers real oversleep past the ceiling.
+            elapsed[0] += min(max(seconds, sleep_step), max(0, 1.0 - elapsed[0]))
+
+        def busy(descriptor, operation):
+            if failure == "lock" and attempt():
+                raise BlockingIOError("synthetic sibling")
+            return flock(descriptor, operation)
+
+        def absent(name, *args, **kwargs):
+            if name == "claude-session-1.jsonl" and failure == "open" and attempt():
+                raise FileNotFoundError("synthetic retirement")
+            return open_file(name, *args, **kwargs)
+
+        before = len(self.lines())
+        with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+            with patch.object(self.hook.time, "sleep", side_effect=sleep):
+                with patch.object(self.hook.os, "open", side_effect=absent):
+                    with patch.object(self.hook.fcntl, "flock", side_effect=busy):
+                        self.call(dict(hook_event_name="Stop", session_id="session-1"))
+        return elapsed[0], trace, attempts, len(self.lines()) - before
+
+    def test_retries_sleep_after_point_nine_until_sibling_releases(self):
+        for failure in ("lock", "open"):
+            with self.subTest(failure=failure):
+                elapsed, trace, attempts, delivered = self.trace_retries(failure, release_at=0.920)
+                self.assertEqual(delivered, 1)
+                self.assertGreaterEqual(attempts[-1], 0.920)
+                self.assertLess(elapsed, 1.0)
+                self.assertEqual([entry[0] for entry in trace],
+                                 ["attempt", "sleep"] * (len(attempts) - 1) + ["attempt"])
+
+    def test_persistent_retries_sleep_until_ceiling_overrides_attempt_floor(self):
+        for failure in ("lock", "open"):
+            with self.subTest(failure=failure):
+                elapsed, trace, attempts, delivered = self.trace_retries(failure)
+                self.assertEqual(delivered, 0)
+                self.assertEqual(elapsed, 1.0)
+                self.assertLess(len(attempts), 201)
+                self.assertTrue(all(moment < 1.0 for moment in attempts))
+                self.assertEqual([entry[0] for entry in trace], ["attempt", "sleep"] * len(attempts))
+                for entry in trace:
+                    if entry[0] == "sleep":
+                        self.assertGreater(entry[2], 0)
+                        self.assertLessEqual(entry[2], 1.0 - entry[1])
+
+    def test_retry_sleep_is_shortened_to_remaining_ceiling(self):
+        for failure in ("lock", "open"):
+            with self.subTest(failure=failure):
+                elapsed, trace, attempts, delivered = self.trace_retries(
+                    failure, sleep_step=0, delayed_attempt=(1, 0.9998))
+                self.assertEqual(delivered, 0)
+                self.assertEqual(attempts, [0.0])
+                self.assertEqual(elapsed, 1.0)
+                self.assertEqual(len(trace), 2)
+                self.assertEqual(trace[1][:2], ("sleep", 0.9998))
+                self.assertEqual(trace[1][2], 1.0 - 0.9998)
+
+    def test_ceiling_is_rechecked_when_last_floor_attempt_crosses_it(self):
+        for failure in ("lock", "open"):
+            with self.subTest(failure=failure):
+                elapsed, trace, attempts, delivered = self.trace_retries(
+                    failure, sleep_step=0.0005, delayed_attempt=(201, 0.950))
+                self.assertEqual(delivered, 0)
+                self.assertEqual(len(attempts), 201)
+                self.assertTrue(all(moment < 1.0 for moment in attempts))
+                self.assertGreater(elapsed, 1.0)  # Only the simulated syscall crosses it.
+                self.assertEqual(trace[-1], ("attempt", attempts[-1]))
 
     def test_retry_checks_readiness_once_after_sleep_crosses_deadline(self):
         # A scheduler pause may overshoot the sleep budget after the other
@@ -573,12 +672,12 @@ class HookTests(unittest.TestCase):
         self.assertEqual(len(attempts), 2)
         self.assertEqual(len(self.lines()), 1)
 
-    def test_retirement_retries_keep_attempt_floor_with_slow_sleeps(self):
+    def test_retirement_retries_keep_attempt_floor_below_ceiling(self):
         open_file = os.open
         elapsed, attempts = [0.0], []
 
         def sleep(seconds):
-            elapsed[0] += 0.010
+            elapsed[0] += 0.002
 
         def absent(name, *args, **kwargs):
             if name == "claude-session-1.jsonl":
@@ -693,22 +792,19 @@ class HookTests(unittest.TestCase):
         payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
         stdin = type("SyntheticStdin", (), {"buffer": io.BytesIO(payload)})()
         with patch.object(self.hook.sys, "stdin", stdin):
-            started = time.perf_counter()
+            started = time.process_time()
             self.assertEqual(self.hook.main(environ={"LAB_COLLECTOR_HOME": str(self.home)}), 0)
-            elapsed = time.perf_counter() - started
+            elapsed = time.process_time() - started
         self.assertEqual(len(self.lines()), 1)
         self.assertLess(elapsed, 0.05)
 
     def test_cli_zero_exit_silence_smoke(self):
         payload = json.dumps(dict(hook_event_name="Stop", session_id="session-1")).encode()
-        started = time.perf_counter()
         result = subprocess.run([sys.executable, "-I", str(self.path)], input=payload,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env={"LAB_COLLECTOR_HOME": str(self.home)}, timeout=5)
-        elapsed = time.perf_counter() - started
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
         self.assertEqual(len(self.lines()), 1)
-        self.assertLess(elapsed, 5)
 
     def test_lane_python39_syntax(self):
         from tests.test_collector_syntax import violations

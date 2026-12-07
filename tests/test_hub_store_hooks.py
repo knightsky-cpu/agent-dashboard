@@ -82,12 +82,15 @@ class HubHooksTests(unittest.TestCase):
 
     def test_hostname_address_forms_and_numeric_near_misses_at_every_layer(self):
         hostile = ("ip-192-0-2-1", "192_0_2_1", "192-0-2-1", "host_0_0_0_0",
+                   "node1-10-0-0-5", "node1_10_0_0_5", "ec2-192-0-2-1",
+                   "ipv4-192-0-2-1", "host1-192-0-2-1", "vm0_192_0_2_1",
+                   "v4-10-0-0-1x", "192-0-2-1-2a", "192-0-2-1-1st", "10-0-0-1-2host",
                    "ip-255-255-255-255", "192-0_2-1", "255_255_255_255",
                    "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net",
                    "IPV6-LITERAL", "prefixipv6-literalsuffix")
         benign = ("release-1-2-3-4-5", "1_2_3_4_5", "192-0-2", "192_0_2",
                   "ip-256-0-2-1", "ip-192-256-2-1", "192_0_256_1", "192_0_2_256",
-                  "1192-0-2-1", "192-0-2-1256", "lane-2", "v1.2:x")
+                  "1192-0-2-1", "192-0-2-1256", "lane-2", "v1.2:x", "v1-2-3", "lane2-10-0-1")
         for module in self.layers():
             with self.subTest(layer=module.__name__):
                 self.assertEqual([value for value in hostile if module._address_free(value)], [])
