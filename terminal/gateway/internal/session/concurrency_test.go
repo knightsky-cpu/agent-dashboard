@@ -112,7 +112,7 @@ func TestTableMutexWaitRequiresDirectCaller(t *testing.T) {
 
 func TestPerFrameCallsSerialiseWithSessionEnd(t *testing.T) {
 	for _, caller := range []string{"Allowed", "Get", "MintTicket", "RevokeDevice", "UseTicket", "Kill", "Rotate", "Touch", "Revoke", "NewBootstrap", "ClearKill", "UseBootstrap", "Create"} {
-		for _, end := range []string{"Revoke", "Kill", "Rotate", "expiry"} {
+		for _, end := range []string{"Revoke", "RevokeDevice", "Kill", "Rotate", "expiry"} {
 			t.Run(caller+"/"+end, func(t *testing.T) {
 				func() {
 					table, clock := newTable(t)
@@ -187,6 +187,8 @@ func TestPerFrameCallsSerialiseWithSessionEnd(t *testing.T) {
 						// For RevokeDevice, target the second ID: whichever
 						// map entry is visited first, the two calls overlap.
 						switch end {
+						case "RevokeDevice":
+							table.RevokeDevice(first.DeviceID)
 						case "Revoke":
 							table.Revoke(second.ID)
 							table.Revoke(first.ID)

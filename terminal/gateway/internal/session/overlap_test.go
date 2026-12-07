@@ -10,8 +10,8 @@ import (
 )
 
 // These tests prove observable serial outcomes with the real operations held
-// open. The structure test additionally rejects zero-duration unlock windows:
-// a scheduler is never required to choose the bad interleaving by chance.
+// open. Call-free split transactions also have bounded contention tests;
+// the small structure rule intentionally does not count locked entries.
 func TestKillWinsInFlightIssuance(t *testing.T) {
 	for _, method := range []string{"Create", "NewBootstrap", "Rotate"} {
 		t.Run(method, func(t *testing.T) {
