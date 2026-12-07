@@ -47,7 +47,9 @@ function dispatch(action) {
   if (next === state) return;
   for (const k of dirtyOf(state, next)) dirty.add(k);
   state = next;
-  for (const fn of subs) { try { fn(state); } catch (e) { /* a subscriber never stops the page */ } }
+  keepPlace(() => {
+    for (const fn of subs) { try { fn(state); } catch (e) { /* a subscriber never stops the page */ } }
+  });
   loop.request();
 }
 const subscribe = fn => { subs.add(fn); return () => subs.delete(fn); };
@@ -112,7 +114,7 @@ const shared = {
   reducedMotion: () => rm,
   dpr: () => dprOf(window.devicePixelRatio),
   invalidate: key => { if (DIRTY.includes(key)) dirty.add(key); loop.request(); },
-  getState: () => state, subscribe, fetchJSON, addSheet,
+  getState: () => state, subscribe, fetchJSON, addSheet, keepPlace,
   withKey: path => withKey(path, search),
   openPanel() {
     const here = doc.querySelector('[data-acct-panel]');
@@ -157,21 +159,53 @@ if (inspEl && plan.inspector) chrome.push(inspector.mount(inspEl, ctxFor(null)))
 // ---------- the single rAF loop ----------
 let regions = [];
 const pageLocked = () => root.classList.contains('card-open') || ui.state === 'max';
+const cssEsc = s => (window.CSS && window.CSS.escape ? window.CSS.escape(s)
+  : String(s).replace(/["\\]/g, '\\$&').replace(/[\x00-\x1f\x7f]/g, c => '\\' + c.charCodeAt(0).toString(16) + ' '));
+const anchorKeys = [['.ag', 'data-id'], ['.mc', 'data-m'], ['.dr', 'data-m'], ['', 'data-port'], ['', 'data-ev']];
 function readerAnchor() {
-  if (window.scrollY <= 0 || pageLocked()) return null;
   const top = Math.max(0, hdrEl ? hdrEl.getBoundingClientRect().bottom : 0);
-  // These containers survive normal renders. Cards, ports and log rows can be replaced by innerHTML.
-  const candidates = new Set([...regions.map(r => r.el), ...app.querySelectorAll('.pl-bus, .sg, .pn')]);
-  if (lgEl) candidates.add(lgEl);
-  let best = null, distance = Infinity;
-  for (const el of candidates) {
-    if (getComputedStyle(el).position === 'fixed') continue;
+  const stable = new Set([...regions.map(r => r.el), ...app.querySelectorAll('.pl-bus, .sg, .pn')]);
+  if (lgEl) stable.add(lgEl);
+  const candidates = [...new Set([...stable, ...app.querySelectorAll('.ag[data-id], .mc[data-m], .dr[data-m], [data-port], [data-ev]')])]
+    .sort((a, b) => a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1);
+  const visible = candidates.filter(el => {
+    if (!el.isConnected || getComputedStyle(el).position === 'fixed') return false;
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= top || rect.top >= innerHeight) continue;
-    const gap = Math.abs(rect.top - top);
-    if (gap < distance) { best = { el, top: rect.top }; distance = gap; }
+    return rect.width > 0 && rect.height > 0 && rect.bottom > top && rect.top < innerHeight
+      && (stable.has(el) || rect.top >= top);
+  });
+  let el = visible[0];
+  if (!el) return null;
+  // Stay inside a section spanning the reader line, rather than jumping to the next section.
+  while (el.getBoundingClientRect().top < top) {
+    const child = visible.find(n => n !== el && el.contains(n));
+    if (!child) break;
+    el = child;
   }
-  return best;
+  let fallback = el;
+  while (fallback && !stable.has(fallback)) fallback = fallback.parentElement;
+  const key = anchorKeys.find(([cls, attr]) => el.matches(cls + '[' + attr + ']'));
+  const selector = key ? key[0] + '[' + key[1] + '="' + cssEsc(el.getAttribute(key[1])) + '"]' : null;
+  return { el, selector, fallback, top: el.getBoundingClientRect().top,
+    fallbackTop: fallback ? fallback.getBoundingClientRect().top : 0 };
+}
+// Subscribers and asynchronous modules can repaint outside the frame, so all three paths share this boundary.
+function keepPlace(fn) {
+  if (userRender || window.scrollY <= 0 || pageLocked()) return fn();
+  const bottom = window.scrollY + innerHeight >= root.scrollHeight - 2;
+  const anchor = bottom ? null : readerAnchor();
+  const result = fn();
+  if (userRender || pageLocked()) return result;
+  let dy = 0;
+  if (bottom) dy = Math.max(0, root.scrollHeight - innerHeight) - window.scrollY;
+  else if (anchor) {
+    const keyed = anchor.selector ? app.querySelector(anchor.selector) : anchor.el;
+    const el = keyed && keyed.isConnected ? keyed : anchor.fallback;
+    if (el && el.isConnected) dy = el.getBoundingClientRect().top
+      - (keyed && keyed.isConnected ? anchor.top : anchor.fallbackTop);
+  }
+  if (Math.abs(dy) >= 0.5) window.scrollTo(window.scrollX, window.scrollY + dy);
+  return result;
 }
 const pulsing = () => !rm && state.pulses.some(p => Date.now() - p.at < PULSE_MS);
 const loop = createLoop({
@@ -181,23 +215,21 @@ const loop = createLoop({
     if (pulsing()) dirty.add('pulses');
     const d = new Set(dirty);
     dirty.clear();
-    const anchor = d.size && !userRender ? readerAnchor() : null;
+    const render = () => {
+      // The header redraws every frame (clock, data age: cheap text updates); everything else only when something changed.
+      for (const c of chrome) {
+        if (c !== hdr && !d.size) continue;
+        try { c.render(state, d); } catch (e) { /* keep drawing the rest */ }
+      }
+      if (d.size) for (const r of regions) {
+        try {
+          r.render(state, d);
+          if (fitGraph(r)) r.resize(r.el.clientWidth, r.el.clientHeight);
+        } catch (e) { /* one region never stops the others */ }
+      }
+    };
+    if (d.size) keepPlace(render); else render();
     userRender = false;
-    // The header redraws every frame (clock, data age: cheap text updates); everything else only when something changed.
-    for (const c of chrome) {
-      if (c !== hdr && !d.size) continue;
-      try { c.render(state, d); } catch (e) { /* keep drawing the rest */ }
-    }
-    if (d.size) for (const r of regions) {
-      try {
-        r.render(state, d);
-        if (fitGraph(r)) r.resize(r.el.clientWidth, r.el.clientHeight);
-      } catch (e) { /* one region never stops the others */ }
-    }
-    if (anchor && anchor.el.isConnected && !pageLocked()) {
-      const dy = anchor.el.getBoundingClientRect().top - anchor.top;
-      if (dy) window.scrollBy({ top: dy, left: 0, behavior: 'instant' });
-    }
     if (pulsing()) loop.request();
   },
 });

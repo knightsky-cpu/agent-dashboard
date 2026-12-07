@@ -158,6 +158,7 @@ function controller(el, ctx, render, onAct) {
     el.innerHTML = render(s, view(), model);
     paintStyles(el);
   };
+  const repaint = () => ctx.keepPlace ? ctx.keepPlace(paint) : paint();
   const load = (path) => {
     const id = ++s.seq;
     const fresh = () => {
@@ -167,8 +168,8 @@ function controller(el, ctx, render, onAct) {
     };
     return Promise.resolve()
       .then(() => ctx.fetchJSON(path))
-      .then((b) => { if (!fresh()) return; s.body = b && typeof b === 'object' ? b : null; s.failed = !s.body; s.loaded = true; paint(); },
-        () => { if (!fresh()) return; s.failed = true; s.loaded = true; paint(); });
+      .then((b) => { if (!fresh()) return; s.body = b && typeof b === 'object' ? b : null; s.failed = !s.body; s.loaded = true; repaint(); },
+        () => { if (!fresh()) return; s.failed = true; s.loaded = true; repaint(); });
   };
 
   const onClick = (evt) => {
