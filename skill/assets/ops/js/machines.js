@@ -214,8 +214,10 @@ export function stackColumns(el, nodes, count, positions, className) {
     if (!positions.has(key)) positions.set(key, positions.size);
   }
   const ordinal = node => positions.get(node.dataset.m ?? node.dataset.id ?? node.dataset.role);
-  const groups = Array.from({ length: Math.max(1, Math.min(count, nodes.length)) }, () => []);
-  for (const node of nodes.slice().sort((a, b) => ordinal(a) - ordinal(b))) groups[ordinal(node) % groups.length].push(node);
+  const buckets = Array.from({ length: Math.max(1, Math.min(count, nodes.length)) }, () => []);
+  for (const node of nodes.slice().sort((a, b) => ordinal(a) - ordinal(b))) buckets[ordinal(node) % buckets.length].push(node);
+  // Compact empty buckets after removals without splitting the surviving stacks.
+  const groups = buckets.filter(group => group.length);
   const old = [...el.children];
   if (old.length === groups.length && old.every((col, i) => col.className === className
       && col.children.length === groups[i].length && groups[i].every((n, j) => col.children[j] === n))) return;

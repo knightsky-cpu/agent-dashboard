@@ -1209,3 +1209,174 @@ test('FX1: regrouping preserves keyboard focus without scrolling', () => {
   assert.equal(doc.activeElement, nodes[0]);
   assert.equal(nodes[0].focusOptions.preventScroll, true);
 });
+
+// F1: retaining a whole empty modulo bucket must not leave a blank strip after refresh.
+for (const view of ['machines', 'ops']) for (const [tracks, removed, want] of [
+  ['300px 300px', ['alpha', 'charlie'], [['bravo', 'delta']]],
+  ['200px 200px 200px', ['bravo', 'echo'], [['alpha', 'delta'], ['charlie', 'foxtrot']]],
+  ['200px 200px 200px', ['charlie', 'foxtrot'], [['alpha', 'delta'], ['bravo', 'echo']]],
+]) test(`FX1b F1: machine refresh drops empty buckets on ${view}: ${removed}`, () => {
+  const { doc, el } = dom();
+  doc.querySelector = () => true;
+  doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: tracks });
+  const handle = machines(el, { view });
+  const ids = tracks === '300px 300px' ? ['alpha', 'bravo', 'charlie', 'delta']
+    : ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'];
+  const s = { machines: ids.map(id => ({ id, agents: [] })) };
+  const groups = () => el.children.map(col => col.children.map(n => n.dataset.m));
+  try {
+    handle.render(s);
+    s.machines = s.machines.filter(m => !removed.includes(m.id)).reverse();
+    handle.render(s, new Set(['machines']));
+    assert.deepEqual(groups(), want, 'compact empty buckets without splitting surviving groups');
+    handle.render(s, new Set(['machines']));
+    assert.deepEqual(groups(), want, 'a second refresh keeps the compact layout');
+    s.machines = ids.map(id => ({ id, agents: [] }));
+    handle.render(s, new Set(['machines']));
+    assert.equal(el.children.length, tracks.split(' ').length, 'returning cards restore their buckets');
+    s.machines = [];
+    handle.render(s, new Set(['machines']));
+    assert.equal(el.querySelectorAll('.mc-column').length, 0);
+    assert.ok(el.querySelector('.mempty'));
+  } finally { handle.destroy(); }
+});
+
+for (const view of ['pipeline', 'ops']) test(`FX1b F1: pipeline card refresh drops empty buckets on ${view}`, () => {
+  const x = setup(view);
+  x.doc.defaultView.getComputedStyle = () => ({ fontSize: '16px', gridTemplateColumns: '160px 160px' });
+  x.s.machines[0].unrecorded = [];
+  x.s.machines[0].agents = [0, 1, 2, 3, 4, 5].map(i => ({ name: 'builder-' + i, kind: 'build', status: 'idle', procs: [] }));
+  const cards = x.el.querySelector('.sg[data-role="build"] [data-cards]');
+  try {
+    x.handle.render(x.s, new Set(['agents']));
+    const before = cards.children.map(col => col.children.map(n => n.dataset.id));
+    assert.deepEqual(before, [['alpha|agent|builder-0', 'alpha|agent|builder-2', 'alpha|agent|builder-4'],
+      ['alpha|agent|builder-1', 'alpha|agent|builder-3', 'alpha|agent|builder-5']]);
+    const removed = new Set(before[0]);
+    x.s.machines[0].agents = x.s.machines[0].agents.filter(a => !removed.has('alpha|agent|' + a.name));
+    x.handle.render(x.s, new Set(['agents']));
+    assert.deepEqual(cards.children.map(col => col.children.map(n => n.dataset.id)), [before[1]]);
+    x.handle.render(x.s, new Set(['agents']));
+    assert.equal(cards.children.length, 1);
+    x.s.machines[0].agents = [];
+    x.handle.render(x.s, new Set(['agents']));
+    assert.equal(cards.querySelectorAll('.ag-column').length, 0);
+    assert.match(cards.textContent, /No agents in this role/);
+  } finally { x.handle.destroy(); }
+});
+
+test('FX1b F1: role columns drop an emptied middle bucket and keep surviving roles together', () => {
+  const { doc, el } = dom(), positions = new Map();
+  const nodes = ['plan', 'build', 'review', 'merge', 'approval'].map(role => {
+    const n = doc.createElement('section'); n.dataset.role = role; return n;
+  });
+  el.append(...nodes);
+  stackColumns(el, nodes, 3, positions, 'pl-column');
+  const kept = [nodes[0], nodes[2], nodes[3]];
+  nodes[1].remove(); nodes[4].remove();
+  stackColumns(el, kept, 3, positions, 'pl-column');
+  assert.deepEqual(el.children.map(col => col.children.map(n => n.dataset.role)), [['plan', 'merge'], ['review']]);
+  stackColumns(el, kept.slice().reverse(), 3, positions, 'pl-column');
+  assert.deepEqual(el.children.map(col => col.children.map(n => n.dataset.role)), [['plan', 'merge'], ['review']]);
+});
+
+const columnGroups = (el, key) => el.children.map(col => col.children.map(n => n.dataset[key]));
+function pipelineColumns(view) {
+  const { doc, el } = dom();
+  doc.defaultView.innerWidth = 1440; el.clientWidth = 1200;
+  const tracks = { roles: '200px 200px 200px 200px 200px', cards: '160px 160px' };
+  doc.defaultView.getComputedStyle = node => ({ fontSize: '16px', gridTemplateColumns:
+    node.classList.contains('pl-cols') ? tracks.roles : node.classList.contains('cards') ? tracks.cards : 'none' });
+  const observer = { targets: [] };
+  doc.defaultView.ResizeObserver = class {
+    constructor(callback) { observer.fire = callback; }
+    observe(node) { observer.targets.push(node); }
+    disconnect() {}
+  };
+  const s = state();
+  s.machines[0].unrecorded = [];
+  s.machines[0].agents = Array.from({ length: 6 }, (_, i) => ({ name: 'lane-' + i, kind: 'build', status: 'idle', procs: [] }));
+  const handle = pipeline(el, { view, ui: defaults(), now: () => 1000000 });
+  handle.render(s);
+  return { handle, tracks, observer, s, cols: el.querySelector('.pl-cols'),
+    cards: el.querySelector('.sg[data-role="build"] [data-cards]'), el };
+}
+
+// M3c/M3d: neither role nor card column counts may be a hard-coded desktop default.
+for (const view of ['pipeline', 'ops']) for (const [count, roles, cards] of [
+  [1, [['plan', 'build', 'review', 'merge', 'approval']], [[0, 1, 2, 3, 4, 5]]],
+  [3, [['plan', 'merge'], ['build', 'approval'], ['review']], [[0, 3], [1, 4], [2, 5]]],
+  [4, [['plan', 'approval'], ['build'], ['review'], ['merge']], [[0, 4], [1, 5], [2], [3]]],
+]) test(`FX1b F2 F3: ${view} role and card stacks follow ${count} CSS tracks`, () => {
+  const x = pipelineColumns(view);
+  try {
+    x.tracks.roles = Array(count).fill('200px').join(' ');
+    x.tracks.cards = Array(count).fill('160px').join(' ');
+    x.handle.render(x.s, new Set(['ui']));
+    assert.deepEqual(columnGroups(x.cols, 'role'), roles);
+    assert.deepEqual(columnGroups(x.cards, 'id'), cards.map(col => col.map(i => 'alpha|agent|lane-' + i)));
+    const roleColumns = [...x.cols.children], cardColumns = [...x.cards.children];
+    x.handle.render(x.s, new Set(['ui']));
+    roleColumns.forEach((col, i) => assert.ok(x.cols.children[i] === col, 'role column wrapper is retained'));
+    cardColumns.forEach((col, i) => assert.ok(x.cards.children[i] === col, 'card column wrapper is retained'));
+  } finally { x.handle.destroy(); }
+});
+
+// M8: a CSS-only size change must regroup both levels, with no call to handle.resize().
+for (const view of ['pipeline', 'ops']) test(`FX1b F4: ${view} observer alone re-columns roles and cards`, () => {
+  const x = pipelineColumns(view);
+  try {
+    assert.deepEqual(columnGroups(x.cols, 'role'), [['plan'], ['build'], ['review'], ['merge'], ['approval']]);
+    assert.equal(x.cards.children.length, 2);
+    assert.ok(x.observer.targets.includes(x.cols), 'observe the role grid');
+    for (const cards of x.el.querySelectorAll('[data-cards]')) assert.ok(x.observer.targets.includes(cards), 'observe each card grid');
+    x.tracks.roles = '240px 240px 240px'; x.tracks.cards = '100px 100px 100px 100px';
+    x.observer.fire();
+    assert.deepEqual(columnGroups(x.cols, 'role'), [['plan', 'merge'], ['build', 'approval'], ['review']]);
+    assert.deepEqual(columnGroups(x.cards, 'id'), [[0, 4], [1, 5], [2], [3]].map(col => col.map(i => 'alpha|agent|lane-' + i)));
+    x.tracks.roles = '720px'; x.tracks.cards = '720px';
+    x.observer.fire();
+    assert.deepEqual(columnGroups(x.cols, 'role'), [['plan', 'build', 'review', 'merge', 'approval']]);
+    assert.deepEqual(columnGroups(x.cards, 'id'), [[0, 1, 2, 3, 4, 5].map(i => 'alpha|agent|lane-' + i)]);
+  } finally { x.handle.destroy(); }
+});
+
+// M7: explicit machine resize must work independently of ResizeObserver support.
+for (const view of ['machines', 'ops']) test(`FX1b F5: ${view} handle.resize re-columns across CSS track changes`, () => {
+  const { doc, el } = dom();
+  doc.querySelector = () => true;
+  let tracks = '300px 300px';
+  doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: tracks });
+  const handle = machines(el, { view });
+  try {
+    handle.render({ machines: ['alpha', 'bravo', 'charlie', 'delta'].map(id => ({ id, agents: [] })) });
+    assert.deepEqual(columnGroups(el, 'm'), [['alpha', 'charlie'], ['bravo', 'delta']]);
+    const before = [...el.children];
+    handle.resize(); handle.resize();
+    before.forEach((col, i) => assert.ok(el.children[i] === col, 'machine column wrapper is retained'));
+    tracks = '200px 200px 200px'; handle.resize();
+    assert.deepEqual(columnGroups(el, 'm'), [['alpha', 'delta'], ['bravo'], ['charlie']]);
+    tracks = '600px'; handle.resize();
+    assert.deepEqual(columnGroups(el, 'm'), [['alpha', 'bravo', 'charlie', 'delta']]);
+    tracks = '300px 300px'; handle.resize();
+    assert.deepEqual(columnGroups(el, 'm'), [['alpha', 'charlie'], ['bravo', 'delta']]);
+  } finally { handle.destroy(); }
+});
+
+// M13: unchanged columns() calls retain actual wrappers, not just equivalent markup.
+for (const [key, className] of [['m', 'mc-column'], ['id', 'ag-column'], ['role', 'pl-column']]) {
+  test(`FX1b F7: repeated stackColumns calls reuse ${className} elements`, () => {
+    const { doc, el } = dom(), positions = new Map();
+    const nodes = ['alpha', 'bravo', 'charlie', 'delta'].map(id => {
+      const n = doc.createElement('section'); n.dataset[key] = id; return n;
+    });
+    el.append(...nodes);
+    stackColumns(el, nodes, 2, positions, className);
+    const before = [...el.children];
+    for (let i = 0; i < 3; i++) {
+      stackColumns(el, nodes.slice().reverse(), 2, positions, className);
+      assert.equal(el.children.length, before.length);
+      before.forEach((col, index) => assert.ok(el.children[index] === col, 'column wrapper is retained'));
+    }
+  });
+}

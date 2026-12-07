@@ -206,3 +206,12 @@ test('FX1: card stacks and role traces cannot stretch into shared grid rows', ()
   }
   assert.match(rule(p,'.pl .trace ol'), /position:static/);
 });
+
+test('FX1b F6: band roles use two tracks with a double-width Build lane', () => {
+  assert.match(rule(sheet('pipeline'), '.pl[data-mode="band"] .pl-cols'),
+    /(?:^|;)\s*grid-template-columns:\s*minmax\(0,1fr\) minmax\(0,2fr\)\s*(?:;|$)/);
+});
+
+test('FX1b F6: role columns start at natural height rather than stretching', () => {
+  assert.match(rule(sheet('pipeline'), '.pl-cols'), /(?:^|;)\s*align-items:\s*start\s*(?:;|$)/);
+});
