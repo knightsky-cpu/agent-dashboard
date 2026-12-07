@@ -66,3 +66,13 @@ Base P2c as committed (34873f2, rebased on main; the lead names the hash). Evide
 4. **Every named control fails a test (F4, F8).** The four out-of-order and ended-session guards (F4 a to d) and the four lower-risk ones (F8 a to d). F9's are equivalent: one line each saying why. F7 (the mounted legend's mode visibility on a hosts-only render): fix it if small, with a test.
 
 Tests and rules as in P2b, including the memory rule. Report to `.tmp/lane-p2b/report-p2d.md`.
+
+## Pass P2e · two card display fixes from the lead's browser check, and review 87's nits (lane P2b, Charlie; lead, 2026-12-07)
+
+Base main as the lead names it (P2b to P2d are merged). Evidence: `.tmp/lane-p2b/evidence/lead-visual.md` (the lead's browser check of P2d) and `.tmp/lane-p2b/evidence/agy-87.md` (review 87: PASS with nits N1 to N3). Production fixes authorized for items 1 and 2. Same files as P2b.
+
+1. **The history-window note only where it helps (L1).** Today every agent card says "Hook state: older state is outside the history window.", even cards with no hook activity. On a live lab that is noise on every card. Remove it from the cards. Keep it in the inspector's hook block and in the link notes, where the S5 ruling needs it.
+2. **Readable wait times (L2).** "Waiting for approval: Write · 114391 s" becomes a readable duration: seconds under a minute ("45 s"), then minutes and seconds ("2 m 05 s"), then hours and minutes ("31 h 46 m"), then days and hours ("2 d 4 h"). Use the page's existing duration formatter if one exists (check `fmt.js`), on cards, pop-outs and the inspector alike.
+3. **Review 87 nits (N1 to N3), tests only unless trivially safe:** the `d.parent &&` guard in `actorId`, the `subagent.` guard on the pid assignment, and the newest open tool not relying on object key order (keep an explicit order).
+
+RED first; every change gets a test that fails without it. Memory rule as in P2b. Report to `.tmp/lane-p2b/report-p2e.md`.
