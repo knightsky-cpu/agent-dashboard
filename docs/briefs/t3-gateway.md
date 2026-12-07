@@ -292,3 +292,22 @@ Report to `.tmp/lane-w/report-t2c-h.md`.
 Each pass gets a security review (owner, 19:00: agy Gemini Neon on the Echo, `gemini-4-neon-xhigh`, checked by the lead) plus the lead's cross-check, and the lead reruns the Go suite on the Delta (Linux) before merging. Then a short wiring pass puts the two together in `cmd/gateway` behind the gate, still running only on loopback in tests, and the owner reviews the security code before it runs anywhere else.
 
 Report to `.tmp/<lane>/report-<pass>.md` with the AGENTS.md §6 template, repeated as your final message.
+
+### Pass T2b-j · the restructure's rule closes its gaps (lead, 2026-12-07)
+
+Branch `t3/t2b-gate`, base T2b-i as committed (798821c). Same files as T2b-i. Evidence: `.tmp/lane-g/evidence-t2b-i/`, holding `agy-48.md` (Echo review 48, FAIL) and `crosscheck-t2b-i.json` (the lead's cross-check, XC48-1 and XC48-2). Production code was correct at T2b-i, so this pass is tests only, except where item 2 allows a change. Show every mutant in a scratch copy under `.tmp/lane-g/`, and name the test that fails on it. `with` keeps the signature the owner approved: `func (t *Table) with(fn func(s *tableState))`.
+
+1. **One locked entry per operation (blocking; review F1).** The rule requires each exported `Table` method, and each timer callback, to call `t.with` exactly once. The call may not sit in a loop or a branch that can repeat it. This restores what T2b-h pinned: the six split-lock mutants from T2b-g and T2b-h, written as two `with` calls, must each fail.
+2. **End callbacks run after the unlock, by structure and by behaviour (blocking; review F2, XC48-1).**
+   - Each wrapper that can end a session declares `var ended endings` and `defer ended.finish()` before its `t.with` call. The rule checks this, and checks that neither `finish` nor a callback is called inside a `with` literal.
+   - Add a behavioural test for each of Allowed, Get, Touch, MintTicket and UseTicket: an `OnEnd` callback that calls back into the table while a delayed expiry is discovered. It must not deadlock (use a watchdog).
+   - The builder may instead move the `ended` bookkeeping into one private helper called by every wrapper, if that keeps `with` unchanged. Say which.
+3. **State cannot leave `with` (blocking; review F3, F4, XC48-2).**
+   - No value receivers on `tableState`.
+   - `tableState` is built only in `New`. `Table` has exactly its declared fields, with no embedding.
+   - A pointer, map, slice or func reached through the state may not be assigned to a variable declared outside the `with` literal, returned from it, sent on a channel or captured by a goroutine. Copies of value types (`Session`, strings, bools, numbers) may. Use `go/types` from the standard library if the rule needs types.
+   - Add a `-race` test where Get and Touch overlap on one session. It must fail with "DATA RACE" on XC48-2's mutant (Get returning the `*entry`).
+4. **Minors (review F5, F6).** UseBootstrap's stored-digest check is pinned again to its own receiver's state. Audit records stay inside `with` for Create, Rotate, MintTicket and UseTicket: a test pauses the audit sink for these, as T2b-g did for Revoke.
+5. **The rule stays small and accepts harmless refactors.** These must still pass: a moved method, a renamed receiver, a pure helper. Report the rule's size in lines. Under the owner's mutation standard, a mutant that only deliberate obfuscation reaches (reflection, `unsafe`, code generation, aliasing tricks) is a minor note: list those in the report, without rules for them.
+
+Report to `.tmp/lane-g/report-t2b-j.md`.
