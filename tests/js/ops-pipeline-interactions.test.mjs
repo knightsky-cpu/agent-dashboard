@@ -834,7 +834,7 @@ test('LP7: CSS puts scrolling inside the bounded card with safe-area clearance a
   assert.match(chrome, /html\.card-open body\{[^}]*position:fixed[^}]*top:var\(--card-scroll-top/);
   const insp = chrome.match(/\.insp\{([^}]+)\}/)[1];
   assert.match(insp, /overscroll-behavior:contain/);
-  const sheet = chrome.match(/\.insp,html\.dk-max #insp\{([^}]+)\}/)[1];
+  const sheet = chrome.match(/#insp,html\.dk-max #insp\{([^}]+)\}/)[1];
   assert.match(sheet, /max-height:calc\([^;]*safe-area-inset-bottom/);
   assert.match(sheet, /top:calc\([^;]*card-header-height/);
   assert.match(sheet, /box-sizing:border-box/);

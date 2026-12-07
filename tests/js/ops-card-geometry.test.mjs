@@ -1,4 +1,4 @@
-// Compute fixed-card bounds from the actual CSS cascade at synthetic viewports.
+// Compute card overlay bounds from the actual CSS cascade at synthetic viewports.
 // This small layout model checks the sizing arithmetic; the lead checks browser rendering.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,6 +6,24 @@ import { readFileSync } from 'node:fs';
 const sheet = name => readFileSync(new URL('../../skill/assets/ops/' + name + '.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 function rules(source, width, selector, maximised = false) {
   const style = {}, priority = {};
+  // A target is an ancestor chain, so the relative Pipeline card also receives
+  // .insp rules. Matching just a selector string missed PW1's double centring.
+  const chain = Array.isArray(selector) ? selector : ['html' + (maximised ? '.dk-max' : ''), selector === '.insp' ? 'aside#insp.insp' : selector];
+  const matchesPart = (part, node) => {
+    if (!/^(?:[a-z][\w-]*)?(?:[.#][\w-]+)*$/i.test(part)) return false;
+    const tokens = s => s.match(/^[a-z][\w-]*|[.#][\w-]+/gi) || [];
+    return tokens(part).every(t => tokens(node).includes(t));
+  };
+  const matches = s => {
+    const parts = s.split(/\s+/); let i = chain.length - 1;
+    if (!matchesPart(parts.pop(), chain[i--])) return false;
+    while (parts.length) {
+      const part = parts.pop();
+      while (i >= 0 && !matchesPart(part, chain[i])) i--;
+      if (i-- < 0) return false;
+    }
+    return true;
+  };
   const visit = text => {
     for (let i = 0; i < text.length;) {
       const open = text.indexOf('{', i); if (open < 0) break;
@@ -15,13 +33,17 @@ function rules(source, width, selector, maximised = false) {
       if (head.startsWith('@media')) {
         if ([...head.matchAll(/(min|max)-width:\s*([\d.]+)px/g)].every(([, kind, value]) => kind === 'max' ? width <= +value : width >= +value)) visit(body);
       } else {
-        const matching = head.split(',').map(s => s.trim()).filter(s => s === selector || (maximised && selector === '.insp' && ['html.dk-max .insp', 'html.dk-max #insp'].includes(s)));
+        const matching = head.split(',').map(s => s.trim()).filter(matches);
         if (!matching.length) continue;
-        const rank = Math.max(...matching.map(s => (s.match(/#/g) || []).length * 100 + (s.match(/\./g) || []).length * 10));
+        const rank = Math.max(...matching.map(s => (s.match(/#/g) || []).length * 100 + (s.match(/\./g) || []).length * 10 + (s.match(/(?:^|\s)[a-z][\w-]*/gi) || []).length));
         for (const entry of body.split(';')) {
           const colon = entry.indexOf(':'); if (colon < 0) continue;
           const key = entry.slice(0, colon).trim();
-          if ((priority[key] ?? -1) <= rank) { style[key] = entry.slice(colon + 1).trim(); priority[key] = rank; }
+          const val = entry.slice(colon + 1).trim();
+          const entries = key === 'inset' ? ['top','right','bottom','left'].map((k, i) => [k, shorthand(val)[i]])
+            : key === 'padding' ? ['padding-top','padding-right','padding-bottom','padding-left'].map((k, i) => [k, shorthand(val)[i]]) : [[key, val]];
+          for (const [property, v] of entries) if ((priority[property] ?? -1) <= rank) { style[property] = v; priority[property] = rank; }
+          if (key === 'padding') style.padding = val;
         }
       }
     }
@@ -55,7 +77,66 @@ function shorthand(text) {
     if (!depth && /\s/.test(text[i])) { if (i > start) entries.push(text.slice(start, i)); start = i + 1; }
   }
   if (start < text.length) entries.push(text.slice(start));
-  return entries.length === 1 ? Array(4).fill(entries[0]) : entries.length === 2 ? [entries[0], entries[1], entries[0], entries[1]] : entries;
+  return entries.length === 1 ? Array(4).fill(entries[0]) : entries.length === 2 ? [entries[0], entries[1], entries[0], entries[1]]
+    : entries.length === 3 ? [entries[0], entries[1], entries[2], entries[1]] : entries;
+}
+
+const cardCSS = ['chrome', 'dock', 'pipeline', 'holo'].map(sheet).join('\n');
+function overlayBox(kind, width, height, safe, maximised = false) {
+  const env = { width, height, '--card-vw': width + 'px', '--card-vh': height + 'px', '--card-vx': '0px', '--card-vy': '0px',
+    '--card-header-height': '44px', '--dock-h': '0px', 'safe-area-inset-top': safe + 'px', 'safe-area-inset-bottom': safe + 'px',
+    'safe-area-inset-left': safe + 'px', 'safe-area-inset-right': safe + 'px' };
+  const n = (s, property, percent, fallback = 0) => !s[property] || s[property] === 'auto' ? fallback : value(s[property], env, percent);
+  const html = 'html.is-scroll-view.card-open' + (maximised ? '.dk-max' : '');
+  const app = [html, 'body', 'main.app.view.scroll-view'];
+  const chain = kind === 'Pipeline' ? [...app, 'section.region', 'div.pl.fit', 'div.pl-popover', 'section.insp.pl-pop-card']
+    : kind === 'Holo' ? [html, 'body', 'div.hv-pop', 'section.hv-dialog'] : [...app, 'aside#insp.insp'];
+  const card = rules(cardCSS, width, chain);
+  let x = 0, y = 0, contentWidth = width, contentHeight = height;
+  if (kind === 'Pipeline' || kind === 'Holo') {
+    const pop = rules(cardCSS, width, chain.slice(0, -1));
+    assert.equal(pop.position, 'fixed');
+    assert.equal(pop[kind === 'Pipeline' ? 'justify-items' : 'justify-content'], 'center');
+    assert.equal(pop['align-items'], kind === 'Pipeline' ? 'start' : 'flex-start');
+    x = n(pop, 'left', width); y = n(pop, 'top', height);
+    const popWidth = n(pop, 'width', width, width - x - n(pop, 'right', width));
+    const popHeight = n(pop, 'height', height, height - y - n(pop, 'bottom', height));
+    contentWidth = popWidth - n(pop, 'padding-left', popWidth) - n(pop, 'padding-right', popWidth);
+    contentHeight = popHeight - n(pop, 'padding-top', popWidth) - n(pop, 'padding-bottom', popWidth);
+    x += n(pop, 'padding-left', popWidth); y += n(pop, 'padding-top', popWidth);
+    assert.equal(card.position, 'relative');
+  } else assert.equal(card.position, 'fixed');
+  const w = n(card, 'width', contentWidth), h = n(card, 'max-height', contentHeight);
+  // Long card content reaches max-height and must scroll inside its own box.
+  assert.equal(card['overflow-y'] || card.overflow, 'auto');
+  if (card.position === 'relative') {
+    x += (contentWidth - w) / 2 + n(card, 'left', contentWidth);
+    y += n(card, 'top', contentHeight);
+  } else { x = n(card, 'left', contentWidth); y = n(card, 'top', contentHeight); }
+  if (card.transform && card.transform !== 'none') {
+    const translate = /^translateX\(([^)]+)\)$/.exec(card.transform);
+    assert.ok(translate, 'model must account for the actual card transform');
+    x += value(translate[1], env, w);
+  }
+  return { left: x, top: y, right: x + w, bottom: y + h, width: w, height: h };
+}
+for (const [width, height] of [[382,562],[669,951],[786,669]]) for (const safe of [0, 24]) {
+  for (const [kind, maximised] of [['Graph/Ring', false], ['Graph/Ring', true], ['Machines', false], ['Run Log', false], ['Pipeline', false], ['Holo', false]])
+    test(`PW1b ${kind}${maximised ? ' maximised' : ''} overlay stays in viewport ${width}x${height}, safe ${safe}`, () => {
+      const box = overlayBox(kind, width, height, safe, maximised);
+      assert.ok(box.width > 0 && box.height > 0, 'nonempty card box');
+      assert.ok(box.left >= 0, `left edge ${box.left} must stay on screen`);
+      assert.ok(box.right <= width, `right edge ${box.right} must stay on screen`);
+      assert.ok(box.top >= 0 && box.bottom <= height, `vertical bounds ${box.top}..${box.bottom} must stay on screen`);
+      assert.equal((box.left + box.right) / 2, width / 2, 'centred exactly once');
+      assert.ok(box.top >= 52, 'below the header with an eight pixel gap');
+      assert.ok(box.bottom <= height - 72 - safe, 'above tabs and bottom safe area');
+    });
+  test(`PW1b Pipeline popover clears header and tabs ${width}x${height}, safe ${safe}`, () => {
+    const box = overlayBox('Pipeline', width, height, safe);
+    assert.ok(box.top >= 52, `top ${box.top} must clear the header`);
+    assert.ok(box.bottom <= height - 72 - safe, 'long content ends above the tabs');
+  });
 }
 for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]]) for (const safe of [0, 24])
   test(`PW1 CSS computed card geometry ${width}x${height}, safe ${safe}`, () => {
