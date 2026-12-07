@@ -700,3 +700,44 @@ for (const replacement of ['ingest', 'changed time']) test(`LH3 clock cap cleans
   const next = holo.layoutHolo(s, at, first);
   assert.equal(next.clockCaps.has(1), false, 'unused old cap removed');
 });
+
+
+// Evidence folding must preserve timestamps without touching scene geometry.
+for (const boundary of [null, NOW - 10000, NOW]) test(`LH3d evidence-only carry respects stale boundary ${boundary}`, () => {
+  const s = reducerState();
+  s.log = [{ ...envelope(1, 42, NOW - 8000), host: 'alpha', provenance: 'observed',
+    joinKey: { hostId: 'source-1', harness: 'claude', pid: 42 } }];
+  assert.equal(typeof holo.foldHoloEvidence, 'function');
+  const first = holo.foldHoloEvidence(freeze(s), NOW);
+  const id = JSON.stringify(['alpha', 'agent', 'lane-1']);
+  assert.equal(first.byId[id].lastObserved, NOW - 8000);
+  assert.equal(Object.getPrototypeOf(first.byId), null);
+  assert.equal('position' in first.byId[id], false);
+  assert.equal('clusters' in first, false);
+  const next = { ...s, log: [], hosts: { alpha: { stale: true, staleSinceMs: boundary } } };
+  const retained = holo.foldHoloEvidence(freeze(next), NOW + 6000, freeze(first));
+  assert.equal(retained.byId[id].lastObserved, boundary === NOW - 10000 ? null : NOW - 8000);
+  const reset = holo.foldHoloEvidence(next, NOW + 6000, first, { resetEvidence: true });
+  assert.equal(reset.byId[id].lastObserved, null);
+  const removed = holo.foldHoloEvidence({ ...next, machines: [] }, NOW, retained);
+  assert.deepEqual(Object.keys(removed.byId), []);
+  assert.equal(removed.clockCaps.size, 0);
+});
+
+test('LH3d evidence folding avoids CPU, stage and colour geometry and retains clock caps', () => {
+  const s = reducerState();
+  s.log = [{ ...envelope(1, 42, NOW + 3600000), ts_ingest: null, host: 'alpha', provenance: 'observed',
+    joinKey: { hostId: 'source-1', harness: 'claude', pid: 42 } }];
+  for (const [object, key] of [[s.machines[0], 'color'], [s.machines[0].agents[0], 'kind'],
+    [s.hosts.alpha.sample.procs[0], 'cpu']])
+    Object.defineProperty(object, key, { get() { throw Error('evidence read scene geometry'); } });
+  assert.equal(typeof holo.foldHoloEvidence, 'function');
+  const first = holo.foldHoloEvidence(s, NOW);
+  const id = JSON.stringify(['alpha', 'agent', 'lane-1']);
+  assert.equal(first.byId[id].lastObserved, NOW);
+  assert.equal(first.clockCaps.get(1).at, NOW);
+  const next = holo.foldHoloEvidence(s, NOW + 6000, first);
+  assert.equal(next.byId[id].lastObserved, NOW, 'a future clock does not become younger while hidden');
+  s.log = [];
+  assert.equal(holo.foldHoloEvidence(s, NOW + 7000, next).byId[id].lastObserved, NOW);
+});

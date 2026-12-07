@@ -1,6 +1,6 @@
 // Holo Space: free-floating machine clouds. No inter-agent links exist in P1.
 import { esc, hex } from './fmt.js';
-import { layoutHolo } from './holo-layout.js';
+import { layoutHolo, foldHoloEvidence } from './holo-layout.js';
 import { camera, cameraMatrix, orbit, inertia, flyTo, project, hitTest } from './holo-math.js';
 import { inspectorHTML, lockCardScroll } from './inspector.js';
 
@@ -145,7 +145,7 @@ export function mount(el, ctx) {
   el.classList.add('hv-host');
   let mem = memories.get(doc);
   if (!mem) {
-    mem = { scene: null, cam: camera(), focus: null, node: null, seen: 0, lastId: null, storeId: null, auto: true, order: false, fit: true, fitKey: null };
+    mem = { scene: null, evidence: null, resetEvidence: false, cam: camera(), focus: null, node: null, seen: 0, lastId: null, storeId: null, auto: true, order: false, fit: true, fitKey: null };
     memories.set(doc, mem);
   }
   el.innerHTML = '<div class="hv"><div class="hv-scene" tabindex="0" role="group" aria-label="Holo Space camera. Arrows orbit; plus and minus zoom; zero shows all; one to nine fly to machines; Enter opens an agent.">'
@@ -193,16 +193,21 @@ export function mount(el, ctx) {
       mem.cam = fitOverview(mem.scene, mem.cam, { width, height }); mem.fitKey = key;
     }
   }
-  function layout() {
-    if (!last || !active()) return;
+  function syncEpoch() {
     const storeId = last.storeId ?? null;
     const resetEvidence = (storeId !== null && mem.storeId !== null && storeId !== mem.storeId)
       || (Number.isFinite(last.lastId) && Number.isFinite(mem.lastId) && last.lastId < mem.lastId);
     if (resetEvidence) {
       mem.seen = 0; marks.clear(); effects = []; previousEvent = null;
+      mem.evidence = null; mem.resetEvidence = true;
     }
     mem.storeId = storeId; mem.lastId = last.lastId;
-    mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence }); lastLayout = now();
+  }
+  function layout() {
+    if (!last || !active()) return;
+    syncEpoch();
+    mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence: !!mem.resetEvidence, evidence: mem.evidence }); lastLayout = now();
+    mem.evidence = mem.scene; mem.resetEvidence = false;
     if (mem.focus && !mem.scene.byMachine[mem.focus]) mem.focus = null;
     if (mem.node && !mem.scene.byId[mem.node]) mem.node = null;
     const valid = id => {
@@ -625,6 +630,11 @@ export function mount(el, ctx) {
     if (destroyed) return;
     last = state;
     if (!active()) {
+      if (last) {
+        syncEpoch();
+        mem.evidence = foldHoloEvidence(last, now(), mem.evidence);
+      }
+      cancelTap();
       if (ctx.active && !ctx.active()) closeCard(false);
       stop(); win.clearTimeout(stillTimer); stillTimer = 0; return;
     }

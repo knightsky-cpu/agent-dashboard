@@ -64,51 +64,24 @@ function cpuOf(procs) {
 
 // Explicit ids are supported; today's store agents have names only. Tuple encoding
 // prevents delimiter collisions across machines, recorded names and inferred tools.
-function nodeOf(a, cluster, inferred) {
-  const name = text(a.name), kind = text(a.kind || a.tool), stage = own(BAND, kind) || 'build';
+function identityOf(a, cluster, inferred) {
+  const name = text(a.name);
   const id = text(a.id) || JSON.stringify([cluster.id, inferred ? 'inferred' : 'agent', ...(inferred ? [text(a.tool)] : []), name]);
-  const provenance = inferred ? 'inferred' : norm(a.provenance);
+  return { id, machine: cluster.id, name, provenance: inferred ? 'inferred' : norm(a.provenance), lastObserved: null };
+}
+
+function nodeOf(a, cluster, inferred) {
+  const identity = identityOf(a, cluster, inferred), { id, provenance } = identity;
+  const kind = text(a.kind || a.tool), stage = own(BAND, kind) || 'build';
   const cpu = cpuOf(inferred ? (a.proc ? [a.proc] : []) : list(a.procs));
   const slot = angle(id), distance = 100;
-  return { id, machine: cluster.id, name, kind, stage, slot, distance,
+  return { ...identity, kind, stage, slot, distance,
     position: [cluster.centre[0] + Math.cos(slot) * distance, HEIGHT[stage], cluster.centre[2] + Math.sin(slot) * distance],
     cpu, size: 4 + 9 * Math.sqrt(Math.min(cpu ?? 0, 400) / 400), status: text(a.status) || null,
     provenance, appearance: style(provenance), lastObserved: null };
 }
 
-// Fresh output each time, no retained mutable cache or DOM dependency. byMachine
-// and byId have null prototypes, including for __proto__ and constructor ids.
-// Pass the preceding scene to retain angular slots and observed times after log
-// eviction, and freeze already-placed nodes when staleSince is absent. First
-// renders use liveAt as the last known clock, else unknown age. Removed agents
-// leave no cache behind; no prior evidence creates a new animation.
-export function layoutHolo(state, now, previous = null, { resetEvidence = false } = {}) {
-  const clusters = [], nodes = [], byMachine = Object.create(null), byId = Object.create(null);
-  const merged = new Map();
-  for (const m of list(state?.machines).filter(m => m && typeof m.id === 'string')) {
-    const prior = merged.get(m.id);
-    merged.set(m.id, prior ? { ...prior, agents: prior.agents.concat(list(m.agents)),
-      unrecorded: prior.unrecorded.concat(list(m.unrecorded)) }
-      : { id: m.id, name: m.name, color: m.color, agents: list(m.agents), unrecorded: list(m.unrecorded) });
-  }
-  const machines = [...merged.values()];
-  for (const m of machines) {
-    const a = clusters.length * TAU / machines.length, flags = own(state?.hosts, m.id);
-    // Keep neighbouring unknown-age shells plus the maximum CPU footprint apart.
-    const orbitRadius = Math.max(330, 286 / (2 * Math.sin(Math.PI / Math.max(2, machines.length))));
-    const cluster = { id: m.id, name: text(m.name) || m.id, color: hex(m.color, clusters.length),
-      centre: [orbitRadius * Math.sin(a), 0, -orbitRadius * Math.cos(a)], radius: 150,
-      stale: own(flags, 'stale') === true, staleSince: number(own(flags, 'staleSinceMs')) ? flags.staleSinceMs : null };
-    clusters.push(cluster); byMachine[m.id] = cluster;
-    for (const [agents, inferred] of [[list(m.agents), false], [list(m.unrecorded), true]]) {
-      for (const agent of agents) {
-        if (!agent || typeof agent !== 'object') continue;
-        const node = nodeOf(agent, cluster, inferred);
-        if (own(byId, node.id)) continue; // first occurrence wins, like allocRing
-        nodes.push(node); byId[node.id] = node;
-      }
-    }
-  }
+function observations(state, now, previous, machines, byMachine, nodes) {
   // Resolve the event's structured key against today's mapping and matched sample,
   // exactly as pulse attribution does. Codex still has no card join. No log text
   // is parsed, and ambiguous names or pids never supply evidence for a node.
@@ -122,7 +95,7 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
   const receipts = new Map(list(state?.pulses).filter(p => p && number(p.at)).map(p => [p.id, p.at]));
   // Cap identity is event id plus its own timestamp, never the host offset.
   // Preserve them through missing samples, but bound memory to this log/epoch.
-  const clockCaps = new Map(!resetEvidence ? [...(previous?.clockCaps || [])].filter(([id]) => events.has(id)) : []);
+  const clockCaps = new Map([...(previous?.clockCaps || [])].filter(([id]) => events.has(id)));
   const joins = new Map(), attributed = new Map(), eventTimes = new Map();
   for (const event of events.values()) {
     const key = event.joinKey, host = own(state?.hostMap, key?.hostId);
@@ -168,6 +141,84 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
     attributed.set(event.id, node);
     if (time !== null) node.lastObserved = Math.max(node.lastObserved ?? -Infinity, time);
   }
+  for (const node of nodes) {
+    const cluster = byMachine[node.machine], prior = own(previous?.byId, node.id);
+    const same = prior?.machine === node.machine && prior.name === node.name;
+    // The stale boundary wins over persistence: evidence newer than that boundary
+    // is inadmissible, even if this makes a previously observed node unknown.
+    // Carried evidence is historical; roster/process changes do not re-resolve it.
+    if (same && node.provenance !== 'inferred' && prior.provenance !== 'inferred' && number(prior.lastObserved)
+      && (!cluster.stale || cluster.staleSince === null || prior.lastObserved <= cluster.staleSince)) {
+      node.lastObserved = Math.max(node.lastObserved ?? -Infinity, prior.lastObserved);
+    }
+  }
+  return { events, attributed, eventTimes, clockCaps };
+}
+
+// Evidence has no positions, slots, sizes, colours or animation. It shares the
+// scene's identity, attribution, clock-cap and historical carry rules, so hidden
+// renders can retain observations even after the store evicts their log entries.
+export function foldHoloEvidence(state, now, previous = null, { resetEvidence = false } = {}) {
+  const machines = [], merged = new Map(), nodes = [], byId = Object.create(null), byMachine = Object.create(null);
+  for (const m of list(state?.machines)) {
+    if (!m || typeof m.id !== 'string') continue;
+    let machine = merged.get(m.id);
+    if (!machine) { machine = { id: m.id, agents: [], unrecorded: [] }; merged.set(m.id, machine); machines.push(machine); }
+    machine.agents.push(...list(m.agents)); machine.unrecorded.push(...list(m.unrecorded));
+  }
+  for (const m of machines) {
+    const flags = own(state?.hosts, m.id);
+    const cluster = { id: m.id, stale: own(flags, 'stale') === true,
+      staleSince: number(own(flags, 'staleSinceMs')) ? flags.staleSinceMs : null };
+    byMachine[m.id] = cluster;
+    for (const [agents, inferred] of [[m.agents, false], [m.unrecorded, true]]) for (const agent of agents) {
+      if (!agent || typeof agent !== 'object') continue;
+      const node = identityOf(agent, cluster, inferred);
+      if (own(byId, node.id)) continue;
+      nodes.push(node); byId[node.id] = node;
+    }
+  }
+  const { clockCaps } = observations(state, now, resetEvidence ? null : previous, machines, byMachine, nodes);
+  return { byId, clockCaps };
+}
+
+// Fresh output each time, no retained mutable cache or DOM dependency. byMachine
+// and byId have null prototypes, including for __proto__ and constructor ids.
+// Pass the preceding scene to retain angular slots and observed times after log
+// eviction, and freeze already-placed nodes when staleSince is absent. First
+// renders use liveAt as the last known clock, else unknown age. Removed agents
+// leave no cache behind; no prior evidence creates a new animation.
+// Explicit evidence is already in the current epoch (folded while hidden).
+// resetEvidence still discards the previous scene's evidence and stale freeze.
+export function layoutHolo(state, now, previous = null, { resetEvidence = false, evidence = null } = {}) {
+  const clusters = [], nodes = [], byMachine = Object.create(null), byId = Object.create(null);
+  const merged = new Map();
+  for (const m of list(state?.machines).filter(m => m && typeof m.id === 'string')) {
+    const prior = merged.get(m.id);
+    merged.set(m.id, prior ? { ...prior, agents: prior.agents.concat(list(m.agents)),
+      unrecorded: prior.unrecorded.concat(list(m.unrecorded)) }
+      : { id: m.id, name: m.name, color: m.color, agents: list(m.agents), unrecorded: list(m.unrecorded) });
+  }
+  const machines = [...merged.values()];
+  for (const m of machines) {
+    const a = clusters.length * TAU / machines.length, flags = own(state?.hosts, m.id);
+    // Keep neighbouring unknown-age shells plus the maximum CPU footprint apart.
+    const orbitRadius = Math.max(330, 286 / (2 * Math.sin(Math.PI / Math.max(2, machines.length))));
+    const cluster = { id: m.id, name: text(m.name) || m.id, color: hex(m.color, clusters.length),
+      centre: [orbitRadius * Math.sin(a), 0, -orbitRadius * Math.cos(a)], radius: 150,
+      stale: own(flags, 'stale') === true, staleSince: number(own(flags, 'staleSinceMs')) ? flags.staleSinceMs : null };
+    clusters.push(cluster); byMachine[m.id] = cluster;
+    for (const [agents, inferred] of [[list(m.agents), false], [list(m.unrecorded), true]]) {
+      for (const agent of agents) {
+        if (!agent || typeof agent !== 'object') continue;
+        const node = nodeOf(agent, cluster, inferred);
+        if (own(byId, node.id)) continue; // first occurrence wins, like allocRing
+        nodes.push(node); byId[node.id] = node;
+      }
+    }
+  }
+  const { events, attributed, eventTimes, clockCaps } = observations(state, now,
+    evidence ?? (resetEvidence ? null : previous), machines, byMachine, nodes);
   const seen = new Set(), pending = [];
   for (const pulse of list(state?.pulses)) {
     if (!pulse || typeof pulse !== 'object') continue;
@@ -189,13 +240,6 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false 
     const prior = own(previous?.byId, node.id);
     // A store reset keeps the previous placement, but never its evidence or freeze.
     const same = !resetEvidence && prior?.machine === node.machine && prior.name === node.name;
-    // The stale boundary wins over persistence: evidence newer than that boundary
-    // is inadmissible, even if this makes a previously observed node unknown.
-    // Carried evidence is historical; roster/process changes do not re-resolve it.
-    if (same && node.provenance !== 'inferred' && prior.provenance !== 'inferred' && number(prior.lastObserved)
-      && (!cluster.stale || cluster.staleSince === null || prior.lastObserved <= cluster.staleSince)) {
-      node.lastObserved = Math.max(node.lastObserved ?? -Infinity, prior.lastObserved);
-    }
     const age = number(clock) && node.lastObserved !== null ? Math.max(0, clock - node.lastObserved) : null;
     node.observed = node.lastObserved !== null;
     node.distance = age === null ? UNOBSERVED_DISTANCE

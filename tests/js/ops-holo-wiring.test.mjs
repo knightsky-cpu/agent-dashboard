@@ -46,5 +46,8 @@ test('LH3 accessible Holo description explains clouds and retires Tree CSS', () 
   const dock=source('js/dock.js');
   assert.ok(dock.includes('Holo: free-floating machine clouds'));
   assert.ok(!dock.includes('one row per machine'));
-  assert.doesNotMatch(source('dock.css'), /\.(?:tr(?:-in|-nodes|-base|-fx)?|nd)(?=[\s.{:#])/);
+  for (const file of ['dock.css', 'chrome.css']) {
+    assert.doesNotMatch(source(file), /\.(?:tr(?:-in|-nodes|-base|-fx)?|nd)(?=[\s.{:#,>+~)\[])/);
+    assert.doesNotMatch(source(file), /\bk-trunk\b|\.dk-key\s+\.ch\b/);
+  }
 });

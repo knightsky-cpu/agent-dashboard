@@ -296,7 +296,12 @@ carry over to Holo. The dock notifies inactive Holo of the latest state, so a
 collapse or mode switch stops its frame loop and releases its pop-out immediately.
 Inactive Holo skips scene layout, canvas measurement, drawing and DOM rebuilding,
 including resize callbacks and reduced-motion highlight timers. On resumption it
-lays out the latest state using its previous scene.
+lays out the latest state using its previous scene. Every hidden render folds
+only structured observed evidence and its clock caps, without geometry work, so
+observations survive the store's 400-entry log rollover. This evidence follows
+the same stale boundary, roster identity and store-epoch rules as visible Holo;
+store resets discard evidence while preserving placement slots. Hiding Holo
+also cancels deferred taps, so returning by keyboard cannot open an old card.
 The renderer uses only the existing store and shared inspector renderer/scroll
 lock, with no library or network call.
 

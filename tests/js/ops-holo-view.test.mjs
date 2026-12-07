@@ -241,7 +241,7 @@ const state = () => ({ machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff'
   agents: [{ id: 'one', name: 'lane-001', kind: 'build', status: 'busy', provenance: 'reported', procs: [] },
     { id: 'two', name: 'lane-002', kind: 'review', status: 'off', provenance: 'reported', procs: [] }],
   unrecorded: [{ name: 'scratch', tool: 'codex', proc: { cpu: 4 } }] }], hosts: {}, hostMap: {}, log: [], pulses: [], lastId: 0 });
-function setup({ view = 'graph', width = 382, reduced = false, initialRender = true, perfAhead = 0, docked = false } = {}) {
+function setup({ view = 'graph', width = 382, reduced = false, initialRender = true, perfAhead = 0, docked = false, dockMount = mountDock } = {}) {
   assert.equal(typeof holo.mount, 'function', 'Holo renderer mount is available');
   const x = dom(), { doc, el } = x, win = doc.defaultView;
   let now = NOW, shown = true, rm = reduced, next = 0, perf = 0;
@@ -264,9 +264,9 @@ function setup({ view = 'graph', width = 382, reduced = false, initialRender = t
     openInspector: ref => picked.push(ref), selected: () => null, dockState: () => 'expanded' };
   ctx.ui = { ...defaults(), mode: 'holo' };
   ctx.setUi = patch => { ctx.ui = { ...ctx.ui, ...patch }; };
-  const mount = () => docked ? mountDock(el, ctx) : holo.mount(el, ctx);
+  const mount = () => docked ? dockMount(el, ctx) : holo.mount(el, ctx);
   let handle = mount(), s = state();
-  const size = () => { const scene = el.querySelector('.hv-scene'); scene.clientWidth = width; scene.clientHeight = width < 520 ? width : width * 10 / 16; };
+  const size = () => { const scene = el.querySelector('.hv-scene'); if (scene) { scene.clientWidth = width; scene.clientHeight = width < 520 ? width : width * 10 / 16; } };
   size();
   const render = () => handle.render(s, new Set(['machines', 'agents', 'hosts', 'log', 'pulses', 'ui']));
   const tick = (dt = 20) => { now += dt; perf += dt; const fns = [...queue.values()]; queue.clear(); for (const fn of fns) fn(perf);
@@ -1481,12 +1481,12 @@ for (const order of ['pipeline first', 'Holo first'])
   });
 
 for (const path of ['render', 'resize', 'observer', 'mark timer'])
-  test(`LH3b inactive Holo skips scene input and measurements through ${path}`, t => {
+  test(`LH3d inactive Holo skips geometry and measurements through ${path}`, t => {
     const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
     seenEvent(x.s); x.render();
     let reads = 0, rects = 0;
-    const machines = x.s.machines;
-    Object.defineProperty(x.s, 'machines', { get() { reads++; return machines; } });
+    const agent = x.s.machines[0].agents[0];
+    Object.defineProperty(agent.procs[0], 'cpu', { get() { reads++; return 4; } });
     const stage = x.q('.hv-scene'), rect = stage.getBoundingClientRect.bind(stage);
     stage.getBoundingClientRect = () => { rects++; return rect(); };
     x.shown = false; x.draws.length = 0;
@@ -1494,7 +1494,7 @@ for (const path of ['render', 'resize', 'observer', 'mark timer'])
     else if (path === 'resize') x.handle.resize();
     else if (path === 'observer') x.observers[0].fn();
     else x.tick(5100);
-    assert.equal(reads, 0, 'inactive Holo must not build a scene');
+    assert.equal(reads, 0, 'inactive evidence folding must not size scene nodes');
     assert.equal(rects, 0, 'inactive Holo must not measure its canvas');
     assert.equal(x.draws.length, 0);
     assert.equal(x.queue.size, 0);
@@ -1502,6 +1502,178 @@ for (const path of ['render', 'resize', 'observer', 'mark timer'])
     assert.ok(reads > 0 && rects > 0, 'resuming lays out the latest state');
     assert.ok(x.draws.some(d => d.op === 'clearRect'));
   });
+
+// Use real reducer eviction rather than trimming a fabricated Holo log. A
+// hidden render must retain this evidence before its only log entry disappears.
+for (const hiddenBy of ['ring', 'collapsed', 'page', 'offscreen'])
+  test(`LH3d real dock retains observed age through hidden ${hiddenBy} log rollover`, t => {
+    const x = setup({ view: 'ops', width: 704, docked: true, reduced: true });
+    const control = setup({ view: 'ops', width: 704, docked: true, reduced: true });
+    t.after(() => { x.handle.destroy(); control.handle.destroy(); });
+    for (const target of [x, control]) {
+      seenEvent(target.s); target.s.log = []; target.s.pulses = []; target.s.lastId = 0;
+    }
+    const hide = yes => {
+      if (hiddenBy === 'ring') x.ctx.setUi({ mode: yes ? 'ring' : 'holo' });
+      else if (hiddenBy === 'collapsed') x.ctx.setUi({ state: yes ? 'collapsed' : 'expanded' });
+      else if (hiddenBy === 'page') { x.doc.hidden = yes; fire(x.doc, 'visibilitychange'); }
+      else x.observers[1].fn([{ isIntersecting: !yes }]);
+      x.render();
+    };
+    hide(true);
+    const before = x.q('.hv-agents').innerHTML;
+    const send = (id, kind, data) => {
+      const env = { host_id: 'source-1', kind, data, provenance: 'observed',
+        ts: (NOW - 8000) / 1000, ts_ingest: NOW / 1000 };
+      for (const target of [x, control]) {
+        target.s = reduce(target.s, { type: 'event', id, env, now: NOW }); target.render();
+      }
+    };
+    send(1, 'session.update', { harness: 'claude', pid: 42 });
+    for (let id = 2; id <= 401; id++) send(id, 'proc.start', {});
+    assert.equal(x.s.log.length, 400);
+    assert.equal(x.s.log.some(e => e.id === 1), false, 'real store evicts the observation');
+    assert.equal(x.q('.hv-agents').innerHTML, before, 'hidden evidence changes no Holo DOM');
+    x.tick(6000); control.tick(6000); control.render(); hide(false);
+    assert.match(x.q('[data-node="one"]').textContent, / · observed activity/);
+    assert.doesNotMatch(x.q('[data-node="two"]').textContent, /CPU · observed activity/);
+    assert.equal(x.queue.size, 0, 'reduced motion stays still after resumption');
+    const discs = target => target.draws.slice(target.draws.findLastIndex(d => d.op === 'clearRect'))
+      .filter(d => d.op === 'arc').map(d => d.args);
+    assert.deepEqual(discs(x), discs(control), 'resumed measured-age geometry matches continuously visible Holo');
+  });
+
+for (const hiddenBy of ['page', 'offscreen'])
+  test(`LH3d reduced-motion highlight timer expires without rearming ${hiddenBy}`, t => {
+    const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+    seenEvent(x.s); x.render(); assert.equal(x.timers.size, 1);
+    if (hiddenBy === 'page') { x.doc.hidden = true; fire(x.doc, 'visibilitychange'); }
+    else x.observers[1].fn([{ isIntersecting: false }]);
+    x.draws.length = 0;
+    x.tick(5001);
+    for (let i = 0; i < 6; i++) { x.tick(2); assert.equal(x.timers.size, 0); }
+    assert.equal(x.draws.length, 0);
+    if (hiddenBy === 'page') { x.doc.hidden = false; fire(x.doc, 'visibilitychange'); }
+    else x.observers[1].fn([{ isIntersecting: true }]);
+    assert.equal(x.timers.size, 0, 'resuming prunes expired marks');
+    assert.equal(x.draws.some(d => d.stroke === '#e8ecff'), false, 'no expired highlight returns');
+  });
+
+for (const path of ['resize', 'observer'])
+  test(`LH3d inactive ${path} writes no DOM and defers reduced-motion caption until resume`, t => {
+    const x = setup(); t.after(() => x.handle.destroy());
+    const output = x.q('.hv-camera');
+    let writes = 0;
+    const text = Object.getOwnPropertyDescriptor(Element.prototype, 'textContent');
+    Object.defineProperty(output, 'textContent', { get() { return text.get.call(this); },
+      set(value) { writes++; text.set.call(this, value); } });
+    const caption = x.q('.hv-caption').textContent;
+    x.shown = false; x.render(); x.rm = true;
+    if (path === 'resize') x.handle.resize(); else x.observers[0].fn();
+    assert.equal(writes, 0, 'even unconditional camera output writes are forbidden while inactive');
+    assert.equal(x.q('.hv-caption').textContent, caption);
+    x.shown = true; x.render();
+    assert.ok(writes > 0);
+    assert.match(x.q('.hv-caption').textContent, /static highlight/);
+  });
+
+for (const docked of [false, true])
+  test(`LH3d destroy unregisters window capture and Escape reaches later listeners, docked ${docked}`, () => {
+    const x = setup({ view: 'ops', width: 704, docked, reduced: true });
+    const bound = new Set(x.win.captureHandlers.keydown);
+    assert.ok(bound.size > 0, 'Holo bound a window capture listener');
+    const calls = [];
+    x.win.addEventListener('keydown', () => calls.push('later'), true);
+    x.handle.destroy();
+    assert.ok([...bound].every(fn => !x.win.captureHandlers.keydown.has(fn)), 'no Holo closure survives destroy');
+    fire(x.doc.body, 'keydown', { key: 'Escape' });
+    assert.deepEqual(calls, ['later']);
+  });
+
+test('LH3d keyboard mode switch cancels the deferred tap before Holo returns', t => {
+  const x = setup({ view: 'ops', width: 704, docked: true, reduced: true }); t.after(() => x.handle.destroy());
+  const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 704, height: 440 });
+  tapAt(x, p); assert.equal(x.timers.size, 1);
+  fire(x.q('.dk-sw'), 'keydown', { key: 'End' }); x.render(); x.tick(100);
+  fire(x.q('.dk-sw'), 'keydown', { key: 'Home' }); x.render(); x.tick(240);
+  assert.equal(x.q('.hv-pop').hidden, true, 'the old tap cannot open a card after a keyboard switch');
+  assert.equal(x.timers.size, 0);
+});
+
+for (const resetBy of ['store identity', 'event id rewind'])
+  for (const observeAgain of [false, true])
+    test(`LH3d hidden ${resetBy} drops old evidence and keeps new evidence ${observeAgain}`, t => {
+      const x = setup({ view: 'ops', width: 704, docked: true, reduced: true });
+      t.after(() => x.handle.destroy());
+      x.s.storeId = 'epoch-a'; seenEvent(x.s, 10); x.render();
+      x.ctx.setUi({ mode: 'ring' }); x.render();
+      x.s.log = []; x.s.pulses = [];
+      if (resetBy === 'store identity') x.s.storeId = 'epoch-b'; else x.s.lastId = 0;
+      x.render();
+      if (observeAgain) { seenEvent(x.s, 1, 42, NOW - 3000); x.render(); x.s.log = []; x.s.pulses = []; }
+      x.remount(); x.ctx.setUi({ mode: 'holo' }); x.render();
+      assert.equal(/CPU · observed activity/.test(x.q('[data-node="one"]').textContent), observeAgain);
+      assert.equal(x.queue.size, 0);
+    });
+
+test('LH3d initially inactive dock retains evidence without an earlier scene', t => {
+  const x = setup({ view: 'ops', width: 704, docked: true, reduced: true, initialRender: false });
+  t.after(() => x.handle.destroy());
+  x.ctx.setUi({ mode: 'ring' }); seenEvent(x.s); x.render();
+  x.s.log = []; x.s.pulses = []; x.remount();
+  x.ctx.setUi({ mode: 'holo' }); x.render();
+  assert.match(x.q('[data-node="one"]').textContent, /CPU · observed activity/);
+});
+
+test('LH3d an absent hidden render input is harmless and does not erase retained evidence', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  seenEvent(x.s); x.render(); x.shown = false;
+  const state = x.s; x.s = null;
+  assert.doesNotThrow(() => x.render());
+  state.log = []; state.pulses = []; x.s = state; x.shown = true; x.render();
+  assert.match(x.q('[data-node="one"]').textContent, /CPU · observed activity/);
+});
+
+for (const change of ['removed', 'inferred', 'stale boundary'])
+  test(`LH3d hidden evidence is invalidated by ${change} before resuming`, t => {
+    const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+    seenEvent(x.s); x.render(); x.shown = false;
+    const agent = x.s.machines[0].agents[0];
+    x.s.log = []; x.s.pulses = [];
+    if (change === 'removed') x.s.machines[0].agents.shift();
+    else if (change === 'inferred') agent.provenance = 'inferred';
+    else Object.assign(x.s.hosts.alpha, { stale: true, staleSinceMs: NOW - 1 });
+    x.render();
+    if (change === 'removed') x.s.machines[0].agents.unshift(agent);
+    else if (change === 'inferred') agent.provenance = 'reported';
+    else x.s.hosts.alpha.stale = false;
+    x.shown = true; x.render();
+    assert.match(x.q('[data-node="one"]').textContent, /no observed activity/);
+  });
+
+test('LH3d a throwing Holo renderer cannot prevent the real Ring from rendering', async t => {
+  // Inject only the failing renderer boundary; keep the dock and Ring real.
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === './holo-view.js' && context.parentURL.endsWith('dock.js?lh3d-isolation'))
+        return { url: 'synthetic:lh3d-throwing-holo', shortCircuit: true };
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url === 'synthetic:lh3d-throwing-holo') return { format: 'module', shortCircuit: true, source:
+        "export function mount() { return { render() { throw Error('synthetic renderer failure'); }, resize() {}, destroy() {} }; }" };
+      return next(url, context);
+    },
+  });
+  let dock;
+  try { dock = await import('../../skill/assets/ops/js/dock.js?lh3d-isolation'); }
+  finally { hooks.deregister(); }
+  const x = setup({ view: 'ops', width: 704, docked: true, reduced: true, initialRender: false, dockMount: dock.mount });
+  t.after(() => x.handle.destroy());
+  x.ctx.setUi({ mode: 'ring' });
+  assert.doesNotThrow(() => x.render());
+  assert.match(x.q('[data-v="ring"]').textContent, /lane-001/);
+});
 
 for (const hiddenBy of ['ring', 'collapsed'])
   test(`LH3b hidden dock Holo stays dormant behind ${hiddenBy} and resumes latest data`, t => {
