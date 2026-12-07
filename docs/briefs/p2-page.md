@@ -55,3 +55,14 @@ Base P2b as committed (defbf5a, rebased on main; the lead names the hash). Evide
 **Lead ruling on S5 (the window).** Stop 1 wins: hook state comes from the newest history window, so a wait or edge older than that window is not shown, after a reload or live. It is not "closing by time": the page simply cannot see it. Where a card or a link note would otherwise be silent, say that older state is outside the history window. S8 (hook-only card names shifting at the window edge) is a nit: fix it only if item 1 makes it free.
 
 Tests and rules as in P2b, including the memory rule. The lead does the browser check at the Duo sizes before review. Report to `.tmp/lane-p2b/report-p2c.md`.
+
+## Pass P2d · P2c fixes from review 83 (lane P2b, Charlie; lead, 2026-12-07)
+
+Base P2c as committed (34873f2, rebased on main; the lead names the hash). Evidence: `.tmp/lane-p2b/evidence/agy-83.md` (review 83: FAIL; every review 80 blocker is now killed; scope and privacy clean). Production fixes are authorized for items 1 to 3; answer the six questions, RED first. Same files as P2b.
+
+1. **agy sub-agents keep their own card (F1).** An agy child session (`subagent.start` with `parent`, and later events whose `session_id` is the child's, with no `agent_id`) is a sub-agent scope: it never takes a card by `hook_pid`, exactly like a Claude scope with `agent_id`. Mark child scopes from the `subagent.*` event so the rule holds when `actorId` is empty. Test with the agy shapes from `docs/briefs/p2-adapters.md`.
+2. **The inspector's link note uses drawn edges (F2, F3, F5).** `inspector.js` `linksBlock` reads the drawn hook edges, never raw `state.edges`; tests render the mounted Ring (key and link note) and the dock subtitle in Ring mode with raw edges present but none drawn.
+3. **The pop-out shows how long a wait has lasted (F6).** `pipeline.js` passes `now` to `inspectorHTML`; test the popover path.
+4. **Every named control fails a test (F4, F8).** The four out-of-order and ended-session guards (F4 a to d) and the four lower-risk ones (F8 a to d). F9's are equivalent: one line each saying why. F7 (the mounted legend's mode visibility on a hosts-only render): fix it if small, with a test.
+
+Tests and rules as in P2b, including the memory rule. Report to `.tmp/lane-p2b/report-p2d.md`.
