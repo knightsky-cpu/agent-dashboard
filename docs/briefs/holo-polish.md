@@ -1,0 +1,44 @@
+# Holo and Ring polish (lane HP)
+
+Owner requests, 2026-12-07, from using the Lab Ops app on the iPhone Duo. They come before the terminal wiring. This is **page-only work**: AGENTS.md section 9's page bar applies, so a surviving mutant blocks only if a user would notice the broken behaviour in normal use.
+
+Branch `p4/holo-polish`, base main as the lead names it. Files:
+- `skill/assets/ops/js/holo-view.js`, `skill/assets/ops/holo.css`;
+- `skill/assets/ops/js/ring-view.js` (only to share its info panel), `skill/assets/ops/js/dock.js` and `skill/assets/ops/js/main.js` (only what item 4 needs), `skill/assets/ops/js/inspector.js` (only if item 2 or 4 needs it);
+- their tests under `tests/js/`.
+
+No server, route or Python change.
+
+Read first: `holo-view.js` (`placeClusterLabels`, the `.hv-pop` card with `closeCard` and the backdrop handler, the `.hv-agents` list), `ring-view.js` (the `.rg-side` panel), `dock.js` (`pick`, `applyUi`, the max state), and `main.js` (`openInspector`, `pageLocked`).
+
+## Pass HP1
+
+1. **Remove the machine tags from the Holo plot (H-1, blocking).**
+   - The boxes reading "<machine> · N busy · N agents" drawn on the canvas go away in every view: all machines and a focused machine. They hide the plots.
+   - The machine picker below the plot already names and colours each machine. Plot colours, the picker and the HUD stay as they are.
+   - The tags' reserved rectangles no longer push agent name labels around.
+
+2. **A popped-out agent card always closes (H-2, blocking).**
+   - Report: on the phone, with the Duo unfolded in portrait, some cards popped from Holo plots cannot be closed. The owner has to quit the app to get the graph back.
+   - Required: tapping anywhere outside the card closes it, on every size and orientation. The card's close button stays and is always reachable: it stays in view while the card's content scrolls.
+   - Find the cause first, with a RED test that reproduces it at the reported size: about 669 × 951 CSS px, and 704 × 786. A tap outside the card must reach the close handler, whether it lands on the backdrop, the padding, the area under the tab bar or the safe area.
+
+3. **Replace the Holo agent list with the Rings info panel (H-3, blocking; owner choice).**
+   - The long list of per-agent cards under the machine picker (`.hv-agents`, "All agents" or "<machine> · agents") goes away.
+   - In its place goes the same compact info panel that sits beside or under the Ring: its busy and waiting agents, built by the same code where practical (share it rather than copy it). It is filtered to the focused machine when one is focused.
+   - Each agent in it opens the same card as tapping its plot.
+   - Keep a keyboard path to every agent: the scene's keyboard focus and Enter still reach all agents, idle ones included.
+
+4. **Ring keeps the maximised view when a process is tapped (H-4, blocking).**
+   - Report: Graph › Ring, Duo unfolded, maximised view (⤢): tapping a process opens the agent card as intended, but the view drops out of max.
+   - Required: the card opens over the maximised Ring, and closing it returns to the maximised Ring. Check that Holo behaves the same.
+   - Find the cause with a RED test first.
+
+## Tests and rules
+
+- RED first for each item; every fix gets a regression test that fails on today's code.
+- Exception granted: pure CSS geometry is "pending visual inspection". The lead checks every item in the Lab Ops app in the Duo simulator (inner portrait, inner landscape, outer screen) and in a browser at 1440 × 900 before review.
+- **Memory rule:** run node as `bash -c 'ulimit -v 6000000; exec timeout 600 node --max-old-space-size=2048 --test --test-timeout=120000 <files>'`, at most two at a time. Tests themselves must not call `timeout` or `ulimit`.
+- No change to the Lab Ops app.
+
+Report to `.tmp/lane-hp/report-hp1.md`.
