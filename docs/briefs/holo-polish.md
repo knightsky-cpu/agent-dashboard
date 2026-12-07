@@ -42,3 +42,16 @@ Read first: `holo-view.js` (`placeClusterLabels`, the `.hv-pop` card with `close
 - No change to the Lab Ops app.
 
 Report to `.tmp/lane-hp/report-hp1.md`.
+
+## Pass HP1b · outside tap closes cards in the iOS app
+
+Base HP1 as committed (`74c8a00`). The lead's check in the Lab Ops app on the Duo simulator (inner portrait, graph maximised) passed H-1, H-3 and H-4, but **H-2 fails in the app**. Tapping outside an open Holo card (for example the strip below it) does not close it, and neither does tapping outside the shared inspector card opened from Ring. The close button works.
+
+Likely cause (lead hypothesis; confirm it first): iOS WebKit dispatches `click` only for taps on elements it treats as clickable (one with a click listener on itself or an ancestor below the document, `cursor: pointer`, a link or a form control). A tap on a plain backdrop or padding area produces no `click` at the document, so a document-level click-capture dismissal never runs in the app, though it works in desktop browsers and in tests.
+
+Required:
+1. Dismissal works from a tap anywhere outside the card in WebKit on iOS: drive it from pointer events (`pointerdown` and `pointerup` outside the card, ignoring drags and scrolls), or make the dismiss layer a clickable element. Pick the simplest that is robust, and state the choice.
+2. It applies to the Holo card and to the inspector card, on Graph (Holo and Ring, normal and maximised) and wherever the inspector opens as an overlay.
+3. A drag or scroll that starts outside must not close the card, and a tap outside must not also act on the control under it.
+
+Tests: RED first. Simulate the iOS behaviour in the test DOM, with no synthetic `click` for a tap on a plain element and only pointer events, and assert that the card closes. Keep HP1's tests. Lead visual check in the simulator before review. Page bar. Report to `.tmp/lane-hp/report-hp1b.md`.
