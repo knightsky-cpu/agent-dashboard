@@ -169,6 +169,48 @@ Branch `t3/t2c-pty`, base T2c-e as committed (the lead names the hash). Same fil
 
 Report to `.tmp/lane-w/report-t2c-f.md`.
 
+### Pass T2c-g · Close becomes one explicit sequence of phases (lead, 2026-12-06)
+Branch `t3/t2c-pty`, base T2c-f as committed (the lead names the hash). Same files as T2c. Evidence: `.tmp/lane-w/evidence-t2c-ef/`, holding `agy-35.md` (Echo review 35, FAIL) and `crosscheck-t2c-ef.json` (the lead's cross-check). Six questions and RED first.
+
+**Lead resolution: rewrite, not patch.** This is the fourth round on `Close`'s escalation, and each round has found a new way its timers race:
+- the TERM and KILL timers were armed before HUP (T2c-d);
+- `poll.C` starves `terminate.C` when scans are slow, so TERM is skipped and the limit overrun: review 35 F2, 11 of 20 trials at 400 ms with 100 ms scans;
+- a slow TERM round gets no grace before KILL (F3);
+- the KILL gate has no test (F1, W27-1);
+- one empty scan is taken as proof that the session is gone, while a process that forks and exits between the two steps of the scan escapes. That is XC27-CLOSE-1: on the Mac, `Close` returned nil 3 times in 10 with a live member still in the shell's own group.
+The rules stay as they are: rules 6 and 14, T2c-c item 3, and T2c-d item 4. Only the mechanism changes.
+
+1. **One sequence, driven by the clock (blocking).** Replace the `select` over the terminate, kill, poll and deadline timers with an explicit sequence in one loop:
+   - Compute `deadline = entry + closeLimit` once, at entry.
+   - **HUP round.** It is budgeted by the deadline, as today.
+   - **Drain.** `termAt = max(entry + closeLimit/4, hupEnd + closeLimit/16)`, capped below the deadline.
+   - **TERM round** at `termAt`.
+   - **Grace.** `killAt = max(entry + closeLimit/2, termEnd + closeLimit/16)`, capped below the deadline.
+   - **KILL round** at `killAt`.
+   - **Deadline.** At the deadline, `finishDeadline` runs as today.
+   Each pass of the loop:
+   1. reads the clock once;
+   2. scans once;
+   3. checks the done rule (item 2);
+   4. runs the one step that is due, checked in the order deadline, then KILL, then TERM, so a later step never runs before an earlier one;
+   5. sleeps until the next due time or the 5 ms poll, whichever is sooner, while still waking on child exit or reader EOF. Use one timer per wait and no fairness-dependent `select` between due times.
+   KILL is sent only after a TERM round has completed, except by the deadline branch after an overrun. Tests use the enumerator and signal seams to cover slow HUP rounds (more than closeLimit/4, and more than closeLimit/2), slow scans (5 to 100 ms), a slow TERM round, and 400 groups. Each test records the signal order and asserts all of these:
+   - the order is a prefix of HUP… TERM… KILL…;
+   - TERM is never missing when KILL is sent, unless the deadline branch sent it;
+   - there is at least closeLimit/16 between HUP and TERM, and between TERM and KILL, when the budget allows;
+   - Close never returns nil after the limit.
+   Review 35 F2's real-shell case runs lead-run: a background job that ignores HUP and TERM, with slow real enumeration.
+2. **An empty scan is confirmed before Close is done (blocking; XC27-CLOSE-1).** After child and reader are done, Close returns only when both hold:
+   - two consecutive scans, at least 10 ms apart, are empty;
+   - `kill(-g, 0)` returns ESRCH for every group seen in the last non-empty scan.
+   Otherwise the sequence carries on. If a recorded group answers but no longer belongs to the session, never signal it. Let the sequence reach the deadline, where `finishDeadline` signals only groups found in the session. The same rule applies to the fast path at entry. Tests:
+   - a seam that makes one scan empty while a member still exists;
+   - the lead-run real hopper from the cross-check (`hop.sh`): fork a successor and exit, ignoring HUP and TERM. It must leave no process, 20 runs out of 20, on macOS and Linux.
+3. **Test hygiene (minor; review 35 F4, F6).** The signals test never signals a PID it already reaped: gate `cmd.Cancel` on the reaped flag. The unsupported-Linux test calls Start twice.
+4. **Keep** every T2c-c to T2c-f test that still applies, and adapt the ones that named the removed timers. List each test you remove or rewrite, and why.
+
+Report to `.tmp/lane-w/report-t2c-g.md`.
+
 **Next pass for lane W (proposal only, not started):** the tmux lifecycle (D35, D51: `lab-term-*` names, list, end, idle limit, cap per machine, D53 take-over), which needs its own brief.
 
 ## After both passes (lead)
