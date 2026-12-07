@@ -1,4 +1,5 @@
 import { hookMachines } from './store.js';
+import { matchProcs } from './match.js';
 // Pure selectors for the Option D page (contract §4). No DOM.
 // Agents come from the store shape, state.machines[{id, agents[], unrecorded[]}], where
 // unrecorded entries are the "not in records" nodes; or, flat, state.agents[{status, machine, notInRecords?}].
@@ -14,6 +15,37 @@ export const emptyText = Object.freeze({
 
 const STATUSES = ['busy', 'review', 'wait', 'idle', 'check', 'off'];
 const list = (x) => (Array.isArray(x) ? x : x && typeof x === 'object' ? Object.values(x) : []);
+
+const hostFor = (state, id) => Object.hasOwn(state?.hosts || {}, id) ? state.hosts[id] : null;
+
+// Worktree identity comes only from the process groups, never names of branches,
+// declared hook identities or another machine's inventory. Every group must agree.
+export function agentWorktree(state, machine, agent, unrecorded = false) {
+  if (agent.hookOnly) return null;
+  const sample = hostFor(state, machine.id)?.sample;
+  const ps = Array.isArray(sample?.procs) ? sample.procs : null;
+  const groups = ps ? unrecorded
+    ? matchProcs(machine, ps).rest.filter(p => p.label === agent.name && p.tool === agent.tool)
+    : matchProcs(machine, ps).byAgent.get(agent) || []
+    : unrecorded ? [agent.proc].filter(Boolean) : agent.procs || [];
+  const ids = groups.map(p => p.wt);
+  return ids.length && ids.every(id => typeof id === 'string' && /^[a-f0-9]{12}$/.test(id) && id === ids[0]) ? ids[0] : null;
+}
+
+export function worktreesOf(state, machineId) {
+  const inventory = hostFor(state, machineId)?.worktrees;
+  const machine = hookMachines(state).find(m => m.id === machineId);
+  const agents = machine ? ['agents', 'unrecorded'].flatMap(group => (machine[group] || []).map(a => ({
+    type: group === 'agents' ? 'agent' : 'unrecorded', machine: machineId, name: a.name,
+    wt: agentWorktree(state, machine, a, group === 'unrecorded'),
+  }))) : [];
+  return (Array.isArray(inventory?.repos) ? inventory.repos : []).flatMap(repo =>
+    (Array.isArray(repo?.worktrees) ? repo.worktrees : []).filter(w => w && typeof w.id === 'string').map(w => ({
+      id: w.id, repo: repo.repo, name: w.name, kind: w.kind, branch: w.branch, detached: w.detached,
+      missing: w.missing === true, head_mtime: w.head_mtime, machine: machineId,
+      agents: agents.filter(a => a.wt === w.id).map(({ wt, ...ref }) => ref),
+    })));
+}
 
 function agentsOf(state) {
   if (!state || !Array.isArray(state.machines)) return list(state && state.agents);

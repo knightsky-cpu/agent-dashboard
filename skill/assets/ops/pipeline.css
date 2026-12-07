@@ -179,3 +179,22 @@
 }
 
 @media (prefers-reduced-motion:reduce){.pl .ag,.pl .led,.pl-fx .lit{transition:none!important}}
+
+/* PW3: the focused Pipeline has two viewport tracks. Feed updates only repaint
+   the drawing; /ops continues to use the existing natural-height role cards. */
+.app.view[data-fit="pipeline"]{grid-template-columns:minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);padding-top:max(8px,env(safe-area-inset-top,0px));padding-bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}
+.app.view[data-fit="pipeline"] .board{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100%;min-height:0;overflow:hidden}
+.app.view[data-fit="pipeline"] #pipeline{height:100%;min-height:0;overflow:hidden}
+.app.view[data-fit="pipeline"] #hdr{display:flex;flex-wrap:nowrap;gap:8px;height:44px;min-height:44px;box-sizing:border-box;padding:0;overflow:hidden}
+.pw-views{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
+.pw-views .view-peer{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 8px;border:1px solid var(--edge);border-radius:5px;text-decoration:none;font:600 12px var(--disp);color:var(--ink)}
+.pw-views [aria-current="page"]{color:#050608;background:var(--n1);border-color:var(--n1)}
+.pw-views a:focus-visible{outline:2px solid var(--ink);outline-offset:-3px}
+.pw-board{position:relative;width:100%;height:100%;min-height:0;overflow:hidden;background:#0b0b0b}
+.pw-board canvas{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:manipulation}
+.pw-summary{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
+.pw-a11y{position:absolute;left:0;top:0;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);list-style:none}
+.pw-a11y:focus-within{inset:8px;width:auto;height:auto;overflow:auto;clip-path:none;background:#0a0d1cf5;border:1px solid var(--n1);z-index:2;padding:8px;overscroll-behavior:contain}
+.pw-a11y button{display:block;width:100%;min-height:44px;padding:8px;border:1px solid var(--edge);background:var(--panel);color:var(--ink);text-align:left;font:12px/1.5 var(--mono);overflow-wrap:anywhere;cursor:pointer}
+.pw-a11y button:focus-visible{outline:2px solid var(--n1);outline-offset:-3px}
+@media (max-width:700px){.app.view[data-fit="pipeline"] .hdr-strip .strip-n,.app.view[data-fit="pipeline"] .hdr-strip .age,.app.view[data-fit="pipeline"] .hdr-strip .clock,.app.view[data-fit="pipeline"] .hdr-strip .stl{display:none}}

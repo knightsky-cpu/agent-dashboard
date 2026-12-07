@@ -121,6 +121,7 @@ function onSnapshot(state, { body, seen }) {
       offset: fin(h.offset_s),
       lastSeq: Number.isInteger(h.last_seq) ? h.last_seq : null,
       sample: isObj(h.latest_sample) ? h.latest_sample : null,
+      worktrees: isObj(h.worktrees) && Array.isArray(h.worktrees.repos) ? h.worktrees : null,
     };
     hostMap = { ...hostMap, [id]: machine };
     if (machine !== null) hosts = { ...hosts, [machine]: entry };

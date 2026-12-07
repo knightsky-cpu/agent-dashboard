@@ -4,6 +4,7 @@ import { esc as escDefault, hex as hexDefault, MB, pct } from './fmt.js';
 import { norm, PROV } from './provenance.js';
 import { hookMachines, hookLines, drawnHookEdges } from './store.js';
 import { machineOf, hostOf } from './views.js';
+import { worktreesOf } from './derive.js';
 
 const KIND = { coord: 'Claude coordinator', merge: 'Claude merger', plan: 'Claude planning', build: 'Claude builder',
   codex: 'Codex lane', agy: 'agy first pass', verify: 'Claude review', agent: 'Agent', subagent: 'Claude subagent', human: 'Person' };
@@ -31,6 +32,7 @@ export function sameRef(a, b) {
   if (!a || !b || a.type !== b.type) return false;
   if (a.type === 'machine') return a.id === b.id;
   if (a.type === 'event') return a.id === b.id;
+  if (a.type === 'worktree') return a.machine === b.machine && a.id === b.id;
   return a.machine === b.machine && a.name === b.name;
 }
 
@@ -153,6 +155,19 @@ function eventHTML(c, state, ev) {
 export function inspectorHTML(state, ref, deps) {
   if (!state || !ref || typeof ref !== 'object') return null;
   const c = ctxOf(state, deps);
+  if (ref.type === 'worktree') {
+    const w = worktreesOf(state, ref.machine).find(w => w.id === ref.id);
+    if (!w) return null;
+    const now = typeof deps?.now === 'function' ? deps.now() : deps?.now;
+    const age = num(now) && num(w.head_mtime) ? Math.max(0, now / 1000 - w.head_mtime) : null;
+    const ageLabel = age === null ? 'age unknown' : age < 60 ? Math.floor(age) + 's' : age < 3600 ? Math.floor(age / 60) + 'm'
+      : age < 86400 ? Math.floor(age / 3600) + 'h' : Math.floor(age / 86400) + 'd';
+    return head(c, '', w.name, '', 'Worktree') + c.row('Repo', c.e(w.repo)) + c.row('Folder', c.e(w.name))
+      + c.row(w.detached ? 'Detached' : 'Branch', c.e(w.detached ? '@' + w.detached : w.branch || 'unknown'))
+      + c.row('Kind', c.e(w.kind)) + c.row('Missing', w.missing ? 'yes' : 'no')
+      + c.row('Linked agents', w.agents.length ? c.e(w.agents.map(a => a.name).join(', ')) : 'none')
+      + c.row('Age', c.e(ageLabel));
+  }
   if (ref.type === 'event') {
     const ev = (Array.isArray(state.log) ? state.log : []).find(x => x.id === ref.id);
     return ev ? eventHTML(c, state, ev) : null;

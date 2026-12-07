@@ -107,7 +107,8 @@ const state = () => ({ machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff'
     { name: 'planner', kind: 'plan', title: 'Synthetic plan', status: 'idle', procs: [] }],
   unrecorded: [{ name: 'scratch', tool: 'claude', proc: { cpu: 4, rss: 1024, n: 1 } }] }],
   hosts: {}, hostMap: {}, pulses: [], breaks: [], log: [], lastId: 0 });
-function setup(view = 'pipeline', geometry = null) {
+// PW3 moved the focused page to Board; these legacy role/bus checks preserve /ops.
+function setup(view = 'ops', geometry = null) {
   const { doc, el } = dom(); let ui = defaults();
   const storage = { getItem() { return this.value || null; }, setItem(k, v) { this.value = v; } };
   const ctx = { view, get ui() { return ui; }, now: () => 1000000,
@@ -129,7 +130,7 @@ function setup(view = 'pipeline', geometry = null) {
   return { doc, el, handle, ctx, storage, s, render: () => handle.render(s, new Set(['ui'])) };
 }
 
-for (const view of ['pipeline', 'ops']) for (const [width, height] of [[382, 562], [1440, 900]]) {
+for (const view of ['ops']) for (const [width, height] of [[382, 562], [1440, 900]]) {
   test(`LP9: role-card refresh restores focus without scrolling on ${view} at ${width}x${height}`, () => {
     const x = setup(view);
     x.doc.defaultView.innerWidth = width; x.doc.defaultView.innerHeight = height;
@@ -157,7 +158,7 @@ for (const view of ['pipeline', 'ops']) for (const [width, height] of [[382, 562
 }
 
 test('LP6: every role header is a keyboard button; focus shows one full-width role, All roles and Escape restore', () => {
-  for (const view of ['pipeline', 'ops']) {
+  for (const view of ['ops']) {
     const x = setup(view);
     const buttons = x.el.querySelectorAll('button[data-role-focus]');
     assert.equal(buttons.length, 5);
@@ -296,7 +297,7 @@ test('LP6: collapsing an empty or disabled log still shows the event count', () 
 });
 
 test('LP6: native button labels use valid phrasing content with role heading semantics', () => {
-  for (const view of ['pipeline', 'ops']) {
+  for (const view of ['ops']) {
     const x = setup(view), buttons = x.el.querySelectorAll('button[data-role-focus]');
     assert.equal(buttons.length, 5, 'all five native role buttons exist');
     for (const b of buttons) {
@@ -311,7 +312,7 @@ test('LP6: native button labels use valid phrasing content with role heading sem
 });
 
 test('LP6c: Agent ports has a named group for populated and empty rosters', () => {
-  for (const view of ['pipeline', 'ops']) {
+  for (const view of ['ops']) {
     const x = setup(view), group = x.el.querySelector('.pl-ports');
     assert.equal(group.getAttribute('role'), 'group');
     assert.equal(group.getAttribute('aria-label'), 'Agent ports');
@@ -340,7 +341,7 @@ function pageKeys(x) {
   return inspEl;
 }
 
-for (const view of ['ops', 'pipeline']) test(`LP8b: page shortcuts leave an open ${view} pop-out and its focus alone`, () => {
+for (const view of ['ops']) test(`LP8b: page shortcuts leave an open ${view} pop-out and its focus alone`, () => {
   const x = setup(view); pageKeys(x);
   fire(x.el.querySelector('[data-port]'), 'click');
   const before = JSON.stringify(x.ctx.ui), focus = x.doc.activeElement;
@@ -533,7 +534,7 @@ function assertJoined(x, minimum = 44) {
 }
 for (const [width, viewport] of [[296, 320], [358, 382], [538, 562], [645, 669], [762, 786], [927, 951], [1416, 1440]]) {
   test('LP6b: joined full-width ports and minimum targets at ' + viewport + 'px', () => {
-    const x = geometrySetup('pipeline', width, viewport);
+    const x = geometrySetup('ops', width, viewport);
     const rects = assertJoined(x);
     assert.ok(Math.max(...rects.map(r => r.left + r.width)) >= width - 8, 'drawing reaches the far edge');
     if (width === 358) assert.ok(new Set(rects.map(r => r.top)).size > 1, 'narrow ports wrap with their bus');
@@ -541,7 +542,7 @@ for (const [width, viewport] of [[296, 320], [358, 382], [538, 562], [645, 669],
   });
 }
 test('LP6b: resize, observer, roster changes and collapse/reopen keep buttons joined on both surfaces', () => {
-  for (const view of ['pipeline', 'ops']) {
+  for (const view of ['ops']) {
     const x = geometrySetup(view, 358, 382);
     assertJoined(x);
     const rail = x.el.querySelector('.pl-rail');
@@ -590,7 +591,7 @@ test('LP6c: ops band row budgets the header, joined rail and key above the old v
 
 test('LP6b: actual wide and narrow button rectangles retain at least 44px targets', () => {
   for (const width of [296, 927]) {
-    const x = geometrySetup('pipeline', width);
+    const x = geometrySetup('ops', width);
     for (const port of x.el.querySelectorAll('[data-port]')) {
       assert.ok(parseFloat(port.style.width) >= 44 && parseFloat(port.style.height) >= 44, 'button target geometry is missing or undersized');
     }
@@ -600,7 +601,7 @@ test('LP6b: actual wide and narrow button rectangles retain at least 44px target
 
 
 test('LP6b: replacing port markup for a machine label change keeps its geometry', () => {
-  const x = geometrySetup('pipeline', 358, 382);
+  const x = geometrySetup('ops', 358, 382);
   const old = x.el.querySelector('[data-port]');
   x.s.machines[0].name = 'New synthetic label';
   x.handle.render(x.s, new Set(['machines']));
@@ -645,7 +646,7 @@ function portStyle(port) {
 }
 
 test('LP6c: stale reported and inferred ports look stale while keeping AA text and orange inference', () => {
-  for (const view of ['pipeline', 'ops']) {
+  for (const view of ['ops']) {
     const x = setup(view), fresh = new Map();
     for (const p of x.el.querySelectorAll('[data-port]')) fresh.set(p.dataset.port, portStyle(p));
     x.s.hostMap = { synthetic: 'alpha' };
@@ -677,7 +678,7 @@ test('LP6c: stale reported and inferred ports look stale while keeping AA text a
 // Preservation coverage for the changed highlight geometry; event eligibility remains store-owned.
 test('LP6b coverage: observed machine pulses light every wrapped segment, stale pulses light nothing', () => {
   for (const stale of [false, true]) {
-    const x = geometrySetup('pipeline', 296, 320);
+    const x = geometrySetup('ops', 296, 320);
     const agents = x.s.machines.flatMap(m => m.agents);
     x.s.machines[0].agents = agents;
     x.s.machines[1].agents = []; x.s.machines[2].agents = [];
@@ -689,7 +690,7 @@ test('LP6b coverage: observed machine pulses light every wrapped segment, stale 
   }
 });
 test('LP6b coverage: empty rosters and larger root fonts retain finite, non-overlapping geometry', () => {
-  const x = geometrySetup('pipeline', 296, 320);
+  const x = geometrySetup('ops', 296, 320);
   x.doc.defaultView.getComputedStyle = () => ({ fontSize: '20px', getPropertyValue: () => '' });
   x.handle.resize(320, 562); assertJoined(x);
   const oldHeight = x.el.querySelector('.pl-rail').clientHeight;
@@ -701,7 +702,7 @@ test('LP6b coverage: empty rosters and larger root fonts retain finite, non-over
 
 
 test('LP6b: machine ids matching inherited object names retain joined geometry', () => {
-  const x = geometrySetup('pipeline', 358, 382);
+  const x = geometrySetup('ops', 358, 382);
   x.s.machines[0].id = '__proto__';
   x.handle.render(x.s, new Set(['machines']));
   assertJoined(x);
@@ -709,7 +710,7 @@ test('LP6b: machine ids matching inherited object names retain joined geometry',
 });
 
 
-for (const view of ['pipeline', 'ops']) for (const width of [320, 382, 669, 1180, 1181, 1440]) {
+for (const view of ['ops']) for (const width of [320, 382, 669, 1180, 1181, 1440]) {
   test(`LP7: role activation on ${view} at ${width}px chooses the right details and returns focus`, () => {
     const x = setup(view); x.doc.defaultView.innerWidth = width;
     let selected = null; x.ctx.openInspector = ref => { selected = ref; };
@@ -847,7 +848,7 @@ test('LP7: CSS puts scrolling inside the bounded card with safe-area clearance a
 // PW1 computed cascade geometry, including maximised dock specificity, lives in ops-card-geometry.test.mjs.
 
 test('LP7: layout never writes the unused --ah property on either surface', () => {
-  for (const view of ['pipeline', 'ops']) {
+  for (const view of ['ops']) {
     const x = setup(view); x.handle.resize(830, 600);
     assert.equal(x.el.querySelector('.pl').style.getPropertyValue('--ah'), '');
     x.handle.destroy();
@@ -859,7 +860,7 @@ test('LP7: dock-less views reject F and incoming max hashes so one Escape clears
   const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
   const start = source.indexOf('let ui = load('), end = source.indexOf('// ---------- reduced motion', start);
   const keys = source.indexOf("doc.addEventListener('keydown',"), hashEnd = source.indexOf('setInterval(', keys);
-  for (const view of ['pipeline', 'machines', 'accounts']) for (const initialHash of ['', '#state=max']) {
+  for (const view of ['machines', 'accounts']) for (const initialHash of ['', '#state=max']) {
     const x = setup(view), handlers = {};
     const sandbox = {
       load, save, parseHash, keyAction, step, store: x.storage,
@@ -1018,7 +1019,7 @@ for (const view of ['graph', 'pipeline', 'machines', 'accounts', 'terminal']) {
       // A collapsed state may have an older expanded prev from an earlier max/restore cycle.
       const stored = JSON.stringify({ ...defaults(), state: 'collapsed', prev: 'expanded' });
       const x = graphSetup(view, when === 'load' ? alias : '', stored);
-      if (when === 'hashchange') { x.sandbox.location.hash = alias; x.handlers.hashchange(); x.render(); }
+      if (when === 'hashchange') { x.sandbox.boardHash = () => {}; x.sandbox.location.hash = alias; x.handlers.hashchange(); x.render(); }
       assert.equal(x.api.get().state, 'collapsed', alias + ' on ' + when);
       x.api.setUi({ legend: false });
       assert.equal(JSON.parse(x.storage.value).state, 'collapsed', 'later saves retain the ops preference');
@@ -1140,7 +1141,7 @@ for (const view of ['machines', 'ops']) test(`FX1: independent machine columns s
 });
 
 // FX1: catches row-coupled role sections and card lists on every arrangement.
-for (const view of ['pipeline', 'ops']) for (const width of [382,704,786,1440]) {
+for (const view of ['ops']) for (const width of [382,704,786,1440]) {
   test(`FX1: role and agent columns on ${view} at ${width}`, () => {
     const x = setup(view); x.doc.defaultView.innerWidth = width;
     x.doc.defaultView.getComputedStyle = el => ({ fontSize: '16px', gridTemplateColumns:
@@ -1226,7 +1227,7 @@ for (const view of ['machines', 'ops']) for (const [tracks, removed, want] of [
   } finally { handle.destroy(); }
 });
 
-for (const view of ['pipeline', 'ops']) test(`FX1b F1: pipeline card refresh drops empty buckets on ${view}`, () => {
+for (const view of ['ops']) test(`FX1b F1: pipeline card refresh drops empty buckets on ${view}`, () => {
   const x = setup(view);
   x.doc.defaultView.getComputedStyle = () => ({ fontSize: '16px', gridTemplateColumns: '160px 160px' });
   x.s.machines[0].unrecorded = [];
@@ -1288,7 +1289,7 @@ function pipelineColumns(view) {
 }
 
 // M3c/M3d: neither role nor card column counts may be a hard-coded desktop default.
-for (const view of ['pipeline', 'ops']) for (const [count, roles, cards] of [
+for (const view of ['ops']) for (const [count, roles, cards] of [
   [1, [['plan', 'build', 'review', 'merge', 'approval']], [[0, 1, 2, 3, 4, 5]]],
   [3, [['plan', 'merge'], ['build', 'approval'], ['review']], [[0, 3], [1, 4], [2, 5]]],
   [4, [['plan', 'approval'], ['build'], ['review'], ['merge']], [[0, 4], [1, 5], [2], [3]]],
@@ -1308,7 +1309,7 @@ for (const view of ['pipeline', 'ops']) for (const [count, roles, cards] of [
 });
 
 // M8: a CSS-only size change must regroup both levels, with no call to handle.resize().
-for (const view of ['pipeline', 'ops']) test(`FX1b F4: ${view} observer alone re-columns roles and cards`, () => {
+for (const view of ['ops']) test(`FX1b F4: ${view} observer alone re-columns roles and cards`, () => {
   const x = pipelineColumns(view);
   try {
     assert.deepEqual(columnGroups(x.cols, 'role'), [['plan'], ['build'], ['review'], ['merge'], ['approval']]);
@@ -1397,7 +1398,7 @@ for (const view of ['machines', 'ops']) for (const c of removalCases) {
     } finally { handle.destroy(); }
   });
 }
-for (const view of ['pipeline', 'ops']) for (const c of removalCases) {
+for (const view of ['ops']) for (const c of removalCases) {
   test(`FX1c F1: agent stacks stay intact on ${view}, ${c.ids.length} cards/${c.count} tracks minus ${c.removed}`, () => {
     const { doc, el } = dom();
     doc.defaultView.innerWidth = 1440; el.clientWidth = 1200;
@@ -1425,7 +1426,7 @@ for (const view of ['pipeline', 'ops']) for (const c of removalCases) {
 }
 
 // FX1c F2 / M-focus-roles: hidden roles must not create a spare column above the focused role.
-for (const view of ['pipeline', 'ops']) for (const width of [704, 786]) {
+for (const view of ['ops']) for (const width of [704, 786]) {
   test(`FX1c F2: focusing each band role uses one container on ${view} at ${width}`, () => {
     const x = setup(view);
     x.doc.defaultView.innerWidth = width;
@@ -1447,7 +1448,7 @@ for (const view of ['pipeline', 'ops']) for (const width of [704, 786]) {
     } finally { x.handle.destroy(); }
   });
 }
-for (const opener of ['port', 'role']) for (const view of ['pipeline', 'ops'])
+for (const opener of ['port', 'role']) for (const view of ['ops'])
   test(`P2d ${view} ${opener} pop-out uses the page clock and refreshes approval wait age`, () => {
     const x = setup(view);
     try {

@@ -87,9 +87,9 @@ test('LP6c: activity containers use content height in every arrangement and view
   assert.match(rule(css, '.pl:not(.fit)[data-mode="columns"] .pl-rail'), /min-height:calc\(var\(--np,8\)/);
 });
 
-test('LP5: only the four data views opt into page scrolling; terminal and ops keep their plans', () => {
-  for (const view of ['machines', 'pipeline', 'graph', 'accounts']) assert.equal(views.planFor(view).scroll, true, view);
-  for (const view of ['ops', 'terminal']) assert.equal(views.planFor(view).scroll, false, view);
+test('LP5: only the three growing data views opt into page scrolling; terminal and ops keep their plans', () => {
+  for (const view of ['machines', 'graph', 'accounts']) assert.equal(views.planFor(view).scroll, true, view);
+  for (const view of ['ops', 'pipeline', 'terminal']) assert.equal(views.planFor(view).scroll, false, view);
   const main = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
   assert.match(main, /root\.classList\.toggle\('is-scroll-view', plan\.scroll\)/);
   assert.match(main, /app\.classList\.toggle\('scroll-view', plan\.scroll\)/);

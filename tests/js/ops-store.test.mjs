@@ -418,9 +418,13 @@ test('sessions: token.usage records usageTs, the envelope ts in epoch seconds', 
 
 test('reconnect: repeated snapshot and history after SSE events are idempotent', () => {
   const live = feed(snap(), events.slice(0, 25));
+  // A repeated snapshot and its backfill describe the same sample, including
+  // PW3's new optional worktree links in the dev snapshot fixture.
+  const history = json('history-basic.json');
+  for (const e of history.events) if (e.kind === 'host.sample') e.data = SNAP().hosts[e.host_id].latest_sample;
   const reconnect = (s, now) => {
     const a = run(s, { type: 'snapshot', body: SNAP(), now, seen: s.lastId });
-    return run(a, { type: 'history', body: json('history-basic.json'), now });
+    return run(a, { type: 'history', body: history, now });
   };
   const once = reconnect(live, NOW + 1000);
   const twice = reconnect(once, NOW + 2000);

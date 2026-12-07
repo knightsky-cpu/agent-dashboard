@@ -2193,13 +2193,13 @@ test('P2c Ring redraws chords on an edges-only history change and erases them on
   assert.equal(x.draws.some(d => d.op === 'lineTo' && d.width === 2.2 && d.stroke === '#00e5ff'), false);
 });
 
-test('P2c mounted pipeline passes its render clock to elapsed wait lines', t => {
+test('P2c mounted ops pipeline passes its render clock to elapsed wait lines', t => {
   const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
   x.s = p2State(x);
   x.s = reduce(x.s, { type: 'event', id: 3, now: NOW, env: { kind: 'approval.wait', host_id: 'source-1', ts: NOW / 1000, ts_ingest: NOW / 1000, provenance: 'observed', data: { harness: 'claude', session_id: 'session-1', hook_pid: 42 } } });
   x.now = NOW + 60000;
   const el = x.doc.createElement('div'); x.doc.body.append(el);
-  const pipeline = mountPipeline(el, { ...x.ctx, view: 'pipeline' }); t.after(() => pipeline.destroy());
+  const pipeline = mountPipeline(el, { ...x.ctx, view: 'ops' }); t.after(() => pipeline.destroy());
   pipeline.render(x.s);
   assert.match(el.textContent, /Waiting for approval · 1 m 00 s/);
   assert.doesNotMatch(el.textContent, /Waiting for approval · time unknown/);
@@ -2542,7 +2542,7 @@ async function pwOpener(t, kind) {
     opened = () => x.picked.length > 0;
   } else if (kind.startsWith('pipeline') || kind === 'machines agent') {
     extra = x.doc.createElement('div'); x.doc.body.append(extra);
-    const h = mountPipeline(extra, { ...x.ctx, view: kind === 'machines agent' ? 'machines' : 'pipeline' });
+    const h = mountPipeline(extra, { ...x.ctx, view: kind === 'machines agent' ? 'machines' : 'ops' });
     t.after(() => h.destroy()); h.render(x.s);
     target = extra.querySelector(kind === 'pipeline port' ? '[data-port]' : '.ag');
     opened = () => !extra.querySelector('.pl-popover').hidden;

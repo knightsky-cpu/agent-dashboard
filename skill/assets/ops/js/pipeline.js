@@ -5,6 +5,7 @@
 // roles from the record's kind, not live stages. The helpers above mount() are pure and unit tested; mount()
 // (DOM, canvas) is covered by the headless checks.
 import { bindTapGuard } from './tap.js';
+import { mount as mountBoard } from './board.js';
 import { esc as escape, hex, MB } from './fmt.js';
 import { ROLES, viewLayout, widthTier } from './tiers.js';
 import { rate as rateOf, emptyText } from './derive.js';
@@ -239,6 +240,7 @@ const KEY_HTML = '<div><i class="k-trunk"></i>trunk: every agent port</div>'
   + '<div><i class="k-brk"></i>break: events missing</div>';
 
 export function mount(el, ctx) {
+  if (ctx.view === 'pipeline') return mountBoard(el, ctx);
   const doc = el.ownerDocument, win = doc.defaultView;
   const esc = ctx.esc || escape;
   const root = doc.createElement('div');

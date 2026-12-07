@@ -17,6 +17,10 @@ const deps = { liveStatus, liveBasis, badgeParts };
 const doc = document, root = doc.documentElement, search = location.search;
 const app = doc.getElementById('app');
 const plan = planFor(doc.body.dataset.view);
+function boardHash() {
+  if (plan.view === 'pipeline' && location.hash !== '#board') history.replaceState(null, '', location.pathname + search + '#board');
+}
+boardHash();
 const PULSE_MS = 5000;
 
 // ---------- stylesheets: chrome.css now; each region's sheet only once its module has loaded ----------
@@ -281,6 +285,8 @@ const loop = createLoop({
   isHidden: () => doc.hidden,
   frame() {
     if (pulsing()) dirty.add('pulses');
+    // The existing clock also advances waits and failure expiry in a still Board.
+    if (plan.view === 'pipeline') dirty.add('pulses');
     const d = new Set(dirty);
     dirty.clear();
     const render = () => {
@@ -359,6 +365,7 @@ doc.addEventListener('keydown', e => {
   setUi(step(ui, a));
 });
 addEventListener('hashchange', () => {
+  if (plan.view === 'pipeline') { boardHash(); return; }
   const h = parseHash(location.hash);
   const patch = {};
   if (h.mode) { patch.mode = h.mode; patch.chosen = true; }

@@ -39,11 +39,14 @@ export function planFor(view) {
   const v = typeof view === 'string' && PLANS[view] ? view : 'ops';
   const p = PLANS[v];
   return Object.freeze({ view: v, header: p.header, fit: p.fit, legend: p.legend, inspector: p.inspector,
-    scroll: v !== 'ops' && v !== 'terminal' && v !== 'runlog', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
+    scroll: v !== 'ops' && v !== 'pipeline' && v !== 'terminal' && v !== 'runlog', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
 }
 
 // Native same-origin navigation keeps the focused pages usable in the app and in a browser.
 export function viewLinkHTML(view, withKey) {
+  if (view === 'pipeline') return '<nav class="pw-views" aria-label="Pipeline view"><a class="view-peer" href="'
+    + esc(withKey('/view/pipeline') + '#board') + '" aria-current="page">Board</a><a class="view-peer" href="'
+    + esc(withKey('/view/runlog')) + '">Run Log</a></nav>';
   const dest = view === 'pipeline' ? ['runlog', 'Run Log'] : view === 'runlog' ? ['pipeline', 'Pipeline'] : null;
   return dest ? '<a class="view-peer" href="' + esc(withKey('/view/' + dest[0])) + '">' + dest[1] + '</a>' : '';
 }

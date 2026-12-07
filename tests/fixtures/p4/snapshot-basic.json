@@ -36,7 +36,8 @@
       "quiet": null,
       "pids": [
        4101
-      ]
+      ],
+      "wt": "000000000002"
      },
      {
       "tool": "claude",
@@ -52,7 +53,8 @@
       "quiet": null,
       "pids": [
        4103
-      ]
+      ],
+      "wt": "000000000002"
      },
      {
       "tool": "claude",
@@ -68,7 +70,8 @@
       "quiet": null,
       "pids": [
        4102
-      ]
+      ],
+      "wt": "000000000002"
      }
     ],
     "sys": {
@@ -117,6 +120,51 @@
      ],
      "uptime": 262800
     }
+   },
+   "worktrees": {
+    "repos": [
+     {
+      "repo": "lab",
+      "worktrees": [
+       {
+        "id": "000000000001",
+        "name": "lab",
+        "kind": "main",
+        "branch": "main",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544000.0
+       },
+       {
+        "id": "000000000002",
+        "name": "lane-1",
+        "kind": "linked",
+        "branch": "p4/demo",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544060.0
+       },
+       {
+        "id": "000000000003",
+        "name": "review-1",
+        "kind": "clone",
+        "branch": null,
+        "detached": "abc1234",
+        "missing": false,
+        "head_mtime": 1796544120.0
+       },
+       {
+        "id": "000000000004",
+        "name": "scratch",
+        "kind": "linked",
+        "branch": "p4/scratch",
+        "detached": null,
+        "missing": true,
+        "head_mtime": 1796544180.0
+       }
+      ]
+     }
+    ]
    }
   },
   "bravo-1": {
@@ -153,7 +201,8 @@
       "quiet": null,
       "pids": [
        5201
-      ]
+      ],
+      "wt": "000000000006"
      },
      {
       "tool": "claude",
@@ -169,7 +218,8 @@
       "quiet": null,
       "pids": [
        5202
-      ]
+      ],
+      "wt": "000000000006"
      },
      {
       "tool": "claude",
@@ -185,7 +235,8 @@
       "quiet": null,
       "pids": [
        5203
-      ]
+      ],
+      "wt": "000000000006"
      },
      {
       "tool": "claude",
@@ -201,7 +252,8 @@
       "quiet": null,
       "pids": [
        5299
-      ]
+      ],
+      "wt": "000000000006"
      }
     ],
     "sys": {
@@ -256,6 +308,51 @@
      ],
      "uptime": 262800
     }
+   },
+   "worktrees": {
+    "repos": [
+     {
+      "repo": "lab",
+      "worktrees": [
+       {
+        "id": "000000000005",
+        "name": "lab",
+        "kind": "main",
+        "branch": "main",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544000.0
+       },
+       {
+        "id": "000000000006",
+        "name": "lane-1",
+        "kind": "linked",
+        "branch": "p4/demo",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544060.0
+       },
+       {
+        "id": "000000000007",
+        "name": "review-1",
+        "kind": "clone",
+        "branch": null,
+        "detached": "abc1234",
+        "missing": false,
+        "head_mtime": 1796544120.0
+       },
+       {
+        "id": "000000000008",
+        "name": "scratch",
+        "kind": "linked",
+        "branch": "p4/scratch",
+        "detached": null,
+        "missing": true,
+        "head_mtime": 1796544180.0
+       }
+      ]
+     }
+    ]
    }
   },
   "charlie": {
@@ -292,7 +389,8 @@
       "quiet": 12,
       "pids": [
        6301
-      ]
+      ],
+      "wt": "00000000000a"
      },
      {
       "tool": "codex",
@@ -309,7 +407,8 @@
       "pids": [
        6302,
        6305
-      ]
+      ],
+      "wt": "00000000000a"
      }
     ],
     "sys": {
@@ -360,6 +459,51 @@
      ],
      "uptime": 262800
     }
+   },
+   "worktrees": {
+    "repos": [
+     {
+      "repo": "lab",
+      "worktrees": [
+       {
+        "id": "000000000009",
+        "name": "lab",
+        "kind": "main",
+        "branch": "main",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544000.0
+       },
+       {
+        "id": "00000000000a",
+        "name": "lane-1",
+        "kind": "linked",
+        "branch": "p4/demo",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544060.0
+       },
+       {
+        "id": "00000000000b",
+        "name": "review-1",
+        "kind": "clone",
+        "branch": null,
+        "detached": "abc1234",
+        "missing": false,
+        "head_mtime": 1796544120.0
+       },
+       {
+        "id": "00000000000c",
+        "name": "scratch",
+        "kind": "linked",
+        "branch": "p4/scratch",
+        "detached": null,
+        "missing": true,
+        "head_mtime": 1796544180.0
+       }
+      ]
+     }
+    ]
    }
   },
   "delta": {
@@ -396,7 +540,8 @@
       "quiet": 600,
       "pids": [
        7401
-      ]
+      ],
+      "wt": "00000000000e"
      }
     ],
     "sys": {
@@ -443,6 +588,51 @@
      ],
      "uptime": 262800
     }
+   },
+   "worktrees": {
+    "repos": [
+     {
+      "repo": "lab",
+      "worktrees": [
+       {
+        "id": "00000000000d",
+        "name": "lab",
+        "kind": "main",
+        "branch": "main",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544000.0
+       },
+       {
+        "id": "00000000000e",
+        "name": "lane-1",
+        "kind": "linked",
+        "branch": "p4/demo",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544060.0
+       },
+       {
+        "id": "00000000000f",
+        "name": "review-1",
+        "kind": "clone",
+        "branch": null,
+        "detached": "abc1234",
+        "missing": false,
+        "head_mtime": 1796544120.0
+       },
+       {
+        "id": "000000000010",
+        "name": "scratch",
+        "kind": "linked",
+        "branch": "p4/scratch",
+        "detached": null,
+        "missing": true,
+        "head_mtime": 1796544180.0
+       }
+      ]
+     }
+    ]
    }
   },
   "echo": {
@@ -479,7 +669,8 @@
       "quiet": null,
       "pids": [
        8501
-      ]
+      ],
+      "wt": "000000000012"
      },
      {
       "tool": "codex",
@@ -495,7 +686,8 @@
       "quiet": 30,
       "pids": [
        8502
-      ]
+      ],
+      "wt": "000000000012"
      }
     ],
     "sys": {
@@ -542,6 +734,51 @@
      ],
      "uptime": 262800
     }
+   },
+   "worktrees": {
+    "repos": [
+     {
+      "repo": "lab",
+      "worktrees": [
+       {
+        "id": "000000000011",
+        "name": "lab",
+        "kind": "main",
+        "branch": "main",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544000.0
+       },
+       {
+        "id": "000000000012",
+        "name": "lane-1",
+        "kind": "linked",
+        "branch": "p4/demo",
+        "detached": null,
+        "missing": false,
+        "head_mtime": 1796544060.0
+       },
+       {
+        "id": "000000000013",
+        "name": "review-1",
+        "kind": "clone",
+        "branch": null,
+        "detached": "abc1234",
+        "missing": false,
+        "head_mtime": 1796544120.0
+       },
+       {
+        "id": "000000000014",
+        "name": "scratch",
+        "kind": "linked",
+        "branch": "p4/scratch",
+        "detached": null,
+        "missing": true,
+        "head_mtime": 1796544180.0
+       }
+      ]
+     }
+    ]
    }
   },
   "foxtrot": {
