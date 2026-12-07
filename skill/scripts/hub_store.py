@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lab_address import _address_free
 
 
-_account_spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).with_name("accounts_feed.py"))
+_account_spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).resolve().with_name("accounts_feed.py"))
 af = importlib.util.module_from_spec(_account_spec)
 _account_spec.loader.exec_module(af)
 
@@ -327,6 +327,9 @@ def _data(kind, data, adapter=None):
         for key, check in fields.items():
             if key in data and check(data[key]):
                 result[key] = data[key]
+        if "observed_at" in data:
+            observed = data["observed_at"]
+            result["observed_at"] = observed if af.account_number(observed) else None
         limits = data.get("rate_limits")
         if isinstance(limits, dict):
             cleaned_limits = {}
@@ -437,25 +440,31 @@ class Store:
         if event["kind"] == "accounts.reading":
             data = event["data"]
         elif event["kind"] == "token.usage" and event["data"].get("harness") == "codex":
-            meters = []
+            meters, unsupported = [], False
+            observed = event["data"].get("observed_at")
             for name, part in event["data"].get("rate_limits", {}).items():
                 if not (type(part.get("window_minutes")) is int and 1 <= part["window_minutes"] <= 525600):
+                    unsupported = True
                     continue
                 row = dict(group="codex", label=name, window=part["window_minutes"])
                 if "used_percent" in part:
                     if not af.account_number(part["used_percent"], high=100):
+                        unsupported = True
                         continue
                     row["used_percent"] = part["used_percent"]
                 if "resets_at" in part:
                     if not af.account_number(part["resets_at"]):
+                        unsupported = True
                         continue
                     row["resets_at"] = part["resets_at"]
                 meters.append(row)
-            if (not meters or not af.account_number(event["ts"], low=0.001)
+            if (not meters or not af.account_number(observed, low=0.001)
                     or any(row.get("resets_at", now + 1) <= now for row in meters)):
                 return
             data = af.clean_account_reading(dict(provider="codex", source="session", account={"state": "unknown"},
-                meters=meters, read_at=event["ts"], attempt_at=event["ts"]), session=True)
+                meters=meters, read_at=observed, attempt_at=observed), session=True)
+            if unsupported:
+                data["error"] = "unsupported"
         else:
             return
         if data["source"] == "session":

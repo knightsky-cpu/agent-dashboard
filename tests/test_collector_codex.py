@@ -321,7 +321,7 @@ class CodexRolloutTests(CollectorCase):
         self.assertEqual([event["kind"] for event in self.events()], ["session.start", "token.usage"])
         self.assertEqual(self.events()[1]["data"], dict(
             harness="codex", session_id="synthetic-a", total_tokens=20, input_tokens=18,
-            output_tokens=2, context_window=4096, last_input_tokens=7,
+            output_tokens=2, context_window=4096, last_input_tokens=7, observed_at=None,
             rate_limits=dict(primary=dict(used_percent=12.5, window_minutes=60, resets_at=2000),
                              secondary=dict(used_percent=20, window_minutes=120, resets_at=3000))))
         self.append(path, started, complete, compacted, dict(type="turn_context", payload={}),
@@ -388,13 +388,13 @@ class CodexRolloutTests(CollectorCase):
         adapter, writer = self.adapter(), self.spool()
         self.poll(adapter, writer)
         self.assertEqual(self.events()[-1]["data"], dict(
-            harness="codex", session_id="synthetic-a", output_tokens=3,
+            harness="codex", session_id="synthetic-a", output_tokens=3, observed_at=None,
             rate_limits=dict(primary=dict(resets_at=99), secondary={})))
         self.clock.elapsed = 10
         for malformed in (None, [], "wrong", 1):
             self.append(path, usage(10, info=malformed, rate_limits=malformed))
         self.poll(adapter, writer)
-        self.assertEqual(self.events()[-1]["data"], dict(harness="codex", session_id="synthetic-a"))
+        self.assertEqual(self.events()[-1]["data"], dict(harness="codex", session_id="synthetic-a", observed_at=None))
 
     def test_leak_allowlist_excludes_all_content_fields_from_events_state_and_stderr(self):
         sentinels = ["private-field-%s" % index for index in range(10)]

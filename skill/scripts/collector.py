@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lab_address import _address_free
 
 
-_accounts_spec = importlib.util.spec_from_file_location("account_reader", Path(__file__).with_name("account_reader.py"))
+_accounts_spec = importlib.util.spec_from_file_location("account_reader", Path(__file__).resolve().with_name("account_reader.py"))
 ar = importlib.util.module_from_spec(_accounts_spec)
 _accounts_spec.loader.exec_module(ar)
 
@@ -43,7 +43,7 @@ DATA_KEYS = {
     "session.end": {"harness", "session_id", "pid", "proc_start", "kind", "entrypoint", "version", "name", "status"},
     "turn.start": {"harness", "session_id", "turn_id"},
     "turn.end": {"harness", "session_id", "turn_id", "duration_ms"},
-    "token.usage": {"harness", "session_id", "total_tokens", "input_tokens", "output_tokens", "context_window", "last_input_tokens", "rate_limits"},
+    "token.usage": {"harness", "session_id", "total_tokens", "input_tokens", "output_tokens", "context_window", "last_input_tokens", "rate_limits", "observed_at"},
     "compaction": {"harness", "session_id", "window_number"},
     "adapter.unsupported": {"adapter", "reason"},
 }
@@ -894,7 +894,7 @@ class CodexRollouts:
                             try:
                                 observed = ar.af.account_time(value.get("timestamp"))
                             except ValueError:
-                                observed = 0  # No source event time: never label limits fresh.
+                                observed = None  # Unknown source time is separate from envelope time.
                             state["pending_usage"] = dict(_cap_strings(data), _observed_at=observed)
                         elif kind is not None and not first_sight:
                             self._emit(spool, state, kind, data, now)
@@ -902,10 +902,10 @@ class CodexRollouts:
                     if (state["pending_usage"] is not None
                             and (state["last_usage_ts"] is None or now - state["last_usage_ts"] >= 10)):
                         data = dict(state["pending_usage"])
-                        observed = data.pop("_observed_at", 0)
+                        data["observed_at"] = data.pop("_observed_at", None)
                         state["pending_usage"] = None
                         state["last_usage_ts"] = now
-                        self._emit(spool, state, "token.usage", data, observed)
+                        self._emit(spool, state, "token.usage", data, now)
             except (OSError, ValueError, UnicodeError, RecursionError) as exc:
                 if checkpoint is not None:
                     # Retry the failing line; keep earlier fully handled lines.
@@ -1145,6 +1145,7 @@ class ClaudeRegister:
                 register = None
             if (not isinstance(register, dict)
                     or type(register.get("pid")) is not int
+                    or not 1 <= register["pid"] <= 2147483647
                     or not isinstance(register.get("sessionId"), str)
                     or not isinstance(register.get("status"), str)):
                 if entry.name not in self.unsupported:

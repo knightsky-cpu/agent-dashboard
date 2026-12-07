@@ -10,7 +10,7 @@ import threading
 import time
 
 
-_spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).with_name("accounts_feed.py"))
+_spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).resolve().with_name("accounts_feed.py"))
 af = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(af)
 
@@ -30,9 +30,13 @@ class CommandRunner:
 
     @staticmethod
     def _kill_group(process):
+        # Once wait has reaped the leader, its pid/group number can be reused.
+        if process.returncode is not None:
+            return
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # macOS also reports EPERM for an unreaped zombie-only group.
             pass
 
     def close(self):
@@ -43,16 +47,20 @@ class CommandRunner:
             self._kill_group(process)
 
     def ignored(self, pid):
+        if type(pid) is not int or pid <= 0:
+            return False
         with self.lock:
             previous = self.pids.get(pid)
             direct = pid in self.pids
             groups = set(self.active)
-        if direct:
-            current = self.start_key(pid)
-            return current is None or current == previous
         try:
+            if direct:
+                current = self.start_key(pid)
+                return current is None or current == previous
+            if not groups:
+                return False
             return os.getpgid(pid) in groups
-        except ProcessLookupError:
+        except (OSError, OverflowError):
             return False
 
     def __call__(self, argv, timeout, cwd):
@@ -139,7 +147,7 @@ class Reader:
         self.lock = threading.Lock()
         self.stop = None
         self.thread = None
-        self.seen_sessions = set()
+        self.seen_sessions = {}
         self.trigger_pending = set()
         self.last_read = {}
 
@@ -240,7 +248,9 @@ class Reader:
             key = (harness, session)
             if key in self.seen_sessions:
                 return
-            self.seen_sessions.add(key)
+            self.seen_sessions[key] = None
+            if len(self.seen_sessions) > 4096:
+                del self.seen_sessions[next(iter(self.seen_sessions))]
             # Codex remains passive: there is no Codex command job.
             if harness != "codex":
                 self.trigger_pending.add(harness)

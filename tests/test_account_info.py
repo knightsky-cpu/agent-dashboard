@@ -94,6 +94,12 @@ class ContractTests(unittest.TestCase):
             value = self.af.mask_email("unit@example." + suffix)
             self.assertIsNotNone(self.af.MASK_RE.fullmatch(value))
 
+    def test_mask_initials_are_ascii_alphanumeric(self):
+        for address in ("_unit@example.com", "é@example.com", "unit@_example.com", "unit@éxample.com"):
+            with self.subTest(address=address):
+                self.assertEqual(self.af.mask_email(address), "hidden")
+        self.assertEqual(self.af.mask_email("7unit@8example.com"), "7•••@8•••.com")
+
     def test_fractional_rfc3339_normalizes_for_python39(self):
         from datetime import datetime
         def python39(value):
@@ -126,11 +132,12 @@ class ContractTests(unittest.TestCase):
 
     def test_every_meter_control(self):
         for key, value in (("group", "private-marker"), ("label", "private-marker"),
-                           ("window", "private-marker"), ("used_percent", True),
+                           ("window", "private-marker"), ("window", 0), ("window", -1),
+                           ("window", 525601), ("window", True), ("used_percent", True),
                            ("used_percent", -1), ("used_percent", 101),
                            ("used_percent", float("inf")), ("resets_at", "private-marker"),
                            ("resets_at", True), ("resets_at", -1),
-                           ("resets_at", float("nan"))):
+                           ("resets_at", float("nan")), ("resets_at", 100000000001)):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 self.af.clean_account_reading(reading(meters=[meter(**{key: value})]))
         for key in ("group", "label", "window"):
@@ -138,6 +145,8 @@ class ContractTests(unittest.TestCase):
             del bad[key]
             with self.subTest(missing=key), self.assertRaises(ValueError):
                 self.af.clean_account_reading(reading(meters=[bad]))
+        for window in (1, 525600):
+            self.assertEqual(self.af.clean_account_reading(reading(meters=[meter(window=window)]))["meters"][0]["window"], window)
         for percent in (0, 100):
             self.assertEqual(self.af.clean_account_reading(reading(
                 meters=[meter(used_percent=percent)]))["meters"][0]["used_percent"], percent)
@@ -145,7 +154,7 @@ class ContractTests(unittest.TestCase):
             self.af.clean_account_reading(reading(meters=[meter()] * 65))
 
     def test_reset_conversion_requires_calendar_timezone_and_seconds(self):
-        for value in ("2033-05-18T03:33:20", "2033-02-30T03:33:20Z", "private-marker", True, -1):
+        for value in ("2033-05-18T03:33:20", "2033-02-30T03:33:20Z", "private-marker", True, -1, "1969-12-31T23:59:59Z", "1970-01-01T00:59:59+01:00"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.af.account_time(value)
         self.assertEqual(self.af.account_time("2033-05-18T03:33:20Z"), 2000000000)
@@ -248,6 +257,25 @@ class ReaderTests(unittest.TestCase):
         self.answers[self.af.CLAUDE_ACCOUNT_ARGV] = (0, b'{"loggedIn":true}')
         reader.step(5450)
         self.assertIn(self.af.CLAUDE_USAGE_ARGV, [c[0] for c in self.calls])
+
+    def test_session_deduplication_evicts_oldest_at_4096(self):
+        reader = self.reader(enabled=True)
+        for index in range(4097):
+            reader.observe("session.start", dict(harness="claude", session_id="synthetic-%d" % index), "claude-register")
+        self.assertEqual(len(reader.seen_sessions), 4096)
+        self.assertNotIn(("claude", "synthetic-0"), reader.seen_sessions)
+        self.assertIn(("claude", "synthetic-1"), reader.seen_sessions)
+        reader.trigger_pending.clear()
+        reader.observe("session.start", dict(harness="claude", session_id="synthetic-4096"), "claude-register")
+        self.assertEqual(reader.trigger_pending, set())
+        reader.last_read["claude"] = 50
+        reader.due = {name: 10000 for name in reader.due}
+        reader.observe("session.start", dict(harness="claude", session_id="synthetic-0"), "claude-register")
+        self.assertEqual(reader.trigger_pending, {"claude"})
+        reader.step(109)
+        self.assertEqual(self.calls, [])
+        reader.step(110)
+        self.assertEqual(len(self.calls), 2)
 
     def test_session_trigger_burst_floor_and_duplicate_sessions(self):
         reader = self.reader(enabled=True)
@@ -447,6 +475,17 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(result["error"], "unsupported")
         self.assertNotIn("private-marker", json.dumps(result))
 
+    def test_unknown_agy_window_in_known_group_is_unsupported(self):
+        payload = json.loads(self.answers[self.af.AGY_USAGE_ARGV][1])
+        payload["command"]["data"]["groups"][0]["buckets"].append(
+            dict(window="daily", remaining_fraction=.25))
+        self.answers[self.af.AGY_USAGE_ARGV] = (0, json.dumps(payload).encode())
+        reader = self.reader(enabled=True)
+        reader.step(50)
+        agy = next(row for row in reader.drain() if row["provider"] == "agy")
+        self.assertEqual(agy["error"], "unsupported")
+        self.assertEqual(agy["meters"], [])
+
     def test_known_plan_survives_an_unrecognised_tier(self):
         self.answers[self.af.CLAUDE_ACCOUNT_ARGV] = (0, b'{"loggedIn":true,"subscriptionType":"pro","planTier":"private-marker"}')
         reader = self.reader(enabled=True)
@@ -500,7 +539,7 @@ class ReaderTests(unittest.TestCase):
     def test_runner_fixed_argv_tag_no_stdin_timeout_and_stream_cap(self):
         with self.assertRaises(ValueError):
             self.module.CommandRunner()( ["other"], 30, self.temp)
-        process = Mock(pid=321, returncode=0)
+        process = Mock(pid=321, returncode=None)
         process.stdout.read1.side_effect = [b"{}", b""]
         process.wait.return_value = 0
         runner = self.module.CommandRunner(start_key=lambda pid: "250")
@@ -531,7 +570,7 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(self.killpg.called)
 
     def test_runner_timeout_missing_cleanup_and_directory_mode(self):
-        process = Mock(pid=321, returncode=0)
+        process = Mock(pid=321, returncode=None)
         process.poll.return_value = None
         process.stdout.read1.return_value = b""
         process.wait.return_value = 0
@@ -610,6 +649,25 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(result["error"], "unsupported")
         self.assertNotIn("private-", json.dumps(result))
         self.assertNotIn("user@example.com", json.dumps(result))
+
+    def test_disabled_agy_bucket_marks_unsupported(self):
+        result = self.invoke("agy", dict(quota={"gemini": dict(disabled=True, remaining_fraction=.5)}))[0]["data"]
+        self.assertEqual(result["error"], "unsupported")
+
+    def test_actual_fifo_receives_no_observer_bytes(self):
+        inbox = self.home / "inbox"
+        inbox.mkdir(parents=True, mode=0o700)
+        path = inbox / "accounts-claude.jsonl"
+        os.mkfifo(path, 0o600)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, descriptor)
+        # Observe both the syscall and the real FIFO. This also covers systems
+        # whose flock implementation refuses FIFOs before any write occurs.
+        with patch.object(self.module.os, "write", wraps=os.write) as write, \
+                patch.object(self.module.fcntl, "flock", return_value=None):
+            self.invoke("claude", dict(rate_limits={"five_hour": dict(used_percentage=12)}))
+        write.assert_not_called()
+        self.assertEqual(os.read(descriptor, 8192), b"")
 
     def test_bad_input_silent_and_capped(self):
         for raw in (b"bad-json", b"[]", b"x" * (1024 * 1024 + 1),
@@ -797,11 +855,53 @@ class CollectorAccountTests(CollectorCase):
         with self.assertRaises(ValueError):
             writer.emit("accounts.reading", invalid[0], 100, 50, adapter="account-reader")
 
+    def test_bad_register_pid_does_not_interrupt_good_register_or_sampling(self):
+        folder = self.home / "registers"
+        folder.mkdir()
+        for name, pid in (("100", 2 ** 80), ("200", 321)):
+            (folder / (name + ".json")).write_text(json.dumps(dict(pid=pid, sessionId="synthetic-" + name, status="idle")))
+        runner = self.collector.ar.CommandRunner()
+        writer = self.spool()
+        self.collector.ClaudeRegister(folder, ignored=runner.ignored).poll(writer, 100)
+        starts = [e["data"]["session_id"] for e in self.events() if e["kind"] == "session.start"]
+        self.assertEqual(starts, ["synthetic-200"])
+        probe = fake_probe([dict(pids=[2 ** 80, 321], tool="claude", label="lane-1")])
+        runner.active[123] = Mock(pid=123, returncode=None)
+        with patch.object(self.collector.ar.os, "getpgid", side_effect=OverflowError):
+            self.collector.sample_once(writer, probe, False, lambda pid: "key", lambda pid: 1, 100, 50, ignored=runner.ignored)
+        sample = next(e for e in self.events() if e["kind"] == "host.sample")
+        self.assertIsInstance(sample["data"]["procs"], list)
+        self.assertEqual(sample["data"]["procs"][0]["pids"], [2 ** 80, 321])
+
+    def test_accounts_inbox_state_validation(self):
+        writer = self.spool()
+        state = dict(writer.state, accounts_inbox=[])
+        with self.assertRaises(ValueError):
+            self.collector._validate_state(state)
+        good = dict(offset=0, dev=1, ino=1, size=0, mtime_ns=1, quiet_since=0)
+        state = dict(writer.state, accounts_inbox={"accounts-claude.jsonl": good,
+                     "accounts-agy.jsonl": dict(good, offset=-1), "accounts-codex.jsonl": good})
+        self.assertEqual(self.collector._validate_state(state)["accounts_inbox"], {"accounts-claude.jsonl": good})
+
+    def test_accounts_inbox_rejects_codex_filename_and_wrong_kind(self):
+        inbox = self.home / "inbox"
+        inbox.mkdir()
+        codex = inbox / "accounts-codex.jsonl"
+        codex.write_text(json.dumps(dict(v=1, kind="accounts.reading", ts=100,
+                         data=reading("codex", "statusline"))) + "\n")
+        (inbox / "accounts-claude.jsonl").write_text(json.dumps(dict(v=1, kind="heartbeat", ts=100,
+            data=reading(source="statusline"))) + "\n")
+        writer = self.spool()
+        self.collector.AccountsInbox(inbox).poll(writer, 100)
+        self.assertEqual([e["kind"] for e in self.events()], ["adapter.unsupported"])
+        self.assertEqual(self.events()[0]["data"]["reason"], "missing or mistyped field")
+        self.assertTrue(codex.exists())
+
     def test_rollout_without_source_time_never_invents_fresh_account_limits(self):
         from tests.test_collector_codex import meta, usage, line
         root = self.home / "rollouts/2026/01/01"
         root.mkdir(parents=True)
-        for index, timestamp in enumerate((None, "not-a-time")):
+        for index, timestamp in enumerate((None, "not-a-time", "1969-12-31T23:59:59Z")):
             value = usage(20)
             if timestamp is not None:
                 value["timestamp"] = timestamp
@@ -811,7 +911,8 @@ class CollectorAccountTests(CollectorCase):
         writer = self.spool()
         self.collector.CodexRollouts(self.home / "rollouts").poll(writer, 100)
         tokens = [e for e in self.events() if e["kind"] == "token.usage"]
-        self.assertEqual([e["ts"] for e in tokens], [0, 0])
+        self.assertEqual([e["ts"] for e in tokens], [100, 100, 100])
+        self.assertEqual([e["data"]["observed_at"] for e in tokens], [None, None, None])
         hub = load("hub_store").Store(self.home / "hub.sqlite")
         self.addCleanup(hub.db.close)
         header = dict(v=1, host_id="alpha", epoch=writer.state["epoch"], boot_id="boot-1",
@@ -835,7 +936,8 @@ class CollectorAccountTests(CollectorCase):
         adapter.poll(writer, 100)
         events = self.events()
         tokens = [e for e in events if e["kind"] == "token.usage"]
-        self.assertEqual([e["ts"] for e in tokens], [90, 80])
+        self.assertEqual([e["ts"] for e in tokens], [100, 100])
+        self.assertEqual([e["data"]["observed_at"] for e in tokens], [90, 80])
         hub = load("hub_store").Store(self.home / "hub.sqlite")
         self.addCleanup(hub.db.close)
         header = dict(v=1, host_id="alpha", epoch=writer.state["epoch"], boot_id="boot-1",
@@ -850,7 +952,8 @@ class CollectorAccountTests(CollectorCase):
         writer.close()
         writer = self.spool()
         self.collector.CodexRollouts(self.home / "rollouts", mono=self.clock.mono).poll(writer, 110)
-        self.assertEqual(self.events()[-1]["ts"], 95)
+        self.assertEqual(self.events()[-1]["ts"], 110)
+        self.assertEqual(self.events()[-1]["data"]["observed_at"], 95)
 
     def test_collector_loop_alone_emits_queued_readings_and_stays_responsive(self):
         self.config(accounts_enabled=True)
@@ -955,6 +1058,8 @@ class HubAccountTests(unittest.TestCase):
         self.addCleanup(self.store.db.close)
 
     def ingest(self, seq, data, host="alpha", epoch="a" * 32, kind="accounts.reading", ts=100):
+        if kind == "token.usage" and "observed_at" not in data:
+            data = dict(data, observed_at=ts)
         header = dict(v=1, host_id=host, epoch=epoch, boot_id="boot-1", first_seq=1, last_seq=seq, now=100)
         event = dict(v=1, kind=kind, host_id=host, epoch=epoch, boot_id="boot-1", host_seq=seq,
                      ts=ts, mono=50, provenance="observed", source=dict(adapter="account-reader", version="1"), data=data)
@@ -970,6 +1075,7 @@ class HubAccountTests(unittest.TestCase):
     def test_hub_refuses_codex_identity_and_logout_meters(self):
         dirty = [reading("codex", account={"state": state}) for state in ("signed_in", "signed_out")]
         dirty.append(reading("codex", account=dict(state="unknown", plan="pro")))
+        dirty.append(reading("codex", account=dict(state="unknown", email_masked="u•••@e•••.com")))
         dirty.extend(reading(provider, account={"state": "signed_out"}, meters=[meter()])
                      for provider in ("claude", "agy"))
         for seq, row in enumerate(dirty, 1):
@@ -990,6 +1096,55 @@ class HubAccountTests(unittest.TestCase):
         self.ingest(4, token(15), kind="token.usage", ts=96)
         self.assertEqual(current()["read_at"], 96)
         self.assertEqual(current()["meters"][0]["used_percent"], 15)
+
+    def test_codex_source_observation_is_separate_from_envelope_time(self):
+        token = dict(harness="codex", observed_at=90, rate_limits={"primary": dict(window_minutes=300, used_percent=12)})
+        self.assertEqual(self.ingest(1, token, kind="token.usage", ts=100), (1, 0, False))
+        current = lambda: self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"]
+        self.assertEqual(current()["read_at"], 90)
+        self.assertEqual(self.store.events_since(0, 10)[-1]["data"]["observed_at"], 90)
+        for seq, observed in enumerate((80, None, -1, True, "private-marker"), 2):
+            self.assertEqual(self.ingest(seq, dict(token, observed_at=observed), kind="token.usage", ts=100 + seq), (1, 0, False))
+            self.assertEqual(current()["read_at"], 90)
+        # A pre-AI1c envelope lacking observation metadata has unknown time.
+        event = self.store.events_since(0, 20)[0]
+        event["data"].pop("observed_at")
+        event["host_seq"] = 7
+        header = dict(v=1, host_id="alpha", epoch="a" * 32, boot_id="boot-1", first_seq=1, last_seq=7, now=100)
+        self.store.ingest("alpha", header, [json.dumps(event)], 6, 100)
+        self.assertEqual(current()["read_at"], 90)
+
+    def test_codex_dropped_meter_marks_unsupported_and_invalid_only_keeps_cache(self):
+        good = dict(window_minutes=300, used_percent=12, resets_at=2000)
+        bad_parts = [dict(used_percent=12), dict(good, window_minutes=0), dict(good, window_minutes=525601),
+                     dict(good, used_percent=-1), dict(good, used_percent=101),
+                     dict(good, resets_at=-1), dict(good, resets_at=100000000001)]
+        for seq, bad in enumerate(bad_parts, 1):
+            with self.subTest(part=bad):
+                token = dict(harness="codex", observed_at=80 + seq, rate_limits={"primary": bad, "secondary": good})
+                self.assertEqual(self.ingest(seq, token, kind="token.usage"), (1, 0, False))
+                current = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"]
+                self.assertEqual(current["error"], "unsupported")
+                self.assertEqual([row["label"] for row in current["meters"]], ["secondary"])
+        self.ingest(8, dict(harness="codex", observed_at=99, rate_limits={"primary": bad_parts[0]}), kind="token.usage")
+        self.assertEqual(self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"], current)
+
+    def test_codex_reset_equal_reply_time_does_not_replace_current(self):
+        def token(observed, reset, percent):
+            return dict(harness="codex", observed_at=observed, rate_limits={"primary": dict(
+                window_minutes=300, used_percent=percent, resets_at=reset)})
+        self.ingest(1, token(90, 2000, 12), kind="token.usage")
+        self.ingest(2, token(95, 100, 99), kind="token.usage")
+        current = self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"]
+        self.assertEqual(current["meters"][0]["used_percent"], 12)
+
+    def test_token_without_codex_harness_never_populates_account_cache(self):
+        for seq, harness in enumerate((None, "claude", "agy"), 1):
+            token = dict(observed_at=90, rate_limits={"primary": dict(window_minutes=300, used_percent=12)})
+            if harness is not None:
+                token["harness"] = harness
+            self.assertEqual(self.ingest(seq, token, kind="token.usage"), (1, 0, False))
+        self.assertNotIn("accounts", self.store.snapshot(100, 3)["hosts"]["alpha"])
 
     def test_hub_revalidates_full_contract_and_never_token_usage_fallback(self):
         self.assertEqual(self.ingest(1, reading()), (1, 0, False))
@@ -1055,6 +1210,60 @@ class CommandLifecycleTests(unittest.TestCase):
         self.stack.enter_context(patch.object(self.module.af, "FIXED_COMMANDS", (argv,)))
         return argv
 
+    def test_normal_completion_never_signals_reaped_group(self):
+        argv = self.command("print('ok')")
+        with patch.object(self.module.os, "killpg") as kill:
+            self.assertEqual(self.module.CommandRunner()(argv, 2, self.temp), (0, b"ok\n"))
+        kill.assert_not_called()
+
+    def test_close_skips_reaped_entry_and_tolerates_zombie_eperm(self):
+        runner = self.module.CommandRunner()
+        reaped = Mock(pid=321, returncode=0)
+        zombie = Mock(pid=322, returncode=None)
+        live = Mock(pid=323, returncode=None)
+        runner.active = {process.pid: process for process in (reaped, zombie, live)}
+        with patch.object(self.module.os, "killpg", side_effect=[PermissionError(), None]) as kill:
+            runner.close()
+        self.assertEqual([call.args[0] for call in kill.call_args_list], [322, 323])
+
+    def test_ignored_handles_hostile_ids_and_group_lookup_errors(self):
+        runner = self.module.CommandRunner()
+        with patch.object(self.module.os, "getpgid", side_effect=AssertionError("no active group")):
+            for pid in (321, 2 ** 80, 0, -1, None, "321", True, []):
+                self.assertFalse(runner.ignored(pid))
+        runner.active[321] = Mock(pid=321, returncode=None)
+        for error in (OverflowError(), PermissionError(), ProcessLookupError()):
+            with patch.object(self.module.os, "getpgid", side_effect=error):
+                self.assertFalse(runner.ignored(999))
+        runner.pids[322] = "old"
+        for error in (OverflowError(), PermissionError(), ProcessLookupError()):
+            with patch.object(runner, "start_key", side_effect=error):
+                self.assertFalse(runner.ignored(322))
+        with patch.object(self.module.os, "getpgid", return_value=321):
+            self.assertTrue(runner.ignored(999))
+
+    def test_symlinked_entrypoints_find_real_siblings(self):
+        links = self.temp / "links"
+        links.mkdir()
+        home = self.temp / "home"
+        for name in ("statusline_observer", "collector", "account_reader", "hub_store"):
+            link = links / (name + ".py")
+            link.symlink_to(SCRIPTS / (name + ".py"))
+            if name == "statusline_observer":
+                args = [sys.executable, "-I", str(link), "claude"]
+                raw = b'{"rate_limits":{"five_hour":{"used_percentage":12}}}'
+            elif name == "collector":
+                args, raw = [sys.executable, "-I", str(link), "read", "0"], b""
+            else:
+                code = "import importlib.util; s=importlib.util.spec_from_file_location('synthetic', %r); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)" % str(link)
+                args, raw = [sys.executable, "-I", "-c", code], b""
+            done = subprocess.run(args, input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=dict(os.environ, LAB_COLLECTOR_HOME=str(home)), timeout=5)
+            with self.subTest(name=name):
+                self.assertEqual(done.returncode, 3 if name == "collector" else 0, done.stderr.decode())
+                self.assertEqual(done.stderr, b"not initialized\n" if name == "collector" else b"")
+        self.assertTrue((home / "inbox/accounts-claude.jsonl").is_file())
+
     def test_real_deadline_bounds_silent_and_closed_stdout_children(self):
         for code in ("import time; time.sleep(1.2)",
                      "import os,time; os.close(1); time.sleep(1.2)"):
@@ -1072,7 +1281,8 @@ class CommandLifecycleTests(unittest.TestCase):
                 marker = self.temp / (mode + ".json")
                 code = ("import subprocess,sys,os,time,json; "
                         "p=subprocess.Popen([sys.executable,'-I','-c','import time; time.sleep(2)']); "
-                        "open(sys.argv[1],'w').write(json.dumps([os.getpid(),p.pid])); "
+                        "f=open(sys.argv[1]+'.pending','w'); f.write(json.dumps([os.getpid(),p.pid])); f.close(); "
+                        "os.replace(sys.argv[1]+'.pending',sys.argv[1]); "
                         + ("time.sleep(.15); sys.stdout.buffer.write(b'x'*20000); sys.stdout.flush(); "
                            if mode == "cap" else "") + "time.sleep(2)")
                 argv = (sys.executable, "-I", "-c", code, str(marker))

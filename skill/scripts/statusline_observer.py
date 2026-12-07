@@ -17,7 +17,7 @@ APPEND_WAIT = 0.1
 APPEND_CEILING = 1.0
 RETRY_SLEEP = 0.0005
 
-_spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).with_name("accounts_feed.py"))
+_spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).resolve().with_name("accounts_feed.py"))
 af = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(af)
 

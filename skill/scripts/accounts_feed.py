@@ -286,8 +286,6 @@ def clean_account_reading(data, session=False):
         plan = account.get("plan")
         if isinstance(plan, str) and plan in ACCOUNT_PLANS:
             clean_account["plan"] = plan
-    elif provider == "codex":
-        clean_account = {"state": "unknown"}
     read_at, attempt = data["read_at"], data["attempt_at"]
     if (not account_number(attempt) or (read_at is not None
             and (not account_number(read_at) or read_at > attempt))):
