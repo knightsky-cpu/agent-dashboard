@@ -32,7 +32,7 @@ Performance did not decide D41: Go and Python measured the same (sub-millisecond
 11. If Go is used: every Go build gets a scratch HOME and redirected caches (Go writes telemetry counters to the real home even with `GOTELEMETRY=off`).
 12. Read coalescing (rule 7) is for macOS only. On Linux the PTY has no such cap: a pause after each read cuts throughput sharply (E19-Linux: 433 MiB/s with no pause, 25 MiB/s with a 0.1 ms pause).
 13. Reap each terminal's process independently of the PTY reader, close the master within a time limit, signal the whole session or the foreground process group (not only the shell's group), and start the gateway with default signal handling. (E19-Linux: started under `nohup`, a background job kept the PTY slave open and the Go scratch gateway left a zombie for 100 s.)
-14. Keep the drain on close (rule 6) everywhere: Linux has no close stall, and the drain costs nothing there. The gateway runs as a service with no controlling tty; it must not run as a background job on a terminal. Catching inherited-ignored SIGTTIN/SIGTTOU can otherwise restart background terminal reads/writes forever under `tostop`.
+14. Keep the drain on close (rule 6) everywhere: Linux has no close stall, and the drain costs nothing there. The gateway runs as a service with no controlling tty; it must not run as a background job on a terminal. Catching inherited-ignored SIGTTIN/SIGTTOU can otherwise restart background terminal reads/writes forever under `tostop`. Without kernel containment, such as Linux cgroups, Close is best-effort against a deliberately evasive process tree: it repeats kill-and-rescan until completion or the deadline. Kernel containment is a separate owner decision.
 
 ## Still open
 

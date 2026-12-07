@@ -251,20 +251,21 @@ func (p *Process) signalGroups(signal syscall.Signal, groups map[int]bool, deadl
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			return
 		}
-		// Groups come only from this pass's snapshot, never the liveness record.
+		// Groups come only from this pass's snapshot, never a recorded group.
 		_ = p.sendSignal(-group, signal)
 	}
 }
 
 // Close releases back-pressure and signals every group in the terminal session,
-// drains through EOF, and reaps independently. A stuck slave has a hard limit.
+// drains through EOF, and reaps independently. Cleanup is best-effort against
+// evasive process trees without kernel containment; scans and kills repeat
+// until completion or the deadline. OS calls can consume the remaining budget.
 func (p *Process) Close() error {
 	p.closeOnce.Do(func() {
 		defer close(p.closeDone)
 		entry := time.Now()
 		limit := entry.Add(p.closeLimit)
 		groups := make(map[int]bool)
-		lastGroups := make(map[int]bool)
 		finishDeadline := func() {
 			// The final kill is mandatory even if an OS enumeration or signal syscall
 			// consumed the budget. Only this branch takes an unbudgeted fresh snapshot.
@@ -275,6 +276,7 @@ func (p *Process) Close() error {
 		close(p.closing)
 		child, reader := p.childDone, p.readDone
 		var emptySince, termAt, killAt time.Time
+		emptyScans := 0
 		const (
 			hupPhase = iota
 			termPhase
@@ -282,11 +284,6 @@ func (p *Process) Close() error {
 			deadlinePhase
 		)
 		phase := hupPhase
-		// Retain the entry-based schedule, but give each completed round its own
-		// grace. If it no longer fits, the entry deadline takes precedence.
-		afterRound := func(anchor, end time.Time) time.Time {
-			return minTime(maxTime(anchor, end.Add(p.closeLimit/16)), limit.Add(-time.Nanosecond))
-		}
 		for {
 			// Safety checks bracket potentially slow OS calls. The scheduling clock
 			// below is sampled once per pass, after the one membership scan, so a scan
@@ -312,40 +309,38 @@ func (p *Process) Close() error {
 				reader = nil
 			default:
 			}
-			if err == nil && len(members) > 0 {
-				clear(lastGroups)
-				for group := range groups {
-					lastGroups[group] = true
-				}
-			}
 			if child == nil && reader == nil && err == nil && len(members) == 0 {
+				emptyScans++
 				if emptySince.IsZero() {
 					emptySince = now
-				} else if now.Sub(emptySince) >= 10*time.Millisecond {
-					gone := true
-					for group := range lastGroups {
-						if !time.Now().Before(limit) {
-							finishDeadline()
-							return
-						}
-						// Even two empty non-atomic scans cannot prove a hopping job is gone.
-						// EPERM and every result except ESRCH mean it may still exist. This
-						// record is probed only, never used as authority to send a real signal.
-						if p.sendSignal(-group, 0) != syscall.ESRCH {
-							gone = false
-						}
+				}
+				if emptyScans >= 3 && now.Sub(emptySince) >= 20*time.Millisecond {
+					// Non-atomic scans can miss a fork. End every successful close with
+					// a final fresh-snapshot KILL, even before the scheduled KILL round.
+					members, err = p.enumerate(p.PID())
+					if !time.Now().Before(limit) {
+						finishDeadline()
+						return
 					}
-					if gone {
-						if !time.Now().Before(limit) {
-							finishDeadline()
-							return
-						}
+					p.snapshotGroups(groups, members, err)
+					p.signalGroups(syscall.SIGKILL, groups, limit)
+					if !time.Now().Before(limit) {
+						finishDeadline()
+						return
+					}
+					if err == nil && len(members) == 0 {
 						p.closeErr = p.pair.Master.Close()
 						return
 					}
+					// A final scan that finds a member or fails invalidates the
+					// confirmation. Keep escalating, then confirm emptiness again.
+					emptySince = time.Time{}
+					emptyScans = 0
+					continue
 				}
 			} else {
 				emptySince = time.Time{}
+				emptyScans = 0
 			}
 			// One due step per pass, deadline first, then KILL, then TERM. A phase is
 			// enabled only by completion of its predecessor, independent of timer or
@@ -354,16 +349,16 @@ func (p *Process) Close() error {
 			case !time.Now().Before(limit):
 				finishDeadline()
 				return
-			case phase == killPhase && !now.Before(killAt):
+			case phase == deadlinePhase || (phase == killPhase && !now.Before(killAt)):
 				p.signalGroups(syscall.SIGKILL, groups, limit)
 				phase = deadlinePhase
 			case phase == termPhase && !now.Before(termAt):
 				p.signalGroups(syscall.SIGTERM, groups, limit)
-				killAt = afterRound(entry.Add(p.closeLimit/2), time.Now())
+				killAt = afterRound(entry.Add(p.closeLimit/2), time.Now(), limit, p.closeLimit/16)
 				phase = killPhase
 			case phase == hupPhase:
 				p.signalGroups(syscall.SIGHUP, groups, limit)
-				termAt = afterRound(entry.Add(p.closeLimit/4), time.Now())
+				termAt = afterRound(entry.Add(p.closeLimit/4), time.Now(), limit, p.closeLimit/16)
 				phase = termPhase
 			}
 			next := limit
@@ -402,4 +397,10 @@ func maxTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+// Preserve the entry-based due time and each completed round's grace. The
+// deadline takes precedence when the remaining budget cannot fit that grace.
+func afterRound(anchor, end, limit time.Time, grace time.Duration) time.Time {
+	return minTime(maxTime(anchor, end.Add(grace)), limit.Add(-time.Nanosecond))
 }

@@ -3,7 +3,6 @@ package term
 import (
 	"context"
 	"errors"
-	"fmt"
 	"syscall"
 	"testing"
 	"time"
@@ -169,43 +168,29 @@ func TestCloseTransientEmptyScanCannotHideMember(t *testing.T) {
 	}
 }
 
-// A recorded group may have been reused outside this session. Probe it, but
-// never signal it from an empty snapshot, including the deadline's final kill.
-func TestCloseExistingRecordedGroupPreventsSuccessWithoutStaleSignal(t *testing.T) {
-	for _, probeError := range []error{nil, syscall.EPERM} {
-		t.Run(fmt.Sprint(probeError), func(t *testing.T) {
-			p := fakeProcess(t)
-			close(p.childDone)
-			close(p.readDone)
-			calls, probes, hups := 0, 0, 0
-			p.enumerate = func(int) ([]sessionProcess, error) {
-				calls++
-				if calls <= 2 {
-					return []sessionProcess{{102, 102}}, nil
-				}
-				return nil, nil
-			}
-			p.sendSignal = func(group int, sig syscall.Signal) error {
-				if group != -102 {
-					t.Fatalf("wrong group %d", group)
-				}
-				if sig == 0 {
-					probes++
-					return probeError
-				}
-				if sig != syscall.SIGHUP {
-					t.Errorf("signalled stale group: %v", sig)
-				}
-				hups++
-				return nil
-			}
-			if err := p.Close(); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("existing recorded group accepted: %v", err)
-			}
-			if probes == 0 || hups != 1 {
-				t.Fatalf("missing group check: probes=%d HUPs=%d", probes, hups)
-			}
-		})
+// Cached IDs may belong to unrelated processes after their members leave.
+// Empty completion neither probes nor signals them: only fresh scans authorize signals.
+func TestCloseNeverProbesOrSignalsRecordedGroups(t *testing.T) {
+	p := fakeProcess(t)
+	close(p.childDone)
+	close(p.readDone)
+	calls, hups := 0, 0
+	p.enumerate = func(int) ([]sessionProcess, error) {
+		calls++
+		if calls <= 2 {
+			return []sessionProcess{{101 + calls, 101 + calls}}, nil
+		}
+		return nil, nil
+	}
+	p.sendSignal = func(group int, sig syscall.Signal) error {
+		if sig != syscall.SIGHUP || group != -102 || calls != 1 {
+			t.Fatalf("probed or signalled a recorded group: %d %v scan=%d", group, sig, calls)
+		}
+		hups++
+		return nil
+	}
+	if err := p.Close(); err != nil || hups != 1 {
+		t.Fatalf("fresh empty completion: err=%v HUPs=%d", err, hups)
 	}
 }
 
@@ -236,40 +221,8 @@ func TestCloseEmptyConfirmationResetsOnMemberOrScanError(t *testing.T) {
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if calls < 8 || time.Since(finalEmpty) < 10*time.Millisecond {
+	if calls < 10 || time.Since(finalEmpty) < 20*time.Millisecond {
 		t.Fatalf("non-consecutive empty scans accepted: calls=%d", calls)
-	}
-}
-
-// The new confirmation work shares Close's budget, even with 400 recorded
-// groups and a slow liveness check. It must not defer the final deadline kill.
-func TestCloseBudgetsRecordedGroupProbes(t *testing.T) {
-	p := fakeProcess(t)
-	p.closeLimit = 50 * time.Millisecond
-	members := make([]sessionProcess, 400)
-	for i := range members {
-		members[i] = sessionProcess{1000 + i, 1000 + i}
-	}
-	p.enumerate = func(int) ([]sessionProcess, error) { return members, nil }
-	probes := 0
-	p.sendSignal = func(_ int, sig syscall.Signal) error {
-		if sig == 0 {
-			probes++
-			time.Sleep(time.Millisecond)
-			return syscall.ESRCH
-		}
-		if sig == syscall.SIGHUP {
-			members = nil
-		}
-		return nil
-	}
-	close(p.childDone)
-	close(p.readDone)
-	entry := time.Now()
-	err := p.Close()
-	elapsed := time.Since(entry)
-	if !errors.Is(err, context.DeadlineExceeded) || probes == 0 || probes >= 400 || elapsed > 150*time.Millisecond {
-		t.Fatalf("unbudgeted confirmation: err=%v probes=%d elapsed=%v", err, probes, elapsed)
 	}
 }
 
@@ -283,40 +236,29 @@ func TestCloseScanRefusalCannotConfirmEmpty(t *testing.T) {
 	}
 }
 
-func TestCloseChecksEveryRecordedGroup(t *testing.T) {
+func TestCloseFinalSnapshotKillsEveryFreshGroup(t *testing.T) {
 	p := fakeProcess(t)
+	p.closeLimit = 300 * time.Millisecond
 	close(p.childDone)
 	close(p.readDone)
-	members := []sessionProcess{{102, 102}, {103, 103}}
-	p.enumerate = func(int) ([]sessionProcess, error) { return members, nil }
-	firstGone, probes := 0, 0
+	calls := 0
+	p.enumerate = func(int) ([]sessionProcess, error) {
+		calls++
+		time.Sleep(12 * time.Millisecond)
+		if calls == 4 {
+			return []sessionProcess{{202, 202}, {203, 203}, {204, 204}}, nil
+		}
+		return nil, nil
+	}
+	killed := map[int]bool{}
 	p.sendSignal = func(group int, sig syscall.Signal) error {
-		if sig == syscall.SIGHUP {
-			members = nil
-			return nil
+		if calls != 4 || sig != syscall.SIGKILL || group > -202 || group < -204 || killed[group] {
+			t.Fatalf("not a fresh final-snapshot kill: group=%d sig=%v scan=%d", group, sig, calls)
 		}
-		if sig != 0 {
-			t.Errorf("signalled group absent from current scan: %v", sig)
-			return nil
-		}
-		if group != -102 && group != -103 {
-			t.Fatalf("unknown recorded group %d", group)
-		}
-		probes++
-		// Whichever group is probed first is gone; the other still exists. Thus
-		// accepting only the first ESRCH always returns a false success.
-		if firstGone == 0 {
-			firstGone = group
-		}
-		if group == firstGone {
-			return syscall.ESRCH
-		}
-		return syscall.EPERM
+		killed[group] = true
+		return nil
 	}
-	if err := p.Close(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("only first group checked: %v", err)
-	}
-	if probes < 2 {
-		t.Fatalf("missing recorded-group checks: %d", probes)
+	if err := p.Close(); err != nil || len(killed) != 3 {
+		t.Fatalf("final snapshot partly signalled: err=%v killed=%d", err, len(killed))
 	}
 }

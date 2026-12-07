@@ -97,27 +97,25 @@ func TestEnumerationFailureUsesForegroundFallback(t *testing.T) {
 	}
 }
 
-// The scheduled KILL round sees no members. A new group appears only after that
-// round; the deadline's own kill must reach it before closing the master.
+// Exhaust the budget before the scheduled KILL can run. Only the deadline's
+// own fresh scan sees the new group, so repeated KILL rounds cannot mask its removal.
 func TestDeadlineKillsGroupAppearingAfterKillRound(t *testing.T) {
 	p := fakeProcess(t)
-	p.closeLimit = 400 * time.Millisecond
-	started := time.Now()
-	maskedKillRound := false
+	p.closeLimit = 50 * time.Millisecond
+	scans, kills := 0, 0
 	p.enumerate = func(int) ([]sessionProcess, error) {
-		elapsed := time.Since(started)
-		if elapsed >= 180*time.Millisecond && elapsed < 350*time.Millisecond {
-			maskedKillRound = true
+		scans++
+		if scans == 2 {
+			time.Sleep(80 * time.Millisecond)
 			return nil, nil
 		}
 		return []sessionProcess{{102, 102}}, nil
 	}
-	kills := 0
 	p.sendSignal = func(group int, sig syscall.Signal) error {
 		if sig == syscall.SIGKILL {
 			kills++
-			if !maskedKillRound || group != -102 {
-				t.Error("SIGKILL came from the early timer or wrong group")
+			if scans != 3 || group != -102 {
+				t.Error("SIGKILL did not use deadline's fresh snapshot")
 			}
 			if err := p.pair.Resize(24, 80); err != nil {
 				t.Errorf("master closed before deadline kill: %v", err)
@@ -125,11 +123,8 @@ func TestDeadlineKillsGroupAppearingAfterKillRound(t *testing.T) {
 		}
 		return nil
 	}
-	if err := p.Close(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("deadline result: %v", err)
-	}
-	if !maskedKillRound || kills != 1 {
-		t.Fatalf("deadline did not kill newly appeared group: masked=%v kills=%d", maskedKillRound, kills)
+	if err := p.Close(); !errors.Is(err, context.DeadlineExceeded) || kills != 1 || scans != 3 {
+		t.Fatalf("missing deadline kill: err=%v kills=%d scans=%d", err, kills, scans)
 	}
 }
 

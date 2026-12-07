@@ -114,6 +114,8 @@ func killOwnedProcess(p *Process) {
 	_ = p.pair.Master.Close()
 }
 
+var errCloseGuardTimeout = errors.New("test close hang guard expired")
+
 func closeProcess(p *Process) error {
 	done := make(chan error, 1)
 	go func() { done <- p.Close() }()
@@ -122,7 +124,7 @@ func closeProcess(p *Process) error {
 		return err
 	case <-time.After(p.closeLimit + 500*time.Millisecond):
 		killOwnedProcess(p)
-		return context.DeadlineExceeded
+		return errCloseGuardTimeout
 	}
 }
 
@@ -150,7 +152,7 @@ func TestCloseGuardKillsWhenCloseHangs(t *testing.T) {
 		<-release
 		return nil, nil
 	}
-	if err := closeProcess(p); !errors.Is(err, context.DeadlineExceeded) {
+	if err := closeProcess(p); !errors.Is(err, errCloseGuardTimeout) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("stuck close guard: %v", err)
 	}
 	waitCtx, done := context.WithTimeout(context.Background(), time.Second)
