@@ -299,8 +299,10 @@ def main(stream=None, environ=None):
     finally:
         if installed:
             try:
-                signal.setitimer(signal.ITIMER_REAL, 0)
-                signal.signal(signal.SIGALRM, previous)
+                try:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                finally:
+                    signal.signal(signal.SIGALRM, previous)
             except BaseException:
                 pass
     return 0

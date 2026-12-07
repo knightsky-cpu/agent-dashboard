@@ -246,15 +246,234 @@ class AgyHookTests(unittest.TestCase):
 
     def test_tool_error_is_typed_and_stop_reasons_are_a_fixed_list(self):
         self.call(payload("PostToolUse"))
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(self.lines()[-1]["kind"], "tool.end")
         self.assertIs(self.lines()[-1]["data"]["ok"], True)
         for bad in (None, False, 0, [], {}, "private-unknown-marker", "SUCCESS", "NO_TOOL_CALL "):
+            before = len(self.lines())
             self.call(payload("Stop", terminationReason=bad, error="private-error-marker",
                               fullyIdle=True, continuationActive=False))
+            self.assertEqual(len(self.lines()), before + 1)
+            self.assertEqual(self.lines()[-1]["kind"], "turn.stop")
             self.assertEqual(set(self.lines()[-1]["data"]), {"harness", "session_id", "hook_pid"})
         for bad in (None, False, 0, [], {}):
+            before = len(self.lines())
             self.call(payload("PostToolUse", error=bad))
+            self.assertEqual(len(self.lines()), before + 1)
+            self.assertEqual(self.lines()[-1]["kind"], "tool.end")
             self.assertNotIn("ok", self.lines()[-1]["data"])
 
+    def test_each_metadata_field_uses_its_contract_pattern(self):
+        # Swapping any one of the eight _id/_name call sites breaks a row.
+        fields = (("conversationId", "session_id", False),
+                  ("name", "tool_name", True), ("id", "tool_use_id", False),
+                  ("rootConversationId", "parent", False),
+                  ("LAB_AGENT_ID", "agent_id", False), ("LAB_ROLE", "role", True),
+                  ("LAB_TASK_ID", "task_id", False), ("LAB_PARENT_AGENT", "parent", False))
+        for source, target, is_name in fields:
+            for value, id_ok, name_ok in (("alpha beta", False, True),
+                                          ("a" * 64, True, True),
+                                          ("a" * 65, True, False),
+                                          ("a" * 128, True, False),
+                                          ("a" * 129, False, False)):
+                with self.subTest(source=source, value=value):
+                    value_payload, env = payload(), {}
+                    if source.startswith("LAB_"):
+                        env[source] = value
+                    elif source in ("name", "id"):
+                        value_payload["toolCall"][source] = value
+                    elif source == "rootConversationId":
+                        value_payload = dict(payload("SessionStart"),
+                                             conversationId="child-1", rootConversationId=value)
+                    else:
+                        value_payload[source] = value
+                    event = self.hook._metadata(value_payload, env)
+                    valid = name_ok if is_name else id_ok
+                    if source.startswith("LAB_"):
+                        self.assertEqual(event["data"].get("lab", {}),
+                                         {target: value} if valid else {})
+                    elif valid:
+                        self.assertIsNotNone(event)
+                        self.assertEqual(event["data"][target], value)
+                    else:
+                        self.assertIsNone(event)
+
+    def test_valid_lab_siblings_survive_every_invalid_combination(self):
+        fields = (("LAB_AGENT_ID", "agent_id", "lane-1", "bad\nagent"),
+                  ("LAB_ROLE", "role", "build worker", "bad\nrole"),
+                  ("LAB_TASK_ID", "task_id", "task-1", "../bad"),
+                  ("LAB_PARENT_AGENT", "parent", "lead", "user@example.invalid"))
+        for mask in range(16):
+            with self.subTest(mask=mask):
+                env, expected = {}, {}
+                for index, (source, target, valid, invalid) in enumerate(fields):
+                    if mask & (1 << index):
+                        env[source] = valid
+                        expected[target] = valid
+                    else:
+                        env[source] = invalid
+                before = len(self.lines())
+                self.call(payload(), env)
+                self.assertEqual(len(self.lines()), before + 1)
+                data = self.lines()[-1]["data"]
+                self.assertEqual(data.get("lab", {}), expected)
+                self.assertEqual("lab" in data, bool(expected))
+
+    def test_default_home_is_beneath_temporary_home(self):
+        # Removing/changing expanduser's fallback must lose this event.
+        with patch.dict(os.environ, {"HOME": str(self.home)}, clear=True):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                result = self.hook.main(io.BytesIO(json.dumps(payload()).encode()), {})
+        self.assertEqual((result, out.getvalue(), err.getvalue()), (0, "", ""))
+        inbox = self.home / ".lab-collector/inbox"
+        self.assertTrue(inbox.is_dir())
+        self.assertEqual(sorted(path.name for path in inbox.iterdir()), ["agy-session-1.jsonl"])
+        event = json.loads((inbox / "agy-session-1.jsonl").read_bytes())
+        self.assertEqual(event["kind"], "tool.start")
+
+    def test_inbox_bytes_use_exact_compact_json_separators(self):
+        with patch.object(self.hook.time, "time", return_value=1000.25):
+            with patch.object(self.hook.os, "getppid", return_value=1234):
+                self.call(payload("Stop", terminationReason="ERROR"))
+        self.assertEqual((self.home / "inbox/agy-session-1.jsonl").read_bytes(),
+                         b'{"v":1,"kind":"turn.stop","ts":1000.25,"data":'
+                         b'{"harness":"agy","session_id":"session-1","hook_pid":1234,'
+                         b'"error_type":"ERROR","ok":false}}\n')
+
+    def test_exact_one_mib_input_is_accepted_and_one_more_byte_is_dropped(self):
+        raw = json.dumps(payload()).encode()
+        for size, delivered in ((1048575, 1), (1048576, 1), (1048577, 0)):
+            with self.subTest(size=size):
+                before = len(self.lines())
+                # JSON permits trailing whitespace; all three inputs are valid.
+                self.call(raw + b" " * (size - len(raw)))
+                self.assertEqual(len(self.lines()), before + delivered)
+                if delivered:
+                    self.assertEqual(self.lines()[-1]["kind"], "tool.start")
+
+    def test_serialized_line_cap_accepts_4096_and_drops_4097_bytes(self):
+        # Reach the serializer's cap independently of today's smaller fields.
+        for size, delivered in ((4095, 1), (4096, 1), (4097, 0)):
+            with self.subTest(size=size):
+                event = {"v": 1, "kind": "tool.start", "ts": 1000.25,
+                         "data": {"harness": "agy", "session_id": "session-1",
+                                  "hook_pid": 1234, "tool_use_id": "use-1", "tool_name": ""}}
+                encode = lambda: (json.dumps(event, separators=(",", ":")) + "\n").encode()
+                event["data"]["tool_name"] = "x" * (size - len(encode()))
+                expected = encode()
+                self.assertEqual(len(expected), size)
+                path = self.home / "inbox/agy-session-1.jsonl"
+                before = path.read_bytes() if path.exists() else b""
+                with patch.object(self.hook, "_metadata", return_value=event):
+                    self.call(payload())
+                self.assertEqual(path.read_bytes(), before + (expected if delivered else b""))
+
+    def test_symlinked_home_inbox_and_file_never_receive_bytes(self):
+        # Targets have valid modes so permissions cannot mask missing NOFOLLOW.
+        for location in ("home", "inbox", "file"):
+            with self.subTest(location=location):
+                self.home = Path(self.temp.name) / location / "home"
+                self.home.parent.mkdir(mode=0o700)
+                target = self.home.parent / "target"
+                target.mkdir(mode=0o700)
+                if location == "home":
+                    (target / "inbox").mkdir(mode=0o700)
+                    self.home.symlink_to(target, target_is_directory=True)
+                    destination = target / "inbox/agy-session-1.jsonl"
+                elif location == "inbox":
+                    self.home.mkdir(mode=0o700)
+                    (self.home / "inbox").symlink_to(target, target_is_directory=True)
+                    destination = target / "agy-session-1.jsonl"
+                else:
+                    self.home.mkdir(mode=0o700)
+                    (self.home / "inbox").mkdir(mode=0o700)
+                    destination = target / "untouched"
+                    (self.home / "inbox/agy-session-1.jsonl").symlink_to(destination)
+                destination.write_bytes(b"unchanged\n")
+                destination.chmod(0o600)
+                with patch.object(self.hook.os, "write", wraps=os.write) as write:
+                    self.call(payload())
+                self.assertEqual(destination.read_bytes(), b"unchanged\n")
+                self.assertEqual(write.call_count, 0)
+
+    def test_fifo_is_refused_before_any_write(self):
+        self.home.mkdir(mode=0o700)
+        inbox = self.home / "inbox"
+        inbox.mkdir(mode=0o700)
+        path = inbox / "agy-session-1.jsonl"
+        os.mkfifo(path, 0o600)
+        with patch.object(self.hook.os, "write", wraps=os.write) as write:
+            self.call(payload())
+        self.assertTrue(stat.S_ISFIFO(path.stat().st_mode))
+        self.assertEqual(write.call_count, 0)
+
+    def test_stat_enoent_after_lock_retries_and_preserves_retired_file(self):
+        self.call(payload())
+        path = self.home / "inbox/agy-session-1.jsonl"
+        retired = path.with_name(".draining-synthetic")
+        before = path.read_bytes()
+        lock = self.hook.fcntl.flock
+        attempts = []
+
+        def retire_without_replacement(fd, operation):
+            lock(fd, operation)
+            attempts.append(True)
+            if len(attempts) == 1:
+                path.rename(retired)
+
+        with patch.object(self.hook.fcntl, "flock", side_effect=retire_without_replacement):
+            self.call(payload())
+        self.assertEqual(retired.read_bytes(), before)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(self.lines()[0]["kind"], "tool.start")
+        self.assertEqual(len(attempts), 2)
+
+    def test_unmodified_runtime_budget_interrupts_a_fake_slow_disk_stage(self):
+        # Budgets at/past the harness's 1 s timeout let the 0.75 s stage write.
+        # Model timer delivery using a fake clock, never a real near-1 s sleep.
+        elapsed, deadline, expiries = [0.0], [None], []
+        makedirs = os.makedirs
+
+        def set_timer(which, seconds):
+            deadline[0] = elapsed[0] + seconds if seconds else None
+            return (0.0, 0.0)
+
+        def slow_stage(*args, **kwargs):
+            finish = elapsed[0] + 0.75
+            if deadline[0] is not None and deadline[0] <= finish:
+                elapsed[0] = deadline[0]
+                expiries.append(elapsed[0])
+                signal.getsignal(signal.SIGALRM)(signal.SIGALRM, None)
+            elapsed[0] = finish
+            return makedirs(*args, **kwargs)
+
+        with patch.object(self.hook.time, "monotonic", side_effect=lambda: elapsed[0]):
+            with patch.object(signal, "setitimer", side_effect=set_timer):
+                with patch.object(self.hook.os, "makedirs", side_effect=slow_stage):
+                    self.call(payload())
+        self.assertEqual(self.lines(), [])
+        self.assertEqual(len(expiries), 1)
+        self.assertGreater(elapsed[0], 0)
+        self.assertLessEqual(elapsed[0], 0.5)
+        self.assertIsNone(deadline[0])
+
+    def test_evidence_addresses_and_plain_metadata_use_real_validators(self):
+        for value in EVIDENCE_ADDRESSES:
+            self.assertFalse(self.hook._address_free(value), value)
+            self.assertFalse(self.hook._id(value), value)
+            self.assertFalse(self.hook._name(value), value)
+        for value in PLAIN_METADATA:
+            self.assertTrue(self.hook._id(value), value)
+            self.assertTrue(self.hook._name(value), value)
+            event = self.hook._metadata(dict(payload(), conversationId=value,
+                toolCall={"name": value, "id": value}),
+                dict(LAB_AGENT_ID=value, LAB_ROLE=value, LAB_TASK_ID=value, LAB_PARENT_AGENT=value))
+            self.assertEqual(event["data"]["session_id"], value)
+            self.assertEqual(event["data"]["tool_name"], value)
+            self.assertEqual(event["data"]["tool_use_id"], value)
+            self.assertEqual(event["data"]["lab"],
+                             dict(agent_id=value, role=value, task_id=value, parent=value))
     def test_required_typed_fields_and_malformed_input_drop_silently(self):
         for raw in (b"{", b"[]", b"null", b"x" * 1048577):
             self.call(raw)
@@ -920,6 +1139,29 @@ class AgyHookTests(unittest.TestCase):
             self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
             self.assertEqual(signal.getsignal(signal.SIGALRM), original)
 
+    def test_alarm_during_disarm_still_restores_previous_handler(self):
+        # An expiry between observation and disarming must not skip restoration.
+        previous = signal.getsignal(signal.SIGALRM)
+        timer = signal.setitimer
+
+        def cleanup():
+            timer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+        self.addCleanup(cleanup)
+
+        def expire_on_disarm(which, seconds):
+            result = timer(which, seconds)
+            if seconds == 0:
+                self.hook._expired(signal.SIGALRM, None)
+            return result
+
+        with patch.object(signal, "setitimer", side_effect=expire_on_disarm):
+            self.call(payload())
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+
 
 
     def test_address_rule_is_identical_to_reviewed_reference(self):
@@ -1047,8 +1289,10 @@ class AgyHookTests(unittest.TestCase):
                         self.assertEqual(event["data"]["session_id"], "session-%d" % (index % sessions))
 
     def test_python39_grammar(self):
+        from tests.test_collector_syntax import violations
         for path in (PATH, Path(__file__)):
             ast.parse(path.read_text(), feature_version=(3, 9))
+            self.assertEqual(violations(path.read_text()), [], path.name)
 
 
 if __name__ == "__main__":
