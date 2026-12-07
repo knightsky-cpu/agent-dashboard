@@ -585,6 +585,33 @@ test('LH2c receipt window remains five seconds, and latency is measured at recei
   assert.equal(holo.layoutHolo(s, NOW + 5000).comets.length, 0);
 });
 
+test('LH2e future history without ingest or receipt caps at layout time and carried age grows', () => {
+  const e = { ...envelope(1,42,NOW+3600000), ts_ingest:null };
+  const s = reduce(reducerState(), {type:'history', body:{events:[e]}, now:NOW});
+  const first = holo.layoutHolo(s,NOW);
+  assert.equal(first.nodes[0].lastObserved,NOW);
+  assert.equal(first.comets.length,0);
+  const retained = holo.layoutHolo(s,NOW+600000,first);
+  assert.equal(retained.nodes[0].lastObserved,NOW, 'the same retained future event cannot re-anchor its age');
+  assert.equal(retained.nodes[0].distance,100);
+  s.log=[];
+  const later = holo.layoutHolo(s,NOW+600000,first);
+  assert.equal(later.nodes[0].lastObserved,NOW);
+  assert.equal(later.nodes[0].distance,100);
+});
+
+test('LH2e fallback clock caps reset with evidence and leave no entries after log eviction', () => {
+  const e = { ...envelope(1,42,NOW+3600000), ts_ingest:null };
+  const s = reduce(reducerState(), {type:'history', body:{events:[e]}, now:NOW});
+  const first = holo.layoutHolo(s,NOW);
+  const reset = holo.layoutHolo(s,NOW+60000,first,{resetEvidence:true});
+  assert.equal(reset.nodes[0].lastObserved,NOW+60000, 'a new store epoch gets its own cap');
+  s.log=[];
+  const evicted = holo.layoutHolo(s,NOW+600000,reset);
+  assert.equal(evicted.clockCaps.size,0, 'fallback memory is bounded by the retained log');
+  assert.equal(evicted.nodes[0].lastObserved,NOW+60000, 'node historical evidence still survives eviction');
+});
+
 test('LH2b reset option retains slots but neither frozen distance nor historical evidence', () => {
   let s = reducerState(); s = liveEvent(s, envelope(1, 42), NOW);
   const prior = holo.layoutHolo(s, NOW);

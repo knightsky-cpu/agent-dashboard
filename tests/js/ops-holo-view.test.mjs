@@ -278,7 +278,9 @@ test('animation stops offscreen, hidden, inactive, reduced-motion and destroyed;
   x.shown = false; x.tick(); assert.equal(x.queue.size, 0);
   x.shown = true; x.render(); x.rm = true; x.render(); assert.equal(x.queue.size, 0);
   x.rm = false; x.s.machines[0].agents.forEach(a => a.status = 'off'); x.render();
-  click(x, '[data-action="auto"]'); x.tick(20); assert.equal(x.queue.size, 0);
+  click(x, '[data-action="auto"]');
+  for (let i = 0; i < 8; i++) x.tick(20);
+  assert.equal(x.queue.size, 0, 'stationary view stops after label settling');
   x.handle.destroy(); assert.equal(x.queue.size, 0); assert.ok(x.observers.every(o => o.disconnected));
 });
 
@@ -530,14 +532,15 @@ test('same-size render never writes bitmap dimensions; actual resize writes only
   x.q('.hv-scene').clientWidth += 10; x.handle.resize(); assert.deepEqual(writes, ['width']);
 });
 
-test('touch waits for double tap and cancels card opening on fly-in, movement, cancel and destroy', t => {
+test('canvas taps wait for double tap and cancel card opening on fly-in, movement, cancel and destroy', t => {
   const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
   const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 382, height: 382 });
   tapAt(x, p); assert.equal(x.q('.hv-pop').hidden, true); x.tick(100); tapAt(x, p);
   assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'true'); x.tick(400); assert.equal(x.q('.hv-pop').hidden, true);
   click(x, '[data-action="reset"]');
   tapAt(x, p); x.tick(331); assert.equal(x.q('.hv-pop').hidden, false); click(x, '[data-close]');
-  tapAt(x, p, 'mouse'); assert.equal(x.q('.hv-pop').hidden, false, 'mouse is immediate'); click(x, '[data-close]');
+  tapAt(x, p, 'mouse'); assert.equal(x.q('.hv-pop').hidden, true); x.tick(331);
+  assert.equal(x.q('.hv-pop').hidden, false); click(x, '[data-close]');
   x.tick(400); tapAt(x, p);
   const e = { pointerId: 2, pointerType: 'touch', button: 0, clientX: p.x, clientY: p.y };
   fire(x.q('canvas'), 'pointerdown', e); fire(x.q('canvas'), 'pointermove', { ...e, clientX: p.x + 50 }); fire(x.q('canvas'), 'pointercancel', e);
@@ -560,6 +563,7 @@ test('enlarged visible node opens from its rim at fly-in zoom', t => {
   x.s.machines[0].agents[0].procs = [{ cpu: 400 }]; x.render(); click(x, '[data-machine]');
   const scene = layoutHolo(x.s, NOW), p = holo.projectNodes(scene, camera({ radius: 430, pan: scene.clusters[0].centre }), { width: 1440, height: 900 })[0];
   assert.ok(p.radius > 14); tapAt(x, { x: p.x + p.radius * .95, y: p.y }, 'mouse');
+  x.tick(331);
   assert.equal(x.q('.hv-pop').hidden, false);
 });
 
@@ -898,4 +902,124 @@ test('LH2c hidden labels wait for three stable draws before reappearing',()=>{
   assert.equal(place([{x:0,y:0,width:382,height:382}]).length,0);
   assert.equal(place([]).length,0); assert.equal(place([]).length,0);
   assert.equal(place([]).length,1);
+});
+
+for (const count of [1, 2, 3, 5, 12]) for (const [width, height] of [[382,382], [786,491], [1440,900]]) {
+  test(`LH2e rotating overview keeps ${count} occupied clouds inside ${width}x${height}`, t => {
+    const x = setup({ width, initialRender: false }); t.after(() => x.handle.destroy());
+    x.s.machines = Array.from({ length: count }, (_, i) => ({ id: `cloud-${i}`, name: `Cloud-${i}`, color: '#00e5ff',
+      unrecorded: [], agents: Array.from({ length: 5 }, (_, j) => ({ id: `n${i}-${j}`, name: `lane-${j}`,
+        kind: ['plan','build','review','merge','human'][j], status: 'idle' })) }));
+    x.q('.hv-scene').clientHeight = height; x.render();
+    // Auto rotation stays enabled. A five-degree step exercises every azimuth
+    // through the mounted frame loop, including layout and canvas projection.
+    const inside = degree => {
+      const discs = x.draws.filter(d => d.op === 'arc');
+      assert.ok(discs.length >= count * 5, 'every occupied node is projected');
+      for (const d of discs) {
+        const [px, py, r] = d.args;
+        assert.ok(px-r >= 0 && px+r <= width && py-r >= 0 && py+r <= height,
+          `${degree} degrees: disc ${px},${py},${r} stays inside`);
+      }
+    };
+    inside(0);
+    x.tick(1000 / 60); // Establish the rAF baseline before the full 360° sweep.
+    for (let degree = 5; degree <= 360; degree += 5) {
+      x.draws.length = 0; x.tick((5 * Math.PI / 180) / .000035); inside(degree);
+    }
+  });
+}
+
+for (const stale of [false, true]) test(`LH2e labels settle after one focus input on a still scene, stale=${stale}`, t => {
+  const x = setup({ width: 786, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].unrecorded = []; x.s.machines[0].agents.forEach(a => a.status = 'idle');
+  if (stale) x.s.hosts.alpha = { stale: true, staleSinceMs: NOW };
+  x.render(); if (!stale) click(x, '[data-action="auto"]');
+  const focus = id => { const row = x.q(`[data-node="${id}"]`); row.focus(); fire(row, 'focusin'); };
+  focus('one'); for (let i = 0; i < 10; i++) x.tick(20);
+  x.draws.length = 0; focus('two');
+  for (let i = 0; i < 10; i++) x.tick(20);
+  assert.ok(x.draws.some(d => d.op === 'fillText' && d.args[0] === 'lane-002'), 'new focus name appears without more input');
+  assert.equal(x.queue.size, 0, 'settled idle labels stop requesting frames');
+  const count = x.draws.filter(d => d.op === 'clearRect').length;
+  assert.ok(count <= 8, `settling is bounded: ${count} draws`);
+});
+
+test('LH2e overview refitting resumes with Auto rotate after a manual drag', t => {
+  const x=setup({initialRender:false}); t.after(()=>x.handle.destroy());
+  const base=x.s.machines[0];
+  x.s.machines=Array.from({length:2},(_,i)=>({...base,id:`cloud-${i}`,name:`Cloud-${i}`,unrecorded:[],
+    agents:base.agents.map(a=>({...a,id:`${i}-${a.id}`,status:'idle'}))}));
+  x.render();
+  const e={pointerId:1,pointerType:'mouse',button:0,clientX:90,clientY:90};
+  fire(x.q('canvas'),'pointerdown',e);
+  fire(x.q('canvas'),'pointermove',{...e,clientX:130});
+  fire(x.q('canvas'),'pointercancel',e);
+  click(x,'[data-action="auto"]'); x.tick(1000/60);
+  for(let degree=5;degree<=360;degree+=5) {
+    x.draws.length=0; x.tick((5*Math.PI/180)/.000035);
+    const discs=x.draws.filter(d=>d.op==='arc'); assert.ok(discs.length>=4);
+    for(const d of discs) {
+      const [px,py,r]=d.args;
+      assert.ok(px-r>=0 && px+r<=382 && py-r>=0 && py+r<=382,`${degree} degrees after resuming`);
+    }
+  }
+});
+
+for (const input of ['key', 'control', 'fly']) test(`LH2e labels settle after one ${input} on an idle scene`, t => {
+  const x = setup({ width: 1440, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].unrecorded = [];
+  x.s.machines[0].agents = Array.from({length:12}, (_,i) => ({id:`idle-${i}`, name:`lane-${i}`, kind:'build', status:'idle', provenance:'reported'}));
+  x.render(); click(x, '[data-action="auto"]');
+  click(x, '[data-machine]'); for (let i=0; i<80; i++) x.tick(20);
+  if (input === 'key') fire(x.q('.hv-scene'), 'keydown', {key:'ArrowRight'});
+  if (input === 'control') click(x, '[data-action="up"]');
+  if (input === 'fly') { fire(x.q('.hv-scene'), 'keydown', {key:'0'}); for(let i=0;i<80;i++) x.tick(20); click(x,'[data-machine]'); }
+  let latest = [];
+  const capture = () => x.draws.slice(x.draws.findLastIndex(d => d.op === 'clearRect')).filter(d => d.op === 'fillText' && /^lane-/.test(d.args[0])).map(d => d.args);
+  latest = capture();
+  for(let i=0;i<80;i++) { x.draws.length=0; x.tick(20); if(x.draws.some(d=>d.op==='clearRect')) latest=capture(); }
+  assert.equal(x.queue.size,0, 'idle flight/input and label settling finish');
+  assert.ok(latest.length > 0);
+  // Extra store renders must not be needed to complete label placement.
+  for(let i=0;i<4;i++) { x.draws.length=0; x.render(); for(let j=0;j<5;j++) x.tick(20); }
+  assert.deepEqual(capture(),latest, 'labels had already reached their final rectangles');
+});
+
+for (const [view,width] of [['graph',382], ['ops',704], ['ops',1440]]) {
+  test(`LH2e mouse node double-click reaches the cloud before an overlay in ${view} ${width}`, t => {
+    const x=setup({view,width,reduced:true}); t.after(()=>x.handle.destroy());
+    const scene=layoutHolo(x.s,NOW), viewport={width,height:width<520?width:width*10/16};
+    const p=project(scene.byId.one.position,overviewCam(x),viewport);
+    tapAt(x,p,'mouse');
+    x.tick(100);
+    // Route through the overlay if the first click exposed it, just as a
+    // browser would. The synthetic DOM itself cannot perform hit testing.
+    if (!x.q('.hv-pop').hidden) {
+      fire(x.q('.hv-backdrop'),'pointerdown',{pointerType:'mouse'});
+      fire(x.q('.hv-backdrop'),'click',{detail:2});
+    } else tapAt(x,p,'mouse');
+    assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'),'true');
+    assert.equal(x.q('.hv-pop').hidden,true); x.tick(400);
+    assert.equal(x.q('.hv-pop').hidden,true); assert.equal(x.picked.length,0);
+  });
+  test(`LH2e mouse single-click waits but Enter and list open immediately in ${view} ${width}`,t=>{
+    const x=setup({view,width,reduced:true}); t.after(()=>x.handle.destroy());
+    const p=project(layoutHolo(x.s,NOW).byId.one.position,overviewCam(x),{width,height:width<520?width:width*10/16});
+    const opened=()=>!x.q('.hv-pop').hidden || x.picked.length>0;
+    tapAt(x,p,'mouse'); assert.equal(opened(),false); x.tick(329); assert.equal(opened(),false);
+    x.tick(2); assert.equal(opened(),true);
+    if(!x.q('.hv-pop').hidden) click(x,'[data-close]'); x.picked.length=0;
+    fire(x.q('.hv-scene'),'keydown',{key:'Enter'}); assert.equal(opened(),true);
+    if(!x.q('.hv-pop').hidden) click(x,'[data-close]'); x.picked.length=0;
+    click(x,'[data-node="two"]'); assert.equal(opened(),true);
+  });
+}
+
+test('LH2e reduced-motion paints do not consume future animation frame budgets',t=>{
+  const x=setup({reduced:true}); t.after(()=>x.handle.destroy());
+  for(let i=0;i<40;i++) x.render();
+  x.rm=false; x.render(); x.draws.length=0;
+  for(let i=0;i<60;i++) x.tick(1000/60);
+  assert.equal(x.draws.filter(d=>d.op==='clearRect').length,60);
 });

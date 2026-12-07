@@ -296,7 +296,11 @@ for touch; a front disc covering the point wins over a closer centre behind it.
 
 The initial overview and Reset fit the actual occupied node footprints and core
 sparks, plus a margin, to the canvas aspect. Camera-space bounds centre the
-perspective silhouette; empty never-observed shells are not reserved. A resize
+perspective silhouette; empty never-observed shells are not reserved. The overview
+refits the occupied silhouette on every draw as it turns or nodes age, including
+when Auto rotate resumes, so a full turn keeps every cloud on canvas while
+retaining the occupied-extent framing. Manual camera choices and in-progress
+flights keep their own camera paths. A resize
 or roster change refits an untouched overview; manual camera choices and
 fly-in stay transient across remounts. Camera-facing cluster plates show names,
 busy/agent counts and stale time as one collision unit, with the focused machine
@@ -308,17 +312,21 @@ alternate offsets before skipping a name. Focused/selected names get priority,
 then busy, review, waiting, idle and not running. Status ranks use an own-key
 map, and equal-status names use stable ids. A free prior slot is retained;
 three-draw visibility/slot decisions and entry clearance steady labels while
-orbiting. Reduced motion applies placements immediately because no animation
+orbiting. A still scene requests the few extra frames needed to settle pending
+plate decisions and their short residence, then stops rendering. Reduced motion
+applies placements immediately because no animation
 frames run to settle visibility. HUD and stage-caption space remains reserved. The complete list remains
 in DOM. Focus readout markup changes only when its content changes.
 
 Drag orbits with inertia; pinch/wheel zooms; right drag or two fingers pan. An
 unfocused wheel scrolls the page; focus/touch engages scene zoom. Double-tapping a
 cloud or choosing its machine chip flies the camera in and filters the real DOM
-agent list. A touch card open waits 330 ms for a second tap; a second tap, drag,
+agent list. Canvas mouse and touch card opens wait 330 ms for a second click/tap;
+a second click/tap, drag,
 multitouch, pointer cancellation and destruction clear that pending open. A new
 pointer down elsewhere, fly-in, overview, controls or another card also cancel it.
-Mouse clicks and Enter open immediately; mouse double-click on a cloud flies in.
+Enter and clicks on agent list rows open immediately; a mouse double-click on a
+cloud flies in before any card overlay can intercept the second click.
 Reset view and 0 return to all machines.
 Camera controls are native
 44-pixel-minimum buttons. With the scene focused, arrows orbit, plus/minus zoom,
@@ -328,13 +336,20 @@ is independently reachable by Tab without using the canvas.
 Each newly observed, attributed live event gets a core-to-node comet, deduplicated
 by event id. Age uses the event's own time plus the host offset (hub minus host
 seconds) when available. Future corrected times cap at receipt (ingest time for
-history); a missing numeric event timestamp uses ingest time. With neither numeric
+history, or the first layout time as a last resort when both are absent). That
+last-resort cap is retained for the same attributed event while it remains in the
+log, cleared on a store reset, and then ages through the historical scene evidence;
+repeated layout never advances the cap. A missing numeric event timestamp uses ingest time. With neither numeric
 clock the age stays unknown. Animation eligibility requires corrected observation
 time no more than 15 seconds before receipt and a live receipt inside the existing
 five-second pulse window. Both motion modes use that same rule. The animation
 clock starts at receipt: a comet delivered 0.2, 1, 3, 5 or 10 seconds late plays its
 full 2.4 seconds; a 20-second outage backlog sets age without animating. Static
 reduced-motion highlights last five seconds from receipt.
+Ages and comet eligibility assume the browser clock is roughly in step with the
+hub clock; Holo does not estimate browser-to-hub skew. Reduced-motion paints do
+not advance the animation frame budget, so enabling motion resumes without a
+synthetic catch-up delay.
 Backfill alone never animates; inferred and stale nodes never emit trails.
 Optional event-order ribbons
 say "event order, not a message between agents"; a first event, expired

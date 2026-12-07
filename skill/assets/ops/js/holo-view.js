@@ -165,6 +165,8 @@ export function mount(el, ctx) {
   let width = 0, height = 0, dpr = 1, touched = false, pointers = new Map(), gesture = null, lastTap = null;
   const bindings = [], marks = new Map(), nameSlots = new Map(), clusterSlots = new Map();
   let effects = [], previousEvent = null;
+  const labelsSettling = () => [nameSlots, clusterSlots].some(slots => [...slots.values()].some(p =>
+    (p.pending !== undefined && p.stable < 3) || (p.visible && p.shown < 3)));
   const now = () => ctx.now ? ctx.now() : Date.now();
   const perf = () => win.performance ? win.performance.now() : now();
   const rm = () => !!(ctx.reducedMotion && ctx.reducedMotion());
@@ -277,7 +279,7 @@ export function mount(el, ctx) {
     // Retain fractional frame budget at intermediate refresh rates. After a
     // pause, advance whole budgets rather than attempting to replay old frames.
     const step = 1000 / 60;
-    lastDrawAt = Number.isFinite(at) && Number.isFinite(lastDrawAt)
+    if (!rm()) lastDrawAt = Number.isFinite(at) && Number.isFinite(lastDrawAt)
       ? lastDrawAt + Math.max(1, Math.floor((at - lastDrawAt + step - 15) / step)) * step
       : Number.isFinite(at) ? at : 0;
     drawWanted = false;
@@ -285,6 +287,10 @@ export function mount(el, ctx) {
       { x: 0, y: 0, width: Math.min(width, 330), height: 74 },
       { x: 0, y: height - 66, width: 158, height: 66 },
     ];
+    // The occupied silhouette changes as an overview turns or agents age.
+    // Refit each draw, including resumed auto rotation, but leave manual camera
+    // choices and the in-progress flight to their own camera paths.
+    if (!flight && !mem.focus && (mem.fit || (mem.auto && !touched))) mem.cam = fitOverview(scene, mem.cam, view);
     paint.setTransform(dpr, 0, 0, dpr, 0, 0); paint.clearRect(0, 0, width, height);
     // Faint shared holographic floor; never rings or decks around a cluster.
     for (let i = -8; i <= 8; i++) {
@@ -348,7 +354,8 @@ export function mount(el, ctx) {
       const nodes = scene.nodes.filter(n => n.machine === machine.id);
       return p ? [{ ...p, y: Math.min(p.y, ...cloud.map(p => p.y - p.radius)) - 10, id: machine.id, machine, count: nodes.length, busy: nodes.filter(n => n.status === 'busy').length }] : [];
     });
-    // Static mode has no subsequent animation frames to settle visibility.
+    // Reduced motion places immediately; other still scenes request just the
+    // frames needed for the same gate used during continuous motion.
     for (const label of placeClusterLabels(clusterPoints, view, mem, text => paint.measureText(text).width, reserved, rm() ? null : clusterSlots)) {
       paint.globalAlpha = 1; paint.fillStyle = '#05070f'; paint.fillRect(label.x, label.y, label.width, label.height);
       paint.textAlign = 'left'; paint.font = '600 13px system-ui';
@@ -381,7 +388,7 @@ export function mount(el, ctx) {
     paint.globalAlpha = 1; dom();
   }
   function animating() {
-    return drawWanted || !!flight || Math.abs(velocity.azimuth || 0) + Math.abs(velocity.elevation || 0) > 1e-7 || effects.length
+    return drawWanted || labelsSettling() || !!flight || Math.abs(velocity.azimuth || 0) + Math.abs(velocity.elevation || 0) > 1e-7 || effects.length
       || (mem.auto && !touched && mem.scene?.clusters.some(m => !m.stale))
       || mem.scene?.nodes.some(n => n.status === 'busy' && !mem.scene.byMachine[n.machine].stale);
   }
@@ -558,17 +565,13 @@ export function mount(el, ctx) {
         } else {
           cancelTap();
           const node = pickNode(projected, p, e.pointerType === 'mouse' ? 14 : 22);
-          if (e.pointerType === 'mouse') {
-            if (node) openCard(node.id);
-            lastTap = { ...p, at };
-          }
-          else {
-            lastTap = { ...p, at };
-            tapTimer = win.setTimeout(() => {
-              tapTimer = 0; lastTap = null;
-              if (!destroyed && active() && node) openCard(node.id);
-            }, 330);
-          }
+          // Both pointer types wait: an immediate mouse card would cover the
+          // canvas and intercept the second click of a double-click.
+          lastTap = { ...p, at };
+          tapTimer = win.setTimeout(() => {
+            tapTimer = 0; lastTap = null;
+            if (!destroyed && active() && node) openCard(node.id);
+          }, 330);
         }
       } else if (gesture.pan || gesture.multi || perf() - gesture.last > 90) velocity = {};
       gesture = null;
