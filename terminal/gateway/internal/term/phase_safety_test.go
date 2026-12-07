@@ -3,6 +3,7 @@ package term
 import (
 	"context"
 	"errors"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -158,6 +159,117 @@ func TestCloseLateLeaderDeathDoesNotRestartTermGrace(t *testing.T) {
 	p.ownGroupSignal = observe
 	if err := p.Close(); err != nil {
 		t.Fatalf("dead session spuriously timed out: %v order=%v", err, order)
+	}
+}
+
+// M2a: separate own-group TERM history would send TERM after the scheduled
+// KILL. Keep a scan-hidden member alive so the post-reap step must run.
+func TestCloseHiddenOwnGroupSurvivesScheduledKill(t *testing.T) {
+	p := fakeProcess(t)
+	p.closeLimit = 800 * time.Millisecond
+	leaderAlive, hiddenAlive := true, true
+	var order []syscall.Signal
+	p.enumerate = func(int) ([]sessionProcess, error) {
+		if leaderAlive {
+			return []sessionProcess{{101, 101}}, nil
+		}
+		return nil, nil // The survivor is missed by every snapshot.
+	}
+	p.sendSignal = func(target int, sig syscall.Signal) error {
+		if target != -101 || !leaderAlive {
+			t.Fatalf("unexpected scanned signal: target=%d signal=%v", target, sig)
+		}
+		order = append(order, sig)
+		if sig == syscall.SIGKILL {
+			leaderAlive = false
+			close(p.childDone)
+			close(p.readDone)
+		}
+		return nil
+	}
+	p.ownGroupSignal = func(sig syscall.Signal) error {
+		if sig == 0 {
+			if !hiddenAlive {
+				return syscall.ESRCH
+			}
+			return nil
+		}
+		if leaderAlive {
+			t.Fatal("own-group step ran before scheduled KILL reaped the leader")
+		}
+		order = append(order, sig)
+		if sig == syscall.SIGTERM {
+			t.Errorf("own-group TERM after scheduled KILL: order=%v", order)
+		}
+		if sig == syscall.SIGKILL {
+			hiddenAlive = false
+		}
+		return nil
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("hidden own-group completion: %v order=%v", err, order)
+	}
+	want := []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGKILL, syscall.SIGKILL}
+	if leaderAlive || hiddenAlive || !slices.Equal(order, want) {
+		t.Fatalf("hidden own-group path not completed: leader=%t hidden=%t order=%v want=%v", leaderAlive, hiddenAlive, order, want)
+	}
+}
+
+// M2d: once killAt has passed, a newly discovered own group still gets its
+// own TERM grace. Killing a different group ends the leader and reader first.
+func TestCloseHiddenOwnGroupFirstTermAfterScheduledKillGetsGrace(t *testing.T) {
+	p := fakeProcess(t)
+	p.closeLimit = 800 * time.Millisecond
+	otherAlive, hiddenAlive := true, true
+	var scheduledKill, ownTerm, ownKill time.Time
+	p.enumerate = func(int) ([]sessionProcess, error) {
+		if otherAlive {
+			return []sessionProcess{{202, 202}}, nil
+		}
+		return nil, nil
+	}
+	p.sendSignal = func(target int, sig syscall.Signal) error {
+		if target != -202 || !otherAlive {
+			t.Fatalf("unexpected scanned signal: target=%d signal=%v", target, sig)
+		}
+		if sig == syscall.SIGKILL {
+			scheduledKill = time.Now()
+			otherAlive = false
+			close(p.childDone)
+			close(p.readDone)
+		}
+		return nil
+	}
+	p.ownGroupSignal = func(sig syscall.Signal) error {
+		if sig == 0 {
+			if !hiddenAlive {
+				return syscall.ESRCH
+			}
+			return nil
+		}
+		switch sig {
+		case syscall.SIGTERM:
+			if scheduledKill.IsZero() || !ownTerm.IsZero() {
+				t.Fatal("own group must first receive TERM after scheduled KILL")
+			}
+			ownTerm = time.Now()
+		case syscall.SIGKILL:
+			ownKill = time.Now()
+			// 800ms / 16 = 50ms, independent of the global killAt schedule.
+			if ownTerm.IsZero() || ownKill.Sub(ownTerm) < 50*time.Millisecond {
+				t.Errorf("late own-group TERM grace cut: elapsed=%v want>=50ms", ownKill.Sub(ownTerm))
+			}
+			hiddenAlive = false
+		default:
+			t.Fatalf("unexpected own-group signal: %v", sig)
+		}
+		return nil
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("late own-group completion: %v", err)
+	}
+	if otherAlive || hiddenAlive || scheduledKill.IsZero() || ownTerm.Before(scheduledKill) || ownKill.Before(ownTerm) {
+		t.Fatalf("late own-group path not completed: other=%t hidden=%t scheduled=%v TERM=%v KILL=%v", otherAlive, hiddenAlive, scheduledKill, ownTerm, ownKill)
 	}
 }
 
