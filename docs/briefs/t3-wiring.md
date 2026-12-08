@@ -151,3 +151,46 @@ Branch `t3/w2-page` from main. Files: new `terminal/web/` files (`index.html`, `
 The lead checks the real page in the browser at 382×562, 562×382, 669×951, 786×669, 951×669 and 1440×900 before review, and on the Duo simulator.
 
 Report to `.tmp/lane-gt/report-w2.md`.
+
+## The W1–W2 API contract (lead, 2026-12-08; binding on both passes)
+
+W2 stop 1 resolution. The builder was right: W1 item 3 left shapes open and had no way to end a shell. This section is the contract. W1 is already building; on bring-back the lead aligns it to this section, with a small fix pass if it differs.
+
+**General rules:**
+- JSON bodies; binary values are base64url with no padding; times are epoch milliseconds.
+- Errors are `{"error": "<code>"}` with these codes:
+  - 400 `bad_request`;
+  - 401 `unauthorized` (no or expired session: show sign-in);
+  - 403 `stepup_required` (show "Unlock with Touch ID");
+  - 403 `forbidden` (generic, never says which check failed);
+  - 404 `not_found`;
+  - 409 `limit` (8 shells, 2 passkeys or keys, and similar);
+  - 503 `killed`.
+
+**Enrollment and sign-in:**
+- `POST /api/enroll/begin {code}` returns `{grant}`.
+- `POST /api/challenge {ceremony, grant?}`, where `ceremony` is `register`, `assert` or `devicekey`, returns:
+  - `{challenge, rpId, timeoutMs: 60000, userVerification: "required"}`;
+  - for `register`, also `rp: {id, name: "Lab terminal"}`, `user: {id, name, displayName}`, `pubKeyCredParams: [{type: "public-key", alg: -7}]` and `attestation: "none"`;
+  - for `assert`, also `allowCredentials: [{type: "public-key", id}]` with this device's passkeys.
+  - **`user.id` is 16 fresh random bytes for every registration.** Never reuse one across devices: iCloud Keychain replaces a passkey that has the same RP and user ID, which would delete another device's passkey (D60/D61: one passkey per device).
+  - `user.name` is `lab-terminal · <label>`.
+- `POST /api/enroll/finish {grant, label, challenge, clientDataJSON, attestationObject}` returns `{device: {id, label}}` and sets the cookie.
+- `POST /api/stepup/finish {challenge, credentialId, clientDataJSON, authenticatorData, signature}` returns `{stepUpUntil}` and sets the rotated cookie.
+- `POST /api/passkeys/add {challenge, clientDataJSON, attestationObject}` returns 204.
+
+**This device and others:**
+- `GET /api/me` returns `{device: {id, label}, stepUpFresh, stepUpUntil (or null), machine}`.
+- `GET /api/devices` returns `{devices: [{id, label, created, self, passkeys}]}`.
+- `POST /api/devices/revoke {target}` returns 204.
+
+**Shells and the socket:**
+- `GET /api/shells` returns `{machine, max: 8, shells: [{name, attached}]}`.
+- `POST /api/shells {name?}` returns 201 `{name}`; without a name, the server picks the next `lab-term-N`.
+- `POST /api/shells/end {name}` returns 204 (step-up fresh; it runs `tmux kill-session` on a `lab-term-*` name only).
+- `POST /api/ticket {shell}` returns `{ticket, expiresAt}`.
+- `GET /ws?ticket=…&shell=…` is the WebSocket:
+  - server to client: binary frames of PTY bytes;
+  - client to server: binary frames of input, and text frames of `{"type": "resize", "rows", "cols"}` only.
+
+**For W2's Node runs on the Bravo:** the sandbox hides assertion details when `node --test` isolates each file in its own process. Add `--test-isolation=none` to see the real RED (the PH2 builder needed the same). The command otherwise stays as AGENTS.md §5 gives it.
