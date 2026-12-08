@@ -195,3 +195,12 @@ Base AI3 as committed (`cb2cab0`). Files: `skill/scripts/accounts_feed.py`, `ski
 - the real-world layout still works: `~/.local/bin/claude` as a symlink to a versioned file under the user's home, all owned by the user, in `0755` directories.
 
 Run your own condition sweep. Report to `.tmp/lane-ai/report-ai3b.md`.
+
+**AI3b stop 1 resolution (lead, 2026-12-07).** The builder is right: a symlink's own mode bits are not meaningful (`0777` on Linux), so they are not checked.
+- **For a symlink in the chain:** check only that its owner (`lstat` `st_uid`) is root or the current user. Its containing directory is already checked by the directory rule, which is what stops anyone else from replacing it.
+- **Everything else stays as written:**
+  - directories: owner root or the user, no group or world write;
+  - the final target: regular file, executable, owner root or the user, no group or world write;
+  - absolute search directories only, and the pwd home;
+  - the hop limit.
+- **Test both directions:** a symlink owned by another user is refused even in a safe directory, and a user-owned symlink with mode `0777` in a `0755` user-owned directory is accepted.
