@@ -61,7 +61,7 @@ func TestPairingScanHasNoPlainComparison(t *testing.T) {
 	scanned := false
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "RedeemPairingCode" {
+		if !ok || fn.Name.Name != "RedeemPairingCodeFrom" {
 			continue
 		}
 		typed := map[string]bool{fn.Type.Params.List[0].Names[0].Name: true, "candidate": true}

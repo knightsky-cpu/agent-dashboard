@@ -18,7 +18,21 @@ import (
 // stepped up because the owner has just passed Touch ID.
 const maxSignIn = 16
 
-func (r *Registry) SignInChallenge(c Ceremony) (value []byte, err error) {
+// maxSignInPerSource caps the outstanding sign-in challenges of one peer, so
+// that no one peer can fill maxSignIn and lock everyone out (gateway-3).
+const maxSignInPerSource = 4
+
+// The ...From methods serve a request from source (gate.Source, never ""):
+// its sign-in challenges count against that source's share (gateway-3), and
+// its refusals are audited within that source's budget (gateway-2). The plain
+// methods are an in-process caller's, source "", held only to the hub-wide
+// caps and never limited in the audit log.
+
+func (r *Registry) SignInChallenge(c Ceremony) ([]byte, error) {
+	return r.SignInChallengeFrom(c, "")
+}
+
+func (r *Registry) SignInChallengeFrom(c Ceremony, source string) (value []byte, err error) {
 	r.with(func(s *registryState) {
 		if err = s.prepare(r); err != nil {
 			return
@@ -27,13 +41,16 @@ func (r *Registry) SignInChallenge(c Ceremony) (value []byte, err error) {
 			err = errors.New("device: ceremony")
 			return
 		}
-		count := 0
+		count, mine := 0, 0
 		for _, ch := range s.challenges {
 			if ch.binding.SignIn {
 				count++
+				if source != "" && ch.source == source {
+					mine++
+				}
 			}
 		}
-		if count >= maxSignIn {
+		if count >= maxSignIn || mine >= maxSignInPerSource {
 			err = errors.New("device: challenge limit")
 			return
 		}
@@ -47,7 +64,7 @@ func (r *Registry) SignInChallenge(c Ceremony) (value []byte, err error) {
 			if _, exists := s.challenges[id]; exists {
 				continue
 			}
-			s.challenges[id] = pending{Binding{SignIn: true}, c, "", r.config.Now().Add(2 * time.Minute)}
+			s.challenges[id] = pending{Binding{SignIn: true}, c, "", r.config.Now().Add(2 * time.Minute), source}
 			value = raw
 			return
 		}
@@ -57,9 +74,13 @@ func (r *Registry) SignInChallenge(c Ceremony) (value []byte, err error) {
 }
 
 // SignInWithKey checks the v1 assert proof and finds the live device holding the key.
-func (r *Registry) SignInWithKey(ch, pub, sig []byte) (device Device, next session.Session, err error) {
+func (r *Registry) SignInWithKey(ch, pub, sig []byte) (Device, session.Session, error) {
+	return r.SignInWithKeyFrom("", ch, pub, sig)
+}
+
+func (r *Registry) SignInWithKeyFrom(source string, ch, pub, sig []byte) (device Device, next session.Session, err error) {
 	did := ""
-	defer func() { r.recordStep(next.ID, did, err) }()
+	defer func() { r.recordStepFrom(source, next.ID, did, err) }()
 	r.with(func(s *registryState) {
 		// Nothing durable changes here (a key sign-in has no counter), so no persist.
 		if err = s.prepare(r); err != nil {
@@ -95,9 +116,13 @@ func (r *Registry) SignInWithKey(ch, pub, sig []byte) (device Device, next sessi
 }
 
 // SignInWithPasskey verifies a WebAuthn assertion from the live device owning the credential.
-func (r *Registry) SignInWithPasskey(ch, credentialID, cd, ad, sig []byte) (device Device, next session.Session, err error) {
+func (r *Registry) SignInWithPasskey(ch, credentialID, cd, ad, sig []byte) (Device, session.Session, error) {
+	return r.SignInWithPasskeyFrom("", ch, credentialID, cd, ad, sig)
+}
+
+func (r *Registry) SignInWithPasskeyFrom(source string, ch, credentialID, cd, ad, sig []byte) (device Device, next session.Session, err error) {
 	did := ""
-	defer func() { r.recordStep(next.ID, did, err) }()
+	defer func() { r.recordStepFrom(source, next.ID, did, err) }()
 	r.with(func(s *registryState) {
 		defer s.persist(r)
 		if err = s.prepare(r); err != nil {

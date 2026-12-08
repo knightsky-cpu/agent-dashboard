@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -258,17 +259,77 @@ func saveState(path string, b []byte) error {
 	return nil
 }
 
+// auditCap is the size past which audit.log is rotated, once, to audit.log.1
+// (gateway-2): the two files together hold at most about twice this.
+const auditCap = 8 << 20
+
+// auditFile is audit.log, capped. The audit log writes each line with one
+// Write, under its own lock, so a rotation always falls between lines.
+type auditFile struct {
+	mu    sync.Mutex
+	path  string
+	limit int64
+	file  *os.File
+	size  int64
+}
+
+func openAuditFile(path string, limit int64) (*auditFile, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &auditFile{path: path, limit: limit, file: f, size: info.Size()}, nil
+}
+
+// Write rotates first when the line would take a non-empty audit.log past the
+// cap. If the rotation fails, the line still goes to the current file and the
+// next line tries again: an audit line is never dropped for retention.
+func (a *auditFile) Write(b []byte) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.size > 0 && a.size+int64(len(b)) > a.limit {
+		a.rotateLocked()
+	}
+	n, err := a.file.Write(b)
+	a.size += int64(n)
+	return n, err
+}
+
+// rotateLocked renames audit.log over audit.log.1 and starts a new one.
+func (a *auditFile) rotateLocked() {
+	if os.Rename(a.path, a.path+".1") != nil {
+		return
+	}
+	f, err := os.OpenFile(a.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return // keep writing to the renamed file until a new one opens
+	}
+	a.file.Close()
+	a.file, a.size = f, 0
+}
+
+func (a *auditFile) Close() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.file.Close()
+}
+
 // openAgents loads the enrolled terminal agents (T4) from agents.json in the
 // state folder, under the same rules as devices.json, and saves every change.
 // killed is the kill switch: while it is on no agent connects or enrolls and
 // no agent code is given out.
-func openAgents(dir, origin, hub string, killed func() bool, stderr io.Writer) (*agents.Registry, error) {
+func openAgents(dir, origin, hub string, killed func() bool, log *audit.Log, stderr io.Writer) (*agents.Registry, error) {
 	path := filepath.Join(dir, "agents.json")
 	saved, err := loadState(path)
 	if err != nil {
 		return nil, err
 	}
-	return agents.New(agents.Config{Origin: origin, Hub: hub, Saved: saved, Killed: killed, Save: func(b []byte) error {
+	return agents.New(agents.Config{Origin: origin, Hub: hub, Saved: saved, Killed: killed, Audit: log, Save: func(b []byte) error {
 		err := saveState(path, b)
 		if err != nil {
 			fmt.Fprintln(stderr, "labterm: could not save agents:", err)
@@ -318,7 +379,7 @@ func serve(c serveConfig, stderr io.Writer) error {
 	if !filepath.IsAbs(shell) {
 		shell = "/bin/sh"
 	}
-	logFile, err := os.OpenFile(filepath.Join(c.stateDir, "audit.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	logFile, err := openAuditFile(filepath.Join(c.stateDir, "audit.log"), auditCap)
 	if err != nil {
 		return err
 	}
@@ -396,7 +457,7 @@ func assemble(c serveConfig, sh shells.Config, log *audit.Log, stderr io.Writer)
 	if err != nil {
 		return nil, admin.Commands{}, err
 	}
-	hub, err := openAgents(c.stateDir, origin, c.machine, func() bool { return registry.Counts().Killed }, stderr)
+	hub, err := openAgents(c.stateDir, origin, c.machine, func() bool { return registry.Counts().Killed }, log, stderr)
 	if err != nil {
 		return nil, admin.Commands{}, err
 	}

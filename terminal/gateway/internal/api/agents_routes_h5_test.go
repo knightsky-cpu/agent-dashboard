@@ -120,7 +120,7 @@ func TestH5FailedUpgradesFreeHandshakePlaces(t *testing.T) {
 		f.request(t, "GET", "/agent/connect", nil, 426)
 		f.request(t, "GET", "/agent/stream", nil, 426)
 	}
-	if n := len(f.api.handshakes); n != 0 {
+	if n := f.api.placesHeld(); n != 0 {
 		t.Fatal("failed upgrades hold", n, "handshake places")
 	}
 	server := listen(t, f)

@@ -31,7 +31,13 @@ export class TerminalPane {
       this.gl.onContextLoss(() => this.dropGL());
       this.term.loadAddon(this.gl);
     } catch { this.dropGL(); }
-    this.term.onData(data => { this.latest(); this.connection.send(this.keys.input(data)); this.onKeys(); });
+    // xterm's own replies (focus and mouse reports, status answers) start with ESC or CSI:
+    // they go out unchanged, never use up a sticky Ctrl or Alt and never move the view
+    // (audit terminal-web-3). Only other input is the user's typing.
+    this.term.onData(data => {
+      if (/^[\x1b\x9b]/.test(data)) { this.connection.send(data); return; }
+      this.latest(); this.connection.send(this.keys.input(data)); this.onKeys();
+    });
     // iPhone and iPad hardware keyboards: Ctrl, Esc, Tab and the arrows by name (see keys.mjs).
     if (hardwareKeys) {
       this.term.attachCustomKeyEventHandler(event => {

@@ -11,7 +11,9 @@ export class KeyMap {
     return this.input(value);
   }
   input(value) {
+    // Ctrl with a letter, or with a symbol xterm maps (backslash, underscore, brackets and the rest; audit terminal-web-4).
     if (this.ctrl && /^[a-z]$/i.test(value)) value = String.fromCharCode(value.toUpperCase().charCodeAt(0) - 64);
+    else if (this.ctrl && Object.hasOwn(CTRL, value)) value = CTRL[value];
     if (this.alt) value = '\x1b' + value;
     this.ctrl = this.alt = false;
     return value;

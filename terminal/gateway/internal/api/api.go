@@ -54,8 +54,12 @@ type API struct {
 	mu        sync.Mutex
 	tickets   map[[32]byte]ticketBinding
 	assets    map[string]asset
-	// One place per agent handshake in progress (maxAgentHandshakes).
-	handshakes chan struct{}
+	// The agent handshakes in progress, by source (maxAgentHandshakes each);
+	// guarded by mu.
+	handshakes map[string]int
+	// pingEvery and pongWithin pace the hub's heartbeat on agent sockets
+	// (gateway-1); guarded by mu, so a test can shorten them.
+	pingEvery, pongWithin time.Duration
 }
 
 func New(c Config) (*API, error) {
@@ -71,7 +75,7 @@ func New(c Config) (*API, error) {
 	}
 	if c.Agents == nil {
 		devices := c.Devices
-		if c.Agents, err = agents.New(agents.Config{Origin: "https://" + c.Host, Hub: c.Machine, Now: c.Now, Killed: func() bool { return devices.Counts().Killed }}); err != nil {
+		if c.Agents, err = agents.New(agents.Config{Origin: "https://" + c.Host, Hub: c.Machine, Now: c.Now, Killed: func() bool { return devices.Counts().Killed }, Audit: c.Audit}); err != nil {
 			return nil, errors.New("invalid API agents")
 		}
 	}
@@ -84,7 +88,7 @@ func New(c Config) (*API, error) {
 			return term.Start(ctx, args, o)
 		}
 	}
-	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), handshakes: make(chan struct{}, maxAgentHandshakes), routes: map[string][]string{
+	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), handshakes: make(map[string]int), pingEvery: PingInterval, pongWithin: PingTimeout, routes: map[string][]string{
 		"/": {"GET"}, "/api/enroll/begin": {"POST"}, "/api/challenge": {"POST"}, "/api/enroll/finish": {"POST"}, "/api/stepup/finish": {"POST"}, "/api/passkeys/add": {"POST"}, "/api/me": {"GET"}, "/api/devices": {"GET"}, "/api/devices/revoke": {"POST"}, "/api/shells": {"GET", "POST"}, "/api/shells/end": {"POST"}, "/api/ticket": {"POST"}, "/ws": {"GET"}, "/api/pair/mint": {"POST"}, "/api/pair/redeem": {"POST"}, "/api/pair/finish": {"POST"},
 		"/api/pair/finish-key": {"POST"}, "/api/stepup/key": {"POST"},
 		"/api/signin/challenge": {"POST"}, "/api/signin/key": {"POST"}, "/api/signin/passkey": {"POST"},
@@ -232,7 +236,7 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 	case "/api/enroll/finish":
 		a.finish(w, p, false)
 	case "/api/pair/redeem":
-		g, e := a.config.Devices.RedeemPairingCode(p.Code)
+		g, e := a.config.Devices.RedeemPairingCodeFrom(p.Code, gate.Source(r))
 		if e != nil {
 			registryError(w, e)
 			return
@@ -245,9 +249,9 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 	case "/api/stepup/key":
 		a.stepupKey(w, p, item)
 	case "/api/signin/challenge":
-		a.signinChallenge(w, p)
+		a.signinChallenge(w, p, gate.Source(r))
 	case "/api/signin/key", "/api/signin/passkey":
-		a.signin(w, p, path == "/api/signin/key")
+		a.signin(w, p, path == "/api/signin/key", gate.Source(r))
 	case "/api/pair/mint":
 		code, e := a.config.Devices.MintPairingCode(item.ID)
 		if e != nil {
@@ -410,7 +414,7 @@ func (a *API) stepupKey(w http.ResponseWriter, p payload, item session.Session) 
 // signinChallenge serves a paired device that has no session (the app or the
 // browser was closed, or the session ended). It names no credentials: the
 // caller is unknown until its key or passkey answers.
-func (a *API) signinChallenge(w http.ResponseWriter, p payload) {
+func (a *API) signinChallenge(w http.ResponseWriter, p payload, source string) {
 	var c device.Ceremony
 	switch p.Ceremony {
 	case "assert":
@@ -421,7 +425,7 @@ func (a *API) signinChallenge(w http.ResponseWriter, p payload) {
 		refuse(w, 400, "bad_request")
 		return
 	}
-	ch, e := a.config.Devices.SignInChallenge(c)
+	ch, e := a.config.Devices.SignInChallengeFrom(c, source)
 	if e != nil {
 		registryError(w, e)
 		return
@@ -431,7 +435,7 @@ func (a *API) signinChallenge(w http.ResponseWriter, p payload) {
 }
 
 // signin opens a stepped-up session for the device whose key or passkey answered.
-func (a *API) signin(w http.ResponseWriter, p payload, key bool) {
+func (a *API) signin(w http.ResponseWriter, p payload, key bool, source string) {
 	ch, e := bin(p.Challenge)
 	sig, e2 := bin(p.Signature)
 	if e != nil || e2 != nil {
@@ -445,7 +449,7 @@ func (a *API) signin(w http.ResponseWriter, p payload, key bool) {
 			refuse(w, 400, "bad_request")
 			return
 		}
-		_, next, e = a.config.Devices.SignInWithKey(ch, pub, sig)
+		_, next, e = a.config.Devices.SignInWithKeyFrom(source, ch, pub, sig)
 		if e != nil {
 			registryError(w, e)
 			return
@@ -458,7 +462,7 @@ func (a *API) signin(w http.ResponseWriter, p payload, key bool) {
 			refuse(w, 400, "bad_request")
 			return
 		}
-		_, next, e = a.config.Devices.SignInWithPasskey(ch, id, cd, ad, sig)
+		_, next, e = a.config.Devices.SignInWithPasskeyFrom(source, ch, id, cd, ad, sig)
 		if e != nil {
 			registryError(w, e)
 			return

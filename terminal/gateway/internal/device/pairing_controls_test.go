@@ -120,7 +120,7 @@ func TestPairingLookupUsesFullConstantTimeScan(t *testing.T) {
 	found := false
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "RedeemPairingCode" {
+		if !ok || fn.Name.Name != "RedeemPairingCodeFrom" {
 			continue
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {

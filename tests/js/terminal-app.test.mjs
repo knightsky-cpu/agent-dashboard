@@ -434,12 +434,15 @@ test('pairing remembers the device is paired; revoking itself forgets it', async
   assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
 });
 
-test('a refused sign-in forgets the pairing and asks for a code', async () => {
+// Audit terminal-web-2: the gateway's 403 does not tell an unknown device from a temporary
+// failure, so a refused sign-in keeps the pairing and offers a retry (was: forgets it).
+test('a refused sign-in keeps the pairing and offers a retry or pairing again', async () => {
   const f = fixture({ error: 'unauthorized', paired: '1', signInError: 'forbidden' }); await f.app.start();
   await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
-  assert.equal(f.store['terminal-paired'], null);
-  assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
-  assert.match(f.nodes.message.textContent, /not paired/);
+  assert.equal(f.store['terminal-paired'], '1');
+  assert.equal(f.nodes['signin-title'].textContent, 'Unlock with Touch ID');
+  assert.equal(f.nodes['signin-pair'].hidden, false);
+  assert.match(f.nodes.message.textContent, /Try again/);
 });
 
 test('"Pair this device instead" switches to pairing', async () => {
@@ -962,7 +965,7 @@ test('a paired device whose session ends while in use goes to Touch ID with no c
 });
 
 // Review 143 F2: sign-in, the paired flag and storage.
-test('a cancelled sign-in keeps the pairing; a refused one forgets it; other errors show as usual', async () => {
+test('a cancelled or refused sign-in keeps the pairing; other errors show as usual', async () => {
   const f = fixture({ error: 'unauthorized', paired: '1' }); await f.app.start();
   f.api.signIn = async () => { throw { name: 'NotAllowedError' }; };
   await submit(f);
@@ -972,9 +975,9 @@ test('a cancelled sign-in keeps the pairing; a refused one forgets it; other err
   assert.equal(f.nodes['signin-submit'].disabled, false);
   const g = fixture({ error: 'unauthorized', paired: '1', signInError: 'unauthorized' }); await g.app.start();
   await submit(g);
-  assert.equal(g.store['terminal-paired'], null);
-  assert.equal(g.app.mode, 'enroll');
-  assert.match(g.nodes.message.textContent, /not paired/);
+  assert.equal(g.store['terminal-paired'], '1');
+  assert.equal(g.app.mode, 'signin');
+  assert.match(g.nodes.message.textContent, /Try again/);
   const h = fixture({ error: 'unauthorized', paired: '1', signInError: 'killed' }); await h.app.start();
   await submit(h);
   assert.equal(h.store['terminal-paired'], '1');

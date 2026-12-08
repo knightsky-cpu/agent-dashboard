@@ -159,9 +159,23 @@ func (r *Registry) record(kind audit.Kind, sid, did string, reason audit.Reason)
 	}
 }
 func (r *Registry) recordStep(sid, did string, err error) {
-	kind := audit.StepUpOk
-	if err != nil {
-		kind = audit.StepUpRefused
+	r.recordStepFrom("", sid, did, err)
+}
+
+// recordFrom writes an unauthenticated refusal from source, within that
+// source's budget of audit lines (gateway-2).
+func (r *Registry) recordFrom(source string, kind audit.Kind, sid, did string, reason audit.Reason) {
+	if r.config.Audit != nil {
+		_ = r.config.Audit.RecordFrom(source, kind, sid, did, audit.RootRoute, reason)
 	}
-	r.record(kind, sid, did, auditReason(err))
+}
+
+// recordStepFrom: a refused sign-in from source is unauthenticated and
+// limited; a session opened is always written.
+func (r *Registry) recordStepFrom(source, sid, did string, err error) {
+	if err != nil {
+		r.recordFrom(source, audit.StepUpRefused, sid, did, auditReason(err))
+		return
+	}
+	r.record(audit.StepUpOk, sid, did, audit.NoReason)
 }

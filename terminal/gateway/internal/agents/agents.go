@@ -22,9 +22,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/audit"
 	"agentdashboard/terminal/gateway/internal/shells"
 
 	"github.com/coder/websocket"
@@ -65,6 +67,9 @@ type Config struct {
 	// Killed reports the kill switch (nil: never on). While it is on no agent
 	// connects, no stream is claimed and no enrollment starts.
 	Killed func() bool
+	// Audit receives the agents' enrollments, removals, connections and
+	// disconnections, with the machine name tagged (nil: none).
+	Audit *audit.Log
 }
 
 type Machine struct {
@@ -141,6 +146,14 @@ func New(c Config) (*Registry, error) {
 		r.saved = encode(r.agents)
 	}
 	return r, nil
+}
+
+// record writes an agent event to the audit log, if there is one. It is
+// called with the registry's lock released.
+func (r *Registry) record(kind audit.Kind, machine string, route audit.Route, reason audit.Reason) {
+	if r.config.Audit != nil {
+		_ = r.config.Audit.RecordAgent(kind, machine, route, reason)
+	}
 }
 
 // stoppedLocked: shut down, or the kill switch is on.
@@ -285,6 +298,14 @@ func (r *Registry) BeginEnroll(value, machine string, publicKey []byte) ([]byte,
 		return nil, ErrOffline
 	}
 	digest := sha256.Sum256([]byte(value))
+	// Only refusals that cost a live code are audited: anything else is noise
+	// anyone can send, and has no enrollment behind it (gateway-4).
+	refused := audit.NoReason
+	defer func() {
+		if refused != audit.NoReason {
+			r.record(audit.AgentEnrollRefused, machine, audit.AgentEnrollRoute, refused)
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// Shut down: unavailable (503), even with a code given out just before.
@@ -303,10 +324,12 @@ func (r *Registry) BeginEnroll(value, machine string, publicKey []byte) ([]byte,
 		if c.failures++; c.failures >= CodeAttempts {
 			r.code = nil
 		}
+		refused = audit.AgentCode
 		return nil, ErrForbidden
 	}
 	r.code = nil
 	if r.takenLocked(machine, publicKey) {
+		refused = audit.AgentTaken
 		return nil, ErrForbidden
 	}
 	r.enroll = &enrollment{challenge: challenge, machine: machine, key: bytes.Clone(publicKey), expires: r.config.Now().Add(ChallengeTTL)}
@@ -314,26 +337,48 @@ func (r *Registry) BeginEnroll(value, machine string, publicKey []byte) ([]byte,
 }
 
 // FinishEnroll stores the agent when the signature over the enroll message
-// verifies. Any attempt uses the challenge up, right or wrong.
-func (r *Registry) FinishEnroll(challenge, signature []byte) error {
+// verifies. Any attempt that names the challenge uses it up, right or wrong.
+func (r *Registry) FinishEnroll(challenge, signature []byte) (err error) {
+	// The outcome is audited only for the pending enrollment the challenge
+	// names: a finish with nothing behind it is noise (gateway-4).
+	machine, refused := "", audit.NoReason
+	defer func() {
+		switch {
+		case machine == "":
+		case err == nil:
+			r.record(audit.AgentEnrolled, machine, audit.AgentEnrollRoute, audit.NoReason)
+		case refused != audit.NoReason:
+			r.record(audit.AgentEnrollRefused, machine, audit.AgentEnrollRoute, refused)
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e := r.enroll
-	r.enroll = nil
 	// Killed or shut down: the challenge is used up and nothing is stored
 	// (review 148 B1); shut down answers unavailable (503).
 	if r.closed {
+		r.enroll = nil
 		return ErrOffline
 	}
 	if r.stoppedLocked() {
+		r.enroll = nil
 		return ErrForbidden
 	}
-	if e == nil || len(challenge) != len(e.challenge) || subtle.ConstantTimeCompare(challenge, e.challenge) != 1 || !r.config.Now().Before(e.expires) {
+	// A finish that does not name the pending challenge is someone else's:
+	// it leaves the enrollment in progress alone (gateway-3).
+	if e == nil || len(challenge) != len(e.challenge) || subtle.ConstantTimeCompare(challenge, e.challenge) != 1 {
+		return ErrForbidden
+	}
+	r.enroll = nil
+	machine = e.machine
+	if !r.config.Now().Before(e.expires) {
+		refused = audit.Expired
 		return ErrForbidden
 	}
 	// No recheck of the name is needed: a pending enrollment exists only
 	// between BeginEnroll's check and here, and NewCode discards it.
 	if !verify(e.key, agentproto.Enroll, r.config.Origin, e.machine, e.challenge, "", signature) {
+		refused = audit.AgentSignature
 		return ErrForbidden
 	}
 	id := strings.ToLower(e.machine)
@@ -411,6 +456,7 @@ func (r *Registry) Remove(machine string) error {
 		}
 	}
 	r.mu.Unlock()
+	r.record(audit.AgentRemoved, a.machine, audit.RootRoute, audit.NoReason)
 	if r.removeHook != nil {
 		r.removeHook()
 	}
@@ -507,7 +553,10 @@ func (r *Registry) Connect(machine string, challenge, signature []byte, send fun
 	r.links[machine] = l
 	r.mu.Unlock()
 	if old != nil {
+		r.record(audit.AgentReplaced, machine, audit.AgentConnectRoute, audit.NoReason)
 		old.Close()
+	} else {
+		r.record(audit.AgentConnected, machine, audit.AgentConnectRoute, audit.NoReason)
 	}
 	return l, nil
 }
@@ -519,10 +568,16 @@ func (l *Link) Done() <-chan struct{} { return l.done }
 func (l *Link) Close() {
 	l.once.Do(func() {
 		l.registry.mu.Lock()
-		if l.registry.links[l.machine] == l {
+		current := l.registry.links[l.machine] == l
+		if current {
 			delete(l.registry.links, l.machine)
 		}
 		l.registry.mu.Unlock()
+		// Only the machine's own link going away takes it offline; a replaced
+		// or removed link was audited as such.
+		if current {
+			l.registry.record(audit.AgentDisconnected, l.machine, audit.AgentConnectRoute, audit.NoReason)
+		}
 		l.mu.Lock()
 		close(l.done)
 		l.waiting = nil
@@ -770,6 +825,10 @@ type Stream struct {
 	buf      []byte
 	once     sync.Once
 	done     chan struct{}
+	// reading is set while a Read waits on the agent, where its pongs are
+	// read; frames counts what the agent has sent (gateway-1).
+	reading atomic.Bool
+	frames  atomic.Uint64
 }
 
 func (s *Stream) Done() <-chan struct{} { return s.done }
@@ -786,7 +845,9 @@ func (s *Stream) live() bool {
 // Read is called by one reader at a time (the bridge's output loop).
 func (s *Stream) Read(b []byte) (int, error) {
 	for len(s.buf) == 0 {
+		s.reading.Store(true)
 		kind, data, err := s.conn.Read(s.ctx)
+		s.reading.Store(false)
 		if err != nil {
 			s.Close()
 			return 0, io.EOF
@@ -795,6 +856,7 @@ func (s *Stream) Read(b []byte) (int, error) {
 			s.Close()
 			return 0, errors.New("agents: text frame on a stream")
 		}
+		s.frames.Add(1)
 		s.buf = data
 	}
 	n := copy(b, s.buf)
@@ -822,6 +884,42 @@ func (s *Stream) Resize(rows, cols uint16) error {
 		return err
 	}
 	return nil
+}
+
+// Heartbeat pings the agent every interval until the stream ends. A pong later
+// than within means the agent is gone although its transport looks open
+// (gateway-1): the stream ends as a disconnect would. Any other ping failure
+// is the stream already ending.
+//
+// The pong is read only while the bridge's output loop waits in Read. While
+// that loop is busy writing to a slow browser nothing reads this socket, so
+// no ping is sent; and a late pong with output read meanwhile proves the agent
+// alive.
+func (s *Stream) Heartbeat(ping func(context.Context) error, every, within time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-tick.C:
+		}
+		if !s.reading.Load() {
+			continue
+		}
+		n := s.frames.Load()
+		ctx, cancel := context.WithTimeout(s.ctx, within)
+		err := ping(ctx)
+		late := errors.Is(ctx.Err(), context.DeadlineExceeded)
+		cancel()
+		if err == nil || late && s.frames.Load() != n {
+			continue
+		}
+		if late {
+			s.Close()
+		}
+		return
+	}
 }
 
 // Close interrupts blocked reads and writes and closes the transport at once.

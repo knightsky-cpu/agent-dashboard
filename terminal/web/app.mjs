@@ -18,6 +18,8 @@ export class TerminalApp {
     this.tabs = new Tabs();
     this.panes = new Map();
     this.saved = readTabs(storage);
+    // The saved tabs this page instance owns: the ones it loaded, opened or kept offline (audit terminal-web-5).
+    this.owned = new Set(this.saved);
     this.offline = [];
     this.fontSize = clampFontSize(this.read('terminal-font'))
       ?? defaultFontSize(window.visualViewport?.width ?? window.innerWidth ?? 1440);
@@ -35,10 +37,10 @@ export class TerminalApp {
           else if (this.mode === 'signin') {
             try { await api.signIn(); } catch (error) {
               if (error?.code !== 'forbidden' && error?.code !== 'unauthorized') throw error;
-              // The gateway no longer knows this device (revoked, or reset): pair again.
-              this.forget();
-              this.signin('enroll');
-              this.message('This device is not paired any more. Pair it with a code from another device.');
+              // The gateway gives the same refusal for a device it no longer knows and for a
+              // temporary failure (an expired challenge, a full session table), so the pairing
+              // is kept: the user tries again, or pairs again with the button below the form (audit terminal-web-2).
+              this.message('Sign-in did not go through. Try again, or choose Pair this device instead if it was removed.');
               return;
             }
           } else if (this.mode === 'enroll') {
@@ -209,24 +211,30 @@ export class TerminalApp {
     // An open tab is saved as open, so a later detach forgets it (review 156 R7).
     this.offline = this.offline.filter(key => key !== name);
     if (!this.tabs.open(name)) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
+    // A pane whose connection stopped for good (its shell ended) is replaced, so reopening
+    // the name, or a "+ new" that gets the same name back, attaches afresh (audit terminal-web-1).
+    const dead = this.panes.get(name);
+    if (dead?.connection.stopped) { dead.pane.dispose(); dead.host.remove(); this.panes.delete(name); }
     if (!this.panes.has(name)) {
       const host = this.element('div', undefined, 'terminal-pane');
       this.$('terminal-stack').append(host);
       const { machine, shell } = parseTab(name);
+      const setState = state => {
+        const entry = this.panes.get(name);
+        if (entry) entry.state = state;
+        if (this.tabs.current === name) this.$('connection-state').textContent = state;
+      };
       const connection = this.makeConnection({ api: this.api, shell, machine: this.remote(machine), host: this.window.location.host,
         onData: data => this.panes.get(name)?.pane.output(data),
-        onState: state => {
-          const entry = this.panes.get(name);
-          if (entry) entry.state = state;
-          if (this.tabs.current === name) this.$('connection-state').textContent = state;
-        },
-        onError: error => this.handleError(error),
+        onState: setState,
+        // A refusal that does not lock the page ends this tab's connection: say so, so typing is not lost unseen.
+        onError: error => { if (!locks(error)) setState('Shell ended · reopen it with +'); this.handleError(error); },
       });
       const pane = this.createPane({ host, connection, fontSize: this.fontSize,
         onLatest: show => { if (this.tabs.current === name) this.$('latest').hidden = !show; },
         onKeys: () => { if (this.tabs.current === name) this.renderKeys(); },
       });
-      this.panes.set(name, { host, pane, state: 'Connecting…' });
+      this.panes.set(name, { host, pane, connection, state: 'Connecting…' });
       void connection.start();
     }
     this.select(name);
@@ -251,7 +259,11 @@ export class TerminalApp {
   persist() {
     this.offline = this.offline.slice(0, Math.max(0, 6 - this.tabs.names.length)); // open() already took out what is open
     this.saved = [...this.tabs.names, ...this.offline];
-    saveTabs(this.storage, this.saved);
+    // Each page instance writes only the tabs it owns; another page's saved tabs stay,
+    // after this page's own, within six (saveTabs drops repeats; audit terminal-web-5).
+    const others = readTabs(this.storage).filter(key => !this.owned.has(key));
+    this.owned = new Set(this.saved);
+    saveTabs(this.storage, [...this.saved, ...others]);
   }
   tabLabel(key) { const t = parseTab(key); return t ? `${t.machine} · ${t.shell}` : key; }
   renderTabs() {

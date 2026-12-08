@@ -90,16 +90,23 @@ func (r *Registry) MintPairingCode(id string) (value string, err error) {
 
 var errPairing = errors.New("device: pairing refused")
 
-func (r *Registry) RedeemPairingCode(typed string) (value string, err error) {
+func (r *Registry) RedeemPairingCode(typed string) (string, error) {
+	return r.RedeemPairingCodeFrom(typed, "")
+}
+
+// RedeemPairingCodeFrom serves a request from source: a failed redemption is
+// unauthenticated and audited within the source's budget (gateway-2); a
+// redemption and a lockout are always written.
+func (r *Registry) RedeemPairingCodeFrom(typed, source string) (value string, err error) {
 	issuer := ""
 	reason := audit.DeviceRefused
 	locked := false
 	defer func() {
-		kind := audit.PairingCodeRedeemed
 		if err != nil {
-			kind = audit.PairingRedemptionFailed
+			r.recordFrom(source, audit.PairingRedemptionFailed, "", issuer, reason)
+		} else {
+			r.record(audit.PairingCodeRedeemed, "", issuer, reason)
 		}
-		r.record(kind, "", issuer, reason)
 		if locked {
 			r.record(audit.PairingLockout, "", "", audit.PairingLocked)
 		}

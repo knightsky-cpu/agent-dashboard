@@ -8,14 +8,20 @@ import (
 	"io"
 	"math"
 	"mime"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 
 	"agentdashboard/terminal/gateway/internal/audit"
 )
 
 const CookieName = "__Host-terminal"
+
+// bodyTimeout is the default time to read a request body (gateway-3).
+const bodyTimeout = 10 * time.Second
 
 type Config struct {
 	Hosts        []string
@@ -23,6 +29,8 @@ type Config struct {
 	Routes       map[string][]string
 	MaxBodyBytes int64
 	Audit        *audit.Log
+	// BodyTimeout bounds the time to read a request's body (0: bodyTimeout).
+	BodyTimeout time.Duration
 }
 
 // New snapshots the allow-lists. This package neither authenticates a session
@@ -49,13 +57,28 @@ func New(config Config, next http.Handler) (http.Handler, error) {
 		}
 		routes[path] = append([]string(nil), methods...)
 	}
+	timeout := config.BodyTimeout
+	if timeout <= 0 {
+		timeout = bodyTimeout
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		secureHeaders(w.Header())
 		w = &secureWriter{ResponseWriter: w}
 		defer func() { secureHeaders(w.Header()) }()
+		// Nothing has authenticated the request yet: its body, if any, must
+		// arrive within the timeout, whether the gate reads it or the server
+		// discards it after a refusal; a body that trickles in is cut off
+		// rather than holding the connection (gateway-3). net/http lifts the
+		// deadline itself once the body has been read to its end, so no
+		// handler runs under it (TestFixReadBodyLiftsTheDeadline). A writer
+		// without deadlines (a test's recorder) has none.
+		if r.Body != nil && r.Body != http.NoBody {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(timeout))
+		}
 		reject := func(status int, reason audit.Reason) {
+			// No session is checked yet: within the source's budget (gateway-2).
 			if config.Audit != nil {
-				_ = config.Audit.Record(audit.GateRejected, "", "", auditRoute(r.URL.Path), reason)
+				_ = config.Audit.RecordFrom(Source(r), audit.GateRejected, "", "", auditRoute(r.URL.Path), reason)
 			}
 			http.Error(w, http.StatusText(status), status)
 		}
@@ -137,6 +160,24 @@ func New(config Config, next http.Handler) (http.Handler, error) {
 		}
 		next.ServeHTTP(w, r)
 	}), nil
+}
+
+// Source names the peer a request came from, for the per-source limits
+// (gateway-2, gateway-3). `tailscale serve`, the only way in, puts the tailnet
+// peer's address in X-Forwarded-For; the last address there is the one the
+// nearest proxy added, so a client cannot choose it. A request without one
+// came straight to the loopback listener, from this machine. Never "".
+func Source(r *http.Request) string {
+	if values := r.Header.Values("X-Forwarded-For"); len(values) > 0 {
+		parts := strings.Split(values[len(values)-1], ",")
+		if addr, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1])); err == nil {
+			return addr.Unmap().String()
+		}
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		return host
+	}
+	return "local"
 }
 
 // Cookie headers do not carry Secure, Path or Domain attributes: these are

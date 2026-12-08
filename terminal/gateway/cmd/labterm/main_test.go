@@ -222,7 +222,7 @@ func TestAgentsStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var log strings.Builder
-	reg, err := openAgents(dir, "https://hub.invalid", "hub", nil, &log)
+	reg, err := openAgents(dir, "https://hub.invalid", "hub", nil, nil, &log)
 	if err != nil || len(reg.Machines()) != 0 {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestAgentsStateFile(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 || !info.Mode().IsRegular() {
 		t.Fatal("agents.json mode", err)
 	}
-	again, err := openAgents(dir, "https://hub.invalid", "hub", nil, &log)
+	again, err := openAgents(dir, "https://hub.invalid", "hub", nil, nil, &log)
 	if err != nil || len(again.Machines()) != 1 || again.Machines()[0].Name != "beta" {
 		t.Fatal("restore", err)
 	}
@@ -256,7 +256,7 @@ func TestAgentsStateFile(t *testing.T) {
 	} {
 		os.Remove(path)
 		prepare()
-		if _, err := openAgents(dir, "https://hub.invalid", "hub", nil, &log); err == nil {
+		if _, err := openAgents(dir, "https://hub.invalid", "hub", nil, nil, &log); err == nil {
 			t.Fatal("refused file loaded:", name)
 		}
 	}
@@ -266,7 +266,7 @@ func TestAgentAdminCommands(t *testing.T) {
 	dir := t.TempDir()
 	os.Chmod(dir, 0o700)
 	killed := false
-	reg, err := openAgents(dir, "https://hub.invalid", "hub", func() bool { return killed }, io.Discard)
+	reg, err := openAgents(dir, "https://hub.invalid", "hub", func() bool { return killed }, nil, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -74,6 +74,7 @@ type pending struct {
 	ceremony Ceremony
 	deviceID string
 	expires  time.Time
+	source   string // a sign-in challenge's requesting peer (gateway-3)
 }
 type registryState struct {
 	codes       map[string]pairingCode
@@ -254,7 +255,7 @@ func (r *Registry) Challenge(b Binding, c Ceremony) (value []byte, err error) {
 			if _, exists := s.challenges[id]; exists {
 				continue
 			}
-			s.challenges[id] = pending{b, c, deviceID, r.config.Now().Add(2 * time.Minute)}
+			s.challenges[id] = pending{b, c, deviceID, r.config.Now().Add(2 * time.Minute), ""}
 			value = raw
 			return
 		}

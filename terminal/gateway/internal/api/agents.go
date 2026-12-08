@@ -13,6 +13,8 @@ import (
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
 	"agentdashboard/terminal/gateway/internal/agents"
+	"agentdashboard/terminal/gateway/internal/audit"
+	"agentdashboard/terminal/gateway/internal/gate"
 	"agentdashboard/terminal/gateway/internal/shells"
 
 	"github.com/coder/websocket"
@@ -27,10 +29,23 @@ const (
 	agentHandshake = 10 * time.Second
 	killPoll       = 250 * time.Millisecond
 	// maxAgentHandshakes caps the agent sockets still unauthenticated (from
-	// the upgrade until the hub's ready, or the refusal's close); more are
-	// refused with 503 before the upgrade.
+	// the upgrade until the hub's ready, or the refusal's close) that one
+	// source holds; more from it are refused with 503 before the upgrade.
+	// There is no shared cap, so no peer's unauthenticated sockets can block
+	// another machine's agent from reconnecting (gateway-3).
 	maxAgentHandshakes = 16
+	// PingInterval and PingTimeout pace the hub's own heartbeat on agent
+	// sockets, as the agent paces its own (gateway-1).
+	PingInterval = 15 * time.Second
+	PingTimeout  = 10 * time.Second
 )
+
+// heartbeat is the hub's ping pace for a new agent socket.
+func (a *API) heartbeat() (time.Duration, time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pingEvery, a.pongWithin
+}
 
 // agentReadyHook, a test seam, runs after an agent's link is registered and
 // before its "ready" is written.
@@ -195,13 +210,32 @@ type agentConn struct {
 	*websocket.Conn
 	transport net.Conn
 	once      sync.Once
-	slots     chan struct{}
+	release   func()
 	// ctx is the registry's handshake context, taken before the upgrade: the
 	// kill switch and shutdown cancel it.
 	ctx context.Context
 }
 
-func (c *agentConn) done() { c.once.Do(func() { <-c.slots }) }
+func (c *agentConn) done() { c.once.Do(c.release) }
+
+// takePlace holds one of source's handshake places, if it has one free.
+func (a *API) takePlace(source string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.handshakes[source] >= maxAgentHandshakes {
+		return false
+	}
+	a.handshakes[source]++
+	return true
+}
+
+func (a *API) freePlace(source string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.handshakes[source]--; a.handshakes[source] <= 0 {
+		delete(a.handshakes, source)
+	}
+}
 
 // fail refuses the agent: a close frame, and the connection dropped within
 // killPoll even if the agent never answers it. The place is freed after.
@@ -223,9 +257,8 @@ func (a *API) acceptAgent(w http.ResponseWriter, r *http.Request) *agentConn {
 		refuse(w, 503, "unavailable")
 		return nil
 	}
-	select {
-	case a.handshakes <- struct{}{}:
-	default:
+	source := gate.Source(r)
+	if !a.takePlace(source) {
 		refuse(w, 503, "unavailable")
 		return nil
 	}
@@ -235,14 +268,14 @@ func (a *API) acceptAgent(w http.ResponseWriter, r *http.Request) *agentConn {
 		if c != nil {
 			_ = c.CloseNow()
 		}
-		<-a.handshakes
+		a.freePlace(source)
 		return nil
 	}
 	c.SetReadLimit(agentproto.MaxFrame)
 	if hook := agentAcceptedHook.Load(); hook != nil {
 		(*hook)()
 	}
-	return &agentConn{Conn: c, transport: tw.conn, slots: a.handshakes, ctx: ctx}
+	return &agentConn{Conn: c, transport: tw.conn, release: func() { a.freePlace(source) }, ctx: ctx}
 }
 
 // handshake sends a fresh challenge and reads the agent's signed answer:
@@ -301,6 +334,33 @@ func (a *API) untilKilled(done <-chan struct{}, stop func()) {
 	}
 }
 
+// beat pings an agent's link every interval until done. The pong is read by
+// the link's read loop, which always runs. A pong later than within means the
+// agent is gone although its transport looks open (gateway-1): drop ends the
+// link as a disconnect does. Any other failure is the link already ending.
+func beat(ctx context.Context, done <-chan struct{}, every, within time.Duration, ping func(context.Context) error, drop func()) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		pctx, cancel := context.WithTimeout(ctx, within)
+		err := ping(pctx)
+		late := errors.Is(pctx.Err(), context.DeadlineExceeded)
+		cancel()
+		if err == nil {
+			continue
+		}
+		if late {
+			drop()
+		}
+		return
+	}
+}
+
 func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	c := a.acceptAgent(w, r)
 	if c == nil {
@@ -333,6 +393,10 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 		return c.Write(ctx, websocket.MessageText, b)
 	}, func() { _ = c.CloseNow() })
 	if err != nil {
+		if a.config.Audit != nil {
+			// Unauthenticated: within the source's budget (gateway-2).
+			_ = a.config.Audit.RecordAgentFrom(gate.Source(r), audit.AgentRefused, hello.Machine, audit.AgentConnectRoute, audit.NoReason)
+		}
 		c.fail()
 		return
 	}
@@ -349,6 +413,8 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	openReady()
 	c.done()
 	go a.untilKilled(link.Done(), link.Close)
+	every, within := a.heartbeat()
+	go beat(ctx, link.Done(), every, within, c.Conn.Ping, link.Close)
 	for {
 		kind, data, err := c.Read(ctx)
 		if err != nil || kind != websocket.MessageText {
@@ -379,6 +445,8 @@ func (a *API) agentStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.done()
+	every, within := a.heartbeat()
+	go s.Heartbeat(c.Conn.Ping, every, within)
 	// The browser's socket owns the stream from here; this request only lasts
 	// as long as it does, and the kill switch ends it.
 	a.untilKilled(s.Done(), func() { s.Close() })

@@ -30,6 +30,10 @@ const (
 	// blocks its writer; past these bounds the stream ends instead.
 	maxQueued       = 1 << 20
 	maxQueuedFrames = 1024
+	// PingInterval and PingTimeout pace the server's heartbeat on each
+	// socket: a pong later than PingTimeout ends it (gateway-1).
+	PingInterval = 15 * time.Second
+	PingTimeout  = 10 * time.Second
 )
 
 // Gate is checked immediately before each message's bytes or control action
@@ -52,6 +56,9 @@ type Bridge struct {
 	stopped  bool
 	sockets  map[*socket]struct{}
 	requests sync.WaitGroup
+	// pingEvery and pongWithin, guarded by mu, pace the heartbeat; a test
+	// may shorten them.
+	pingEvery, pongWithin time.Duration
 }
 
 func New(origin string, gate Gate) (*Bridge, error) {
@@ -63,7 +70,7 @@ func New(origin string, gate Gate) (*Bridge, error) {
 	// them a character class. The exact header check below is also required:
 	// the library allows a matching request Host regardless of the scheme.
 	pattern := strings.NewReplacer("[", "\\[", "]", "\\]").Replace(origin)
-	return &Bridge{origin: origin, pattern: pattern, gate: gate, sockets: make(map[*socket]struct{})}, nil
+	return &Bridge{origin: origin, pattern: pattern, gate: gate, sockets: make(map[*socket]struct{}), pingEvery: PingInterval, pongWithin: PingTimeout}, nil
 }
 
 // Handler binds one terminal to one accepted socket. The caller retains the
@@ -102,6 +109,7 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		b.mu.Lock()
 		b.sockets[s] = struct{}{}
 		stopped := b.stopped
+		every, within := b.pingEvery, b.pongWithin
 		b.mu.Unlock()
 		defer func() { b.mu.Lock(); delete(b.sockets, s); b.mu.Unlock() }()
 		if stopped {
@@ -111,7 +119,8 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		}
 		chunks := make(chan outputChunk) // No unbounded application output queue.
 		var workers sync.WaitGroup
-		workers.Add(5)
+		workers.Add(6)
+		go func() { defer workers.Done(); s.heartbeat(conn.Ping, every, within) }()
 		go func() { defer workers.Done(); s.readInput() }()
 		go func() { defer workers.Done(); s.writeInput() }()
 		go func() { defer workers.Done(); s.readOutput(chunks) }()
@@ -245,6 +254,34 @@ func (s *socket) allowed() bool {
 		return false
 	}
 	return true
+}
+
+// heartbeat pings the client every interval until the stream stops. The pong
+// is read by readInput, which always runs. A pong later than within means the
+// client is gone although its transport looks open (gateway-1): the stream
+// stops, which closes the terminal as a normal disconnect does. Any other
+// ping failure is the socket already ending.
+func (s *socket) heartbeat(ping func(context.Context) error, every, within time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.stopping:
+			return
+		case <-tick.C:
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, within)
+		err := ping(ctx)
+		late := errors.Is(ctx.Err(), context.DeadlineExceeded)
+		cancel()
+		if err == nil {
+			continue
+		}
+		if late {
+			s.stop(websocket.StatusGoingAway)
+		}
+		return
+	}
 }
 
 func (s *socket) readInput() {
