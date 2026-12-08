@@ -63,7 +63,7 @@ Stay inside the pass: no hidden refactors, speculative features or clean-up outs
   - Check before you start: `git rev-parse --abbrev-ref HEAD` must equal the branch the lead named, and `skill/`, `tests/` and `AGENTS.md` must exist.
   - If either check fails, stop and report. Never copy files in from elsewhere.
 - **Lanes:** change only the files your lane owns, as listed in the brief. If you need another file, stop and ask.
-- **The allow-list:** `.gitignore` decides what is tracked: `.gitignore`, `AGENTS.md`, `README.md`, `skill/`, `tests/`, `docs/` and `proposal-2026-12-06/`. Never edit it; a new top-level path needs the lead.
+- **The allow-list:** `.gitignore` decides what is tracked: `.gitignore`, `AGENTS.md`, `README.md`, `skill/`, `tests/`, `docs/`, `terminal/` and `proposal-2026-12-06/`. It also ignores secrets, keys and build or run output inside those folders (`.env`, `*.pem`, `*.key`, `*.bundle`, `*.log`, built binaries and the like). Never edit it; a new top-level path needs the lead.
 - **Leave your work uncommitted** in your worktree when you finish. Do not delete files you did not create.
 
 ## 5. Verification
