@@ -6,6 +6,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"encoding/base64"
@@ -65,6 +66,8 @@ type Agent struct {
 	streams   sync.WaitGroup
 	// slots holds one token per open or opening stream, at most maxStreams.
 	slots chan struct{}
+	// beatExit, a test seam, runs as a session's heartbeat goroutine returns.
+	beatExit func()
 }
 
 // ParseHub accepts only an https origin: a host and an optional numeric port,
@@ -92,7 +95,7 @@ func New(c Config) (*Agent, error) {
 	if !agentproto.ValidMachine(c.Machine) {
 		return nil, errors.New("--machine must be 1 to 24 letters, digits or hyphens")
 	}
-	if c.Key == nil || c.Key.Curve != elliptic.P256() {
+	if !validKey(c.Key) {
 		return nil, errors.New("a P-256 agent key is required")
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
@@ -140,6 +143,20 @@ func New(c Config) (*Agent, error) {
 	}
 	return &Agent{config: c, origin: origin, host: strings.TrimPrefix(origin, "https://"), transport: transport,
 		slots: make(chan struct{}, maxStreams)}, nil
+}
+
+// validKey: a P-256 key whose D is in [1, N-1] and whose X, Y are exactly D
+// times the base point (review 147 F13).
+func validKey(k *ecdsa.PrivateKey) bool {
+	if k == nil || k.Curve != elliptic.P256() || k.D == nil || k.X == nil || k.Y == nil || k.D.Sign() <= 0 || k.D.BitLen() > 256 {
+		return false
+	}
+	priv, err := ecdh.P256().NewPrivateKey(k.D.FillBytes(make([]byte, 32)))
+	if err != nil {
+		return false
+	}
+	pub, err := k.PublicKey.ECDH()
+	return err == nil && priv.PublicKey().Equal(pub)
 }
 
 var enrollCode = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)

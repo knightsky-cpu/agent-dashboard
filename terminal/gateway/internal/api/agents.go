@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
@@ -30,6 +31,10 @@ const (
 	// refused with 503 before the upgrade.
 	maxAgentHandshakes = 16
 )
+
+// agentReadyHook, a test seam, runs after an agent's link is registered and
+// before its "ready" is written.
+var agentReadyHook atomic.Pointer[func()]
 
 func agentError(w http.ResponseWriter, err error) {
 	switch {
@@ -121,7 +126,13 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 	}
 }
 
+// After Close the enrollment routes answer 503 before looking at the body
+// (review 148 M1).
 func (a *API) agentEnroll(w http.ResponseWriter, p payload) {
+	if a.config.Agents.Closed() {
+		refuse(w, 503, "unavailable")
+		return
+	}
 	pub, err := bin(p.PublicKey)
 	if err != nil {
 		refuse(w, 400, "bad_request")
@@ -136,6 +147,10 @@ func (a *API) agentEnroll(w http.ResponseWriter, p payload) {
 }
 
 func (a *API) agentEnrollFinish(w http.ResponseWriter, p payload) {
+	if a.config.Agents.Closed() {
+		refuse(w, 503, "unavailable")
+		return
+	}
 	ch, err := bin(p.Challenge)
 	sig, err2 := bin(p.Signature)
 	if err != nil || err2 != nil {
@@ -315,6 +330,9 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer link.Close()
+	if hook := agentReadyHook.Load(); hook != nil {
+		(*hook)()
+	}
 	wctx, wcancel := context.WithTimeout(ctx, agentHandshake)
 	err = c.Write(wctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ready"}))
 	wcancel()

@@ -233,12 +233,27 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 	// The read loop's context is not ctx: cancelling a Read drops the
 	// connection without a close frame, and stopping should say going-away.
 	conn, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// The heartbeat is stopped, and has returned, before any close begins:
+	// a ping must never cut a close handshake short (review 152 F1). Every
+	// way out of the session runs quiet.
+	beat, stopBeat := context.WithCancel(context.Background())
+	var beating sync.WaitGroup
+	beating.Add(1)
+	go func() {
+		defer beating.Done()
+		a.heartbeat(beat, c, raw)
+		if a.beatExit != nil {
+			a.beatExit()
+		}
+	}()
+	quiet := func() { stopBeat(); beating.Wait() }
+	defer quiet()
 	stopped := make(chan struct{})
 	defer close(stopped)
 	go func() {
 		select {
 		case <-ctx.Done():
+			quiet()
 			closeWithin(c, raw, websocket.StatusGoingAway, cancel)
 		case <-stopped:
 		}
@@ -246,11 +261,6 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 	var handlers sync.WaitGroup
 	defer handlers.Wait()
 	defer cancel()
-	handlers.Add(1)
-	go func() {
-		defer handlers.Done()
-		a.heartbeat(conn, c, raw)
-	}()
 	slots := make(chan struct{}, maxHandlers)
 	for {
 		kind, b, err := c.Read(conn)
@@ -259,6 +269,7 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 		}
 		f, derr := agentproto.Decode(b)
 		if kind != websocket.MessageText || derr != nil {
+			quiet()
 			closeWithin(c, raw, websocket.StatusPolicyViolation, cancel)
 			return true, errRefused
 		}
@@ -291,31 +302,36 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 	}
 }
 
-// heartbeat pings the hub every PingInterval until conn ends. A pong later
+// heartbeat pings the hub every PingInterval until beat ends. A pong later
 // than PingTimeout means the link is gone even if the transport looks open
 // (a hub restarted behind a relayed path): the connection is dropped at
 // once, which ends the read loop, and Run dials again. The pong is read by
-// the session's read loop, which is always running while conn lasts.
-func (a *Agent) heartbeat(conn context.Context, c *websocket.Conn, raw *rawConns) {
+// the session's read loop, which is always running while the session lasts.
+func (a *Agent) heartbeat(beat context.Context, c *websocket.Conn, raw *rawConns) {
 	tick := time.NewTicker(a.config.PingInterval)
 	defer tick.Stop()
 	for {
 		select {
-		case <-conn.Done():
+		case <-beat.Done():
 			return
 		case <-tick.C:
 		}
-		ctx, cancel := context.WithTimeout(conn, a.config.PingTimeout)
+		ctx, cancel := context.WithTimeout(beat, a.config.PingTimeout)
 		err := c.Ping(ctx)
+		late := errors.Is(ctx.Err(), context.DeadlineExceeded)
 		cancel()
-		if conn.Err() != nil {
-			return // the session is already ending
+		if err == nil {
+			continue
 		}
-		if err != nil {
+		// Only a pong later than PingTimeout is a silent hub. Any other
+		// failure is the connection already ending (a clean close from the
+		// hub, or this agent stopping, which cancels beat first), and the
+		// read loop sees that itself.
+		if late {
 			a.config.Log("the hub did not answer a ping")
 			drop(c, raw)
-			return
 		}
+		return
 	}
 }
 

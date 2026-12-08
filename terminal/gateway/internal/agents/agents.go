@@ -108,6 +108,9 @@ type Registry struct {
 	closed bool
 	epoch  context.Context
 	cut    context.CancelFunc
+	// removeHook, a test seam, runs after Remove releases the lock and before
+	// it closes the removed agent's link and streams.
+	removeHook func()
 }
 
 func New(c Config) (*Registry, error) {
@@ -219,7 +222,7 @@ func decode(data []byte, hub string) (map[string]agent, error) {
 }
 
 // persistLocked saves when the durable state changed. It reports failure so
-// enrollment can be undone; removal stands and is saved again on the next change.
+// an enrollment or a removal can be undone: nothing stands unless it is saved.
 func (r *Registry) persistLocked() error {
 	if r.config.Save == nil {
 		return nil
@@ -282,6 +285,10 @@ func (r *Registry) BeginEnroll(value, machine string, publicKey []byte) ([]byte,
 	digest := sha256.Sum256([]byte(value))
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Shut down: unavailable (503), even with a code given out just before.
+	if r.closed {
+		return nil, ErrOffline
+	}
 	if r.stoppedLocked() {
 		return nil, ErrForbidden
 	}
@@ -311,7 +318,11 @@ func (r *Registry) FinishEnroll(challenge, signature []byte) error {
 	defer r.mu.Unlock()
 	e := r.enroll
 	r.enroll = nil
-	// Killed or shut down: the challenge is used up and nothing is stored (review 148 B1).
+	// Killed or shut down: the challenge is used up and nothing is stored
+	// (review 148 B1); shut down answers unavailable (503).
+	if r.closed {
+		return ErrOffline
+	}
 	if r.stoppedLocked() {
 		return ErrForbidden
 	}
@@ -361,7 +372,9 @@ func (r *Registry) Verify(p agentproto.Purpose, machine string, challenge []byte
 	return ok && verify(a.key, p, r.config.Origin, machine, challenge, stream, signature)
 }
 
-// Remove forgets an agent and ends its connection and streams at once.
+// Remove forgets an agent and ends its connection and streams at once. The
+// removal stands only once agents.json is saved: on a save error the agent
+// stays, connected, and Remove returns ErrOffline (review 145 F6).
 func (r *Registry) Remove(machine string) error {
 	if !agentproto.ValidMachine(machine) {
 		return ErrBadRequest
@@ -374,8 +387,15 @@ func (r *Registry) Remove(machine string) error {
 		return ErrNotFound
 	}
 	delete(r.agents, id)
-	_ = r.persistLocked()
+	if err := r.persistLocked(); err != nil {
+		r.agents[id] = a
+		r.mu.Unlock()
+		return ErrOffline
+	}
+	// The link leaves the map in this same locked step, so no request finds
+	// it between here and its Close (review 150 M5).
 	link := r.links[a.machine]
+	delete(r.links, a.machine)
 	var ended []*Stream
 	for s := range r.streams {
 		if s.machine == a.machine {
@@ -389,6 +409,9 @@ func (r *Registry) Remove(machine string) error {
 		}
 	}
 	r.mu.Unlock()
+	if r.removeHook != nil {
+		r.removeHook()
+	}
 	if link != nil {
 		link.Close()
 	}
@@ -526,6 +549,9 @@ func (l *Link) Deliver(f agentproto.Frame) bool {
 }
 
 func (r *Registry) request(ctx context.Context, machine string, f agentproto.Frame) (agentproto.Frame, error) {
+	// One time limit covers the write and the wait for the reply together
+	// (review 151 N1).
+	deadline := time.Now().Add(r.config.RequestTimeout)
 	r.mu.Lock()
 	l := r.links[machine]
 	// Killed or shut down, even before CloseAll has closed the links (review 148 B2).
@@ -561,7 +587,7 @@ func (r *Registry) request(ctx context.Context, machine string, f agentproto.Fra
 		forget()
 		return agentproto.Frame{}, ErrOffline
 	}
-	sctx, scancel := context.WithTimeout(context.Background(), r.config.RequestTimeout)
+	sctx, scancel := context.WithDeadline(context.Background(), deadline)
 	err := l.send(sctx, agentproto.Encode(f))
 	scancel()
 	if err != nil {
@@ -569,7 +595,7 @@ func (r *Registry) request(ctx context.Context, machine string, f agentproto.Fra
 		l.Close()
 		return agentproto.Frame{}, ErrOffline
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.config.RequestTimeout)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	select {
 	case res := <-ch:

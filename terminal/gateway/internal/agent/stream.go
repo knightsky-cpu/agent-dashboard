@@ -220,6 +220,13 @@ func (p *pipe) write(t Terminal) {
 			return
 		case in = <-p.queue:
 		}
+		// The stream may have ended while a frame was waiting: done wins, and
+		// nothing queued reaches the PTY after it (review 152 F6).
+		select {
+		case <-p.done:
+			return
+		default:
+		}
 		if in.rows != 0 {
 			if err := t.Resize(in.rows, in.cols); err != nil {
 				p.end(websocket.StatusGoingAway)
