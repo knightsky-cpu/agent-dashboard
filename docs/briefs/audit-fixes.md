@@ -440,3 +440,26 @@ F6 | blocking | skill/scripts/collector.py:237-266,322-331 | Code defect (privac
 F7 | blocking | skill/scripts/collector.py:291-345,219-270 | Code defect (privacy leak): _validate_state leaves state["procs"] unvalidated (and _clean_data leaves proc.start/proc.exit label unvalidated), so pre-FC1b F16 dirty labels in state.json are still published in proc.exit after upgrade | Pre-FC1b `probe.claude_register()` allowed dirty register names into `procs[].label`, which `sample_once()` saved in `state.json["procs"]`. `_validate_state()` validates `claude` and `codex` but ignores `procs`, and `_clean_data("proc.exit", ...)` applies only `_cap_strings`. Reproduced on 2fe10e4: seeding `state.json["procs"]["4242:k1"] = {"pid": 4242, "start": 100.0, "tool": "claude", "label": "deploy 192.0.2.9"}`, reopening `Spool`, and running `sample_once()` with empty `procs` emitted `proc.exit` with `"label": "deploy 192.0.2.9"`.
 F8 | minor | skill/scripts/account_reader.py:198 | Incomplete F19 fix: Reader.close() still checks isinstance(self.runner, CommandRunner) instead of af.CommandRunner | F19 widened `Reader.ignored()` (line 51) to `af.CommandRunner`, but `Reader.close()` (line 198) still checks the subclass `CommandRunner`. Reproduced on 2fe10e4: `runner = ar.af.CommandRunner(); ar.Reader(temp, runner=runner).close()` leaves `runner.closed.is_set() == False` and does not kill active child groups on shutdown.
 F9 | minor | skill/scripts/probe.py:686-697,378-380 | Pre-existing probe paths outside F15/F16 brief scope still publish addresses, emails, and tmux path strings | In `probe.processes()`, fallback labels from `tmux_panes()` and `short_folder(cwd)` check only `label.strip() in USER_NAMES` (line 694) with no `_address_free` or charset check; `_wt_record` (`probe.py:379`) and `_worktree_data` (`collector.py:155`) likewise omit `_address_free`. Reproduced on 2fe10e4: patched `probe.processes()` with `cwd="/synthetic/deploy 192.0.2.9"` published `label="deploy 192.0.2.9"`, and with `tmux_panes={4242: "ssh 192.0.2.9"}` published `label="ssh 192.0.2.9"` (tmux names may also contain `/` and `@`).
+
+## Pass FC1d · F4 only: a cache that cannot hide a real change (lane FC)
+
+FC1c (committed) fixed review 182's F1 to F3 and F5 to F9. It rightly stopped on F4: the FC1c design appends without de-duplication when the lock times out. That leaves the cached fingerprint stale, so a later reading equal to the stale cache would be suppressed, and a real revert lost. The lead settles the missing rule.
+
+**Files:** `skill/scripts/statusline_observer.py` and its tests.
+
+**Design (required):**
+- After every locked append, the cache file `accounts-<provider>.last` records three things: the reading's fingerprint, the time, and the inbox file's identity and size (`st_dev`, `st_ino`, `st_size`), read after the append.
+- **Fresh cache.** A cached fingerprint may suppress a reading only when all of these hold:
+  - the lock is held;
+  - the current inbox file's dev, ino and size match the recorded ones exactly;
+  - the fingerprint is equal;
+  - less than 60 s has passed, and the clock has not gone backward.
+- **Anything else counts as stale, and the reading is written:** a missing inbox, any mismatch, a lock timeout, or a damaged cache.
+- **The fallback path** (lock not had within 2 s) appends without reading or updating the cache. Its append changes the inbox size, so the next locked caller sees the mismatch and writes.
+- **One lock** covers read, compare, append and the cache update. There is no separate invalidate path.
+- **RED first:** the three scratch reproductions FC1c left in `.tmp/lane-fc/test_f4_design.py`:
+  - equal-timestamp interleave;
+  - replaced inode;
+  - a fallback without invalidation.
+  Move them into a real test file, `tests/test_fix_fc_review182_f4.py`. Each must fail on the current code and pass after the change.
+- Keep every other FC1, FC1b and FC1c test green, and keep the code Python 3.9 compatible.
