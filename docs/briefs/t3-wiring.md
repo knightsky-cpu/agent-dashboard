@@ -92,6 +92,13 @@ Report to `.tmp/lane-gw/report-w1.md`.
    - `POST /api/pair/finish {grant, label, challenge, clientDataJSON, attestationObject}` returns `{device}` and sets the cookie.
 3. **The W1–W2 API contract** later in this file is binding. W2 is already built against it.
 
+**W1 stop 3 resolution (lead, 2026-12-08): loopback listeners in the sandbox.** The Charlie sandbox denies binding a loopback listener. That is known, and it is not a stop. Every earlier gateway pass met it, and the lead reruns those tests outside the sandbox.
+- Run the suites with the listener-dependent tests skipped (for example `go test ./... -skip '<pattern>'`, or the `wsterm` package left out), and keep going.
+- Write your own listener-dependent tests: the end-to-end `httptest.NewServer` flow and the WebSocket echo. When the sandbox denies the bind, they report a skip with a clear message.
+- Use `httptest.NewRecorder`, with no listener, for every route test that can do without one.
+- List every test you could not run under "Not run". The lead runs them on the Mac.
+- A sandbox denial of anything else is still a stop.
+
 ## Later passes (proposal; briefed when W1 lands)
 
 - **W1b:** a registry state file in the state dir (devices and passkeys survive a restart; sessions do not).
