@@ -227,3 +227,65 @@ Tests: RED first.
 - Geometry at the four sizes.
 
 Lead visual check in the Duo simulator before review. Page bar. Report to `.tmp/lane-pw-v/report-pw4.md`.
+
+## Pass PW4b · Systems and Circuit as the workshop drew them (lane PW-V; page bar; base main)
+
+Owner, 2026-12-08: "systems and circuit do not look like the workshops i agreed to". The owner approved this rebuild ("Yes, rebuild PW4b").
+
+The lead compared the owner's screenshots of the live views on the Duo's inner screen with the references at the same size. Two causes:
+- **The build drifted from the references.**
+- **Real data is shaped unlike the sample.** One machine reports about 40 worktrees, nearly all with no agent, and most agents carry no `wt` link because they run in folders the collectors are not told about.
+
+This pass makes both views look like `.tmp/lane-pw-v/reference/b-systems.js` and `d-circuit.js` (with `shared/`) on real-shaped data. No server, route, collector or Python change. The files are PW4's list, plus `tests/fixtures/p4/` and `tests/tools/ops_dev_server.py` (fixture selection only, if it needs it).
+
+1. **A real-shaped fixture (blocking, first).** Add `tests/fixtures/p4/live-crowded.json` (invented names only), loadable with `ops_dev_server.py --live`:
+   - five machines;
+   - one machine with 40 worktrees: `main` with one busy agent, two lanes with agents, and 37 with none, of mixed ages;
+   - two machines whose 6–10 agents mostly carry no `wt` key in an otherwise link-reporting sample;
+   - one machine with links not reported;
+   - one stale machine;
+   - a waiting agent, and a failed tool event.
+
+   The views must render from it through the dev server. Name the exact URL in the report.
+2. **Circuit: layout (blocking).** Boards fill the region in a grid, as the reference shows:
+   - two columns at 669 × 951 and 786 × 669, one column at 382 × 562, and up to four at 1440 × 900;
+   - each board's height follows its content;
+   - the busiest boards go first, and the order holds steady between updates.
+
+   The MAIN bus runs along the top, with the operator card at the top right. Branch labels sit on the trace at the left (`main`, the branch, or `@` plus 7 hex characters), never inside the chip.
+3. **Circuit: chips (blocking), as the reference shows:**
+   - the chip's first line names the repository and the folder's tail;
+   - then one row per linked agent: an LED in its status colour, the role letter, the agent name (with an ellipsis if long), and at the right its current tool, or "waiting" in amber, or "idle" dimmed;
+   - the chip grows with its rows; past the room available, the last row reads "+N agents".
+
+   Each board header reads as the reference: the name, then "N busy · N wait · N idle · N off", and a stale stamp where it applies.
+4. **Circuit: loose agents and idle worktrees (blocking).**
+   - Agents with no worktree link sit as rows on one "no worktree" chip on their board, with the same row format. They are never letters in the header.
+   - Worktrees with no agent: at most three dashed rows, the newest first ("branch · no agent · age"), then a single "+N idle worktrees" row.
+   - With links not reported, the board says "links not reported" and shows no orphans (as PW3b).
+5. **Systems: orbits and planets (blocking), as the reference shows:**
+   - each planet's orbit is a thin visible ellipse around its star;
+   - planets are drawn for `main`, for every worktree with a linked agent, and for at most three worktrees with no agent (the newest, dashed, with their age); the rest become one "+N idle worktrees" label in the system;
+   - never a cloud of circles, and no hatched fill;
+   - labels sit beside their planets without overlapping, as in the reference.
+6. **Systems: moons (blocking).**
+   - Agents linked to a worktree orbit its planet.
+   - Agents with no link orbit the star on visible rings, the same size as the reference's moons. They are never specks on the star's disc.
+   - A full ring ends in "+N" (review 159 M1: `moonsMore` must be drawn).
+   - Each system's header shows its counts as in the reference, and the busiest systems get more room.
+7. **Review 159 minors (blocking here):**
+   - M1 (above);
+   - M2: a Circuit row's "no agent" text and its dashes follow each worktree's own `orphan` flag;
+   - M3: `failAt` is clamped like the Board's.
+8. **Kept from PW4:** the view switch, URL and reload behaviour, cards and the tap guard, the keyboard mirror (every agent and every worktree, including those grouped into "+N"), the motion rules, no content (D8), and a document height that never changes. Board behaviour is unchanged.
+
+Tests: RED first. On both the PW4 fixture and `live-crowded.json`, at the four sizes:
+- grid columns, and chip rows by status;
+- the loose chip;
+- the idle-worktree grouping and its "+N";
+- orbit ellipses present, and planet selection;
+- loose moons on the star's rings;
+- no overlaps, and text at least 11 px;
+- the keyboard mirror complete.
+
+Lead check before review: each view next to its reference at the four sizes, on both fixtures, through the dev server. Page bar. Report to `.tmp/lane-pw-v/report-pw4b.md`.
