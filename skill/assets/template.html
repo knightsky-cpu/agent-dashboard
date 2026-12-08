@@ -2,50 +2,48 @@
 <title>__TITLE__</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 /* VOICE work, a night-shift operations console for the person's own machines
    IDEA a network operations wallboard: switch, three host hubs, agents patched in as nodes on circuit traces
    PICTURE the topology itself: backbone from the switch to each machine, a trace bus down each machine, every agent a node on a branch
    COLOUR matte black ground (#0b0b0b, faint grid, no glow), one neon per machine in order (cyan, magenta, lime, violet, coral, mint); amber for review, orange for waiting
-   TYPE Chakra Petch for names and figures + IBM Plex Sans for text
+   TYPE local monospace for names and figures + system sans-serif for text
    LAYOUT laptop: title strip with totals, switch centred, three machine columns side by side; phone: one machine after another, agents in one column */
 :root{color-scheme:dark;--bg:#0b0b0b;--panel:#0a0d1c;--edge:#1c2340;--ink:#e8ecff;--dim:#8d96bf;--faint:#3a4268;--n1:#00e5ff;--review:#ffd21f;--wait:#ff7a2f;--idle:#5d678f;--maxw:1520px}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
 html,body{margin:0}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
-body{background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip;background-image:linear-gradient(#ffffff05 1px,transparent 1px),linear-gradient(90deg,#ffffff05 1px,transparent 1px);background-size:32px 32px,32px 32px}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;overflow-x:clip;background-image:linear-gradient(#ffffff05 1px,transparent 1px),linear-gradient(90deg,#ffffff05 1px,transparent 1px);background-size:32px 32px,32px 32px}
 .wrap{max-width:var(--maxw);margin:0 auto;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
 header{padding-block:28px 8px}
 .top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:20px 32px;align-items:flex-end}
 .top>:first-child{flex:1 1 22em}
 .top>.tot{flex:0 1 auto}
-h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing:-.02em;margin:0;text-shadow:0 0 18px #00e5ff55}
+h1{font:700 clamp(32px,4.4vw,50px)/1.05 ui-monospace,monospace;letter-spacing:-.02em;margin:0;text-shadow:0 0 18px #00e5ff55}
 .stamp{color:var(--dim);margin:8px 0 0;font-size:14px}
 .stamp b{color:var(--ink);font-weight:500}
 .tot{display:flex;flex-wrap:wrap;gap:10px}
 .tot div{border:1px solid var(--edge);background:#0a0d1ccc;padding:8px 14px;border-radius:6px;min-width:6.2em}
-.tot b{display:block;font:700 28px/1.1 "Chakra Petch",sans-serif;white-space:nowrap}
+.tot b{display:block;font:700 28px/1.1 ui-monospace,monospace;white-space:nowrap}
 .tot span{color:var(--dim);font-size:13px}
 .net{position:relative;padding-block:18px 36px}
 .net>svg.bb{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
 .sw{position:relative;z-index:1;margin:0 auto 46px;width:max-content;max-width:100%;border:1px solid #6d7bd0;background:#0b0f26;border-radius:8px;padding:8px 18px;text-align:center;box-shadow:0 0 22px #6d7bd044}
-.sw b{font:600 16px "Chakra Petch",sans-serif;letter-spacing:.02em}
+.sw b{font:600 16px ui-monospace,monospace;letter-spacing:.02em}
 .sw span{display:block;color:var(--dim);font-size:13px}
 .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;align-items:start}
 .cl{position:relative;--c:var(--n1)}
 .cl>svg.tr{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
 .hub{position:relative;z-index:1;border:1px solid var(--c);background:linear-gradient(180deg,color-mix(in srgb,var(--c) 14%,var(--panel)),var(--panel));border-radius:10px;padding:14px 16px 12px;box-shadow:0 0 0 1px #0008 inset,0 0 26px color-mix(in srgb,var(--c) 30%,transparent)}
-.hub h2{margin:0;font:700 30px/1.05 "Chakra Petch",sans-serif;letter-spacing:-.01em;color:var(--c);text-shadow:0 0 14px color-mix(in srgb,var(--c) 60%,transparent)}
+.hub h2{margin:0;font:700 30px/1.05 ui-monospace,monospace;letter-spacing:-.01em;color:var(--c);text-shadow:0 0 14px color-mix(in srgb,var(--c) 60%,transparent)}
 .hub .role{margin:2px 0 10px;color:var(--dim);font-size:14px}
 .g{display:grid;grid-template-columns:4.2em minmax(0,1fr) auto;gap:4px 10px;align-items:center;font-size:13px}
 .g .lb{color:var(--dim)}
 .bar{height:8px;border-radius:4px;background:#ffffff10;overflow:hidden}
 .bar i{display:block;height:100%;border-radius:4px;background:var(--c);box-shadow:0 0 10px var(--c)}
 .bar i.hot{background:var(--wait);box-shadow:0 0 10px var(--wait)}
-.g .v{font:600 14px "Chakra Petch",sans-serif;white-space:nowrap;text-align:right}
+.g .v{font:600 14px ui-monospace,monospace;white-space:nowrap;text-align:right}
 .g .sub{grid-column:2/4;color:var(--dim);margin-top:-2px}
 .cnt{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:10px;font-size:13px;color:var(--dim)}
 .cnt b{color:var(--ink);font-weight:600}
@@ -55,7 +53,7 @@ h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing
 .dt[aria-expanded="true"]::before{transform:none}
 .dt:focus-visible{outline:2px solid var(--c);outline-offset:3px;border-radius:3px}
 .hd{margin-top:8px;border-top:1px dashed var(--edge);padding-top:8px;cursor:default}
-.hd h4{margin:0 0 4px;font:600 12px "Chakra Petch",sans-serif;color:var(--dim)}
+.hd h4{margin:0 0 4px;font:600 12px ui-monospace,monospace;color:var(--dim)}
 .cores{display:flex;gap:2px;height:30px;margin-bottom:8px}
 .cores span{flex:1;height:100%;background:#ffffff10;border-radius:2px;display:flex;align-items:flex-end;overflow:hidden}
 .cores i{display:block;width:100%;background:var(--c);box-shadow:0 0 6px var(--c)}
@@ -72,7 +70,7 @@ h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing
 .cl:has(.ag.sel) .ags{z-index:30}
 .ag.sel{border-color:var(--c);transform:scale(1.25);z-index:20;background:#0b0f22;box-shadow:0 22px 60px #000d,0 0 26px color-mix(in srgb,var(--c) 40%,transparent)}
 .ah{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
-.nm{font:600 15px/1.2 "Chakra Petch",sans-serif;color:var(--ink)}
+.nm{font:600 15px/1.2 ui-monospace,monospace;color:var(--ink)}
 .st{font-size:12px;white-space:nowrap;padding:1px 7px;border-radius:9px;border:1px solid currentColor}
 .s-busy .st{color:var(--c)}
 .s-review .st{color:var(--review)}
@@ -91,7 +89,7 @@ h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing
 .pd{display:none;margin-top:8px;border-top:1px dashed var(--edge);padding-top:7px}
 .ag.sel .pd{display:block}
 .ag.sel .pr{display:none}
-.pd h4{margin:0 0 4px;font:600 12px "Chakra Petch",sans-serif;color:var(--dim)}
+.pd h4{margin:0 0 4px;font:600 12px ui-monospace,monospace;color:var(--dim)}
 .pd .row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1px 10px;font-size:12px;line-height:1.45;padding:5px 0;border-bottom:1px solid #ffffff0d}
 .pd .row:last-child{border-bottom:0}
 .pd .row span{color:var(--dim)}
@@ -112,14 +110,8 @@ h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing
 .ul{margin:6px 0 0;padding-left:16px;font-size:12px;color:#c9d0f0;line-height:1.45}
 .ag.unrec:not(.sel) .ul li:nth-child(n+4){display:none}
 .live{color:#0b0f26;background:var(--n1);font-weight:700;padding:1px 8px;border-radius:9px;margin-right:4px;box-shadow:0 0 12px var(--n1)}
-.phone{margin-top:12px;font:600 14px "Chakra Petch",sans-serif;color:var(--n1);background:transparent;border:1px solid var(--n1);border-radius:6px;padding:8px 14px;min-height:40px;cursor:pointer}
-.phone:hover,.phone:focus-visible{background:color-mix(in srgb,var(--n1) 14%,transparent);outline:none}
-.qr{margin-top:12px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;max-width:560px}
-.qr #qrImg{background:#fff;padding:10px;border-radius:8px;line-height:0}
-.qr #qrImg img,.qr #qrImg svg{width:180px;height:180px}
-.qr p{margin:0;color:var(--dim);font-size:13px;flex:1 1 200px}
 .chat{border-top:1px solid var(--edge);padding-block:22px 34px}
-.chat h2{margin:0 0 4px;font:700 26px/1.1 "Chakra Petch",sans-serif;color:var(--ink)}
+.chat h2{margin:0 0 4px;font:700 26px/1.1 ui-monospace,monospace;color:var(--ink)}
 .chat .sub{color:var(--dim);font-size:13px;margin:0 0 14px}
 .feed{display:grid;gap:10px;max-width:980px}
 .msg{border:1px solid var(--edge);border-left:3px solid var(--idle);background:#090c1bee;border-radius:8px;padding:9px 12px;cursor:pointer}
@@ -127,7 +119,7 @@ h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing
 .msg.claude{border-left-color:#9d7bff}
 .msg.question{border-left-color:var(--review)}
 .msg.answer{border-left-color:var(--wait)}
-.msg .mh{display:flex;justify-content:space-between;gap:10px;font:600 13px "Chakra Petch",sans-serif;color:var(--dim)}
+.msg .mh{display:flex;justify-content:space-between;gap:10px;font:600 13px ui-monospace,monospace;color:var(--dim)}
 .msg .who{color:var(--ink)}
 .msg .mb{margin:5px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5;color:#d4daf5;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
 .msg{transition:transform .18s ease,box-shadow .18s ease;transform-origin:top center;position:relative}
@@ -149,7 +141,7 @@ h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing
 @keyframes flow{to{stroke-dashoffset:-26}}
 .legend{display:flex;flex-wrap:wrap;gap:8px 22px;color:var(--dim);font-size:13px;border-top:1px solid var(--edge);padding-block:16px 30px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
-.legend .k{font-family:"Chakra Petch",sans-serif;color:var(--ink)}
+.legend .k{font-family:ui-monospace,monospace;color:var(--ink)}
 @media (prefers-reduced-motion:reduce){.pk{animation:none;opacity:0}.ag,.msg{transition:none}}
 @media (max-width:1180px){.cols{grid-template-columns:minmax(0,1fr);gap:48px}.net{padding-left:16px}.ags{grid-template-columns:repeat(3,minmax(0,1fr));column-gap:22px}}
 @media (max-width:900px){.ags{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:40px}}
@@ -163,8 +155,6 @@ h1{font:700 clamp(32px,4.4vw,50px)/1.05 "Chakra Petch",sans-serif;letter-spacing
     <div>
       <h1 id="h1">__TITLE__</h1>
       <p class="stamp" id="stamp">Loading snapshot</p>
-      <button type="button" class="phone" id="phoneBtn" hidden>Open on phone</button>
-      <div class="qr" id="qr" hidden><div id="qrImg"></div><p>Scan with the iPhone camera on the same Wi-Fi. The link carries this dashboard's private key, so share it with no one else.</p></div>
     </div>
     <div class="tot" id="tot"></div>
   </div>
@@ -328,7 +318,7 @@ const procDetail = (ps, hasProcs) => {
   const head = '<h4>' + (LIVE ? 'Processes now' : 'Processes at snapshot') + '</h4>';
   if (!ps.length) return '<div class="pd">' + head + '<div class="none">No matching agent process is running on this machine.</div></div>';
   return '<div class="pd">' + head + ps.map(p =>
-    '<div class="row"><span>Tool</span><b>' + esc(p.tool) + (p.n > 1 ? ' (' + p.n + ' processes)' : '') + '</b>'
+    '<div class="row"><span>Tool</span><b>' + esc(p.tool) + (p.n > 1 ? ' (' + esc(p.n) + ' processes)' : '') + '</b>'
     + '<span>Session</span><b>' + esc(p.label) + '</b>'
     + (p.state ? '<span>State</span><b>' + esc(p.state) + '</b>' : '')
     + (p.act ? '<span>Activity</span><b>' + esc(actLabel(p, ACT)) + (p.quiet != null ? ', last active ' + esc(ago(p.quiet)) : '') + '</b>' : '')
@@ -421,7 +411,7 @@ const renderAll = () => {
     const running = hasProcs ? x.procs.reduce((s, p) => s + (p.n || 1), 0) : null;
     const cnt = '<div class="cnt"><span><b>' + m.agents.length + '</b> agents</span><span><b>' + by('busy') + '</b> busy</span><span><b>' + by('review') + '</b> in review</span><span><b>' + (by('wait') + by('idle')) + '</b> waiting or idle</span>'
       + (by('off') ? '<span><b>' + by('off') + '</b> not running</span>' : '')
-      + (running === null ? '' : '<span><b>' + running + '</b> agent processes</span>') + '</div>';
+      + (running === null ? '' : '<span><b>' + esc(running) + '</b> agent processes</span>') + '</div>';
     const ags = m.agents.map(a => card(m, a, byAgent.has(a) ? byAgent.get(a) : [], hasProcs)).join('') + (rest.length ? unrecCard(m, rest) : '');
     const isF = folded.has(m.id), nAg = m.agents.length + (rest.length ? 1 : 0);
     return '<section class="cl' + (isF ? ' folded' : '') + '" style="--c:' + m.color + '" data-c="' + esc(m.id) + '"><svg class="tr" aria-hidden="true"></svg>'
@@ -548,21 +538,6 @@ render();
 document.addEventListener('visibilitychange', () => document.body.classList.toggle('paused', document.hidden));
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(drawAll);
 
-if (LIVE && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) {
-  const btn = document.getElementById('phoneBtn'), box = document.getElementById('qr');
-  fetch('phone.json' + location.search, {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(j => {
-    if (!j || !j.url) return;
-    btn.hidden = false;
-    btn.addEventListener('click', () => {
-      if (!box.hidden) { box.hidden = true; return; }
-      const draw = () => { try { const q = qrcode(0, 'M'); q.addData(j.url); q.make(); document.getElementById('qrImg').innerHTML = q.createSvgTag({cellSize: 4, margin: 2}); box.hidden = false; } catch (e) {} };
-      if (window.qrcode) draw();
-      else { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js'; s.integrity = 'sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1'; s.crossOrigin = 'anonymous'; s.referrerPolicy = 'no-referrer'; s.onload = draw; document.head.appendChild(s); }
-    });
-    // agent-dash --up opens the page with #phone: show the QR code straight away.
-    if (location.hash === '#phone') btn.click();
-  }).catch(() => {});
-}
 if (LIVE && D.chat) {
   const chatBox = document.getElementById('chat'), feed = document.getElementById('feed');
   const WHO = {owner: 'You', claude: 'Planning', question: 'Question for you', answer: 'Your answer'};

@@ -3,6 +3,7 @@ import contextlib
 import copy
 import io
 import json
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -279,7 +280,8 @@ class HubSampleTests(unittest.TestCase):
                     handler.wfile = io.BytesIO()
                     handler.do_GET()
                     self.assertEqual(handler.send_response.call_args, mock.call(200))
-                    self.assertEqual(handler.wfile.getvalue(), live.STATE["page"])
+                    self.assertEqual(re.sub(rb' nonce="[A-Za-z0-9_-]+"', b"", handler.wfile.getvalue()),
+                                     live.STATE["page"])
                     page = handler.wfile.getvalue().decode()
                     self.assertIn('"machines"', page)
                     self.assertNotIn('"collector"', page)
@@ -297,8 +299,7 @@ class HubSampleTests(unittest.TestCase):
             render = stack.enter_context(mock.patch.object(build, "render", wraps=build.render))
             self.assertEqual(build.main(), 0)
         data = render.call_args.args[0]
-        self.assertEqual(data["machines"], [{"id": "lane-1", "host": "none"},
-                                            {"id": "lane-2", "host": "none"}])
+        self.assertEqual(data["machines"], [{"id": "lane-1"}, {"id": "lane-2"}])
         self.assertNotIn("chat", data)
         page = (self.temp / "agent-dashboard.html").read_text()
         self.assertNotIn('"collector"', page)

@@ -171,6 +171,8 @@ class OpsWiringTests(unittest.TestCase):
             ):
                 with self.subTest(path=path, options=options):
                     headers = self.assert_ok(self.request(path, **options), kind, body)
+                    if kind == "text/html; charset=utf-8":
+                        self.assertIn("default-src 'self'", headers.pop("Content-Security-Policy"))
                     self.assertEqual(headers, dict(BASE_HEADERS, **{
                         "Content-Type": kind, "Content-Length": str(len(body))}))
             read.assert_called_once_with("invented")

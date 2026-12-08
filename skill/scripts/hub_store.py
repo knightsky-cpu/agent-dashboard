@@ -13,6 +13,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lab_address import _address_free
+from snapshot import clean_procs
 
 
 _account_spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).resolve().with_name("accounts_feed.py"))
@@ -266,6 +267,10 @@ def _data(kind, data, adapter=None):
                         max_depth=6)
         if len(_json(result).encode("utf-8")) > 65536:
             raise ValueError("sample too large")
+        if "procs" in result:
+            # Validate the original fields: generic string truncation must not
+            # turn a malformed group into an accepted one.
+            result["procs"] = _clean(clean_procs(data["procs"]), depth=2, max_depth=6)
         return result
     elif kind == "collector.start":
         result = required({"version": string, "python": string,

@@ -22,3 +22,23 @@ metrics.json
 __pycache__/
 .worktrees/
 .tmp/
+
+# Guards inside allowed folders: secrets, keys and build or run output never get tracked.
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+id_rsa*
+id_ed25519*
+*.bundle
+*.log
+*.sqlite
+*.db
+node_modules/
+/terminal/gateway/labterm
+/terminal/gateway/labterm-agent
+/terminal/gateway/bin/
+*.test
+*.out
