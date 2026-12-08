@@ -1,10 +1,7 @@
 """Opt-in per-machine account worker. Only the collector writes the spool."""
 import importlib.util
-import os
 from pathlib import Path
 import random
-import selectors
-import signal
 import subprocess
 import threading
 import time
@@ -51,7 +48,7 @@ class Reader:
         return 30 * max(0, min(1, self.jitter()))
 
     def ignored(self, pid):
-        return isinstance(self.runner, CommandRunner) and self.runner.ignored(pid)
+        return isinstance(self.runner, af.CommandRunner) and self.runner.ignored(pid)
 
     def _job(self, name, argv, parse):
         error, result = None, None

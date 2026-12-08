@@ -403,7 +403,7 @@ def _command_target(candidate, uid, private_gid, directory=False):
     current = Path("/")
     if not _trusted_directory(current.lstat(), uid, private_gid):
         return None
-    pending = deque(str(candidate).split("/"))
+    pending = deque(part for part in str(candidate).split("/") if part)
     hops = 0
     while pending:
         part = pending.popleft()
@@ -422,7 +422,7 @@ def _command_target(candidate, uid, private_gid, directory=False):
             link = os.readlink(target)
             if link.startswith("/"):
                 current = Path("/")
-            pending.extendleft(reversed(link.split("/")))
+            pending.extendleft(reversed([part for part in link.split("/") if part]))
         elif pending:
             if not _trusted_directory(info, uid, private_gid):
                 return None
@@ -436,7 +436,7 @@ def _command_target(candidate, uid, private_gid, directory=False):
                     or not os.access(target, os.X_OK)):
                 return None
             return str(target)
-    return None
+    return str(current) if directory else None
 
 
 def resolve_command(name):
@@ -516,7 +516,7 @@ def _trusted_interpreter(executable, environment, depth=0):
         interpreter = _command_target(words[0], uid, private_gid)
         if interpreter is None:
             return False
-        if os.path.basename(interpreter) == "env":
+        if os.path.basename(words[0]) == "env" or os.path.basename(interpreter) == "env":
             # Support the standard env NAME and env -S NAME [args] forms.
             args = words[1:]
             if args and args[0] == "-S":

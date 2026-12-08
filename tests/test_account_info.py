@@ -263,7 +263,7 @@ class ReaderTests(unittest.TestCase):
             command.write_text("#!/bin/sh\nprintf '{}'\n")
             command.chmod(0o700)
         self.module = load("account_reader")
-        self.killpg = self.stack.enter_context(patch.object(self.module.os, "killpg"))
+        self.killpg = self.stack.enter_context(patch.object(self.module.af.os, "killpg"))
         self.af = self.module.af
         self.calls = []
         self.answers = {
@@ -684,7 +684,7 @@ class ReaderTests(unittest.TestCase):
         ready.__enter__ = Mock(return_value=ready)
         ready.__exit__ = Mock(return_value=False)
         ready.select.return_value = [True]
-        with patch.object(self.module.selectors, "DefaultSelector", return_value=ready), \
+        with patch.object(self.module.af.selectors, "DefaultSelector", return_value=ready), \
                 patch.object(subprocess, "Popen", return_value=process) as popen:
             self.assertEqual(runner(list(self.af.CLAUDE_ACCOUNT_ARGV), 30, self.temp), (0, b"{}"))
         args, options = popen.call_args
@@ -700,7 +700,7 @@ class ReaderTests(unittest.TestCase):
         self.assertFalse(runner.ignored(321))
         # A true cap reads at most cap+1; it kills/waits its own child.
         process.stdout.read1.side_effect = lambda count: b"x" * count
-        with patch.object(self.module.selectors, "DefaultSelector", return_value=ready), \
+        with patch.object(self.module.af.selectors, "DefaultSelector", return_value=ready), \
                 patch.object(subprocess, "Popen", return_value=process):
             code, out = runner(list(self.af.AGY_USAGE_ARGV), 30, self.temp)
         self.assertGreater(len(out), self.af.OUTPUT_CAP)
@@ -718,7 +718,7 @@ class ReaderTests(unittest.TestCase):
         ready.select.return_value = []
         runner = self.module.CommandRunner(start_key=lambda pid: "250")
         self.temp.chmod(0o755)
-        with patch.object(self.module.selectors, "DefaultSelector", return_value=ready), \
+        with patch.object(self.module.af.selectors, "DefaultSelector", return_value=ready), \
                 patch.object(subprocess, "Popen", return_value=process):
             self.assertEqual(runner(list(self.af.CLAUDE_USAGE_ARGV), 30, self.temp), (None, b""))
         self.assertTrue(self.killpg.called)
@@ -1197,6 +1197,7 @@ class CollectorAccountTests(CollectorCase):
     def setUp(self):
         super().setUp()
         self.config()
+        self.home.chmod(0o700)
         self.clock = FakeClock()
 
     def events(self):
@@ -1295,7 +1296,7 @@ class CollectorAccountTests(CollectorCase):
         self.assertEqual(starts, ["synthetic-200"])
         probe = fake_probe([dict(pids=[2 ** 80, 321], tool="claude", label="lane-1")])
         runner.active[123] = Mock(pid=123, returncode=None)
-        with patch.object(self.collector.ar.os, "getpgid", side_effect=OverflowError):
+        with patch.object(self.collector.ar.af.os, "getpgid", side_effect=OverflowError):
             self.collector.sample_once(writer, probe, False, lambda pid: "key", lambda pid: 1, 100, 50, ignored=runner.ignored)
         sample = next(e for e in self.events() if e["kind"] == "host.sample")
         self.assertIsInstance(sample["data"]["procs"], list)
@@ -1797,7 +1798,7 @@ class CommandLifecycleTests(unittest.TestCase):
         process = Mock(pid=5000, returncode=0, stdout=io.BytesIO(b""))
         process.wait.return_value = 0
         with patch.object(subprocess, "Popen", return_value=process), \
-                patch.object(self.module.selectors, "DefaultSelector") as selector:
+                patch.object(self.module.af.selectors, "DefaultSelector") as selector:
             selector.return_value.__enter__.return_value.select.return_value = [True]
             self.assertEqual(runner(self.module.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp), (0, b""))
         self.assertEqual(len(runner.pids), 4096)
@@ -1818,14 +1819,14 @@ class CommandLifecycleTests(unittest.TestCase):
     def test_tracked_pid_with_missing_current_start_key_stays_ignored(self):
         runner = self.module.CommandRunner(start_key=lambda pid: None)
         runner.pids[321] = "old"
-        with patch.object(self.module.os, "getpgid", side_effect=AssertionError("direct pid needs no group lookup")):
+        with patch.object(self.module.af.os, "getpgid", side_effect=AssertionError("direct pid needs no group lookup")):
             self.assertTrue(runner.ignored(321))
         runner.start_key = lambda pid: "new"
         self.assertFalse(runner.ignored(321))
 
     def test_normal_completion_never_signals_reaped_group(self):
         argv = self.command("print('ok')")
-        with patch.object(self.module.os, "killpg") as kill:
+        with patch.object(self.module.af.os, "killpg") as kill:
             self.assertEqual(self.module.CommandRunner()(argv, 2, self.temp), (0, b"ok\n"))
         kill.assert_not_called()
 
@@ -1835,24 +1836,24 @@ class CommandLifecycleTests(unittest.TestCase):
         zombie = Mock(pid=322, returncode=None)
         live = Mock(pid=323, returncode=None)
         runner.active = {process.pid: process for process in (reaped, zombie, live)}
-        with patch.object(self.module.os, "killpg", side_effect=[PermissionError(), None]) as kill:
+        with patch.object(self.module.af.os, "killpg", side_effect=[PermissionError(), None]) as kill:
             runner.close()
         self.assertEqual([call.args[0] for call in kill.call_args_list], [322, 323])
 
     def test_ignored_handles_hostile_ids_and_group_lookup_errors(self):
         runner = self.module.CommandRunner()
-        with patch.object(self.module.os, "getpgid", side_effect=AssertionError("no active group")):
+        with patch.object(self.module.af.os, "getpgid", side_effect=AssertionError("no active group")):
             for pid in (321, 2 ** 80, 0, -1, None, "321", True, []):
                 self.assertFalse(runner.ignored(pid))
         runner.active[321] = Mock(pid=321, returncode=None)
         for error in (OverflowError(), PermissionError(), ProcessLookupError()):
-            with patch.object(self.module.os, "getpgid", side_effect=error):
+            with patch.object(self.module.af.os, "getpgid", side_effect=error):
                 self.assertFalse(runner.ignored(999))
         runner.pids[322] = "old"
         for error in (OverflowError(), PermissionError(), ProcessLookupError()):
             with patch.object(runner, "start_key", side_effect=error):
                 self.assertFalse(runner.ignored(322))
-        with patch.object(self.module.os, "getpgid", return_value=321):
+        with patch.object(self.module.af.os, "getpgid", return_value=321):
             self.assertTrue(runner.ignored(999))
 
     def test_symlinked_entrypoints_find_real_siblings(self):

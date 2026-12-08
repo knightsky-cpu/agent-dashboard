@@ -234,6 +234,17 @@ def _clean_data(kind, data, adapter=None):
     if kind.startswith("session.") and data.get("harness") == "codex":
         keys = {"harness", "session_id", "version"}
     cleaned = {key: value for key, value in data.items() if key in keys}
+    if kind.startswith(("session.", "turn.")) or kind in ("token.usage", "compaction"):
+        if cleaned.get("harness") not in ("claude", "codex", "agy"):
+            raise ValueError("invalid session harness")
+        for key in ("session_id", "turn_id"):
+            if key in cleaned and not _hook_check(cleaned[key], "id"):
+                raise ValueError("invalid session identifier")
+        for key in ("proc_start", "version", "name", "status", "kind", "entrypoint"):
+            if key in cleaned:
+                form = "id" if key in ("proc_start", "version") else "name"
+                if not _hook_check(cleaned[key], form):
+                    cleaned[key] = ""
     if kind == "token.usage" and type(cleaned.get("last_input_tokens")) is not int:
         cleaned.pop("last_input_tokens", None)
     if kind == "token.usage":
@@ -285,8 +296,40 @@ def _validate_state(state):
             or type(state.get("host_seq")) is not int or state["host_seq"] < 0
             or any(not isinstance(state.get(key), dict) for key in ("claude", "codex", "procs"))):
         raise ValueError("invalid state")
-    state["codex"] = {name: entry for name, entry in state["codex"].items()
-                      if _valid_codex_state(entry)}
+    claude = {}
+    for name, entry in state["claude"].items():
+        if (not isinstance(entry, dict) or entry.get("harness") != "claude"
+                or not _hook_check(entry.get("session_id"), "id")
+                or not _hook_check(entry.get("pid"), "pid")
+                or name != "%s:%s" % (entry["pid"], entry["session_id"])):
+            continue
+        cleaned = _clean_data("session.start", entry)
+        for key in ("version", "status", "name"):
+            cleaned.setdefault(key, "")
+        claude[name] = cleaned
+    state["claude"] = claude
+    codex = {}
+    for name, entry in state["codex"].items():
+        if not _valid_codex_state(entry):
+            continue
+        entry = dict(entry)
+        if entry["session_id"] is not None and not _hook_check(entry["session_id"], "id"):
+            continue
+        if not _hook_check(entry["version"], "id"):
+            entry["version"] = ""
+        if entry["unsupported"] not in (False, "missing or mistyped field", "first line not session_meta", "line too long"):
+            entry["unsupported"] = "missing or mistyped field"
+        pending = entry["pending_usage"]
+        if pending is not None:
+            if (pending.get("harness") != "codex" or pending.get("session_id") != entry["session_id"]
+                    or not _hook_check(pending.get("session_id"), "id")):
+                entry["pending_usage"] = None
+            else:
+                cleaned = _clean_data("token.usage", dict(pending, observed_at=pending.get("_observed_at")))
+                cleaned["_observed_at"] = cleaned.pop("observed_at", None)
+                entry["pending_usage"] = cleaned
+        codex[name] = entry
+    state["codex"] = codex
     for harness in ("claude", "codex", "agy"):
         key = harness + "_hooks"
         if key in state:
@@ -467,6 +510,8 @@ class Spool:
             raise RuntimeError("spool damaged")
         if kind not in DATA_KEYS:
             raise ValueError("invalid collector kind")
+        if adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"):
+            version = ""
         sequence = self.state["host_seq"] + 1
         event = {"v": 1, "kind": kind, "host_id": self.config["host_id"],
                  "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],

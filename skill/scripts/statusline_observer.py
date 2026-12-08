@@ -181,7 +181,19 @@ def _deduplicated_append(home, provider, raw, data, now):
     os.makedirs(home, mode=0o700, exist_ok=True)
     root = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        descriptor = os.open("accounts-%s.last" % provider,
+        info = os.fstat(root)
+        if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+            return
+        name = "accounts-%s.last" % provider
+        def invalidate():
+            # A fallback append makes any older fingerprint unreliable. An
+            # existing lock holder can finish on its now-unlinked descriptor;
+            # losing this disposable cache only permits duplicate readings.
+            try:
+                os.unlink(name, dir_fd=root)
+            except FileNotFoundError:
+                pass
+        descriptor = os.open(name,
                              os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
                              0o600, dir_fd=root)
         try:
@@ -189,23 +201,44 @@ def _deduplicated_append(home, provider, raw, data, now):
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or stat.S_IMODE(info.st_mode) != 0o600):
                 return
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # A busy fingerprint cache must never discard a real reading.
+                if _append(home, provider, raw):
+                    invalidate()
+                return
             def digest(value):
                 return hashlib.sha256(json.dumps(value, sort_keys=True,
                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
             account = digest(data["account"])
             fingerprint = digest({k: v for k, v in data.items() if k not in ("read_at", "attempt_at")})
-            try:
-                previous = json.loads(os.read(descriptor, 16385))
-                if not isinstance(previous, dict) or len(previous) > 64:
-                    previous = {}
-            except (ValueError, UnicodeError):
-                previous = {}
+            def read_previous():
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                try:
+                    previous = json.loads(os.read(descriptor, 16385))
+                    return previous if isinstance(previous, dict) and len(previous) <= 64 else {}
+                except (ValueError, UnicodeError):
+                    return {}
+            previous = read_previous()
             last = previous.get(account)
             if (isinstance(last, list) and len(last) == 2 and last[0] == fingerprint
                     and af.account_number(last[1]) and 0 <= now - last[1] < 60):
                 return
+            # Inbox append has its own retry budget; leave the cache available.
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
             if not _append(home, provider, raw):
+                return
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                invalidate()
+                return  # Delivery succeeded; skipping cache may only duplicate.
+            previous = read_previous()
+            last = previous.get(account)
+            if (isinstance(last, list) and len(last) == 2
+                    and af.account_number(last[1]) and last[1] > now):
+                invalidate()
                 return
             if account not in previous and len(previous) >= 64:
                 del previous[next(iter(previous))]
