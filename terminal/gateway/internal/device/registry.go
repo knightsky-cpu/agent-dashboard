@@ -1,0 +1,540 @@
+// Package device owns in-memory terminal enrollment and device authorization.
+// Wiring must use Registry.Kill and ClearKill exclusively. Lock order is always
+// registry then session. Session OnEnd callbacks (and session audit writers)
+// must never call the Registry: session calls may run under its lock. Registry
+// audit writes run after unlocking. Clocks and entropy readers run under lock
+// and must not reenter. Expired grants/challenges are swept on registry traffic.
+package device
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"io"
+	"math/big"
+	"sync"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/audit"
+	"agentdashboard/terminal/gateway/internal/session"
+	"agentdashboard/terminal/gateway/internal/webauthn"
+)
+
+type Ceremony string
+
+const (
+	Register  Ceremony = "register"
+	Assert    Ceremony = "assert"
+	DeviceKey Ceremony = "devicekey"
+)
+
+// Binding names exactly one server-issued session or enrollment grant.
+type Binding struct{ SessionID, GrantID string }
+type Device struct {
+	ID, Label  string
+	Created    time.Time
+	Passkeys   []webauthn.Credential
+	DeviceKeys []*ecdsa.PublicKey
+	Revoked    bool
+}
+type Config struct {
+	Sessions *session.Table
+	WebAuthn webauthn.Config
+	Now      func() time.Time
+	Random   io.Reader
+	Audit    *audit.Log
+}
+type Registry struct {
+	mu       sync.Mutex
+	config   Config
+	verifier *webauthn.Verifier
+	state    *registryState
+}
+type grant struct{ expires time.Time }
+type pending struct {
+	binding  Binding
+	ceremony Ceremony
+	deviceID string
+	expires  time.Time
+}
+type registryState struct {
+	killed     bool
+	devices    map[string]*Device
+	usedIDs    map[string]bool // Tombstones survive Reset: a device ID is never reused.
+	grants     map[[32]byte]grant
+	challenges map[[32]byte]pending
+}
+
+func New(c Config) (*Registry, error) {
+	if c.Sessions == nil {
+		return nil, errors.New("device: sessions required")
+	}
+	v, err := webauthn.NewVerifier(c.WebAuthn)
+	if err != nil {
+		return nil, err
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	if c.Random == nil {
+		c.Random = rand.Reader
+	}
+	return &Registry{config: c, verifier: v, state: &registryState{devices: make(map[string]*Device), usedIDs: make(map[string]bool), grants: make(map[[32]byte]grant), challenges: make(map[[32]byte]pending)}}, nil
+}
+
+// with is the sole mutex/state owner. The borrow is synchronous and must not
+// escape. Session calls stay in this critical section through commit.
+func (r *Registry) with(fn func(*registryState)) { r.mu.Lock(); defer r.mu.Unlock(); fn(r.state) }
+func (r *Registry) active(fn func(*registryState) error) (err error) {
+	r.with(func(s *registryState) {
+		if s.killed {
+			err = errors.New("device: killed")
+			return
+		}
+		s.sweep(r)
+		err = fn(s)
+	})
+	return
+}
+func (s *registryState) sweep(r *Registry) {
+	now := r.config.Now()
+	for id, g := range s.grants {
+		if !now.Before(g.expires) {
+			delete(s.grants, id)
+		}
+	}
+	for id, ch := range s.challenges {
+		expired := !now.Before(ch.expires)
+		if ch.binding.GrantID != "" {
+			_, ok := s.grants[sha256.Sum256([]byte(ch.binding.GrantID))]
+			expired = expired || !ok
+		}
+		if ch.binding.SessionID != "" {
+			_, ok := r.config.Sessions.Get(ch.binding.SessionID)
+			expired = expired || !ok
+		}
+		if expired {
+			delete(s.challenges, id)
+		}
+	}
+}
+func (s *registryState) token(r *Registry, n int, exists func(string) bool) (string, error) {
+	for range 8 {
+		b := make([]byte, n)
+		if _, err := io.ReadFull(r.config.Random, b); err != nil {
+			return "", errors.New("device: entropy")
+		}
+		id := base64.RawURLEncoding.EncodeToString(b)
+		if !exists(id) {
+			return id, nil
+		}
+	}
+	return "", errors.New("device: entropy collision")
+}
+func (r *Registry) BeginEnrollment(code string) (value string, err error) {
+	err = r.active(func(s *registryState) error {
+		if !r.config.Sessions.UseBootstrap(code) {
+			return errors.New("device: bootstrap")
+		}
+		var e error
+		value, e = s.token(r, 32, func(id string) bool { _, ok := s.grants[sha256.Sum256([]byte(id))]; return ok })
+		if e != nil {
+			return e
+		}
+		s.grants[sha256.Sum256([]byte(value))] = grant{expires: r.config.Now().Add(10 * time.Minute)}
+		return nil
+	})
+	return
+}
+func (s *registryState) deviceSession(r *Registry, id string) (*Device, session.Session, error) {
+	item, ok := r.config.Sessions.Get(id)
+	if !ok {
+		return nil, session.Session{}, errors.New("device: session")
+	}
+	d := s.devices[item.DeviceID]
+	if d == nil || d.Revoked {
+		return nil, session.Session{}, errors.New("device: revoked")
+	}
+	return d, item, nil
+}
+func (r *Registry) Challenge(b Binding, c Ceremony) (value []byte, err error) {
+	err = r.active(func(s *registryState) error {
+		if (b.SessionID == "") == (b.GrantID == "") {
+			return errors.New("device: binding")
+		}
+		if c != Register && c != Assert && c != DeviceKey {
+			return errors.New("device: ceremony")
+		}
+		deviceID := ""
+		if b.GrantID != "" {
+			if _, ok := s.grants[sha256.Sum256([]byte(b.GrantID))]; !ok {
+				return errors.New("device: grant")
+			}
+			if c != Register {
+				return errors.New("device: ceremony")
+			}
+		} else {
+			d, _, e := s.deviceSession(r, b.SessionID)
+			if e != nil {
+				return e
+			}
+			deviceID = d.ID
+		}
+		count := 0
+		for _, ch := range s.challenges {
+			if ch.binding == b {
+				count++
+			}
+		}
+		if count >= 4 {
+			return errors.New("device: challenge limit")
+		}
+		for range 8 {
+			raw := make([]byte, 32)
+			if _, e := io.ReadFull(r.config.Random, raw); e != nil {
+				return errors.New("device: entropy")
+			}
+			id := sha256.Sum256(raw)
+			if _, exists := s.challenges[id]; exists {
+				continue
+			}
+			s.challenges[id] = pending{b, c, deviceID, r.config.Now().Add(2 * time.Minute)}
+			value = raw
+			return nil
+		}
+		return errors.New("device: entropy collision")
+	})
+	return
+}
+
+// A known challenge is burned on first presentation, including wrong bindings
+// or failed verification. Enrollment grants are likewise burned on an attempt.
+func (s *registryState) take(r *Registry, b Binding, c Ceremony, raw []byte) error {
+	id := sha256.Sum256(raw)
+	ch, ok := s.challenges[id]
+	delete(s.challenges, id)
+	if len(raw) != 32 || !ok || ch.binding != b || ch.ceremony != c || !r.config.Now().Before(ch.expires) {
+		return errors.New("device: challenge")
+	}
+	return nil
+}
+func validLabel(label string) bool {
+	if len(label) < 1 || len(label) > 40 {
+		return false
+	}
+	for _, ch := range label {
+		if !(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == ' ' || ch == '.' || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
+}
+func (r *Registry) FinishEnrollment(g, label string, ch, cd, ao []byte) (device Device, item session.Session, err error) {
+	defer func() {
+		if err == nil {
+			r.record(audit.DeviceEnrolled, item.ID, device.ID, audit.NoReason)
+		}
+	}()
+	err = r.active(func(s *registryState) error {
+		id := sha256.Sum256([]byte(g))
+		_, ok := s.grants[id]
+		delete(s.grants, id)
+		e := s.take(r, Binding{GrantID: g}, Register, ch)
+		for id, p := range s.challenges {
+			if p.binding.GrantID == g {
+				delete(s.challenges, id)
+			}
+		}
+		if !ok {
+			return errors.New("device: grant")
+		}
+		if e != nil {
+			return e
+		}
+		if !validLabel(label) {
+			return errors.New("device: label")
+		}
+		cred, e := r.verifier.VerifyRegistration(ch, cd, ao)
+		if e != nil {
+			return e
+		}
+		if s.hasCredential(cred.ID) {
+			return errors.New("device: duplicate credential")
+		}
+		did, e := s.token(r, 16, func(id string) bool { return s.usedIDs[id] })
+		if e != nil {
+			return e
+		}
+		item, e = r.config.Sessions.Create(did)
+		if e != nil {
+			return errors.New("device: session")
+		}
+		d := &Device{ID: did, Label: label, Created: r.config.Now(), Passkeys: []webauthn.Credential{cred}}
+		s.devices[did] = d
+		s.usedIDs[did] = true
+		device = cloneDevice(d)
+		return nil
+	})
+	return
+}
+func (s *registryState) hasCredential(id []byte) bool {
+	for _, d := range s.devices {
+		for _, c := range d.Passkeys {
+			if bytes.Equal(c.ID, id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (r *Registry) StepUp(id string, ch, credentialID, cd, ad, sig []byte) (next session.Session, err error) {
+	did := ""
+	defer func() { r.recordStep(id, did, err) }()
+	err = r.active(func(s *registryState) error {
+		if e := s.take(r, Binding{SessionID: id}, Assert, ch); e != nil {
+			return e
+		}
+		d, _, e := s.deviceSession(r, id)
+		if e != nil {
+			return e
+		}
+		did = d.ID
+		for i, c := range d.Passkeys {
+			if !bytes.Equal(c.ID, credentialID) {
+				continue
+			}
+			result, e := r.verifier.VerifyAssertion(ch, c, credentialID, cd, ad, sig)
+			if e != nil {
+				return e
+			}
+			// A verified count is retained even if session rotation cannot obtain entropy.
+			d.Passkeys[i].SignCount = result.SignCount
+			d.Passkeys[i].BackedUp = result.BackedUp
+			next, e = r.config.Sessions.Rotate(id, session.StepUpRotation)
+			if e != nil {
+				return errors.New("device: session")
+			}
+			return nil
+		}
+		return errors.New("device: credential")
+	})
+	return
+}
+func fresh(now time.Time, item session.Session, within time.Duration) bool {
+	age := now.Sub(item.StepUp)
+	return within > 0 && !item.StepUp.IsZero() && age >= 0 && age <= within
+}
+func (r *Registry) StepUpFresh(id string, within time.Duration) (ok bool) {
+	_ = r.active(func(s *registryState) error {
+		_, item, e := s.deviceSession(r, id)
+		if e != nil {
+			return e
+		}
+		ok = fresh(r.config.Now(), item, within)
+		return nil
+	})
+	return
+}
+func (r *Registry) AddPasskey(id string, ch, cd, ao []byte) (err error) {
+	did := ""
+	defer func() {
+		if err == nil {
+			r.record(audit.PasskeyAdded, id, did, audit.NoReason)
+		}
+	}()
+	return r.active(func(s *registryState) error {
+		if e := s.take(r, Binding{SessionID: id}, Register, ch); e != nil {
+			return e
+		}
+		d, item, e := s.deviceSession(r, id)
+		if e != nil {
+			return e
+		}
+		if !fresh(r.config.Now(), item, 5*time.Minute) {
+			return errors.New("device: stale step-up")
+		}
+		if len(d.Passkeys) >= 4 {
+			return errors.New("device: passkey limit")
+		}
+		cred, e := r.verifier.VerifyRegistration(ch, cd, ao)
+		if e != nil {
+			return e
+		}
+		if s.hasCredential(cred.ID) {
+			return errors.New("device: duplicate credential")
+		}
+		d.Passkeys = append(d.Passkeys, cred)
+		did = d.ID
+		return nil
+	})
+}
+func (r *Registry) Revoke(actor, target string) (err error) {
+	kind := audit.DeviceRevokedOther
+	defer func() {
+		if err == nil {
+			r.record(kind, actor, target, audit.NoReason)
+		}
+	}()
+	return r.active(func(s *registryState) error {
+		acting, item, e := s.deviceSession(r, actor)
+		if e != nil {
+			return e
+		}
+		d := s.devices[target]
+		if d == nil || d.Revoked {
+			return errors.New("device: revoked")
+		}
+		if acting.ID != target && !fresh(r.config.Now(), item, 2*time.Minute) {
+			return errors.New("device: stale step-up")
+		}
+		if acting.ID == target {
+			kind = audit.DeviceRevokedSelf
+		}
+		d.Revoked = true
+		for id, p := range s.challenges {
+			if p.deviceID == target {
+				delete(s.challenges, id)
+			}
+		}
+		// T2e has only local bootstrap grants, with no device issuer. T2f pairing
+		// grants will need their issuer recorded and invalidated here as well.
+		r.config.Sessions.RevokeDevice(target)
+		return nil
+	})
+}
+func (r *Registry) Kill() {
+	r.with(func(s *registryState) { s.killed = true; clear(s.grants); clear(s.challenges) })
+	r.config.Sessions.Kill()
+}
+func (r *Registry) ClearKill() {
+	r.config.Sessions.ClearKill()
+	r.with(func(s *registryState) { s.killed = false })
+}
+func (r *Registry) Reset() (err error) {
+	defer func() {
+		if err == nil {
+			r.record(audit.RegistryReset, "", "", audit.NoReason)
+		}
+	}()
+	return r.active(func(s *registryState) error {
+		for id := range s.devices {
+			r.config.Sessions.RevokeDevice(id)
+		}
+		clear(s.devices)
+		clear(s.grants)
+		clear(s.challenges)
+		return nil
+	})
+}
+func devicePublic(raw []byte) (*ecdsa.PublicKey, error) {
+	if len(raw) != 65 {
+		return nil, errors.New("device: key")
+	}
+	x, y := elliptic.Unmarshal(elliptic.P256(), raw)
+	if x == nil {
+		return nil, errors.New("device: key")
+	}
+	return &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, nil
+}
+func (r *Registry) keyProof(c string, ch, raw, sig []byte) (*ecdsa.PublicKey, error) {
+	pub, e := devicePublic(raw)
+	if e != nil {
+		return nil, e
+	}
+	message := []byte("lab-term-devicekey-v1\n" + c + "\n" + r.config.WebAuthn.Origin + "\n" + base64.RawURLEncoding.EncodeToString(ch))
+	h := sha256.Sum256(message)
+	if !ecdsa.VerifyASN1(pub, h[:], sig) {
+		return nil, errors.New("device: signature")
+	}
+	return pub, nil
+}
+func (r *Registry) AddDeviceKey(id string, ch, pub, sig []byte) (err error) {
+	did := ""
+	defer func() {
+		if err == nil {
+			r.record(audit.DeviceKeyAdded, id, did, audit.NoReason)
+		}
+	}()
+	return r.active(func(s *registryState) error {
+		if e := s.take(r, Binding{SessionID: id}, DeviceKey, ch); e != nil {
+			return e
+		}
+		d, item, e := s.deviceSession(r, id)
+		if e != nil {
+			return e
+		}
+		if !fresh(r.config.Now(), item, 5*time.Minute) {
+			return errors.New("device: stale step-up")
+		}
+		if len(d.DeviceKeys) >= 2 {
+			return errors.New("device: key limit")
+		}
+		k, e := r.keyProof("register", ch, pub, sig)
+		if e != nil {
+			return e
+		}
+		for _, old := range d.DeviceKeys {
+			if old.Equal(k) {
+				return errors.New("device: duplicate key")
+			}
+		}
+		d.DeviceKeys = append(d.DeviceKeys, k)
+		did = d.ID
+		return nil
+	})
+}
+func (r *Registry) DeviceKeyStepUp(id string, ch, pub, sig []byte) (next session.Session, err error) {
+	did := ""
+	defer func() { r.recordStep(id, did, err) }()
+	err = r.active(func(s *registryState) error {
+		if e := s.take(r, Binding{SessionID: id}, DeviceKey, ch); e != nil {
+			return e
+		}
+		d, _, e := s.deviceSession(r, id)
+		if e != nil {
+			return e
+		}
+		did = d.ID
+		k, e := r.keyProof("assert", ch, pub, sig)
+		if e != nil {
+			return e
+		}
+		found := false
+		for _, old := range d.DeviceKeys {
+			if old.Equal(k) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errors.New("device: key")
+		}
+		next, e = r.config.Sessions.Rotate(id, session.StepUpRotation)
+		if e != nil {
+			return errors.New("device: session")
+		}
+		return nil
+	})
+	return
+}
+func cloneDevice(d *Device) Device {
+	out := *d
+	out.Passkeys = append([]webauthn.Credential(nil), d.Passkeys...)
+	for i := range out.Passkeys {
+		c := &out.Passkeys[i]
+		c.ID = bytes.Clone(c.ID)
+		c.PublicKey = cloneKey(c.PublicKey)
+	}
+	out.DeviceKeys = make([]*ecdsa.PublicKey, len(d.DeviceKeys))
+	for i, k := range d.DeviceKeys {
+		out.DeviceKeys[i] = cloneKey(k)
+	}
+	return out
+}
+func cloneKey(k *ecdsa.PublicKey) *ecdsa.PublicKey {
+	return &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).Set(k.X), Y: new(big.Int).Set(k.Y)}
+}
