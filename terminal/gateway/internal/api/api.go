@@ -70,6 +70,7 @@ func New(c Config) (*API, error) {
 	}
 	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), routes: map[string][]string{
 		"/": {"GET"}, "/api/enroll/begin": {"POST"}, "/api/challenge": {"POST"}, "/api/enroll/finish": {"POST"}, "/api/stepup/finish": {"POST"}, "/api/passkeys/add": {"POST"}, "/api/me": {"GET"}, "/api/devices": {"GET"}, "/api/devices/revoke": {"POST"}, "/api/shells": {"GET", "POST"}, "/api/shells/end": {"POST"}, "/api/ticket": {"POST"}, "/ws": {"GET"}, "/api/pair/mint": {"POST"}, "/api/pair/redeem": {"POST"}, "/api/pair/finish": {"POST"},
+		"/api/pair/finish-key": {"POST"}, "/api/stepup/key": {"POST"},
 	}}
 	if a.assets, err = loadAssets(c.Web); err != nil {
 		return nil, err
@@ -130,6 +131,7 @@ type payload struct {
 	CredentialID      string `json:"credentialId"`
 	AuthenticatorData string `json:"authenticatorData"`
 	Signature         string `json:"signature"`
+	PublicKey         string `json:"publicKey"`
 	Target            string `json:"target"`
 	Name              string `json:"name"`
 	Shell             string `json:"shell"`
@@ -159,7 +161,7 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 	public := path == "/" || strings.HasPrefix(path, "/assets/")
-	byGrant := path == "/api/enroll/begin" || path == "/api/enroll/finish" || path == "/api/pair/redeem" || path == "/api/pair/finish" || path == "/api/challenge" && p.Grant != ""
+	byGrant := path == "/api/enroll/begin" || path == "/api/enroll/finish" || path == "/api/pair/redeem" || path == "/api/pair/finish" || path == "/api/pair/finish-key" || path == "/api/challenge" && p.Grant != ""
 	var item session.Session
 	if !public && !byGrant {
 		id, _ := gate.SessionCookie(r)
@@ -206,6 +208,10 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]any{"grant": g})
 	case "/api/pair/finish":
 		a.finish(w, p, true)
+	case "/api/pair/finish-key":
+		a.finishKey(w, p)
+	case "/api/stepup/key":
+		a.stepupKey(w, p, item)
 	case "/api/pair/mint":
 		code, e := a.config.Devices.MintPairingCode(item.ID)
 		if e != nil {
@@ -255,7 +261,9 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (a *API) challenge(w http.ResponseWriter, p payload, item session.Session) {
-	if p.Grant != "" && p.Ceremony != "register" {
+	// A grant asks for a passkey registration or, for a pairing grant only (the
+	// registry enforces that), an app-key challenge; never an assertion.
+	if p.Grant != "" && p.Ceremony != "register" && p.Ceremony != "devicekey" {
 		refuse(w, 403, "forbidden")
 		return
 	}
@@ -313,6 +321,44 @@ func (a *API) finish(w http.ResponseWriter, p payload, pair bool) {
 	}
 	gate.SetSessionCookie(w, item.ID, 0)
 	reply(w, 200, map[string]any{"device": map[string]any{"id": d.ID, "label": d.Label}})
+}
+
+// finishKey pairs a new device with the Lab Ops app's own Touch ID key (D10):
+// the registry checks the grant, the single-use challenge and the v1 register
+// proof bound to this origin, and refuses a key already on any device.
+func (a *API) finishKey(w http.ResponseWriter, p payload) {
+	ch, e := bin(p.Challenge)
+	pub, e2 := bin(p.PublicKey)
+	sig, e3 := bin(p.Signature)
+	if e != nil || e2 != nil || e3 != nil {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	d, item, e := a.config.Devices.FinishPairingKey(p.Grant, p.Label, ch, pub, sig)
+	if e != nil {
+		registryError(w, e)
+		return
+	}
+	gate.SetSessionCookie(w, item.ID, 0)
+	reply(w, 200, map[string]any{"device": map[string]any{"id": d.ID, "label": d.Label}})
+}
+
+// stepupKey unlocks this session with the app key's v1 assert proof.
+func (a *API) stepupKey(w http.ResponseWriter, p payload, item session.Session) {
+	ch, e := bin(p.Challenge)
+	pub, e2 := bin(p.PublicKey)
+	sig, e3 := bin(p.Signature)
+	if e != nil || e2 != nil || e3 != nil {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	next, e := a.config.Devices.DeviceKeyStepUp(item.ID, ch, pub, sig)
+	if e != nil {
+		registryError(w, e)
+		return
+	}
+	gate.SetSessionCookie(w, next.ID, 0)
+	reply(w, 200, map[string]any{"stepUpUntil": next.StepUp.Add(StepWindow).UnixMilli()})
 }
 
 func (a *API) stepup(w http.ResponseWriter, p payload, item session.Session) {
