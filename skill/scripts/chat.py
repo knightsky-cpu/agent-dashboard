@@ -23,7 +23,8 @@ _MIDTURN = re.compile(r"The user sent a new message while you were working:\s*(.
 def _midturn(raw):
     """Messages the person sent while Claude was mid-task arrive inside system notes."""
     out = []
-    for m in _MIDTURN.finditer(raw or ""):
+    reminders = "\n".join(m.group(0) for m in _REMINDER.finditer(raw or ""))
+    for m in _MIDTURN.finditer(reminders):
         text = _REMINDER.sub("", m.group(1)).strip()
         text = re.sub(r"^<system-reminder>.*", "", text, flags=re.S).strip()
         if text and _is_owner_text(text):

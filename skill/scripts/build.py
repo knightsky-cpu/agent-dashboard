@@ -50,6 +50,7 @@ def main():
     # Presence has no static reading or agent card; keep it entirely live-only.
     data["machines"] = [machine for machine in data["machines"] if not eligible(machine)]
     for machine in data["machines"]:
+        machine.pop("host", None)  # SSH configuration is not display data.
         machine.pop("collector", None)  # collector SSH aliases never go in a published page
         machine.pop("presence", None)  # private names stay out even when presence was ignored
     first, last = data.get("window") or [7, 21]

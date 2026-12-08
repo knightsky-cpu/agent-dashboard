@@ -16,6 +16,7 @@ other host name are refused (DNS rebinding). Serves nothing else.
 """
 import argparse
 import hmac
+import io
 import json
 import os
 import re
@@ -242,8 +243,48 @@ def tailnet_name():
     return ""
 
 
+class HeaderReader(io.RawIOBase):
+    """Limit all header reads to one monotonic deadline, including trickles."""
+    def __init__(self, connection):
+        self.connection = connection
+        self.deadline = None
+
+    def readable(self):
+        return True
+
+    def readinto(self, target):
+        if self.deadline is not None:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("request headers expired")
+            self.connection.settimeout(remaining)
+        return self.connection.recv_into(target)
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 10
+    header_timeout = 10
+
+    def setup(self):
+        super().setup()
+        self.rfile.close()
+        self._header_reader = HeaderReader(self.connection)
+        self.rfile = io.BufferedReader(self._header_reader)
+
+    def handle_one_request(self):
+        self._header_reader.deadline = time.monotonic() + self.header_timeout
+        try:
+            super().handle_one_request()
+        finally:
+            self._header_reader.deadline = None
+
+    def parse_request(self):
+        try:
+            return super().parse_request()
+        finally:
+            # The total deadline covers headers only, never a long-lived SSE response.
+            self._header_reader.deadline = None
+            self.connection.settimeout(self.timeout)
 
     def do_GET(self):
         host = (self.headers.get("Host") or "").lower()
@@ -291,11 +332,19 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             self.send_error(404)
             return
+        nonce = None
+        if kind == "text/html; charset=utf-8":
+            nonce = secrets.token_urlsafe(18)
+            body = body.replace(b"<script", ('<script nonce="' + nonce + '"').encode("ascii"))
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if nonce is not None:
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'nonce-" + nonce +
+                             "'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; "
+                             "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -374,6 +423,29 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class QuietServer(ThreadingHTTPServer):
+    # Eight event streams leave 24 slots for page/feed reads and slow clients.
+    max_connections = 32
+
+    def __init__(self, *args, **kwargs):
+        self._connection_slots = threading.BoundedSemaphore(self.max_connections)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._connection_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._connection_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_slots.release()
+
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
         if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError, socket.timeout)):

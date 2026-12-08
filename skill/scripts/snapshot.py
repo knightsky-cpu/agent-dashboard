@@ -12,7 +12,9 @@ Read-only everywhere.
 """
 import copy
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -50,18 +52,53 @@ def probe(host, folder, timeout=40):
         return {"ok": False}
 
 
+def clean_procs(groups):
+    """Validate untrusted process groups, retaining optional legacy fields."""
+    if not isinstance(groups, list):
+        return None
+
+    def number(value):
+        try:
+            return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        except OverflowError:
+            return False
+
+    def valid(group):
+        if not isinstance(group, dict) or group.get("tool") not in ("claude", "codex", "agy"):
+            return False
+        for key in ("label", "state"):
+            if key in group and (not isinstance(group[key], str) or len(group[key]) > 200):
+                return False
+        for key in ("n", "procs", "up", "rss"):
+            if key in group and (type(group[key]) is not int or not 0 <= group[key] <= 2 ** 53 - 1):
+                return False
+        if "pids" in group and (not isinstance(group["pids"], list) or
+                any(type(pid) is not int or not 1 <= pid <= 2147483647 for pid in group["pids"])):
+            return False
+        for key in ("cpu", "quiet"):
+            if key in group and not (key == "quiet" and group[key] is None) and not number(group[key]):
+                return False
+        if group.get("act") not in (None, "busy", "wait", "idle"):
+            return False
+        if group.get("act_basis") not in (None, "observed", "inferred"):
+            return False
+        wt = group.get("wt")
+        return wt is None or (isinstance(wt, str) and re.fullmatch(r"[0-9a-f]{12}", wt) is not None)
+
+    return [dict(group) for group in groups if valid(group)]
+
+
 def sane(r):
     """Keep only well-formed readings, so a bad probe cannot break the page."""
     if not isinstance(r, dict) or not r.get("ok"):
-        return {"ok": False, "procs": r.get("procs") if isinstance(r, dict) and isinstance(r.get("procs"), list) else None}
+        return {"ok": False, "procs": clean_procs(r.get("procs")) if isinstance(r, dict) else None}
     try:
         load = [float(x) for x in r["load"]][:3]
         assert len(load) == 3 and int(r["cores"]) > 0 and int(r["mem_total"]) > 0
     except (KeyError, TypeError, ValueError, AssertionError):
         return {"ok": False, "procs": None}
     r["load"] = load
-    if not isinstance(r.get("procs"), list):
-        r["procs"] = None
+    r["procs"] = clean_procs(r.get("procs"))
     return r
 
 
