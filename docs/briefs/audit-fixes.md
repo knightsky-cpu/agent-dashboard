@@ -1,0 +1,365 @@
+# Brief: the audit fixes (lanes FS, FC, FP, FT)
+
+The full-code audit of 2026-12-08 confirmed 38 findings. The owner approved fixing them now, on the web dashboard and the terminal, while the owner tests and refines the UI. The native Swift app comes later and is out of scope.
+
+The owner's fix order runs from security and privacy, through user-visible breakage, then robustness, to low items and test debt. To run that order in parallel without two builders touching the same file, the work is split by **file area** into four lanes. Each lane works its own findings in that order.
+
+**Base:** `main` at the commit that adds this brief.
+
+| Lane | Where | Builder | Reviewer |
+|---|---|---|---|
+| FS · server | Bravo, `~/lab-lanes/lane-fs`, branch `fix/fs` | Codex | agy on Bravo, security pass |
+| FC · collectors | Bravo, `~/lab-lanes/lane-fc`, branch `fix/fc` | Codex | agy on Bravo, security pass |
+| FP · ops page | Charlie, `~/lab-lanes/lane-fp`, branch `fix/fp` | Codex | agy on Charlie |
+| FT · terminal | Alpha, `.worktrees/lane-ft`, branch `fix/ft` | the lead's Claude agents (AGENTS.md §1, "Terminal builders") | agy on Charlie, security pass; the lead runs the Go checks |
+
+**Out of scope:**
+- the Lab Ops app findings (`LabOps/*.swift`, a separate repository); the lead does these on the Alpha after the four lanes;
+- the AGENTS.md / `.gitignore` allow-list mismatch, which needs the owner;
+- the entries in `docs/hardening-followups.md`, which are a second round per lane after this one merges.
+
+## Rules for every lane
+
+- **The specification is your lane's findings below.** Each one gives a place, the wrong behaviour, a reproduction and a *suggested* fix. The suggestion is a starting point. Choose the simplest change that removes the defect and keeps every existing behaviour, and say in the report where you differ from it.
+- **Every finding is a defect, so RED comes first.** Write a test that fails on the current code for the reason the finding gives, read the failure, then fix the code. Answer the six questions (AGENTS.md §3) for each finding, one line each.
+- **A finding that is already fixed** needs no change. Name the test or line that covers it.
+- **A finding that cannot be fixed** inside your files, or that needs a decision the brief does not settle, is a stop for that finding only. Report it and carry on with the rest.
+- **Keep to your lane's files.** New test files are named `test_fix_<lane>_*.py`, `ops-fix-*.test.mjs`, `terminal-fix-*.test.mjs` or `*_fix_test.go`. Do not edit `docs/hardening-followups.md`.
+- **Frozen, as always:** no change to ports, bind addresses, URL routes, Host or key checks, the vendored Go module, or the `.gitignore` allow-list. Linux code paths must keep working (AGENTS.md §7).
+- **Verify** (AGENTS.md §5) and write the §6 report to `.tmp/<lane>/report-<lane>1.md`. Repeat it as your final message. List each finding with its test, the failure you read, and the change.
+
+## Lane FS · server (Bravo)
+
+**Files:**
+- `skill/scripts/{live.py,hub_store.py,snapshot.py,chat.py,build.py,agent-dash}`;
+- `skill/assets/template.html`;
+- tests under `tests/` for these files.
+
+**Findings:** server-1 to server-5, and page-7 (the classic template's web fonts).
+
+**Settled by the lead:**
+- **server-1.** Validate the `procs` elements at the hub boundary and in `snapshot.sane()`, and escape the count in the template. Both are required.
+  - The CSP on `/` is also wanted. Use a per-response nonce for the page's inline scripts, and block third-party loads.
+  - If the classic page relies on inline event handlers (`on…=` attributes), and a CSP would need those rewritten, stop and report that part instead.
+- **server-5.**
+  - Bound the whole request-header read time, not each recv.
+  - Cap concurrent connections before the key check.
+  - Pick limits that keep the `/events` stream and normal use working, and state them.
+- **page-7.** Use the local font stack only.
+
+## Lane FC · collectors (Bravo)
+
+**Files:**
+- `skill/scripts/{collector.py,statusline_observer.py,probe.py,accounts_feed.py,account_reader.py}`;
+- the install lists in `docs/p1-design.md` §5 and §8 (collectors-6 only);
+- tests under `tests/` for these files.
+
+**Findings:** collectors-1 to collectors-10.
+
+**Settled by the lead:**
+- `probe.py` is tested only with patched readers. Never run the real probe (AGENTS.md §7).
+- **collectors-2.** Write a reading only when the reading changed, or when at least 60 s have passed since the last write for that account.
+- **collectors-4.** Tag the hub's own usage check exactly as the collectors tag theirs.
+- The code must stay Python 3.9 compatible.
+
+## Lane FP · ops page (Charlie)
+
+**Files:** `skill/assets/ops/**`, and `tests/js/ops-*`.
+
+**Findings:** page-1 to page-6.
+
+**Settled by the lead:**
+- **page-1 and page-2.**
+  - Update the existing nodes in place, or rebuild only when the content changed.
+  - Keep focus and an in-progress tap working across a feed update.
+  - The tests must show that a click between two updates is not lost.
+- **page-3.** Prune a session when its feed marks it finished, or when it has not been seen for 30 minutes, whichever comes first. The Tokens & context panel and the accounts panel must agree.
+- **page-6.**
+  - The chip and the panel share one fetch of `/accounts.json` and one result.
+  - Refresh updates both.
+- Page bar (AGENTS.md §9): the lead checks the page visually before merge.
+
+## Lane FT · terminal (Alpha, the lead's Claude agents)
+
+**Files:**
+- `terminal/gateway/**` except `vendor/`;
+- `terminal/web/**`;
+- `tests/js/terminal-*`.
+
+Two agents share the worktree. One owns `terminal/gateway`; the other owns `terminal/web` and `tests/js/terminal-*`.
+
+**Findings:** gateway-1 to gateway-4, and terminal-web-1 to terminal-web-5.
+
+**Settled by the lead:**
+- **gateway-1.** Ping each agent and browser socket on an interval. Close a socket that misses its pong deadline. Remove its agent or session state as a normal disconnect would.
+- **gateway-2.**
+  - Rate-limit unauthenticated audit lines per source.
+  - Cap `audit.log`, rotating it once to `audit.log.1` at a size limit.
+  - Keep authenticated actions always logged.
+- **gateway-3.** Give unauthenticated sign-in and enrollment attempts per-source limits, so that one peer cannot use up the global ones. An enrolled agent's reconnection is never blocked by unauthenticated traffic.
+- **gateway-4.** Write agent enrollment, removal, connect and disconnect to the audit log, without secrets.
+- **terminal-web-1.** Reopening or recreating a shell whose pane is dead starts a live pane. Input is never dropped silently.
+- **terminal-web-2.** Forget the pairing only on the server's explicit "device unknown" answer. Any other 403 shows a retry message.
+- **terminal-web-5.**
+  - Reattach a saved tab by session id, keeping the name for display.
+  - Each page instance writes only the tabs it owns.
+- Go (AGENTS.md §5) uses `sh .tmp/lead-goenv.sh <absolute scratch> <go args>`, with absolute paths only.
+
+## Findings
+
+The text below comes from the audit report, with the lab's machine names replaced.
+
+### Findings for lane FS
+
+#### server-1 (high): Stored XSS: unvalidated host.sample procs[].n reaches innerHTML unescaped on the key-bearing '/' page
+
+- **Where:** `skill/scripts/hub_store.py` near line 263.
+- **What:** For host.sample, hub_store._data only checks procs[].wt (_worktree_links, line 213) and passes everything else through _clean, which keeps any string up to 200 characters. snapshot.sane() (snapshot.py:53-65) checks only load, cores and mem_total, and returns procs untouched even when ok is false (line 56). live.refresh -> snapshot.collect copies the hub's latest_sample into metrics, which goes into the page's data blob and /live.json. In skill/assets/template.html line 415, `const running = hasProcs ? x.procs.reduce((s, p) => s + (p.n || 1), 0) : null;` becomes string concatenation when n is a string, and it is then inserted unescaped into innerHTML with `'<span><b>' + running + '</b> agent processes</span>'`. The '/' page has no CSP, and its URL carries ?k=<key>, so injected script can read location and take the access key. The same unvalidated path exists for machines read over SSH by snapshot.probe(). The hub code describes collector data as untrusted, yet it lets the payload through.
+- **Reproduce:** python3 -I with sys.path set to skill/scripts: hub_store._data('host.sample', {'ok':True,'cores':4,'load':[1,1,1],'mem_total':8,'procs':[{'tool':'claude','label':'x','n':'<img src=x onerror=alert(document.location)>'}]}, adapter='sampler') returns procs unchanged, and snapshot.sane() of that also keeps it. In node: [{n:'<img src=x onerror=alert(1)>'}].reduce((s,p)=>s+(p.n||1),0) gives '0<img src=x onerror=alert(1)>'. A collector line with that sample, pulled by the hub, renders as live HTML in the machine card count on '/'.
+- **Suggested fix (a starting point, not a requirement):** Validate the procs element shape at the hub boundary and in sane(): tool from a fixed set, label and state as bounded strings, n, procs, up, rss and pids as ints, cpu and quiet as finite numbers, act and act_basis from fixed sets. Drop elements that fail. Also wrap `running` in esc() or Number() in the template, and consider adding the ops-page CSP to '/'. Add regression tests with a string n.
+
+#### server-2 (medium): Chat feed shows tool output as owner messages when a tool_result contains the mid-turn marker
+
+- **Where:** `skill/scripts/chat.py` near line 101.
+- **What:** For user lines, read_feed runs _midturn over the text of every tool_result block (lines 101-106), not just system-reminder content. _MIDTURN (line 20) captures everything after 'The user sent a new message while you were working:' until 'This is how Claude Code surfaces', '<\/system-reminder>' or the end of the string. Any file content or command output that contains the phrase is therefore published to /chat.json (the phone feed) as role 'owner', up to 6000 characters of raw tool output. The module docstring promises that tool output is left out. A real trigger is an agent reading chat.py itself: the regex source line becomes an owner message reading '\s*(.*?)\s*(?:'. Grep output of transcripts or docs that quote the phrase leak the text that follows it.
+- **Reproduce:** Write a transcript line {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"x","content":"secret_token=abc\nThe user sent a new message while you were working: doc text\nAPI_KEY=zzz\nmore file content"}]}}. chat.read_feed returns [{'role':'owner','text':'doc text\nAPI_KEY=zzz\nmore file content'}].
+- **Suggested fix (a starting point, not a requirement):** Apply _midturn only to text inside a <\system-reminder> element that the harness appended. For example, match the marker only inside _REMINDER matches, or only when it sits at the end of the tool_result after the tool's own output. Add a regression test with the phrase in ordinary tool output.
+
+#### server-3 (low): Published static page keeps each machine's SSH alias in 'host'
+
+- **Where:** `skill/scripts/build.py` near line 52.
+- **What:** build.py removes collector (with the comment 'collector SSH aliases never go in a published page') and presence. It leaves machine['host'], which snapshot.py documents as 'an ssh alias the person already uses', inside the JSON blob of the published Artifact page. template.html never reads m.host, so the alias is carried for no reason into a page the owner may share. live.py also includes it in /live.json and the live page through presence.payload, which only strips collector and presence. That is less of a concern because those responses sit behind the key.
+- **Reproduce:** Set dashboard.json machines[0].host to 'alpha-ssh' and run build.py on a scratch folder. The built HTML's __LAB_DATA__ blob contains "host": "alpha-ssh".
+- **Suggested fix (a starting point, not a requirement):** Pop 'host' (and any other ssh field) from each machine in build.py next to the collector pop, and drop it in presence.payload for the page and live.json, since the template does not use it. Test that the built page contains no host values.
+
+#### server-4 (low): agent-dash --up assumes macOS (open, lsof) and counts any 404 as 'up'
+
+- **Where:** `skill/scripts/agent-dash` near line 83.
+- **What:** open_page runs `open "http://127.0.0.1:$PORT/?k=$(cat .live-key)#phone"`. On Debian and Ubuntu, `open` is openvt, so on the Linux server --up ends with an openvt error and a non-zero exit after a successful start. The key also appears briefly in that process's argv, which ps shows on any OS. dash_pids and other_pids depend on lsof, which a minimal Linux install often lacks. Without it, stop_dash finds nothing, the new live.py fails to bind (address in use), and answering() still succeeds because the old server answers /live.json with 404 (line 33). The script then prints '<name> is up' while the old server keeps running the old code and the new process has died.
+- **Reproduce:** On a Linux host without lsof, with an older live.py already listening on 8790, run `agent-dash --up`. It prints 'agent-dash: lab-network is up on port 8790' while .run/live.log shows OSError: Address already in use. With lsof present on Debian, --up exits through openvt's error.
+- **Suggested fix (a starting point, not a requirement):** Use xdg-open where it exists, or skip opening on Linux. Check that the pid in $PIDFILE is still alive and listening, rather than accepting any 404. Fall back to ss or /proc when lsof is missing. Avoid putting the key on a command line where possible.
+
+#### server-5 (low): Connections before the key check can hold threads indefinitely on the 0.0.0.0 --lan listener
+
+- **Where:** `skill/scripts/live.py` near line 245.
+- **What:** ThreadingHTTPServer starts one thread per connection with no cap. Handler.timeout = 10 applies to each recv, not to the whole request, so a client that sends one header byte every few seconds keeps its thread alive with no end, before the Host and key checks run. Any device on the Wi-Fi or tailnet can open thousands of such connections and exhaust threads or memory, which stalls the dashboard. Only /events is capped (8 slots).
+- **Reproduce:** From another LAN host, open 2000 TCP connections to <lan-ip>:8790 and on each send 'GET / HTTP/1.1\r\nX' followed by one byte every 5 s. The server thread count grows without bound and new requests stall.
+- **Suggested fix (a starting point, not a requirement):** Cap concurrent connections (for example a BoundedSemaphore in process_request), and enforce a whole-request header deadline in handle_one_request or setup.
+
+
+### Findings for lane FC
+
+#### collectors-1 (medium): Every hub pull (every 3 s) JSON-parses the whole newest spool segment, far over the <1% CPU target
+
+- **Where:** `skill/scripts/collector.py` near line 553.
+- **What:** _read_reply looks for `last` by running list(_events(stream)) on whole segments, newest first (lines 553-565). _events runs json.loads, _finite_values and _json_line(...).encode on every line. The newest segment grows to max_segment_bytes (default 20 MiB) before it rotates, so a steady-state pull that returns only a few events still parses up to 20 MiB of JSON. hub_pull.py runs `read` every 3 s per machine (interval=3), so this cost repeats all the time. p1-design §8 step 3 sets the target as under 1% of a core and asks for the CPU of a `read` every 3 s to be measured.
+- **Reproduce:** (lead's scratch file) builds a synthetic home (host_id 'alpha', invented data) with one 20 MiB segment of 3807 host.sample events, then calls collector.read_command('read <last-5>', ...). Output: 'events 3807 rc 0 seconds 0.53 lines 6'. That is 0.53 s of CPU to return 5 events. At one pull every 3 s that is about 18% of a core on a fast Mac when the segment is full, and about 9% on average over a segment's life.
+- **Suggested fix (a starting point, not a requirement):** Do not re-parse whole segments to find `last`. Options: read the segment backwards from its end to the last complete line; keep the last committed sequence number beside state.json; or use the state's host_seq together with a cheap tail scan. Then seek close to `since` (for example a sparse offset index per segment) instead of parsing from the start of the segment.
+
+#### collectors-2 (medium): Status-line observer writes one accounts.reading per render, with no de-duplication or throttle
+
+- **Where:** `skill/scripts/statusline_observer.py` near line 196.
+- **What:** main() appends a full reading on every call. AccountsInbox._decode (collector.py:1115) and Spool.emit pass each line straight on as a spool event, and hub_store inserts each one into its events table. Claude re-runs the status-line command whenever conversation messages update (often several times a second during a turn), and once for each open session. Codex token.usage, by contrast, is throttled to one per 10 s (collector.py:910-916). Identical readings are stored over and over. This fills the spool segments faster (which makes collectors-1 worse), grows the hub's events table, and goes against the design's spool-growth target of under 1 MB/h.
+- **Reproduce:** (lead's scratch file) calls statusline_observer.main('claude', ...) 20 times with the same invented rate_limits payload and a temporary LAB_COLLECTOR_HOME. Result: 'accounts-claude.jsonl 20 lines 372 bytes each'. Each line becomes a separate spool event of about 600 bytes with its envelope. One render per second from a single session is already about 2 MB/h.
+- **Suggested fix (a starting point, not a requirement):** Throttle or de-duplicate per provider: in the collector, skip a reading whose meters and account match the last one emitted within N seconds; or in the observer, keep a small last-written fingerprint and timestamp and skip unchanged readings.
+
+#### collectors-3 (medium): Worktree discovery reports the user name as repo and worktree name when the home folder is a git repo
+
+- **Where:** `skill/scripts/probe.py` near line 367.
+- **What:** discover_worktrees walks up to 12 parents from an agent's cwd to the first .git. If the home folder holds a .git directory (a common dotfiles setup), any agent working under home but outside a nested repo resolves to root = the home folder. _wt_record then uses os.path.basename(root), which is the user name, as both repo and worktree name. The name passes _wt_name and the collector's _worktree_data, so it reaches the spool, the hub and the page. The probe hides user names from labels (USER_NAMES at line 587) and its docstring promises it 'never prints ... user names', but discover_worktrees has no such check.
+- **Reproduce:** (lead's scratch file) builds tree/alice/.git/HEAD ('ref: refs/heads/main') and an agent cwd at tree/alice/work/notes, then calls probe.discover_worktrees({4242: cwd}). Output: {'repos': [{'repo': 'alice', 'worktrees': [{'name': 'alice', 'kind': 'main', 'branch': 'main', ...}]}]}.
+- **Suggested fix (a starting point, not a requirement):** Skip a candidate root that is the home folder (compare against probe.HOMES), or swap in a neutral name such as 'home' whenever basename(root) or basename(main) is in USER_NAMES. Add a test with a fake home tree that is itself a repo.
+
+#### collectors-4 (medium): The hub's own usage check is not tagged LAB_ROLE=account-reader, so it shows in Agent Activity
+
+- **Where:** `skill/scripts/accounts_feed.py` near line 468.
+- **What:** AGENTS.md §7 (second exception) says the /accounts.json feed's 'own usage check is tagged and left out of Agent Activity'. live.py:417 runs Feed(accounts_feed.subprocess_runner, enabled=True). subprocess_runner passes command_environment(), which is os.environ plus USER and LOGNAME, with no LAB_ROLE. Only account_reader.CommandRunner adds LAB_ROLE=account-reader (account_reader.py:79). The collector drops hook events only for that role (collector.py:951), and ignores processes only for its own CommandRunner pids and groups. So on a hub machine that also runs a collector and the Claude hook, every 300 s `claude -p /usage` produces several things: hook events (turn.stop and others) that are kept; ClaudeRegister session.start and session.end events, if the run writes a session register file (not checked here; it is not ignored because it is not the reader's pid); a sampled 'claude' process group labelled 'accounts' (the basename of its cwd, .state/accounts) with proc.start and proc.exit; and, with accounts_enabled, an account_reader.observe() trigger that runs the per-machine account commands as well. p4b-accounts.md §6 left this as an open question, but AGENTS.md now states the rule as met.
+- **Reproduce:** Read accounts_feed.py:468-476 and 494-496: the child env has no LAB_ROLE. Compare account_reader.py:79. Then follow collector.py:951 (the role filter), collector.py:1166 and sample_once's `ignored` (which only knows CommandRunner pids). Nothing else tags or filters the hub feed's child.
+- **Suggested fix (a starting point, not a requirement):** In subprocess_runner, set LAB_ROLE='account-reader' in the child env, as CommandRunner does. Also start it with start_new_session=True so the sampler can exclude the group, or route the hub feed through account_reader.CommandRunner.
+
+#### collectors-5 (low): Hub runner holds all of stdout in memory before capping, and kills only the leader on timeout
+
+- **Where:** `skill/scripts/accounts_feed.py` near line 494.
+- **What:** subprocess_runner uses subprocess.run(stdout=PIPE), which reads the child's entire stdout into memory and only then slices it to OUTPUT_CAP+1 (line 501). The docstring and p4b-accounts §2 call this a 1 MiB cap, but a misbehaving or replaced binary can make the live server buffer far more within the 30 s timeout. On timeout, subprocess.run kills only the direct child (no start_new_session or killpg), so anything `claude -p` started, such as hook commands or stdio MCP servers, can be left orphaned. account_reader.CommandRunner already streams with a cap and kills the process group.
+- **Reproduce:** Call subprocess_runner with a stub runner path in a test (patch resolve_command to return a script that writes 200 MiB and exits 0). Memory use reaches about 200 MiB before the slice. A stub that forks a sleeping grandchild and then sleeps past the timeout leaves the grandchild alive after (None, b'') is returned.
+- **Suggested fix (a starting point, not a requirement):** Reuse account_reader.CommandRunner, which streams with a cap and kills the group, for the hub feed. Or apply the same selector and read1 loop with start_new_session=True and killpg.
+
+#### collectors-6 (low): Collector needs account_reader.py and accounts_feed.py at import even when accounts are off, but the install text lists only three files
+
+- **Where:** `skill/scripts/collector.py` near line 26.
+- **What:** collector.py runs exec_module on account_reader.py at import, and that module runs exec_module on accounts_feed.py, with no guard. Both `run` and the SSH forced-command `read` therefore fail with FileNotFoundError if either file is missing. p1-design.md §5 ('Installed files', line 152) and the §8 runbook step 2 (line 307) still say to install only collector.py, probe.py and lab_address.py. Only a one-off post-merge note in docs/briefs/account-info.md:168 mentions the extra files. A machine installed or reinstalled from the design text breaks collection completely, and the hub sees only read failures. statusline_observer.py:20-22 has the same unguarded import of accounts_feed.py, outside its silent try block, so it prints a traceback when the file is missing.
+- **Reproduce:** Copy only collector.py, probe.py and lab_address.py into a scratch bin folder and run `python3 -I collector.py read 0` with LAB_COLLECTOR_HOME set to a temporary folder. The import raises FileNotFoundError for account_reader.py before main() runs.
+- **Suggested fix (a starting point, not a requirement):** Add account_reader.py and accounts_feed.py to the p1-design install lists, and statusline_observer.py with accounts_feed.py beside it for observers. Optionally import account_reader lazily, only when accounts_enabled is true and only for `run`.
+
+#### collectors-7 (low): Claude register fields are copied as free text with no pattern or address check
+
+- **Where:** `skill/scripts/collector.py` near line 1168.
+- **What:** ClaudeRegister copies sessionId, status, procStart, kind, entrypoint, version and name from ~/.claude/sessions/<pid>.json as any string up to 200 characters (only _cap_strings is applied). _clean_data passes session.* data through DATA_KEYS without the _hook_check or _address_free used for every hook identifier and name. A session named by the user, for example 'ssh 10.0.0.5' or 'user@host', or an unexpected status string, reaches the spool and the hub unchanged, even though the hook path refuses addresses in the same names. Codex rollout session_id, version and turn_id (collector.py:894-895, 793) are likewise unvalidated strings.
+- **Reproduce:** Write an invented register file {"pid": 4242, "sessionId": "s-1", "status": "idle", "name": "deploy 10.0.0.5"} into a temporary sessions folder. Run ClaudeRegister(dir).poll(spool, now) on a temporary spool. The session.start event in the segment carries name 'deploy 10.0.0.5'. The same value as a hook tool_name or agent_type is refused by _hook_check.
+- **Suggested fix (a starting point, not a requirement):** Validate register and rollout identifiers with the 'id' pattern, and name, status, kind and entrypoint with the 'name' pattern, all through _address_free. Drop values that fail (or replace them with an empty string) rather than truncating them.
+
+#### collectors-8 (low): Command trust check does not reach a script's interpreter or the child's PATH
+
+- **Where:** `skill/scripts/accounts_feed.py` near line 428.
+- **What:** resolve_command and _command_target check every directory and link down to the final regular file. That file is then run with env=command_environment(), which is the caller's full os.environ including PATH unchanged. If the target is a script (an npm-installed claude whose cli.js starts with '#!/usr/bin/env node'), env resolves `node` through that PATH. Relative or '..' entries and group- or world-writable directories, which resolve_command filters out for its own search, are still honoured there. Everything the CLI later runs by bare name goes through the same unchecked PATH. The careful trust walk can therefore be bypassed for the program that actually runs.
+- **Reproduce:** Patch PATH to '<scratch>/evil:<trusted bin>', where the scratch 'evil' folder is mode 0777 and holds an executable named 'node'. Make the trusted bin's 'claude' a 0755 user-owned script with '#!/usr/bin/env node'. resolve_command('claude') accepts the script, and running it through subprocess_runner or CommandRunner executes the 'node' from the 0777 folder.
+- **Suggested fix (a starting point, not a requirement):** Give the child the same filtered PATH that resolve_command trusts (absolute, no '.' or '..', trusted directories only). For script targets, resolve the shebang interpreter with the same check, or refuse non-binary targets.
+
+#### collectors-9 (low): CommandRunner.ignored skips the process-group check for a live child whose start key was None at spawn
+
+- **Where:** `skill/scripts/account_reader.py` near line 57.
+- **What:** When a pid is in self.pids, ignored() returns `current is None or current == previous` and never checks self.active. If start_key(process.pid) returned None at spawn (collector.proc_start_key returns None when `ps` fails or times out under load on macOS), then while the child is still running, current is its real key, previous is None, and ignored() returns False, even though the pid's group is in self.active. The reader's own `claude -p` then shows up as a sampled agent group and register session for that run.
+- **Reproduce:** r = CommandRunner(start_key=keys) where keys returns None on its first call and 'k1' afterwards. Insert a fake process into r.active[pid] and set r.pids[pid] = None, as __call__ would. Then r.ignored(pid) returns False, although os.getpgid(pid) is in r.active.
+- **Suggested fix (a starting point, not a requirement):** When the pid is in self.active (or its pgid is), return True before comparing start keys. Use the start-key comparison only for pids that are no longer active.
+
+#### collectors-10 (low): Codex adapter forgets the oldest rollouts beyond the top 50, then skips their new turn events on re-sight
+
+- **Where:** `skill/scripts/collector.py` near line 842.
+- **What:** poll keeps only the 50 most recently modified rollouts from the last 24 h, and deletes tracked state for every other name (lines 923-925). When a forgotten session writes again, it re-enters the top 50 with fresh state at offset 0. The adapter then re-reads the whole file, emits a second session.start, and treats every line as history because first_sight is set, so the turn.start and turn.end lines just appended are never emitted. A lab running many Codex builders can reach 50 rollouts in a day.
+- **Reproduce:** With a temporary sessions root, create 51 rollout files with valid session_meta first lines and recent mtimes, and run CodexRollouts.poll so that the oldest falls outside the top 50. Then append a task_started line to that file, touch it to the newest mtime, and poll again. The spool shows a second session.start for that session and no turn.start.
+- **Suggested fix (a starting point, not a requirement):** Keep tracked state for files still within the 24 h window even when they are outside the top-50 work set, and only limit how many are read per poll. Or handle a re-sighted file with a known session_id as not first_sight.
+
+
+### Findings for lane FP
+
+#### page-1 (high): Accounts chip and panel rebuild their buttons on every frame and every dispatch: clicks are lost and focus is dropped
+
+- **Where:** `skill/assets/ops/js/accounts-panel.js` near line 158.
+- **What:** controller.paint() sets el.innerHTML = render(...) unconditionally, with no comparison to the last HTML. The chip's handle is pushed into main.js's chrome list (main.js:172). The frame loop (main.js:302-309) calls c.render() for every chrome entry whenever the dirty set is non-empty. accounts-slot.js:37 turns render() into handle.update(), which is paint (accounts-panel.js:187). On /ops, pulsing() adds 'pulses' and requests a frame every frame for 5 s after each observed event, so the chip's <button data-act="open"> is destroyed and recreated about 60 times a second while agents are active. Both the chip and the panel also repaint on every store dispatch through ctx.subscribe (accounts-panel.js:181), so the /ops panel's Refresh button is replaced on every event. On a desktop, the mousedown target is detached before mouseup. The click then lands on the slot span, and closest('[data-act]') returns null, so the chip does nothing. Keyboard and VoiceOver focus on the chip or the Refresh button is thrown back to the body at every repaint. Each repaint also reruns model.cards() and contexts() and fires the page MutationObserver.
+- **Reproduce:** Confirmed with a scratch script ((lead's scratch file) mountAccountsChip with a fake el, then update() 60 times, gives 60 innerHTML writes for identical output. In the browser: open /ops while any agent is producing hook or proc events, then click the accounts chip in the header. It mostly does not navigate or scroll to the panel. Tab to the chip and wait for an event: focus is lost.
+- **Suggested fix (a starting point, not a requirement):** In paint(), keep the last rendered string and write innerHTML only when it changes, restoring focus by data-act as ring-view's put() does. Then accounts-slot's per-frame update() and the subscribe callback become no-ops when nothing changed.
+
+#### page-2 (medium): Run log rows are rebuilt on every event and every 15 s poll, without restoring focus, so taps and keyboard focus on rows are lost
+
+- **Where:** `skill/assets/ops/js/panels.js` near line 239.
+- **What:** drawLog's else branch rewrites P.log.innerHTML whenever the reader is at the top, which is the normal state. LOG_KEYS (panels.js:200) includes 'machines' and 'hosts', so this happens on every /live.json poll (liveAt changes), every /snapshot and every event. There is no focus restore, unlike pipeline.js renderRoles or ring-view put(). A keyboard user who tabs onto a row loses focus to the body within 15 s, or at once under event traffic. bindTapGuard records the old row as press.target. If the rows are replaced between pointerdown and pointerup, resolve(e) returns the new node, release stays null, accept() returns false, and the tap that should open the inspector is silently dropped. On /view/runlog during hook traffic this affects a large share of taps.
+- **Reproduce:** Open /view/runlog with live events arriving. Tab to a row: within a few seconds document.activeElement becomes <body>. Or press and hold a row for about 200 ms while an event arrives, then release: the inspector does not open.
+- **Suggested fix (a starting point, not a requirement):** Rebuild only when logHTML's output changes (it already changes per event, so also skip the rewrite when only 'machines' or 'hosts' changed and the rows are the same). After a rewrite, refocus the row with the same data-ev, as renderRoles does.
+
+#### page-3 (medium): state.sessions is never pruned: finished Codex sessions stay in Tokens & context and the accounts panel, and the Codex total grows with page uptime
+
+- **Where:** `skill/assets/ops/js/store.js` near line 379.
+- **What:** onSession adds a key per host and session and never removes it. Only a full reset or presence exclusion clears the map, and Codex sessions never receive session.end (the collector emits session.* for Claude only). derive.codexOf (derive.js:110) and accounts-model codexSessions (accounts-model.js:95) read every entry. As a result: (a) panels.contextHTML sorts all Codex rows by context % and shows the top 6 (panels.js:159), so a session that finished hours ago at 95% permanently pushes live sessions out of the panel; (b) accounts-panel's 'Context per session' list (accounts-panel.js:224) is uncapped and grows with every Codex session seen while the page stays open; (c) tokens() reports the sum and count of every session seen since page load ('Codex N sessions ≈ X'), so the figure climbs over the day and drops back to the 400-id backfill window on reload; (d) every hook event copies the whole sessions map ({...sessions,[key]:next}), and rehome() rebuilds it quadratically, so cost and memory grow on a long-lived dashboard.
+- **Reproduce:** In the reducer, dispatch token.usage events (harness 'codex', distinct session_id, last_input_tokens / context_window = 0.95) for sessions A to F. Then stop sending them and send events for a live session G at 40%. contexts(state) still returns A to F ahead of G, and contextHTML shows only A to F. Reloading the page (which backfills only the newest 400 ids) changes the Codex session count and total.
+- **Suggested fix (a starting point, not a requirement):** Expire session entries whose usageTs or last event is older than the history window (or a fixed age), or keep only sessions seen in the retained log. Label the Codex total as covering that window.
+
+#### page-4 (low): Dock timer set leaks IDs when the live-dot blink and still-highlight timers are cleared
+
+- **Where:** `skill/assets/ops/js/dock.js` near line 401.
+- **What:** later() (dock.js:262) adds each timeout ID to `timers` and deletes it only inside the callback. render() calls win.clearTimeout(blinkT) and win.clearTimeout(stillT) before scheduling again (lines 401 and 412). A cancelled timeout never runs its callback, so its ID stays in the Set for the page's lifetime. Whenever observed events arrive less than 280 ms apart, which is common with tool.start/tool.end hooks, or under reduced motion on every render with fx, one ID leaks per event. Over a day on an always-open dashboard this grows to tens or hundreds of thousands of entries.
+- **Reproduce:** Mount the dock with a fake window whose setTimeout returns increasing IDs, then render 1000 states that each add a new pulse with at = now: the timers Set grows by about 1000 while at most one timeout is pending.
+- **Suggested fix (a starting point, not a requirement):** Delete the ID from `timers` when clearing it (for example a cancel(t) helper that calls clearTimeout and timers.delete), or keep blinkT and stillT outside the Set.
+
+#### page-5 (low): Inspector keeps the first item's aria-label when switching to another item
+
+- **Where:** `skill/assets/ops/js/inspector.js` near line 341.
+- **What:** aria-label 'Inspector: <name>' is set only when the dialog goes from hidden to shown. Opening agent B while agent A's inspector is open replaces the content but leaves the label as 'Inspector: A', so screen readers announce the wrong item. The same render path also replaces the Close button whenever the HTML changes (for example the per-second wait duration in hookLines), and moves focus back to the dialog itself, not the Close button.
+- **Reproduce:** On /ops (≥900 px), click agent A, then agent B. #insp still has aria-label="Inspector: A".
+- **Suggested fix (a starting point, not a requirement):** Set aria-label on every render where ref changes. When the HTML is replaced, restore focus to [data-close] if it had focus.
+
+#### page-6 (low): Chip and panel poll /accounts.json separately; after Refresh the chip shows the old reading for up to 5 minutes
+
+- **Where:** `skill/assets/ops/js/accounts-panel.js` near line 182.
+- **What:** mountAccountsChip and mountAccountsPanel each run their own controller. On /ops that means two fetches on load and two every 5 minutes, each with its own state. The panel's Refresh (?refresh=1) updates only the panel's s.body, so the header chip can disagree with the panel until its own next 5-minute poll.
+- **Reproduce:** Open /ops and press Refresh in the accounts panel after a usage change: the panel shows the new percentage and the header chip keeps the old one.
+- **Suggested fix (a starting point, not a requirement):** Share one controller or loaded body between the chip and the panel (accounts-slot already shares the module import).
+
+#### page-7 (low): Classic template loads Google Fonts on every page view (third-party request from the lab dashboard)
+
+- **Where:** `skill/assets/template.html` near line 6.
+- **What:** template.html links fonts.googleapis.com, with a preconnect on line 5. Every load of the classic live dashboard, including over the tailnet or from the phone, makes a request to Google, revealing the viewer's IP, user agent and usage times. With Referrer-Policy no-referrer set by live.py, the dashboard's hostname is not sent. The ops page's CSP (default-src 'self') would block this, but the classic page has no CSP. A local font stack already exists as the fallback.
+- **Reproduce:** Serve the classic page and watch the network panel: requests to fonts.googleapis.com and fonts.gstatic.com on each load.
+- **Suggested fix (a starting point, not a requirement):** Drop the Google Fonts link and preconnect (use the system or mono fallback stack), or self-host the font files under the skill's assets.
+
+
+### Findings for lane FT
+
+#### gateway-1 (medium): The hub never checks that an agent or browser socket is still alive: no ping and no read deadline on /agent/connect, /agent/stream or /ws
+
+- **Where:** `terminal/gateway/internal/api/agents.go` near line 353.
+- **What:** Only the agent sends heartbeats (internal/agent/connect.go:310). On the hub side nothing ever times out:
+- the control-link read loop calls c.Read(ctx) on the registry epoch context with no deadline (api/agents.go:353) and never pings;
+- the hub side of an agent stream reads with s.ctx and no deadline (agents/agents.go:789);
+- the browser bridge's readInput calls s.conn.Read(s.ctx) with no deadline and never pings (wsterm/wsterm.go:252).
+A grep for Ping or SetDeadline finds them only in the agent and in the admin socket. When a peer vanishes without closing TCP (machine powered off or asleep, network dropped), the hub only notices when the kernel or tailscaled gives up on unacknowledged writes, and only if it writes at all.
+
+What the user sees:
+- The dead agent's Link stays in r.links. /api/machines keeps reporting it online (agents.go:474). Each list, create, ticket or attach then waits the full 10 s RequestTimeout and returns 503. An idle link is never written to, so this lasts until the agent comes back and a new link replaces the old one.
+- Each dead /ws socket keeps its PTY and its `tmux attach` client (the shell keeps showing as attached).
+- For a remote shell, each dead /ws socket also keeps its hub Stream and one of the agent's maxStreams = 16 slots (agent/stream.go:25). Once 16 are held, `attach` answers "limit" and the page gets 409 for that machine. The session stays alive as long as the owner keeps typing, up to the 24 h absolute TTL.
+- **Reproduce:** 1. Enroll an agent and connect it.
+2. Block the agent's traffic without a FIN or RST, for example with a firewall drop rule on the agent machine, or by suspending the VM.
+3. GET /api/machines: the agent is still `online: true`. POST /api/ticket {machine, shell} takes 10 s and answers 503. Nothing on the hub ever removes the link, because agentConnect sits in c.Read with no deadline.
+
+For /ws, open remote shells from a phone, then cut the phone's network mid-session a number of times. Each lost socket stays in Bridge.sockets until the session ends. After 16 of them on one agent, opening a new shell on that machine fails with 409 limit.
+- **Suggested fix (a starting point, not a requirement):** Give the hub an idle deadline on the control link, for example reset a read deadline of 3 x PingInterval on each frame or ping received, or ping the agent from the hub. Add a server-side ping/pong (or idle read deadline) to wsterm sockets and to the hub side of agent streams, so dead peers are closed within a bounded time.
+
+#### gateway-2 (low): Unauthenticated requests write one audit.log line each, with no rate limit, size cap or rotation
+
+- **Where:** `terminal/gateway/internal/gate/gate.go` near line 58.
+- **What:** Every request the gate refuses goes to config.Audit.Record (gate.go:56-61): a bad Host, bad Origin, bad Sec-Fetch-Site, unknown path (404), wrong method or bad cookie. None of these needs a session. RedeemPairingCode's deferred audit (device/pairing.go:97-106) also records a PairingRedemptionFailed line for every attempt, including attempts made during the lockout.
+
+audit.log is opened O_APPEND (cmd/labterm/main.go:321) and never capped or rotated. The audit package says the caller owns retention, and main.go does nothing about it. Any tailnet peer can therefore keep writing about 150 bytes of disk per request, at whatever rate the loopback gateway sustains, and fill the hub's disk. That disk is shared with the dashboard and the state files; a full disk would also make saveState for devices.json and agents.json fail.
+- **Reproduce:** From any tailnet node, loop `curl -s https://<hub>/nope` (or POST /api/pair/redeem with Origin set to the hub origin and a wrong code). Watch <state-dir>/audit.log grow by one JSON line per request without bound.
+- **Suggested fix (a starting point, not a requirement):** Rate-limit or coalesce gate-rejection and pairing-failure audit lines (for example a counter per reason per minute), and cap or rotate audit.log.
+
+#### gateway-3 (low): Anyone on the tailnet can block sign-in, agent reconnection and agent enrollment by filling global limits
+
+- **Where:** `terminal/gateway/internal/device/signin.go` near line 36.
+- **What:** Several limits are shared by everyone, are free to fill without authentication, and lock out the owner while they are full:
+- POST /api/signin/challenge needs no session. Outstanding sign-in challenges are capped at maxSignIn = 16 for the whole hub (signin.go:19, 36-38), and each lives 2 minutes. Sixteen requests every 2 minutes make every real sign-in answer 409 limit. That stops the Lab Ops app and browsers from getting back in after a restart or session expiry.
+- /agent/connect and /agent/stream share maxAgentHandshakes = 16 places (api/agents.go:32, 226-231). Each place is held up to the 10 s handshake timeout, so holding 16 open sockets that never answer the challenge makes real agents get 503 on reconnect.
+- FinishEnroll clears the single pending enrollment before checking anything (agents/agents.go:321-322). Any well-formed POST /agent/enroll/finish, with any base64url challenge and signature plus the hub Origin header (easy for a non-browser client), wipes a real agent's enrollment between its /agent/enroll and /agent/enroll/finish. The one-time code is already used up at that point, so the owner must issue a new code.
+- The http.Server sets no ReadTimeout (cmd/labterm/main.go:343), and the gate reads the POST body before authenticating (gate.go:109). A slow body therefore holds a goroutine and a connection indefinitely.
+All of this needs tailnet access only, not a session.
+- **Reproduce:** Sign-in: run `for i in $(seq 16); do curl -s -X POST -H 'Origin: https://<hub>' -H 'Content-Type: application/json' -d '{"ceremony":"devicekey"}' https://<hub>/api/signin/challenge; done`. A real sign-in in the next 2 minutes then gets {"error":"limit"}.
+
+Enrollment: while an agent runs `labterm-agent enroll`, POST /agent/enroll/finish with {"challenge":"AA","signature":"AA"}. The agent's own finish then gets 403.
+- **Suggested fix (a starting point, not a requirement):** Make the sign-in cap per client (or larger, with a short TTL). Time-limit handshake places more tightly. Clear a pending enrollment only when the presented challenge matches it. Set ReadTimeout (or a body read deadline) for non-WebSocket requests.
+
+#### gateway-4 (low): Agent enrollment, removal and connection are never written to the audit log
+
+- **Where:** `terminal/gateway/internal/agents/agents.go` near line 340.
+- **What:** The audit vocabulary (internal/audit/audit.go:18-39) has no event kinds for agents, and agents.Registry has no audit hook. As a result:
+- FinishEnroll (agents.go:336-345) adds a new trusted machine with no record;
+- Remove (agents.go:380-424) removes one with no record;
+- Connect (agents.go:498-513) replaces the live link with no record;
+- the hub refusing a bad agent signature leaves no trace.
+An enrolled agent receives everything the owner types into that machine's shells, sudo passwords included, and controls what output the owner sees. Enrolling or replacing one is as security-relevant as DeviceEnrolled or DevicePaired, which are audited. If an enrollment code ever leaks, a rogue enrollment cannot be found after the fact.
+- **Reproduce:** Run `labterm admin agent-code`, then enroll an agent and remove it with `labterm admin agent-remove NAME`. audit.log has no line for either step, and none for the agent's connections.
+- **Suggested fix (a starting point, not a requirement):** Add agent event kinds (enrolled, enroll refused, removed, connected, replaced, signature refused) to the fixed vocabulary, with the machine name HMAC-tagged like device IDs, and record them from the agents registry or the api handlers.
+
+#### terminal-web-1 (high): A tab whose shell ended stays a dead pane forever; reopening or recreating the same shell name only selects the dead pane and typed input is silently dropped
+
+- **Where:** `terminal/web/app.mjs` near line 212.
+- **What:** When a shell ends (the user types `exit`, or End is pressed on another device), the gateway closes the socket and Connection.retry() asks for a new ticket. The ticket route answers 404 not_found because Shells.Exists is false. socket.mjs:40-42 then calls stop() for good and onError() shows the banner 'That shell or device is no longer available.' The app never detaches or marks the pane. connection-state keeps showing 'Connecting…' and the pane keeps the old output. open() at app.mjs:212 only builds a new Connection when `!this.panes.has(name)`. The gateway reuses the lowest free name (shells.go:116-121, 'lab-term-' + n), so the next '+ new' on that machine usually returns the same name. open(tabKey(m.name, made.name)) then just selects the existing dead pane: no new Connection is made, and every keystroke goes to Connection.send, which returns false because stopped is set. The shell the user just made is unreachable until they detach the tab by hand. Hub-side Shells.Exists also returns false on any tmux list error (shells.go:143-146), so a temporary tmux failure kills a hub tab the same way. The agent path answers 503 unavailable for that case and keeps retrying.
+- **Reproduce:** Run `node (lead's scratch file) It uses the real TerminalApp and Connection, a fake API and a fake WebSocket. It opens alpha/lab-term-1 (Connected), closes the socket with the shell gone, then calls open('alpha/lab-term-1') with the shell back. Output: 'after exit: stopped= true state= Connecting… banner= That shell or device is no longer available.', then 'after reopen: connections made= 1 stopped= true state= Connecting…' and 'typing sends? false'.
+- **Suggested fix (a starting point, not a requirement):** When a Connection stops on not_found or forbidden, tell the app (for example through an onEnded callback). The app then detaches that tab, or marks it ended so that open() replaces the pane and its Connection. In open(), also rebuild the pane when the existing entry's connection has stopped. Add an app test for exit, then '+ new' returning the same name.
+
+#### terminal-web-2 (medium): Any 403 from sign-in, including temporary ones, tells the user the device is no longer paired and forgets the paired flag, which strands a still-valid passkey
+
+- **Where:** `terminal/web/app.mjs` near line 36.
+- **What:** In 'signin' mode, any error with code forbidden or unauthorized from api.signIn() calls this.forget(), switches to 'enroll' and shows 'This device is not paired any more'. On the gateway, registryError (api.go:138-148) maps every registry error except killed, stale step-up and the limits to 403 forbidden. That includes a sign-in challenge that has expired or is unknown (take() fails; the challenge lives 2 minutes, signin.go:50, and appSign in the app has no timeout), a failed session create or rotate ('device: session' in openStepped, for example when the session table is full), and verifier errors. After one such temporary failure, terminal-paired is cleared. Every later visit goes from /api/me 401 to isPaired() false to 'enroll'. Enroll mode has no way back to passkey or device-key sign-in, because signin-pair is hidden and the submit button pairs. The device stays registered on the gateway, but the user has to pair again, which needs a code from another trusted device, or the first-time setup code if this was their only device. That also leaves the old device entry behind.
+- **Reproduce:** Signing in from the app: tap 'Unlock with Touch ID' and leave the Touch ID prompt open for more than 2 minutes before approving. /api/signin/key answers 403 forbidden (the challenge has expired). The page shows 'This device is not paired any more…', and after a reload it shows only the pairing form. The same happens in a browser if Sessions.Create fails during sign-in.
+- **Suggested fix (a starting point, not a requirement):** Have the gateway return a distinct code for an unknown or revoked credential (for example not_paired), and forget the flag only on that code. For any other 403, keep 'signin' mode and show a 'try again' message. Alternatively, keep a 'Sign in with Touch ID' option visible in enroll mode.
+
+#### terminal-web-3 (medium): A sticky Ctrl or Alt from the key bar is used up by xterm's automatic replies (focus and mouse reports), and Alt corrupts them with an ESC prefix
+
+- **Where:** `terminal/web/terminal.mjs` near line 34.
+- **What:** term.onData carries the user's typing and also replies that xterm generates itself: focus-in and focus-out reports when the program enabled mode 1004 (xterm.mjs _handleTextAreaFocus calls triggerDataEvent(ESC+'[I')), SGR mouse reports when mouse tracking is on (tmux `mouse on`), and DA/DSR answers. All of them go through this.keys.input(data), which applies and then clears the sticky ctrl and alt state. TerminalPane.key() toggles the modifier and then calls this.term.focus(). If the textarea was blurred (on a phone, after dismissing the keyboard), that focus at once sends '\x1b[I'. The pending Ctrl is cleared by that report, so the next 'c' goes out as a plain 'c' and not as Ctrl-C. With Alt pending, the report goes out as '\x1b\x1b[I'. The same happens when the user taps the terminal after tapping ctrl, in tmux with mouse on: the mouse report uses up the modifier and the letter goes out plain. this.latest() on every onData also jumps the view to the bottom on those automatic replies.
+- **Reproduce:** In a shell where focus reporting is on (tmux with focus-events on, or neovim), dismiss the on-screen keyboard, tap 'ctrl' on the key bar, then type 'c'. 'c' reaches the program, not ^C, because onData('\x1b[I') from term.focus() cleared keys.ctrl first. Or, with tmux mouse on: tap 'alt', tap the terminal, then type 'b'. The mouse report goes out with an ESC prefix and 'b' goes out without Alt.
+- **Suggested fix (a starting point, not a requirement):** Apply the sticky modifiers only to the user's own input, for example by setting a flag in the custom key handler or input path, or by skipping onData payloads that start with ESC or CSI reports. Alternatively, apply them to the next key-bar or keydown event and not to every onData.
+
+#### terminal-web-4 (low): Ctrl from the key bar applies only to letters, so Ctrl then the bar's own \ or _ key sends the plain character
+
+- **Where:** `terminal/web/keys.mjs` near line 14.
+- **What:** KeyMap.input applies Ctrl only when the value matches /^[a-z]$/i, and clears the modifier either way. The key bar's SYMBOLS include '\\' and '_'. Tapping ctrl and then '\\' sends a literal backslash, not 0x1c (SIGQUIT), and Ctrl then '_' sends '_', not 0x1f (undo in readline and emacs). Ctrl with space, '[' or ']' from the touch keyboard is also sent plain. The hardware-keyboard path already has the right table (CTRL in keys.mjs:26-27), but KeyMap does not use it, so on a phone without a hardware keyboard these control characters cannot be sent at all.
+- **Reproduce:** new KeyMap(); toggle('ctrl'); encode('\\') returns '\\' (expected '\x1c'). toggle('ctrl'); encode('_') returns '_' (expected '\x1f').
+- **Suggested fix (a starting point, not a requirement):** In KeyMap.input, look up non-letter values in the same CTRL table before falling back to the plain character.
+
+#### terminal-web-5 (low): Saved tabs reattach by shell name only, and the tab list in localStorage is shared and overwritten by every page instance
+
+- **Where:** `terminal/web/app.mjs` near line 191.
+- **What:** Restore and reconnect pick a shell by name alone. The gateway reuses the lowest free lab-term-N (shells.go:116-121). If a shell ends while this page is locked and a new one with the same name is created (from another device, or by '+ new'), the next unlock at app.mjs:191 reattaches the saved tab to the new, unrelated shell. Keystrokes then go into a shell the user never picked on this device, with no notice. Separately, every page instance in the same browser writes the single 'terminal-tabs' key (persist() at app.mjs:251-254, saveTabs in terminal.mjs:128). With two tabs of the page open, whichever saves last overwrites the other's list, so the other's tabs are not restored on the next load.
+- **Reproduce:** Device A has alpha/lab-term-1 open, running a long job, and locks (stale step-up). Device B ends lab-term-1 and creates a new shell, which is named lab-term-1 again. A unlocks: start() finds 'lab-term-1' in /api/shells and opens it, attached to B's new shell. For the storage problem: open the page in two browser tabs and open different shells in each. Detach one in tab 1, then reload tab 2: tab 2 restores tab 1's list.
+- **Suggested fix (a starting point, not a requirement):** Have the gateway return a per-shell creation id or tmux session id and keep it in the tab key, so restore and reconnect refuse a different shell with the same name. Alternatively, stop reusing names. For the storage problem, merge with the stored list on save, or listen for the storage event.
