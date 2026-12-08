@@ -22,6 +22,15 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lab_address import _address_free
 
+USER_NAMES = {os.path.basename(home) for home in
+              (os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~")))}
+
+
+# Keep identical to probe._label: that probe also runs as standalone source.
+def _label(value, tool):
+    return value if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9 ._:-]{1,64}", value)
+                     and _address_free(value) and value.strip() not in USER_NAMES) else tool
+
 
 _accounts_spec = importlib.util.spec_from_file_location("account_reader", Path(__file__).resolve().with_name("account_reader.py"))
 ar = importlib.util.module_from_spec(_accounts_spec)
@@ -151,7 +160,7 @@ def _depth(value):
 
 
 def _worktree_data(data):
-    """Strict PW2 boundary: refuse the whole inventory, never truncate/repair."""
+    """Validate the PW2 inventory shape and sanitize its display labels."""
     def name(value):
         return (isinstance(value, str) and value != "." and ".." not in value
                 and re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", value) is not None)
@@ -193,8 +202,8 @@ def _worktree_data(data):
             if not valid_mtime:
                 raise ValueError("invalid head time")
             ids.add(item["id"])
-            worktrees.append(dict(item))
-        result.append({"repo": repo["repo"], "worktrees": worktrees})
+            worktrees.append(dict(item, name=_label(item["name"], "git")))
+        result.append({"repo": _label(repo["repo"], "git"), "worktrees": worktrees})
     return {"repos": result}
 
 
@@ -207,6 +216,13 @@ def _worktree_links(data):
                 if value is not None and (not isinstance(value, str) or
                         re.fullmatch(r"[0-9a-f]{12}", value) is None):
                     raise ValueError("invalid worktree link")
+
+
+def _finite_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _clean_data(kind, data, adapter=None):
@@ -234,6 +250,29 @@ def _clean_data(kind, data, adapter=None):
     if kind.startswith("session.") and data.get("harness") == "codex":
         keys = {"harness", "session_id", "version"}
     cleaned = {key: value for key, value in data.items() if key in keys}
+    if kind in ("proc.start", "proc.exit") and "label" in cleaned:
+        tool = cleaned.get("tool")
+        tool = tool if tool in ("claude", "codex", "agy") else "agent"
+        cleaned["label"] = _label(cleaned.get("label"), tool)
+    numeric = {"token.usage": {"total_tokens", "input_tokens", "output_tokens", "context_window",
+                              "last_input_tokens", "observed_at"},
+               "turn.end": {"duration_ms"}, "compaction": {"window_number"}}
+    fields = {"pid"} if kind.startswith("session.") else numeric.get(kind, set())
+    for key in fields:
+        if key in cleaned and not _finite_number(cleaned[key]):
+            if key != "observed_at" or cleaned[key] is not None:
+                cleaned.pop(key)
+    if kind.startswith(("session.", "turn.")) or kind in ("token.usage", "compaction"):
+        if cleaned.get("harness") not in ("claude", "codex", "agy"):
+            raise ValueError("invalid session harness")
+        for key in ("session_id", "turn_id"):
+            if key in cleaned and not _hook_check(cleaned[key], "id"):
+                raise ValueError("invalid session identifier")
+        for key in ("proc_start", "version", "name", "status", "kind", "entrypoint"):
+            if key in cleaned:
+                form = "id" if key in ("proc_start", "version") else "name"
+                if not _hook_check(cleaned[key], form):
+                    cleaned[key] = ""
     if kind == "token.usage" and type(cleaned.get("last_input_tokens")) is not int:
         cleaned.pop("last_input_tokens", None)
     if kind == "token.usage":
@@ -248,7 +287,7 @@ def _clean_data(kind, data, adapter=None):
         limits = cleaned["rate_limits"]
         cleaned["rate_limits"] = {
             name: {key: value for key, value in part.items()
-                   if key in {"used_percent", "window_minutes", "resets_at"}}
+                   if key in {"used_percent", "window_minutes", "resets_at"} and _finite_number(value)}
             for name, part in limits.items()
             if name in {"primary", "secondary"} and isinstance(part, dict)
         } if isinstance(limits, dict) else {}
@@ -285,8 +324,42 @@ def _validate_state(state):
             or type(state.get("host_seq")) is not int or state["host_seq"] < 0
             or any(not isinstance(state.get(key), dict) for key in ("claude", "codex", "procs"))):
         raise ValueError("invalid state")
-    state["codex"] = {name: entry for name, entry in state["codex"].items()
-                      if _valid_codex_state(entry)}
+    claude = {}
+    for name, entry in state["claude"].items():
+        if (not isinstance(entry, dict) or entry.get("harness") != "claude"
+                or not _hook_check(entry.get("session_id"), "id")
+                or not _hook_check(entry.get("pid"), "pid")
+                or name != "%s:%s" % (entry["pid"], entry["session_id"])):
+            continue
+        cleaned = _clean_data("session.start", entry)
+        for key in ("version", "status", "name"):
+            cleaned.setdefault(key, "")
+        claude[name] = cleaned
+    state["claude"] = claude
+    codex = {}
+    for name, entry in state["codex"].items():
+        if not _valid_codex_state(entry):
+            continue
+        entry = dict(entry)
+        if entry["session_id"] is not None and not _hook_check(entry["session_id"], "id"):
+            continue
+        if not _hook_check(entry["version"], "id"):
+            entry["version"] = ""
+        if entry["unsupported"] not in (False, "missing or mistyped field", "first line not session_meta", "line too long"):
+            entry["unsupported"] = "missing or mistyped field"
+        pending = entry["pending_usage"]
+        if pending is not None:
+            if (pending.get("harness") != "codex" or pending.get("session_id") != entry["session_id"]
+                    or not _hook_check(pending.get("session_id"), "id")):
+                entry["pending_usage"] = None
+            else:
+                cleaned = _clean_data("token.usage", dict(pending, observed_at=pending.get("_observed_at")))
+                cleaned["_observed_at"] = cleaned.pop("observed_at", None)
+                entry["pending_usage"] = cleaned
+        codex[name] = entry
+    state["codex"] = codex
+    state["procs"] = {name: _clean_data("proc.start", entry)
+                      for name, entry in state["procs"].items() if isinstance(entry, dict)}
     for harness in ("claude", "codex", "agy"):
         key = harness + "_hooks"
         if key in state:
@@ -467,6 +540,8 @@ class Spool:
             raise RuntimeError("spool damaged")
         if kind not in DATA_KEYS:
             raise ValueError("invalid collector kind")
+        if adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"):
+            version = ""
         sequence = self.state["host_seq"] + 1
         event = {"v": 1, "kind": kind, "host_id": self.config["host_id"],
                  "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],
@@ -533,6 +608,45 @@ def read_command(text, home, out, err, now):
         return 1
 
 
+def _reverse_lines(stream):
+    """Complete lines from the tail, without loading or parsing the segment."""
+    position = stream.seek(0, os.SEEK_END)
+    pending = b""
+    tail = True
+    while position:
+        size = min(position, 65536)
+        position -= size
+        stream.seek(position)
+        parts = (stream.read(size) + pending).split(b"\n")
+        pending = parts[0]
+        if tail:
+            if len(parts) == 1:
+                continue
+            # The final fragment is either empty or an uncommitted torn line.
+            parts.pop()
+            tail = False
+        for line in reversed(parts[1:]):
+            yield line + b"\n"
+    if pending and not tail:
+        yield pending + b"\n"
+
+
+def _seek_since(stream, since, epoch):
+    """Binary seek in the writer's monotonically sequenced complete lines."""
+    low, high = 0, stream.seek(0, os.SEEK_END)
+    while low < high:
+        middle = (low + high) // 2
+        stream.seek(middle)
+        if middle:
+            stream.readline()  # Only inspect a complete line after the midpoint.
+        event = next((event for event in _events(stream) if event.get("epoch") == epoch), None)
+        if event is not None and event["host_seq"] <= since:
+            low = stream.tell()
+        else:
+            high = middle
+    stream.seek(low)
+
+
 def _read_reply(since, maximum, home, out, err, now):
     home = Path(home)
     try:
@@ -549,15 +663,14 @@ def _read_reply(since, maximum, home, out, err, now):
         return 3
     segments = _segments(home / "spool")
     last = reserved
-    parsed = {}
     for _, path in reversed(segments):
         complete = None
         try:
             with open(path, "rb") as stream:
-                parsed[path] = list(_events(stream))
-                for event in parsed[path]:
+                for event in _events(_reverse_lines(stream)):
                     if event.get("epoch") == epoch:
                         complete = event["host_seq"]
+                        break
         except FileNotFoundError:
             continue
         if complete is not None:
@@ -576,10 +689,10 @@ def _read_reply(since, maximum, home, out, err, now):
     count = 0
     for _, path in segments[start:]:
         try:
-            with ExitStack() as stack:
-                events = (parsed.pop(path) if path in parsed
-                          else _events(stack.enter_context(open(path, "rb"))))
-                for event in events:
+            with open(path, "rb") as stream:
+                if since >= int(path.name[4:-6]):
+                    _seek_since(stream, since, epoch)
+                for event in _events(stream):
                     if event.get("epoch") != epoch or not since < event["host_seq"] <= last:
                         continue
                     out.write(_json_line(event))
@@ -789,7 +902,7 @@ class CodexRollouts:
         if value.get("type") != "event_msg":
             return None, None
         event_type = payload.get("type")
-        if event_type in ("task_started", "task_complete") and isinstance(payload.get("turn_id"), str):
+        if event_type in ("task_started", "task_complete") and _hook_check(payload.get("turn_id"), "id"):
             data["turn_id"] = payload["turn_id"]
             if event_type == "task_started":
                 return "turn.start", data
@@ -839,6 +952,7 @@ class CodexRollouts:
                 continue
             if stat.S_ISREG(info.st_mode) and info.st_mtime >= now - 86400:
                 candidates.append((info.st_mtime, path))
+                seen.add(path.relative_to(self.sessions_root).as_posix())
         for _, path in sorted(candidates, reverse=True)[:50]:
             name = path.relative_to(self.sessions_root).as_posix()
             seen.add(name)
@@ -887,12 +1001,12 @@ class CodexRollouts:
                         if state["session_id"] is None:
                             payload = value.get("payload")
                             if (value.get("type") != "session_meta" or not isinstance(payload, dict)
-                                    or not isinstance(payload.get("id"), str)
+                                    or not _hook_check(payload.get("id"), "id")
                                     or not isinstance(payload.get("cli_version"), str)):
                                 self._unsupported(spool, state, "first line not session_meta", now)
                                 break
                             state["session_id"] = payload["id"]
-                            state["version"] = payload["cli_version"]
+                            state["version"] = payload["cli_version"] if _hook_check(payload["cli_version"], "id") else ""
                             self._emit(spool, state, "session.start",
                                        {"harness": "codex", "session_id": state["session_id"],
                                         "version": state["version"]}, now)
@@ -1154,8 +1268,8 @@ class ClaudeRegister:
             if (not isinstance(register, dict)
                     or type(register.get("pid")) is not int
                     or not 1 <= register["pid"] <= 2147483647
-                    or not isinstance(register.get("sessionId"), str)
-                    or not isinstance(register.get("status"), str)):
+                    or not _hook_check(register.get("sessionId"), "id")
+                    or not _hook_check(register.get("status"), "name")):
                 if entry.name not in self.unsupported:
                     self.unsupported.add(entry.name)
                     spool.emit("adapter.unsupported", {"adapter": "claude-register",
@@ -1170,8 +1284,8 @@ class ClaudeRegister:
             for source, target in (("procStart", "proc_start"), ("kind", "kind"),
                                    ("entrypoint", "entrypoint"), ("version", "version"), ("name", "name")):
                 value = register.get(source)
-                data[target] = value if isinstance(value, str) else ""
-            data = _cap_strings(data)
+                form = "id" if target in ("proc_start", "version") else "name"
+                data[target] = value if _hook_check(value, form) else ""
             current["%s:%s" % (data["pid"], data["session_id"])] = data
         previous = spool.state["claude"]
         for key in list(previous):

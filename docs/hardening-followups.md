@@ -199,3 +199,111 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
   - N1: the Graph maximise button clears the corner zone by about 1 px at the short sizes.
   - N2: the /ops main header's Accounts chip and links sit in the corner zone at 1440 wide; the brief did not cover it.
   - M4 (owner's call): the Run Log page now hides "updated … ago" at 700 px and below, as the Pipeline page does.
+
+## Ops page audit fixes, FP1 and FP1b (`skill/assets/ops/**`; page-only bar)
+
+- **Reviews 174 and 177.** 174 failed FP1 on FP1-1, the reused Run Log rows losing `--c`; that was fixed in FP1b, and 177 passed.
+- **FP1-2 (patch-html.js key handling):**
+  - `data-act` and `data-ev` share one key namespace;
+  - claimed keys are not removed on reuse;
+  - duplicate sibling keys would move a node and drop the first sibling;
+  - a hub reset and a new /history landing in one frame while a tap is held could attach the tap to the new event with the same id.
+  - This is safe under today's invariants: event ids are monotonic, and the two attributes never share a container.
+- **FP1-5:** the shared Refresh cooldown is not exercised with both the chip and the panel mounted.
+- **FP1b-1:** keeping the painter-owned `style` on reused nodes can keep a stale `--c` when a node drops its `data-c` or inline style. Today's markup does not reach it: card meters always emit a colour, and Run Log rows always emit `data-c`. Fix by clearing the painted properties when `data-*` is removed, or by repainting after each patch.
+- **FP1b-2:** a surviving mutant. No test checks that two slots with an invalid `fetchJSON` get separate sources rather than one shared sentinel.
+
+## Server audit fixes, FS1 to FS1d (`skill/scripts/{live,hub_store,snapshot,chat,build}.py`, `agent-dash`, `skill/assets/template.html`; full bar)
+
+- **Reviews 176, 179 and 180.**
+  - 176 failed FS1 and FS1b on the chat reader (F1).
+  - 179 failed FS1c on tag variants and on regex backtracking.
+  - FS1d replaced the reader's matching with exact string checks, and 180 passed.
+- **176 F3:** the `clean_procs` worktree pattern check is untested on the `snapshot.sane()` SSH path.
+- **176 F4:** the `clean_procs` numeric bounds are untested:
+  - n, procs, up and rss below 2^53;
+  - the pid range;
+  - cpu and quiet at or above zero;
+  - cpu set to None.
+- **176 F5:** the classic CSP directives are not pinned (frame-ancestors, font-src, img-src, style-src, connect-src), and neither is the nonce length.
+- **176 F6:** the defaults `header_timeout = 10` and `max_connections = 32` are not pinned.
+- **176 F7:** five launcher controls have no killing test:
+  - the post-HTTP pid recheck;
+  - the `our_pid` path match;
+  - the key pattern check in `open_page`;
+  - the `--up` listener pre-check;
+  - `open.html` in `clean_run`.
+- **180 F1:** the `<system-reminder` check inside the reminder body has no killing test.
+- **180 F2:** the `_is_owner_text` and emptiness filters on mid-turn text are not tested.
+- **180 F3:** no test covers case-changed tags, a case-changed phrase, or a malformed trailing close.
+- **180 F4:** no test has two footer markers in one reminder (`find` against `rfind`).
+- **180 F5, older than FS1:**
+  - an AskUserQuestion tool_use with no id can make a later id-less tool_result an "answer";
+  - non-dict `message` or `input`, or an unhashable `tool_use_id`, raises, which empties `/chat.json` for that read.
+
+## Collector audit fixes, FC1 to FC1d (`skill/scripts/{collector,probe,accounts_feed,account_reader,statusline_observer}.py`; full bar)
+
+- **Reviews 175, 182 and 183.** 175 failed FC1, 182 failed FC1b, and 183 failed FC1c and FC1d.
+- **The owner merged FC after review 183 (2026-12-08).** The owner's words: "merge fc now fix in the next pass". FC fixes all ten audit findings and is strictly safer than what it replaced.
+- **The next pass, FC2, has a settled direction:**
+  - Never let the kernel parse a shebang. Run account commands only as a verified compiled interpreter binary, with the script as its argument. This closes 183 F1 to F3.
+  - One privacy filter at `Spool.emit`, applied to every string field of every event. This closes 183 F5 to F8 and covers any field added later.
+  - The observer home must have `realpath` equal to the given path, checked before any `makedirs`. This closes 183 F4.
+- **Review 183 findings** (blocking ones go to FC2; the rest are test gaps):
+  - F1 | blocking | Code defect (security bypass): `_trusted_interpreter` never checks whether the `env` executable itself (`words[0]`) has a shebang, allowing nested script execution of an untrusted interpreter 
+  - F2 | blocking | Code defect (security bypass): `_trusted_interpreter` parses shebangs with `str.strip().split()`, which strips/splits on `\r`, `\x0b`, `\x0c`, `\xa0` and other Unicode whitespace that the Linux kernel (`binfmt_script.c`) treats as literal filename characters 
+  - F3 | blocking | Code defect (security bypass): `_trusted_interpreter` accepts shebang lines up to 4096 bytes while Linux truncates shebang arguments at 255 bytes (`BINPRM_BUF_SIZE - 1`) 
+  - F4 | blocking | Code defect (symlink bypass): `_open_home` strips only trailing `/` and runs `os.makedirs` before `lstat`/`O_NOFOLLOW`, so symlinks disguised with `/.`, `/..`, or in any ancestor directory are followed and used 
+  - F5 | blocking | Code defect (privacy leak and crash): `_clean_data("proc.start"/"proc.exit")` and `_validate_state()["procs"]` validate only `label`, leaving `tool`, `pid`, and `start` unvalidated and allowing missing `pid` 
+  - F6 | blocking | Code defect (privacy leak): `ClaudeRegister.poll()` and `_clean_data("session.*")` validate `name` and `status` with `_hook_check(..., "name")`, which does not reject `USER_NAMES` 
+  - F7 | blocking | Code defect (privacy leak): worktree `branch` validation in `probe._wt_record` and `collector._worktree_data` (`skill/scripts/collector.py:191-195`) omits `_address_free` and `USER_NAMES` checks 
+  - F8 | minor | Defense-in-depth gap: `_clean_data("host.sample")` does not sanitize `procs[].label` or `procs[].state` at the collector boundary 
+  - F9 | minor | Test gap (surviving mutant M8): `test_f3_relative_or_unsafe_home_is_refused_by_both_append_paths` `chmod(0o755)`s `self.home` before testing `os.path.relpath(self.home)` 
+  - F10 | minor | Test gap (surviving mutant M4): no test supplies a single disallowed argument to an absolute shebang (e.g., `#!/bin/sh a=b\n` or `#!/bin/sh a;b\n`) 
+  - F11 | minor | Test gap (surviving mutants M6a, M6b): no test covers 1-argument `#!<bin>/env env\n` (with multicall `env`) or `#!<bin>/env alias\n` (symlink to `env`) 
+  - F12 | minor | Test gap (surviving mutant M7): `args="node-name"` is tested without creating an executable `node-name` in `self.bin` 
+  - F13 | minor | Test gap (surviving mutant M15): boolean-in-identity test uses `[True, 0, 0]`, which never equals `[st_dev, st_ino, st_size]` regardless of type 
+  - F14 | minor | Test gap (surviving mutant M23): no test exercises > 64 distinct accounts in `accounts-*.last` 
+  - F15 | minor | Test gap (surviving mutant M24): no test checks `_inbox_identity` refusing an unsafe (`0o755`/foreign) `inbox` when a matching `.last` cache exists 
+- **Review 182 test gaps:**
+  - F10 | minor | Test gap (surviving mutant M15): test_f16 pads " fixture-user " with spaces, so removing `or name.strip() in USER_NAMES` at probe.py:641 survives all 1008 tests 
+  - F11 | minor | Test gaps (surviving mutants M9, M10; missing symlinked-home test): post-append re-lock contention, newer-timestamp invalidation, and symlinked home are untested 
+  - F12 | minor | Test gaps (surviving mutants M2, M4): _command_target directory loop-exit return and non-"env" symlink alias to env are untested 
+
+## Terminal audit fixes, FT1 to FT1c (`terminal/gateway/**`, `terminal/web/**`; full bar)
+
+- **Reviews 178, 181 and 184.**
+  - 178 failed FT1.
+  - 181 failed FT1b.
+  - 184 failed FT1c on F1: write completion fakes liveness.
+- **The owner merged FT after review 184 (2026-12-08).** The owner's words: "Merge now, then FT2". FT1c is strictly better than the live hub, which has no heartbeat at all.
+- **FT2 has a settled direction:**
+  - Liveness progress counts only frames read from the peer, which is end-to-end proof. A completed write only proves that the local kernel buffer, or the `tailscale serve` proxy, took the bytes.
+  - While output is flowing to a peer, its ping gets up to 30 s for the pong, so a slow phone mid-burst is not cut off. If it is cut off, it reconnects to the same tmux session.
+  - liveness.Idle loads `last` before `time.Since`, and Mark keeps the maximum with a compare-and-swap (184 F3).
+- **Also for FT2:**
+  - the web-5 session-id half: the gateway gives each shell an id in list, create and ticket;
+  - a distinct gateway `not_paired` code, so the web forgets the pairing only on that code;
+  - no test covers the agent result-write mark or `Stream.Resize`'s mark;
+  - the 2 s and 4 s test intervals assume the kernel's write bursts are shorter than that.
+- **Review 184 findings:**
+  - F1 | blocking | Outbound Conn.Write completion into the local kernel TCP buffer fakes liveness progress and keeps dead peers open far past PingInterval + PingTimeout 
+  - F2 | minor | On default Linux loopback socket buffers (as production labterm runs behind tailscale serve), a healthy slow steady reader at 64 KB/s during a burst is still closed at production 15s/10s intervals, and review 181's short intervals still close healthy readers 
+  - F3 | minor | Progress.Idle() can return a negative duration under concurrent Mark(), stretching Quiet's timer reset past every 
+  - F4 | minor | Test gap (surviving mutant M7): TestProgressPutsThePingOff does not enforce that Quiet looks again one interval after the last progress 
+  - F5 | minor | Test gap (surviving mutant M12c): the !errors.Is(err, net.ErrClosed) guard suppressing false ping-timeout logs on clean hub close is not exercised by any test 
+  - F6 | minor | Test gaps (surviving mutants M12d, M10c): removing progress.Mark() on agent handler result writes and on Stream.Resize survives full package tests 
+  - F7 | nit | Test gap (surviving mutant M15): openLocked() sizing via f.Stat() is untested; sustained open failures in orphaned state grow audit.log.1 until open recovers 
+- **Review 181 test gaps:**
+  - F3 | minor | Test gap (surviving mutant M8): dropping the !a.unnamed guard in auditFile.Write survives the test suite 
+  - F4 | minor | Test gap (surviving mutant M4): dropping late && from `if err == nil 
+  - F5 | minor | Test gap (surviving mutant M18): replacing gate.Source(r) with a hardcoded source in agentStream's RecordAgentFrom survives the test suite 
+  - F6 | minor | Test gap (surviving mutant M19): passing "" instead of f.Machine to RecordAgentFrom in agentStream survives the test suite 
+  - F7 | minor | Test gap (surviving mutant M10): omitting os.Remove(next) when rename(audit.log, audit.log.1) fails survives the test suite 
+  - F8 | minor | Test gap: F1 regression tests use synthetic mock ping functions rather than real coder/websocket connections with blocked concurrent Writes 
+- **Review 178 test gaps and nits:**
+  - F5 | minor | Surviving mutant M25 (test gap): /api/signin/passkey audit rate limiting is untested 
+  - F6 | minor | Surviving mutant M23 (test gap): audit_suppressed clearing of session/device/agent tags is untested 
+  - F7 | minor | Surviving mutant M24 (test gap): expired FinishEnroll audit event is untested 
+  - F8 | minor | Surviving mutant M27 (test gap): slow request body deadline on GET requests is untested 
+  - F10 | nit | ESC/CSI bypass skips latest() for hardware Escape/arrow keys and bracketed paste, but cannot fabricate keystrokes 

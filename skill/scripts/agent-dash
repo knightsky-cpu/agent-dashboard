@@ -2,7 +2,7 @@
 # agent-dash: start or stop an agent dashboard's live server from a terminal.
 #
 #   agent-dash --up [name]       stop any dashboard server already on the port, start a fresh one,
-#                                and open the dashboard in the default browser with the QR code showing
+#                                and open the dashboard in the default browser
 #   agent-dash --down [name]     stop the dashboard server on the port, whoever started it, and clean
 #                                up its run files
 #   agent-dash --status [name]   say whether the server is up
@@ -28,6 +28,16 @@ usage() { echo "usage: agent-dash --up | --down | --status [name]"; exit 2; }
 [ -f "$DIR/dashboard.json" ] || { echo "agent-dash: no dashboard at ~/agent-dashboard/$NAME"; exit 1; }
 
 answering() {
+  local pid listener found
+  pid=$(our_pid) || return 1
+  found=0
+  for listener in $(dash_pids); do [ "$listener" = "$pid" ] && found=1; done
+  [ "$found" = 1 ] || return 1
+  http_answering || return 1
+  [ "$(our_pid)" = "$pid" ]
+}
+
+http_answering() {
   local code
   code=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$PORT/live.json" 2>/dev/null)
   [ "$code" = "200" ] || [ "$code" = "404" ] || [ "$code" = "403" ]
@@ -39,14 +49,29 @@ our_pid() {
   pid=$(cat "$PIDFILE" 2>/dev/null)
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
   cmd=$(ps -p "$pid" -o command= 2>/dev/null) || return 1
-  case "$cmd" in *live.py*"$DIR"*) echo "$pid"; return 0 ;; esac
+  case "$cmd" in *"$SCRIPTS/live.py"*"$DIR"*) echo "$pid"; return 0 ;; esac
   return 1
 }
 
 # Dashboard servers (live.py from this skill) listening on the port.
+listener_pids() {
+  local listing
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | sort -u
+  elif command -v ss >/dev/null 2>&1; then
+    listing=$(ss -H -ltnp "sport = :$PORT" 2>/dev/null) || return 1
+    # Refuse to restart when a listener's owner cannot be identified.
+    if ! printf '%s\n' "$listing" | awk 'NF && $0 !~ /pid=[0-9]+/ {bad=1} END {exit bad}'; then return 1; fi
+    printf '%s\n' "$listing" | awk '{ line=$0; while (match(line, /pid=[0-9]+/)) {
+      print substr(line, RSTART+4, RLENGTH-4); line=substr(line, RSTART+RLENGTH) } }' | sort -u
+  else
+    return 1
+  fi
+}
+
 dash_pids() {
   local pid cmd
-  for pid in $(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | sort -u); do
+  for pid in $(listener_pids); do
     cmd=$(ps -p "$pid" -o command= 2>/dev/null) || continue
     case "$cmd" in *"$SCRIPTS/live.py"*) echo "$pid" ;; esac
   done
@@ -55,7 +80,7 @@ dash_pids() {
 # Anything else holding the port.
 other_pids() {
   local pid cmd
-  for pid in $(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | sort -u); do
+  for pid in $(listener_pids); do
     cmd=$(ps -p "$pid" -o command= 2>/dev/null) || continue
     case "$cmd" in *"$SCRIPTS/live.py"*) ;; *) echo "$pid" ;; esac
   done
@@ -75,16 +100,27 @@ stop_dash() {
   return 0
 }
 
-clean_run() { rm -f "$PIDFILE" "$LOG"; rmdir "$RUN" 2>/dev/null; return 0; }
+clean_run() { rm -f "$PIDFILE" "$LOG" "$RUN/open.html"; rmdir "$RUN" 2>/dev/null; return 0; }
 
 open_page() {
   [ "${AGENT_DASH_NO_OPEN:-}" = "1" ] && return 0
+  # Linux servers may be headless; Debian's `open` can mean openvt.
+  [ "$(uname -s)" = Darwin ] || return 0
   [ -f "$DIR/.live-key" ] || { echo "agent-dash: no access key yet in $NAME"; return 1; }
-  open "http://127.0.0.1:$PORT/?k=$(cat "$DIR/.live-key")#phone"
+  local key
+  key=$(cat "$DIR/.live-key")
+  [[ "$key" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  # Pass only a private local redirect file to the browser, never the key in argv.
+  (umask 077; printf '<meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=http://127.0.0.1:%s/?k=%s">\n' "$PORT" "$key" >"$RUN/open.html") || return 1
+  chmod 600 "$RUN/open.html" || return 1
+  open "$RUN/open.html"
 }
 
 case "$ACTION" in
   --up)
+    if ! listener_pids >/dev/null; then
+      echo "agent-dash: cannot identify port listeners (lsof or ss required); not starting"; exit 1
+    fi
     if [ -n "$(other_pids)" ]; then
       echo "agent-dash: port $PORT is held by something that is not a dashboard server; not touching it"; exit 1
     fi
@@ -107,7 +143,7 @@ case "$ACTION" in
     ;;
   --status)
     if [ -n "$(dash_pids)" ]; then echo "agent-dash: $NAME is up on port $PORT"
-    elif answering; then echo "agent-dash: something that is not a dashboard server answers on port $PORT"
+    elif http_answering; then echo "agent-dash: something that is not a dashboard server answers on port $PORT"
     else echo "agent-dash: $NAME is down"; fi
     ;;
   *) usage ;;

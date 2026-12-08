@@ -260,6 +260,7 @@ export function mount(el, ctx) {
   const modeFocus = new Map();
   const timers = new Set();
   const later = (fn, ms) => { const t = win.setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
+  const cancel = t => { win.clearTimeout(t); timers.delete(t); };
   const ui = () => ctx.ui || {};
   const now = () => (ctx.now ? ctx.now() : Date.now());
   const rm = () => !!(ctx.reducedMotion && ctx.reducedMotion());
@@ -383,14 +384,14 @@ export function mount(el, ctx) {
       seen = np.last;
       if (np.blink && !doc.hidden) {
         R.live.classList.add('on');
-        win.clearTimeout(blinkT); blinkT = later(() => R.live.classList.remove('on'), rm() ? 450 : 280);
+        cancel(blinkT); blinkT = later(() => R.live.classList.remove('on'), rm() ? 450 : 280);
       }
     }
     fx = pulseFx(st, model, now(), rm());
     // reduced motion: a still highlight, cleared once by a timer (no frame loop runs under reduced motion)
     if (rm() && fx.length) {
       const end = Math.min(...list(st && st.pulses).filter(p => p && Number.isFinite(p.at)).map(p => p.at + STILL_LIFE).filter(t => t > now()));
-      if (Number.isFinite(end)) { win.clearTimeout(stillT); stillT = later(() => invalidate('pulses'), end - now() + 30); }
+      if (Number.isFinite(end)) { cancel(stillT); stillT = later(() => invalidate('pulses'), end - now() + 30); }
     }
     last = st;
     const d = new Set(dirty || []);

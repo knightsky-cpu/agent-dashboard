@@ -327,7 +327,7 @@ class StoreTests(unittest.TestCase):
 
     def test_data_dictionary_keys_are_strings_capped_at_two_hundred_without_truncation(self):
         for index, location in enumerate((lambda value: {"sys": value},
-                                           lambda value: {"procs": [{"nested": value}]})):
+                                           lambda value: {"procs": [{"tool": "codex", "nested": value}]})):
             with self.subTest(location=index):
                 store = self.open_store(self.temp / str(index) / "hub.sqlite")
                 data = location({"x" * 201: 1})

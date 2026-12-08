@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Silent status-line side observer; no transcript or harness files are read."""
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +17,8 @@ APPEND_ATTEMPTS = 201
 APPEND_WAIT = 0.1
 APPEND_CEILING = 1.0
 RETRY_SLEEP = 0.0005
+CACHE_LOCK_CEILING = 2.0
+CACHE_LOCK_SLEEP = 0.01
 
 _spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).resolve().with_name("accounts_feed.py"))
 af = importlib.util.module_from_spec(_spec)
@@ -96,9 +99,27 @@ def _metadata(provider, payload, now):
     return af.clean_account_reading(result)
 
 
-def _append(home, provider, raw):
+def _open_home(home):
+    home = os.fspath(home)
+    if not os.path.isabs(home):
+        return None
+    home = home.rstrip("/") or "/"
     os.makedirs(home, mode=0o700, exist_ok=True)
+    info = os.lstat(home)
+    if stat.S_ISLNK(info.st_mode):
+        return None
     root = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    info = os.fstat(root)
+    if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+        os.close(root)
+        return None
+    return root
+
+
+def _append(home, provider, raw):
+    root = _open_home(home)
+    if root is None:
+        return
     try:
         try:
             os.mkdir("inbox", 0o700, dir_fd=root)
@@ -166,11 +187,110 @@ def _append(home, provider, raw):
                     except BaseException:
                         os.ftruncate(descriptor, info.st_size)
                         raise
-                    return
+                    if append_raw != b"\n":
+                        # Capture this commit while its inbox lock is held. A
+                        # later fallback append must not become part of our stamp.
+                        info = os.fstat(descriptor)
+                        return [info.st_dev, info.st_ino, info.st_size]
                 finally:
                     os.close(descriptor)
         finally:
             os.close(inbox)
+    finally:
+        os.close(root)
+
+
+def _inbox_identity(root, provider):
+    try:
+        inbox = os.open("inbox", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(inbox)
+        if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+            return None
+        try:
+            info = os.stat("accounts-%s.jsonl" % provider, dir_fd=inbox, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if stat.S_ISREG(info.st_mode):
+            return [info.st_dev, info.st_ino, info.st_size]
+    finally:
+        os.close(inbox)
+
+
+def _deduplicated_append(home, provider, raw, data, now):
+    """Suppress only a reading whose locked cache matches its inbox commit."""
+    root = _open_home(home)
+    if root is None:
+        return
+    try:
+        info = os.fstat(root)
+        if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+            return
+        name = "accounts-%s.last" % provider
+        deadline = time.monotonic() + CACHE_LOCK_CEILING
+        # A collector/cache replacement may race the open. Retry that inode
+        # once, sharing one lock-wait budget across both descriptors.
+        for _ in range(2):
+            descriptor = os.open(name,
+                                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                 0o600, dir_fd=root)
+            try:
+                info = os.fstat(descriptor)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or stat.S_IMODE(info.st_mode) != 0o600):
+                    return
+                while True:
+                    try:
+                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            # No cache reads, writes or invalidation on fallback.
+                            _append(home, provider, raw)
+                            return
+                        time.sleep(min(CACHE_LOCK_SLEEP, remaining))
+                try:
+                    current = os.stat(name, dir_fd=root, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+                    continue
+                def digest(value):
+                    return hashlib.sha256(json.dumps(value, sort_keys=True,
+                        separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+                account = digest(data["account"])
+                fingerprint = digest({k: v for k, v in data.items() if k not in ("read_at", "attempt_at")})
+                try:
+                    previous = json.loads(os.read(descriptor, 16385), parse_constant=_reject_constant)
+                    if not isinstance(previous, dict) or len(previous) > 64:
+                        previous = {}
+                except (ValueError, UnicodeError, RecursionError):
+                    previous = {}
+                last = previous.get(account)
+                if (isinstance(last, list) and len(last) == 3 and last[0] == fingerprint
+                        and af.account_number(last[1]) and 0 <= now - last[1] < 60
+                        and isinstance(last[2], list) and len(last[2]) == 3
+                        and all(type(part) is int and part >= 0 for part in last[2])
+                        and last[2] == _inbox_identity(root, provider)):
+                    return
+                identity = _append(home, provider, raw)
+                if not identity:
+                    return
+                if account not in previous and len(previous) >= 64:
+                    del previous[next(iter(previous))]
+                previous[account] = [fingerprint, now, identity]
+                encoded = json.dumps(previous, separators=(",", ":"), allow_nan=False).encode()
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                os.ftruncate(descriptor, 0)
+                if os.write(descriptor, encoded) != len(encoded):
+                    raise OSError("short fingerprint write")
+                return
+            finally:
+                os.close(descriptor)
+        _append(home, provider, raw)
     finally:
         os.close(root)
 
@@ -199,7 +319,7 @@ def main(provider=None, stream=None, environ=None, clock=time.time):
             home = environ.get("LAB_COLLECTOR_HOME")
             if home is None:
                 home = os.path.expanduser("~/.lab-collector")
-            _append(home, provider, line)
+            _deduplicated_append(home, provider, line, data, now)
     except BaseException:
         pass
     return 0

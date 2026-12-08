@@ -46,7 +46,7 @@ class C4FixTests(CollectorCase):
             invalid.extend(dict(valid, **{key: value}) for value in values)
         good = {"valid-%s" % index: entry for index, entry in enumerate((
             valid, dict(valid, offset=10, session_id="synthetic-a", version="0.synthetic",
-                        last_usage_ts=1000, pending_usage={}),
+                        last_usage_ts=1000, pending_usage=dict(harness="codex", session_id="synthetic-a", _observed_at=None)),
             dict(valid, unsupported="line too long", last_usage_ts=1000.5)))}
         state["codex"] = dict(good, **{"invalid-%s" % index: entry for index, entry in enumerate(invalid)})
         (self.home / "state.json").write_text(json.dumps(state))

@@ -150,7 +150,8 @@ class SpoolOpenTests(CollectorCase):
         self.config()
         spool = self.spool()
         spool.state["host_seq"] = 3
-        spool.state["claude"] = {"synthetic": {"name": "lane-1"}}
+        session = dict(harness="claude", pid=101, session_id="synthetic", name="lane-1", status="idle", version="1.0")
+        spool.state["claude"] = {"101:synthetic": session}
         spool.save_state()
         spool.close()
         folder = self.home / "spool"
@@ -164,7 +165,7 @@ class SpoolOpenTests(CollectorCase):
         self.assertEqual(older.read_bytes(), b'{"host_seq":4}\n')
         self.assertEqual(reopened.state["host_seq"], 8)
         self.assertEqual(reopened.state["boot_id"], "boot-beta")
-        self.assertEqual(reopened.state["claude"], {"synthetic": {"name": "lane-1"}})
+        self.assertEqual(reopened.state["claude"], {"101:synthetic": session})
         self.assertEqual(json.loads((self.home / "state.json").read_text()), reopened.state)
 
 
@@ -270,7 +271,7 @@ class EmitTests(CollectorCase):
         for kind, data, now, mono, version in (
             ("gap", {}, 1, 2, "1"), ("collector.reset", {}, 1, 2, "1"),
             ("unknown", {}, 1, 2, "1"),
-            ("session.start", {"harness": "codex", "version": ["v" * 200] * 1400}, 1, 2, "1"),
+            ("host.sample", {"procs": [{"label": "v" * 200}] * 1400}, 1, 2, "1"),
             ("heartbeat", {}, float("nan"), 2, "1"),
             ("heartbeat", {}, 1, float("inf"), "1"),
         ):

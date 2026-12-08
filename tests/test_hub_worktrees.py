@@ -40,17 +40,17 @@ class WorktreeStoreTests(unittest.TestCase):
         bad["source"]["adapter"] = "collector"
         self.assertEqual(self.ingest(store, [bad]), (0, 1, False))
         for seq, value in enumerate(("/private/name", "g" * 12, True, "a" * 13), 2):
-            event = self.event(seq, "host.sample", {"procs": [{"wt": value}]})
+            event = self.event(seq, "host.sample", {"procs": [{"tool": "codex", "wt": value}]})
             self.assertEqual(self.ingest(store, [event], self.header(last=seq), since=seq-1),
                              (0, 1, False))
-        event = self.event(6, "host.sample", {"procs": [{"wt": "a" * 12}]})
+        event = self.event(6, "host.sample", {"procs": [{"tool": "codex", "wt": "a" * 12}]})
         self.assertEqual(self.ingest(store, [event], self.header(last=6), since=5), (1, 0, False))
         self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["latest_sample"]["procs"][0]["wt"], "a" * 12)
 
     def test_lowercase_links_null_links_and_null_head_time(self):
         store = self.open_store()
         for seq, wt in enumerate((None, "a" * 12, "A" * 12, [], {}, 1, "a" * 11, ""), 1):
-            event = self.event(seq, "host.sample", {"procs": [{"wt": wt}]})
+            event = self.event(seq, "host.sample", {"procs": [{"tool": "codex", "wt": wt}]})
             expected = (1, 0, False) if seq <= 2 else (0, 1, False)
             self.assertEqual(self.ingest(store, [event], self.header(last=seq), since=seq-1), expected)
             if seq <= 2:
@@ -84,7 +84,10 @@ class WorktreeStoreTests(unittest.TestCase):
                                       {"procs": [None, {}, "legacy"]}), 2):
             self.assertEqual(self.ingest(store, [self.event(seq, "host.sample", sample)],
                                          self.header(last=seq), since=seq-1), (1, 0, False))
-            self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["latest_sample"], sample)
+            expected = dict(sample)
+            if "procs" in sample:
+                expected["procs"] = [] if isinstance(sample["procs"], list) else None
+            self.assertEqual(store.snapshot(100, 3)["hosts"]["alpha"]["latest_sample"], expected)
         empty = {"repos": [{"repo": "lab", "worktrees": []}]}
         self.assertEqual(self.ingest(store, [self.inventory(6, empty)], self.header(last=6), since=5),
                          (1, 0, False))

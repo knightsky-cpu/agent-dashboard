@@ -78,7 +78,7 @@ class ClaudeRegisterTests(CollectorCase):
                          {"adapter": "claude-register", "version": "1.synthetic"})
         self.assertEqual(writer.state["claude"], {})
 
-    def test_long_source_version_is_capped_for_every_lifecycle_event(self):
+    def test_long_source_version_is_omitted_for_every_lifecycle_event(self):
         version = "v" * 1000
         path = self.register(version=version)
         writer, adapter = self.spool(), self.adapter()
@@ -90,8 +90,8 @@ class ClaudeRegisterTests(CollectorCase):
         self.assertEqual([event["kind"] for event in self.events()],
                          ["session.start", "session.update", "session.end"])
         for event in self.events():
-            self.assertEqual(event["source"]["version"], version[:64])
-            self.assertEqual(event["data"]["version"], version[:200])
+            self.assertEqual(event["source"]["version"], "")
+            self.assertEqual(event["data"]["version"], "")
 
     def test_changed_session_id_ends_old_before_starting_new_and_pids_are_distinct(self):
         self.register()
@@ -142,26 +142,28 @@ class ClaudeRegisterTests(CollectorCase):
             self.poll(adapter, writer)
             self.assertEqual(save.call_count, 1)
 
-    def test_state_stores_exactly_the_capped_emitted_values(self):
-        self.register(sessionId="s" * 250, procStart="p" * 250, kind="k" * 250,
-                      entrypoint="e" * 250, version="v" * 250, name="n" * 250, status="t" * 250)
+    def test_state_stores_exactly_the_validated_emitted_values(self):
+        self.register(sessionId="s" * 128, procStart="p" * 250, kind="k" * 250,
+                      entrypoint="e" * 250, version="v" * 250, name="n" * 250, status="idle")
         adapter, writer = self.adapter(), self.spool()
         self.poll(adapter, writer)
         emitted = self.events()[0]["data"]
-        self.assertEqual(writer.state["claude"], {"101:" + "s" * 200: emitted})
+        self.assertEqual(writer.state["claude"], {"101:" + "s" * 128: emitted})
         saved = json.loads((self.home / "state.json").read_text())["claude"]
         self.assertEqual(saved, writer.state["claude"])
         for value in saved.values():
             for field in value.values():
                 if isinstance(field, str):
                     self.assertLessEqual(len(field), 200)
-        self.assertEqual(self.events()[0]["source"]["version"], "v" * 64)
+        for key in ("proc_start", "kind", "entrypoint", "version", "name"):
+            self.assertEqual(emitted[key], "")
+        self.assertEqual(self.events()[0]["source"]["version"], "")
         writer.close()
         reopened = self.spool()
         self.poll(self.adapter(), reopened)
         self.assertEqual(len(self.events()), 1)
 
-    def test_changes_only_past_character_200_emit_nothing(self):
+    def test_invalid_long_required_fields_are_not_truncated_into_session_identities(self):
         path = self.register(sessionId="s" * 200 + "a", name="n" * 200 + "a", status="t" * 200 + "a")
         adapter, writer = self.adapter(), self.spool()
         self.poll(adapter, writer)
@@ -175,11 +177,12 @@ class ClaudeRegisterTests(CollectorCase):
                 self.assertEqual(self.events(), before)
         self.register(sessionId="s" * 200 + "b", name="m" * 200, status="t" * 200 + "b")
         self.poll(adapter, writer)
-        self.assertEqual(self.events()[-1]["kind"], "session.update")
-        latest = self.events()[-1]["data"]
+        self.assertEqual(self.events(), before)
+        self.assertEqual(self.events()[-1]["kind"], "adapter.unsupported")
+        self.assertEqual(writer.state["claude"], {})
         path.unlink()
         self.poll(adapter, writer)
-        self.assertEqual(self.events()[-1]["data"], latest)
+        self.assertEqual(self.events(), before)
 
     def test_optional_fields_default_to_empty_and_version_is_source_version(self):
         path = self.register()

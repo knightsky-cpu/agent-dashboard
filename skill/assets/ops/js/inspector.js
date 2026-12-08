@@ -334,13 +334,14 @@ export function mount(el, ctx) {
       }
       if (html !== shown) {
         const hadFocus = el.contains(doc.activeElement);
+        const closeFocused = hadFocus && doc.activeElement === el.querySelector('[data-close]');
         el.innerHTML = html;
         shown = html;
-        if (hadFocus) el.focus({ preventScroll: true });
+        if (hadFocus) (closeFocused ? el.querySelector('[data-close]') || el : el).focus({ preventScroll: true });
       }
+      el.setAttribute('aria-label', 'Inspector: ' + (ref.name || ref.id));
       if (el.hidden) {
         el.hidden = false;
-        el.setAttribute('aria-label', 'Inspector: ' + (ref.name || ref.id));
         if (ref.kbd) { const b = el.querySelector('[data-close]'); if (b) b.focus({ preventScroll: true }); }
       }
       syncLock();

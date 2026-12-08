@@ -16,11 +16,14 @@ import grp
 import json
 import math
 import os
+import selectors
+import signal
 import pwd
 import re
 import stat
 import subprocess
 import threading
+import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -395,12 +398,12 @@ def _trusted_directory(info, uid, private_gid):
             and _trusted_mode(info, private_gid))
 
 
-def _command_target(candidate, uid, private_gid):
+def _command_target(candidate, uid, private_gid, directory=False):
     """Walk links without normalizing away any unchecked parent directory."""
     current = Path("/")
     if not _trusted_directory(current.lstat(), uid, private_gid):
         return None
-    pending = deque(str(candidate).split("/"))
+    pending = deque(part for part in str(candidate).split("/") if part)
     hops = 0
     while pending:
         part = pending.popleft()
@@ -419,19 +422,21 @@ def _command_target(candidate, uid, private_gid):
             link = os.readlink(target)
             if link.startswith("/"):
                 current = Path("/")
-            pending.extendleft(reversed(link.split("/")))
+            pending.extendleft(reversed([part for part in link.split("/") if part]))
         elif pending:
             if not _trusted_directory(info, uid, private_gid):
                 return None
             current = target
         else:
+            if directory:
+                return str(target) if _trusted_directory(info, uid, private_gid) else None
             if (not stat.S_ISREG(info.st_mode)
                     or info.st_uid not in (0, uid)
                     or not _trusted_mode(info, private_gid)
                     or not os.access(target, os.X_OK)):
                 return None
             return str(target)
-    return None
+    return str(current) if directory else None
 
 
 def resolve_command(name):
@@ -465,40 +470,202 @@ def resolve_command(name):
     return None
 
 
+def _path_folder(value):
+    return (value.startswith("/") and os.pathsep not in value and "\n" not in value
+            and not any(part in (".", "..") for part in value.split("/")))
+
+
 def command_environment():
-    """Restore the login names absent from sparse service environments."""
+    """Restore login names and give interpreters/helpers only trusted PATH dirs."""
     child_env = dict(os.environ)
+    uid, private_gid = os.getuid(), None
     try:
-        name = pwd.getpwuid(os.getuid()).pw_name
+        user = pwd.getpwuid(uid)
+        private_gid = _private_group(user)
+        child_env.update(USER=user.pw_name, LOGNAME=user.pw_name)
     except (KeyError, OSError, ValueError):
-        return child_env
-    child_env.update(USER=name, LOGNAME=name)
+        pass
+    folders = []
+    for part in os.get_exec_path():
+        if not _path_folder(part):
+            continue
+        try:
+            target = _command_target(part, uid, private_gid, directory=True)
+            if target is not None and _path_folder(target):
+                folders.append(target)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    child_env["PATH"] = os.pathsep.join(folders)
     return child_env
 
 
-def subprocess_runner(argv, timeout, cwd):
-    """Run one of the fixed commands: no shell, no stdin, no stderr.
-
-    Returns (returncode, stdout_bytes). A timeout gives (None, b""); a
-    missing or unrunnable command gives (127, b""). Stdout is cut just past
-    OUTPUT_CAP so the feed can tell the output was too large.
-    """
-    if not isinstance(argv, (list, tuple)) or tuple(argv) not in FIXED_COMMANDS:
-        raise ValueError("not a fixed accounts command")
-    executable = resolve_command(argv[0])
-    if executable is None:
-        return 127, b""
+def _trusted_interpreter(executable, environment, depth=0):
+    """Allow one shebang level, with an absolute interpreter or plain env name."""
+    if depth > 1:
+        return False
     try:
-        cwd = Path(cwd)
-        cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
-        done = subprocess.run(list(argv), executable=executable, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=timeout, shell=False,
-                              check=False, cwd=cwd, env=command_environment())
-    except subprocess.TimeoutExpired:
-        return None, b""
-    except OSError:
-        return 127, b""
-    return done.returncode, (done.stdout or b"")[:OUTPUT_CAP + 1]
+        with open(executable, "rb") as stream:
+            first = stream.readline(4097)
+        if not first.startswith(b"#!"):
+            return True
+        if depth or len(first) > 4096:
+            return False
+        words = first[2:].decode("utf-8").strip().split()
+        if (not words or not words[0].startswith("/") or len(words) > 2
+                or (len(words) == 2 and re.fullmatch(r"[A-Za-z0-9_./:+-]+", words[1]) is None)):
+            return False
+        uid = os.getuid()
+        try:
+            private_gid = _private_group(pwd.getpwuid(uid))
+        except (KeyError, OSError, ValueError):
+            private_gid = None
+        interpreter = _command_target(words[0], uid, private_gid)
+        if interpreter is None:
+            return False
+        if os.path.basename(words[0]) == "env" or os.path.basename(interpreter) == "env":
+            args = words[1:]
+            if (len(args) != 1 or re.fullmatch(r"[A-Za-z0-9_.]+", args[0]) is None
+                    or args[0] in (".", "..", "env")):
+                return False
+            for folder in environment["PATH"].split(os.pathsep):
+                if not folder:
+                    continue
+                candidate = os.path.join(folder, args[0])
+                if os.access(candidate, os.X_OK):
+                    interpreter = _command_target(candidate, uid, private_gid)
+                    break
+            else:
+                return False
+            if interpreter is not None and os.path.basename(interpreter) == "env":
+                return False
+        return interpreter is not None and _trusted_interpreter(interpreter, environment, depth + 1)
+    except (OSError, ValueError, UnicodeError, RuntimeError):
+        return False
+
+
+class CommandRunner:
+    """Bound stdout while reading, and remember our own process identities.
+
+    No other process's environment is read. The declared role is inherited by
+    hooks; pid/start-key pairs exclude our checks from sampling/registers too.
+    """
+    def __init__(self, start_key=lambda pid: None):
+        self.start_key = start_key
+        self.pids = {}
+        self.lock = threading.Lock()
+        self.active = {}
+        self.closed = threading.Event()
+
+    @staticmethod
+    def _kill_group(process):
+        # Once wait has reaped the leader, its pid/group number can be reused.
+        if process.returncode is not None:
+            return
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            # macOS also reports EPERM for an unreaped zombie-only group.
+            pass
+
+    def close(self):
+        self.closed.set()
+        with self.lock:
+            active = list(self.active.values())
+        for process in active:
+            self._kill_group(process)
+
+    def ignored(self, pid):
+        if type(pid) is not int or pid <= 0:
+            return False
+        with self.lock:
+            previous = self.pids.get(pid)
+            direct = pid in self.pids
+            groups = set(self.active)
+        try:
+            if pid in groups:
+                return True
+            if groups:
+                try:
+                    if os.getpgid(pid) in groups:
+                        return True
+                except (OSError, OverflowError):
+                    pass  # A finished tracked pid still has its start-key check.
+            if direct:
+                current = self.start_key(pid)
+                return current is None or current == previous
+            return False
+        except (OSError, OverflowError):
+            return False
+
+    def __call__(self, argv, timeout, cwd):
+        if not isinstance(argv, (tuple, list)) or tuple(argv) not in FIXED_COMMANDS:
+            raise ValueError("not a fixed accounts command")
+        process = None
+        if self.closed.is_set():
+            return None, b""
+        executable = resolve_command(argv[0])
+        if executable is None:
+            return 127, b""
+        try:
+            cwd = Path(cwd)
+            cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+            cwd.chmod(0o700)
+            child_env = dict(command_environment(), LAB_ROLE="account-reader")
+            if not _trusted_interpreter(executable, child_env):
+                return 127, b""
+            process = subprocess.Popen(list(argv), executable=executable, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, shell=False, cwd=cwd, env=child_env, start_new_session=True)
+            with self.lock:
+                self.active[process.pid] = process
+            if self.closed.is_set():
+                self._kill_group(process)
+                return None, b""
+            identity = self.start_key(process.pid)
+            with self.lock:
+                self.pids[process.pid] = identity
+                if len(self.pids) > 4096:
+                    del self.pids[next(iter(self.pids))]
+            deadline, out = time.monotonic() + timeout, bytearray()
+            with selectors.DefaultSelector() as ready:
+                ready.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not ready.select(remaining):
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    chunk = process.stdout.read1(min(65536, OUTPUT_CAP + 1 - len(out)))
+                    if not chunk:
+                        break
+                    out.extend(chunk)
+                    if len(out) > OUTPUT_CAP:
+                        self._kill_group(process)
+                        process.wait(timeout=1)
+                        return 0, bytes(out)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            code = process.wait(timeout=remaining)
+            return code, bytes(out)
+        except subprocess.TimeoutExpired:
+            return None, b""
+        except FileNotFoundError:
+            return 127, b""
+        except OSError:
+            return 126, b""
+        finally:
+            if process is not None:
+                try:
+                    self._kill_group(process)
+                    process.wait(timeout=1)
+                finally:
+                    with self.lock:
+                        self.active.pop(process.pid, None)
+                    process.stdout.close()
+
+
+def subprocess_runner(argv, timeout, cwd):
+    """Use the shared tagged, streaming runner; retain the feed's error codes."""
+    code, output = CommandRunner()(argv, timeout, cwd)
+    return (127 if code == 126 else code), output
 
 
 # ---------------------------------------------------------------- feed

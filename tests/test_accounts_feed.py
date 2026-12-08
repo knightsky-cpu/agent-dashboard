@@ -2,7 +2,7 @@
 
 Every command output here is synthetic (tests/fixtures/p4b). No real command
 is ever executed: the feed gets a fake runner, and the production runner is
-tested with subprocess.run monkeypatched.
+tested with subprocess.Popen monkeypatched.
 """
 import json
 import contextlib
@@ -808,19 +808,32 @@ class SubprocessRunnerTests(unittest.TestCase):
         environment = mock.patch.dict(os.environ, {"HOME": self.temp.name, "PATH": str(self.fake_bin)})
         environment.start()
         self.addCleanup(environment.stop)
-        self.real_run = af.subprocess.run
         self.seen = []
         self.result = subprocess.CompletedProcess([], 0, stdout=b"{}")
 
-        def fake_run(*args, **kwargs):
+        def fake_spawn(*args, **kwargs):
             self.seen.append((args, kwargs))
             if isinstance(self.result, BaseException):
                 raise self.result
-            return self.result
-        af.subprocess.run = fake_run
-
-    def tearDown(self):
-        af.subprocess.run = self.real_run
+            process = mock.Mock(pid=4321, returncode=None)
+            process.stdout = io.BufferedReader(io.BytesIO(self.result.stdout))
+            def waited(timeout):
+                process.returncode = self.result.returncode
+                return process.returncode
+            process.wait.side_effect = waited
+            return process
+        spawn = mock.patch.object(af.subprocess, "Popen", side_effect=fake_spawn)
+        spawn.start()
+        self.addCleanup(spawn.stop)
+        kill = mock.patch.object(af.os, "killpg")
+        kill.start()
+        self.addCleanup(kill.stop)
+        ready = mock.MagicMock()
+        ready.__enter__.return_value = ready
+        ready.select.return_value = [True]
+        selector = mock.patch.object(af.selectors, "DefaultSelector", return_value=ready)
+        selector.start()
+        self.addCleanup(selector.stop)
 
     def test_no_shell_stdin_devnull_stderr_devnull_timeout(self):
         self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30, cwd=self.cwd), (0, b"{}"))
@@ -831,7 +844,8 @@ class SubprocessRunnerTests(unittest.TestCase):
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
         self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
         self.assertIs(kwargs["stdout"], subprocess.PIPE)
-        self.assertEqual(kwargs["timeout"], 30)
+        self.assertTrue(kwargs["start_new_session"])
+        self.assertEqual(kwargs["env"]["LAB_ROLE"], "account-reader")
         self.assertFalse(kwargs.get("check", False))
         self.assertEqual(kwargs["cwd"], self.cwd)
         self.assertEqual(self.cwd.stat().st_mode & 0o777, 0o700)
