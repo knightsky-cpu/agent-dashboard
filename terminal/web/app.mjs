@@ -1,5 +1,5 @@
 import { Api, friendlyError } from './api.mjs';
-import { Tabs } from './model.mjs';
+import { Tabs, shortTabLabel } from './model.mjs';
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
@@ -158,7 +158,7 @@ export class TerminalApp {
     this.$('tabs').replaceChildren();
     for (const name of this.tabs.names) {
       const row = this.element('div', undefined, 'session-tab');
-      const button = this.button(this.tabLabel(name), () => this.select(name), 'tab-name');
+      const button = this.button(shortTabLabel(this.machine, name), () => this.select(name), 'tab-name');
       button.title = this.tabLabel(name);
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', name === this.tabs.current);

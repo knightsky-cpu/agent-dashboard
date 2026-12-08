@@ -53,7 +53,7 @@ input { width: 100%; min-width: 0; padding: 12px; border: 1px solid #3b5949; bor
 .terminal-pane { position: absolute; inset: 0; min-width: 0; min-height: 0; }
 .terminal-pane .xterm { height: 100%; }
 #empty { padding: 20px; color: #adbcaf; }
-#latest { position: absolute; bottom: 10px; right: 16px; border-radius: 20px; box-shadow: 0 2px 10px #0008; }
+#latest { position: absolute; z-index: 20; bottom: 10px; right: 16px; border-radius: 20px; box-shadow: 0 2px 10px #0008; }
 .terminal-status { display: flex; align-items: center; min-width: 0; height: 24px; flex: 0 0 24px; font-size: 11px; color: #adbcaf; }
 #connection-state { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #keybar { display: none; flex-shrink: 0; gap: 4px; padding: 0 0 5px; }

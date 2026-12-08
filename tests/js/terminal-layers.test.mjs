@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const css = name => readFileSync(new URL(`../../terminal/web/${name}`, import.meta.url), 'utf8');
+
+// The lead's visual check found xterm's link layer over the "latest" button, so
+// a tap on it reached the terminal. The button must sit above every xterm layer.
+test('the latest button sits above every xterm layer', () => {
+  const xtermMax = Math.max(...[...css('vendor/xterm/xterm.css').matchAll(/z-index:\s*(\d+)/g)].map(m => Number(m[1])));
+  const rule = css('app.css').match(/#latest\s*\{([^}]*)\}/);
+  assert.ok(rule, '#latest rule exists');
+  const z = rule[1].match(/z-index:\s*(\d+)/);
+  assert.ok(z && Number(z[1]) > xtermMax, `#latest z-index must exceed ${xtermMax}`);
+});

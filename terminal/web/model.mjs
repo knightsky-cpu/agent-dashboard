@@ -23,3 +23,9 @@ export function scrollDecision(atBottom, action) {
   const scroll = action === 'input' || action === 'latest' || (action === 'output' && atBottom);
   return { scroll, latest: !scroll && !atBottom };
 }
+
+// The visible tab text: machine plus the shell's own part of its name, so tabs
+// stay distinct when the row is tight. The full name stays in the title.
+export function shortTabLabel(machine, name) {
+  return `${machine} ${String(name).replace(/^lab-term-/, '')}`;
+}

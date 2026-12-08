@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Tabs, scrollDecision } from '../../terminal/web/model.mjs';
+import { Tabs, scrollDecision, shortTabLabel } from '../../terminal/web/model.mjs';
 
 test('tabs open, switch, detach, reuse and stop at six', () => {
   const tabs = new Tabs();
@@ -35,4 +35,12 @@ test('output follows the bottom, preserves scrollback and exposes latest until r
   assert.deepEqual(scrollDecision(false, 'latest'), { scroll: true, latest: false });
   assert.deepEqual(scrollDecision(false, 'scroll'), { scroll: false, latest: true });
   assert.deepEqual(scrollDecision(true, 'scroll'), { scroll: false, latest: false });
+});
+
+// Lead visual check: with six tabs on a narrow screen, "alpha · lab-term-N"
+// shortened to "alp…" on every tab. The short label keeps the part that differs.
+test('tab labels keep the shell number visible', () => {
+  assert.equal(shortTabLabel('alpha', 'lab-term-6'), 'alpha 6');
+  assert.equal(shortTabLabel('alpha', 'lab-term-build'), 'alpha build');
+  assert.equal(shortTabLabel('beta', 'lab-term-12'), 'beta 12');
 });
