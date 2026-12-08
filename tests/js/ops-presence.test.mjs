@@ -194,6 +194,46 @@ test('PH1 multi-column stacking places phones after lab machines including later
 // Geometry contracts for a natural-height card: text wraps inside a shrinking track.
 // The existing CSS geometry tests cover the page grid; the lead verifies rendered pixels.
 const css = readFileSync(new URL('../../skill/assets/ops/machines.css', import.meta.url), 'utf8');
+test('PH2 presence columns inherit ordinary lab column sizing', () => {
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const sizing = ['grid-column', 'grid-column-start', 'grid-column-end', 'width', 'max-width'];
+  const declarations = body => new Map(body.split(';').filter(s => s.includes(':')).map(s => {
+    const colon = s.indexOf(':');
+    return [s.slice(0, colon).trim().toLowerCase(), s.slice(colon + 1).trim()];
+  }));
+  const ordinary = rules.find(([, selector]) => selector.trim() === '.mc-column');
+  assert.ok(ordinary, 'ordinary lab column rule exists');
+  const baseline = new Map([['grid-column', 'auto'], ['grid-column-start', 'auto'],
+    ['grid-column-end', 'auto'], ['width', 'auto'], ['max-width', 'none'], ...declarations(ordinary[2])]);
+  for (const [, selector, body] of rules.filter(([, selector]) => /\.presence-column\b/.test(selector))) {
+    for (const [property, value] of declarations(body)) {
+      if (sizing.includes(property)) assert.equal(value, baseline.get(property), `${selector.trim()} ${property} matches lab columns`);
+    }
+  }
+});
+
+for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]]) test(`PH2 phone column follows every lab column ${width}x${height}`, () => {
+  const { el, doc } = dom();
+  doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: width < 521 ? `${width - 32}px` : '260px 260px' });
+  const api = mount(el, { view: 'machines', now: () => NOW });
+  try {
+    api.render(live({}, { machines: [phone(), lab, { ...lab, id: 'bravo' }, { ...lab, id: 'charlie' }] }));
+    const column = el.querySelector('[data-m="phone"]').parentElement;
+    assert.equal(column.classList.contains('mc-column'), true);
+    assert.equal(column.classList.contains('presence-column'), true);
+    assert.equal(column.parentElement, el, 'phone column is a direct grid child');
+    const columns = [...el.children];
+    assert.equal(columns.at(-1), column, 'phone column is last');
+    for (const id of ['alpha', 'bravo', 'charlie']) {
+      const labColumn = el.querySelector(`[data-m="${id}"]`).parentElement;
+      assert.equal(labColumn.parentElement, el, `${id} column is a direct grid child`);
+      assert.ok(columns.indexOf(labColumn) < columns.indexOf(column), `${id} precedes the phone column`);
+    }
+  } finally {
+    api.destroy();
+  }
+});
+
 for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]]) test(`PH1 compact card geometry ${width}x${height}`, () => {
   const { el, doc } = dom();
   doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: width < 521 ? `${width - 32}px` : '260px 260px' });

@@ -184,19 +184,47 @@ for (const width of [382,669,786]) test(`PW1 maximised dock cannot move inspecto
 });
 
 for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]])
-  test(`PH1 presence row and wrapping text fit the Machines grid ${width}x${height}`, () => {
-    const css = sheet('machines'), env = { width, height };
+  test(`PH2 presence track and wrapping text fit the Machines grid ${width}x${height}`, async () => {
+    const css = sheet('machines');
     const chain = ['div.mcol.mgrid', 'div.mc-column.presence-column'];
     const column = rules(css, width, chain);
+    const labColumn = rules(css, width, ['div.mcol.mgrid', 'div.mc-column']);
     const card = rules(css, width, [...chain, 'section.mc.presence']);
     const header = rules(css, width, [...chain, 'section.mc.presence', 'header']);
     const name = rules(css, width, [...chain, 'section.mc.presence', 'header', 'h3']);
     const os = rules(css, width, [...chain, 'section.mc.presence', 'header', 'span.os']);
     const status = rules(css, width, [...chain, 'section.mc.presence', 'p.presence-status']);
-    const available = width - 32;
-    const cardWidth = Math.min(value(column.width, env, available), value(column['max-width'], env, available));
-    assert.equal(column['grid-column'], '1/-1', 'own row below every lab column');
-    assert.ok(cardWidth > 0 && cardWidth <= available);
+    for (const [property, initial] of [['grid-column', 'auto'], ['grid-column-start', 'auto'],
+      ['grid-column-end', 'auto'], ['width', 'auto'], ['max-width', 'none']]) {
+      assert.equal(column[property] ?? initial, labColumn[property] ?? initial, `${property} matches a lab track`);
+      assert.equal(column[property] ?? initial, initial, 'ordinary track has no span or width cap');
+    }
+    const { dom } = await import('./board-dom.mjs');
+    const { mount } = await import('../../skill/assets/ops/js/machines.js');
+    const { el, doc } = dom();
+    // The synthetic classList only accepts one token per add.
+    el.className = 'mcol mgrid';
+    doc.defaultView.innerWidth = width;
+    doc.defaultView.innerHeight = height;
+    const tracks = width === 382 ? 1 : width === 1440 ? 4 : 2;
+    doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: Array(tracks).fill('300px').join(' ') });
+    const api = mount(el, { view: 'machines' });
+    try {
+      api.render({ machines: ['alpha', 'bravo', 'charlie', 'delta'].map(id => ({ id, agents: [] })),
+        presenceMachines: [{ id: 'phone', name: 'Pocket', presence: { state: 'online', os: 'iOS' } }] });
+      const phoneColumn = el.querySelector('[data-m="phone"]').parentElement;
+      assert.equal(el.classList.contains('mgrid'), true);
+      assert.equal(phoneColumn.parentElement, el, 'phone column is a direct grid child');
+      assert.equal(phoneColumn.className, 'mc-column presence-column');
+      assert.equal(el.children.at(-1), phoneColumn, 'phone follows every lab column');
+      for (const id of ['alpha', 'bravo', 'charlie', 'delta']) {
+        const lab = el.querySelector(`[data-m="${id}"]`).parentElement;
+        assert.equal(lab.parentElement, el, 'lab column is a direct grid child');
+        assert.ok([...el.children].indexOf(lab) < [...el.children].indexOf(phoneColumn));
+      }
+    } finally {
+      api.destroy();
+    }
     assert.equal(card['min-width'], '0');
     assert.equal(card.cursor, 'default');
     assert.equal(card.transition, 'none');

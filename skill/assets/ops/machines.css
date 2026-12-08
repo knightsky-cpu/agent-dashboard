@@ -103,8 +103,7 @@
 @media (prefers-reduced-motion:reduce){.mc{transition:none!important}}
 .mcol.rm .mc,.rm .mcol .mc{transition:none!important}
 
-/* Presence is a compact, non-interactive row after the lab stacks. */
-.mc-column.presence-column{grid-column:1/-1;width:100%;max-width:24rem}
+/* Presence is a compact, non-interactive card after the lab stacks. */
 .mc.presence{cursor:default;min-width:0;overflow-wrap:anywhere;box-shadow:none;transition:none}
 .mc.presence header{flex-wrap:wrap}
 .mc.presence h3{white-space:normal;max-width:none;min-width:0;overflow-wrap:anywhere}
