@@ -81,3 +81,26 @@ func TestAdminArgs(t *testing.T) {
 		t.Fatal("default state dir", dir, err)
 	}
 }
+
+// Review 128 F3: a trailing slash must not let the state folder be a symlink,
+// and serve's paths are cleaned before use.
+func TestStateDirSymlinkWithTrailingSlash(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{link + "/", link + "/."} {
+		if err := prepareStateDir(dir); err == nil {
+			t.Fatalf("%q: symlinked state dir accepted", dir)
+		}
+	}
+	c, err := parseServe([]string{"--listen", "127.0.0.1:8796", "--host", "alpha.invalid:8443", "--state-dir", link + "/", "--web", root + "/web/"})
+	if err != nil || c.stateDir != link || c.web != root+"/web" {
+		t.Fatalf("paths not cleaned: %q %q %v", c.stateDir, c.web, err)
+	}
+}

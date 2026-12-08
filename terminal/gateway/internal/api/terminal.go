@@ -18,6 +18,7 @@ type lazyTerminal struct {
 	argv     []string
 	start    func(context.Context, []string, term.Options) (wsterm.Terminal, error)
 	ready    chan struct{}
+	touch    func()
 	terminal wsterm.Terminal
 	closed   bool
 	once     sync.Once
@@ -28,6 +29,7 @@ func newLazy(ctx context.Context, argv []string, start func(context.Context, []s
 	return &lazyTerminal{ctx: ctx, argv: append([]string(nil), argv...), start: start, ready: make(chan struct{})}
 }
 func (l *lazyTerminal) Resize(rows, cols uint16) error {
+	l.input()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -59,7 +61,13 @@ func (l *lazyTerminal) Read(b []byte) (int, error) {
 	}
 	return p.Read(b)
 }
+func (l *lazyTerminal) input() {
+	if l.touch != nil {
+		l.touch()
+	}
+}
 func (l *lazyTerminal) Write(b []byte) (int, error) {
+	l.input()
 	l.mu.Lock()
 	p := l.terminal
 	closed := l.closed

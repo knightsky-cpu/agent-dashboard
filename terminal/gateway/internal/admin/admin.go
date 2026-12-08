@@ -41,6 +41,9 @@ var errNoPeerCredentials = errors.New("peer credentials unavailable")
 
 func allowed(peer, self uint32) bool { return peer == self }
 
+// readPeer is peerUID; tests replace it to prove refusals.
+var readPeer = peerUID
+
 // Serve listens on path. Its folder must be owned by this user and closed to
 // everyone else (0700), and an existing file there is replaced only if it is a
 // socket left by an earlier run.
@@ -95,10 +98,8 @@ func (s *Server) loop(commands Commands) {
 func (s *Server) handle(c *net.UnixConn, commands Commands, self uint32) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(connTimeout))
-	if uid, err := peerUID(c); err == nil && !allowed(uid, self) {
-		_, _ = c.Write([]byte("error forbidden\n"))
-		return
-	} else if err != nil && !errors.Is(err, errNoPeerCredentials) {
+	// A peer the kernel cannot identify is refused, never assumed to be us.
+	if uid, err := readPeer(c); err != nil || !allowed(uid, self) {
 		_, _ = c.Write([]byte("error forbidden\n"))
 		return
 	}

@@ -46,11 +46,13 @@ func loadAssets(web string) (map[string]asset, error) {
 	if web == "" {
 		return assets, nil
 	}
+	// Clean first: lstat of "link/" or "link/." follows the link.
+	web = filepath.Clean(web)
 	info, err := os.Lstat(web)
 	if errors.Is(err, fs.ErrNotExist) {
 		return assets, nil
 	}
-	if err != nil || !info.IsDir() {
+	if err != nil || !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
 		return nil, errors.New("web folder must be a directory")
 	}
 	err = filepath.WalkDir(web, func(name string, d fs.DirEntry, err error) error {

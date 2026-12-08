@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package admin
 
@@ -8,8 +8,8 @@ import (
 	"syscall"
 )
 
-// The standard library has no peer-credential call on this system. The
-// socket's 0600 mode inside a 0700 folder owned by this user is the guard.
+// The standard library has no peer-credential call on this system, so every
+// admin connection is refused here (the gateway runs on Linux and macOS).
 func peerUID(*net.UnixConn) (uint32, error) { return 0, errNoPeerCredentials }
 
 func ownedByMe(info os.FileInfo) bool {

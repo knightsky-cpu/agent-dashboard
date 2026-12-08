@@ -108,6 +108,10 @@ func parseServe(args []string) (serveConfig, error) {
 	if !filepath.IsAbs(c.stateDir) || (c.web != "" && !filepath.IsAbs(c.web)) {
 		return c, errors.New("--state-dir and --web must be absolute paths")
 	}
+	c.stateDir = filepath.Clean(c.stateDir)
+	if c.web != "" {
+		c.web = filepath.Clean(c.web)
+	}
 	if c.machine == "" {
 		c.machine, _ = os.Hostname()
 	}
@@ -140,6 +144,8 @@ func parseAdmin(args []string) (command, dir string, err error) {
 // prepareStateDir creates the folder 0700, or accepts an existing one only if
 // it is a real directory owned by this user and closed to everyone else.
 func prepareStateDir(dir string) error {
+	// Clean first: lstat of "link/" or "link/." follows the link.
+	dir = filepath.Clean(dir)
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -204,7 +210,7 @@ func serve(c serveConfig, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	gateway, err := api.New(api.Config{Host: c.host, Machine: c.machine, Web: c.web, Sessions: table, Devices: registry, Bridge: bridge, Shells: manager})
+	gateway, err := api.New(api.Config{Host: c.host, Machine: c.machine, Web: c.web, Sessions: table, Devices: registry, Bridge: bridge, Shells: manager, Audit: log})
 	if err != nil {
 		return err
 	}

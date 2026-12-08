@@ -33,11 +33,24 @@ type fixture struct {
 	table    *session.Table
 	devices  *device.Registry
 	now      time.Time
+	clockMu  sync.Mutex
 	cookie   *http.Cookie
 	seed     byte
 	audit    bytes.Buffer
 	commands [][]string
 	names    []string
+}
+
+// clock and advance guard now for tests whose server goroutines read it.
+func (f *fixture) clock() time.Time {
+	f.clockMu.Lock()
+	defer f.clockMu.Unlock()
+	return f.now
+}
+func (f *fixture) advance(d time.Duration) {
+	f.clockMu.Lock()
+	defer f.clockMu.Unlock()
+	f.now = f.now.Add(d)
 }
 
 func setup(t *testing.T) *fixture {
@@ -48,15 +61,15 @@ func setup(t *testing.T) *fixture {
 func setupWeb(t *testing.T, web string) *fixture {
 	t.Helper()
 	f := &fixture{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), seed: 1}
-	log, err := audit.New(&f.audit, func() time.Time { return f.now }, nil)
+	log, err := audit.New(&f.audit, f.clock, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.table, err = session.New(session.Config{AbsoluteTTL: 24 * time.Hour, IdleTTL: time.Hour, TicketTTL: 30 * time.Second, BootstrapTTL: 10 * time.Minute, BootstrapAttempts: 3, Now: func() time.Time { return f.now }, AfterFunc: func(time.Duration, func()) session.Timer { return inertTimer{} }, Audit: log})
+	f.table, err = session.New(session.Config{AbsoluteTTL: 24 * time.Hour, IdleTTL: time.Hour, TicketTTL: 30 * time.Second, BootstrapTTL: 10 * time.Minute, BootstrapAttempts: 3, Now: f.clock, AfterFunc: func(time.Duration, func()) session.Timer { return inertTimer{} }, Audit: log})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.devices, err = device.New(device.Config{Sessions: f.table, Now: func() time.Time { return f.now }, WebAuthn: webauthn.Config{RPID: "alpha.invalid", Origin: origin}, Audit: log})
+	f.devices, err = device.New(device.Config{Sessions: f.table, Now: f.clock, WebAuthn: webauthn.Config{RPID: "alpha.invalid", Origin: origin}, Audit: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +95,7 @@ func setupWeb(t *testing.T, web string) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.api, err = New(Config{Host: "alpha.invalid", Machine: "alpha", Web: web, Sessions: f.table, Devices: f.devices, Bridge: bridge, Shells: manager, Now: func() time.Time { return f.now }, Start: func(context.Context, []string, term.Options) (wsterm.Terminal, error) { return newEcho(), nil }})
+	f.api, err = New(Config{Host: "alpha.invalid", Machine: "alpha", Web: web, Sessions: f.table, Devices: f.devices, Bridge: bridge, Shells: manager, Now: f.clock, Start: func(context.Context, []string, term.Options) (wsterm.Terminal, error) { return newEcho(), nil }, Audit: log})
 	if err != nil {
 		t.Fatal(err)
 	}

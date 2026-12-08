@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"agentdashboard/terminal/gateway/internal/audit"
 	"agentdashboard/terminal/gateway/internal/device"
 	"agentdashboard/terminal/gateway/internal/gate"
 	"agentdashboard/terminal/gateway/internal/session"
@@ -35,6 +36,7 @@ type Config struct {
 	Shells             *shells.Manager
 	Now                func() time.Time
 	Start              func(context.Context, []string, term.Options) (wsterm.Terminal, error)
+	Audit              *audit.Log
 }
 type ticketBinding struct {
 	session, shell string
@@ -75,7 +77,7 @@ func New(c Config) (*API, error) {
 	for route := range a.assets {
 		a.routes[route] = []string{"GET"}
 	}
-	a.handler, err = gate.New(gate.Config{Hosts: []string{c.Host}, Origin: "https://" + c.Host, Routes: a.routes, MaxBodyBytes: 32768}, http.HandlerFunc(a.dispatch))
+	a.handler, err = gate.New(gate.Config{Hosts: []string{c.Host}, Origin: "https://" + c.Host, Routes: a.routes, MaxBodyBytes: 32768, Audit: c.Audit}, http.HandlerFunc(a.dispatch))
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +92,10 @@ func New(c Config) (*API, error) {
 	})
 	return a, nil
 }
-func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.handler.ServeHTTP(w, r) }
-func (a *API) Close(ctx context.Context) error                  { return a.config.Bridge.Shutdown(ctx) }
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.handler.ServeHTTP(&jsonErrors{ResponseWriter: w}, r)
+}
+func (a *API) Close(ctx context.Context) error { return a.config.Bridge.Shutdown(ctx) }
 func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -453,6 +457,8 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Sessio
 		return
 	}
 	terminal := newLazy(r.Context(), argv, a.config.Start)
+	// Client input is activity: it keeps the session's idle deadline fresh.
+	terminal.touch = func() { a.config.Sessions.Touch(item.ID) }
 	defer terminal.Close()
 	a.config.Bridge.Handler(item.ID, terminal).ServeHTTP(w, r)
 }
