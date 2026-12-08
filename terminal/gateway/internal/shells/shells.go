@@ -114,8 +114,16 @@ func (m *Manager) Create(ctx context.Context, name string) (string, error) {
 	if used[name] {
 		return "", ErrLimit
 	}
-	_, err = m.command(ctx, "new-session", "-d", "-s", name, "-c", m.config.Home, "--", m.config.LoginShell, "-l")
-	return name, err
+	if _, err = m.command(ctx, "new-session", "-d", "-s", name, "-c", m.config.Home, "--", m.config.LoginShell, "-l"); err != nil {
+		return name, err
+	}
+	// tmux cuts the status bar's session name at 10 characters by default, so
+	// "[lab-term-1]" showed as "[lab-term-". Widen only this session, by exact
+	// name ("=name:" is the session form set-option accepts, checked against
+	// tmux 3.8); the owner's other sessions keep their settings. A failure here is
+	// cosmetic, so the new shell is still returned.
+	_, _ = m.command(ctx, "set-option", "-t", "="+name+":", "status-left-length", "48")
+	return name, nil
 }
 func (m *Manager) Exists(ctx context.Context, name string) bool {
 	if !Valid(name) {

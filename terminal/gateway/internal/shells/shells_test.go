@@ -40,8 +40,14 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal("next name", name, err)
 	}
 	want := []string{"/fake/tmux", "new-session", "-d", "-s", "lab-term-2", "-c", "/fake-home", "--", "/bin/sh", "-l"}
-	if !reflect.DeepEqual(calls[len(calls)-1], want) {
-		t.Fatalf("create argv=%q", calls[len(calls)-1])
+	if !reflect.DeepEqual(calls[len(calls)-2], want) {
+		t.Fatalf("create argv=%q", calls[len(calls)-2])
+	}
+	// The owner saw "[lab-term-" cut off: tmux's default status-left-length is
+	// 10. Only the session just created is widened, by exact name.
+	status := []string{"/fake/tmux", "set-option", "-t", "=lab-term-2:", "status-left-length", "48"}
+	if !reflect.DeepEqual(calls[len(calls)-1], status) {
+		t.Fatalf("status argv=%q", calls[len(calls)-1])
 	}
 	if err := m.End(context.Background(), "lab-term-1"); err != nil {
 		t.Fatal(err)
@@ -100,7 +106,9 @@ func TestConcurrentCreateCap(t *testing.T) {
 		if a[1] == "list-sessions" {
 			return []byte(strings.Join(names, "\n")), nil
 		}
-		names = append(names, a[4])
+		if a[1] == "new-session" {
+			names = append(names, a[4])
+		}
 		return nil, nil
 	}})
 	var wg sync.WaitGroup
