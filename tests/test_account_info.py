@@ -218,11 +218,27 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(self.af.clean_account_reading(expected), expected)
 
 
+def trusted_fixture_ancestors(folder):
+    """Invent trust metadata outside a fake installation, independent of host."""
+    parents = set(Path(folder).parents)
+    real_lstat = Path.lstat
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if path in parents:
+            values = list(info)
+            values[0] = (info.st_mode & ~0o777) | 0o755
+            values[4] = 0
+            return os.stat_result(values)
+        return info
+    return patch.object(Path, "lstat", lstat)
+
+
 class ReaderTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.stack.enter_context(patch.dict(os.environ, {"HOME": str(self.temp), "PATH": str(self.temp)}))
         for name in ("claude", "agy"):
             command = self.temp / name
@@ -1732,6 +1748,7 @@ class CommandLifecycleTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.stack.enter_context(patch.dict(os.environ, {"HOME": str(self.temp), "PATH": str(self.temp)}))
         for name in ("claude", "agy"):
             command = self.temp / name

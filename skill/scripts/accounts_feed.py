@@ -15,10 +15,12 @@ their output into a small allow-listed shape and serves it at /accounts.json.
 import json
 import math
 import os
+import pwd
 import re
 import stat
 import subprocess
 import threading
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -364,27 +366,73 @@ def parse_agy_reading(raw):
 FIXED_COMMANDS = (CLAUDE_ACCOUNT_ARGV, CLAUDE_USAGE_ARGV, AGY_USAGE_ARGV)
 
 
-def resolve_command(name):
-    """Find the first safe executable target in PATH, then common installs.
+def _trusted_directory(info, uid):
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid in (0, uid)
+            and not info.st_mode & 0o022)
 
-    Callers validate the complete fixed argv before lookup. Symlinks are
-    allowed, but the final regular file and its directory must not be
-    writable by other users.
+
+def _command_target(candidate, uid):
+    """Walk links without normalizing away any unchecked parent directory."""
+    current = Path("/")
+    if not _trusted_directory(current.lstat(), uid):
+        return None
+    pending = deque(str(candidate).split("/"))
+    hops = 0
+    while pending:
+        part = pending.popleft()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = current.parent
+            continue
+        target = current / part
+        info = target.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            # Link mode bits are meaningless; its checked parent protects it.
+            if info.st_uid not in (0, uid) or hops >= 8:
+                return None
+            hops += 1
+            link = os.readlink(target)
+            if link.startswith("/"):
+                current = Path("/")
+            pending.extendleft(reversed(link.split("/")))
+        elif pending:
+            if not _trusted_directory(info, uid):
+                return None
+            current = target
+        else:
+            if (not stat.S_ISREG(info.st_mode)
+                    or info.st_uid not in (0, uid)
+                    or info.st_mode & 0o022
+                    or not os.access(target, os.X_OK)):
+                return None
+            return str(target)
+    return None
+
+
+def resolve_command(name):
+    """Search absolute PATH entries, passwd home and fixed system installs.
+
+    Every directory and link in the chain must be trusted. Return only the
+    final executable's absolute path, for execution without another lookup.
     """
-    folders = [Path(part) for part in os.get_exec_path()]
-    folders.extend((Path(os.path.expanduser("~/.local/bin")),
-                    Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
+    if name not in {argv[0] for argv in FIXED_COMMANDS} or "/" in name or name in (".", ".."):
+        return None
+    uid = os.getuid()
+    folders = [Path(part) for part in os.get_exec_path()
+               if part.startswith("/") and not any(piece in (".", "..") for piece in part.split("/"))]
+    try:
+        home = pwd.getpwuid(uid).pw_dir
+        if home.startswith("/"):
+            folders.append(Path(home) / ".local/bin")
+    except (KeyError, OSError, ValueError):
+        pass
+    folders.extend((Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
     for folder in folders:
         try:
-            target = (folder / name).resolve()
-            info = target.stat()
-            if (not stat.S_ISREG(info.st_mode)
-                    or info.st_uid not in (0, os.getuid())
-                    or info.st_mode & 0o022
-                    or target.parent.stat().st_mode & 0o022
-                    or not os.access(target, os.X_OK)):
-                continue
-            return str(target)
+            target = _command_target(folder / name, uid)
+            if target is not None:
+                return target
         except (OSError, ValueError, RuntimeError):
             continue
     return None

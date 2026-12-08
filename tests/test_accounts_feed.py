@@ -794,6 +794,10 @@ class SubprocessRunnerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        from tests.test_account_info import trusted_fixture_ancestors
+        ancestors = trusted_fixture_ancestors(Path(self.temp.name))
+        ancestors.start()
+        self.addCleanup(ancestors.stop)
         self.cwd = Path(self.temp.name) / "accounts"
         self.fake_bin = Path(self.temp.name) / "bin"
         self.fake_bin.mkdir(mode=0o700)
