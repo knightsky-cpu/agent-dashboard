@@ -71,6 +71,7 @@ func New(c Config) (*API, error) {
 	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), routes: map[string][]string{
 		"/": {"GET"}, "/api/enroll/begin": {"POST"}, "/api/challenge": {"POST"}, "/api/enroll/finish": {"POST"}, "/api/stepup/finish": {"POST"}, "/api/passkeys/add": {"POST"}, "/api/me": {"GET"}, "/api/devices": {"GET"}, "/api/devices/revoke": {"POST"}, "/api/shells": {"GET", "POST"}, "/api/shells/end": {"POST"}, "/api/ticket": {"POST"}, "/ws": {"GET"}, "/api/pair/mint": {"POST"}, "/api/pair/redeem": {"POST"}, "/api/pair/finish": {"POST"},
 		"/api/pair/finish-key": {"POST"}, "/api/stepup/key": {"POST"},
+		"/api/signin/challenge": {"POST"}, "/api/signin/key": {"POST"}, "/api/signin/passkey": {"POST"},
 	}}
 	if a.assets, err = loadAssets(c.Web); err != nil {
 		return nil, err
@@ -161,7 +162,8 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 	public := path == "/" || strings.HasPrefix(path, "/assets/")
-	byGrant := path == "/api/enroll/begin" || path == "/api/enroll/finish" || path == "/api/pair/redeem" || path == "/api/pair/finish" || path == "/api/pair/finish-key" || path == "/api/challenge" && p.Grant != ""
+	byGrant := path == "/api/enroll/begin" || path == "/api/enroll/finish" || path == "/api/pair/redeem" || path == "/api/pair/finish" || path == "/api/pair/finish-key" || path == "/api/challenge" && p.Grant != "" ||
+		strings.HasPrefix(path, "/api/signin/")
 	var item session.Session
 	if !public && !byGrant {
 		id, _ := gate.SessionCookie(r)
@@ -212,6 +214,10 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 		a.finishKey(w, p)
 	case "/api/stepup/key":
 		a.stepupKey(w, p, item)
+	case "/api/signin/challenge":
+		a.signinChallenge(w, p)
+	case "/api/signin/key", "/api/signin/passkey":
+		a.signin(w, p, path == "/api/signin/key")
 	case "/api/pair/mint":
 		code, e := a.config.Devices.MintPairingCode(item.ID)
 		if e != nil {
@@ -356,6 +362,67 @@ func (a *API) stepupKey(w http.ResponseWriter, p payload, item session.Session) 
 	if e != nil {
 		registryError(w, e)
 		return
+	}
+	gate.SetSessionCookie(w, next.ID, 0)
+	reply(w, 200, map[string]any{"stepUpUntil": next.StepUp.Add(StepWindow).UnixMilli()})
+}
+
+// signinChallenge serves a paired device that has no session (the app or the
+// browser was closed, or the session ended). It names no credentials: the
+// caller is unknown until its key or passkey answers.
+func (a *API) signinChallenge(w http.ResponseWriter, p payload) {
+	var c device.Ceremony
+	switch p.Ceremony {
+	case "assert":
+		c = device.Assert
+	case "devicekey":
+		c = device.DeviceKey
+	default:
+		refuse(w, 400, "bad_request")
+		return
+	}
+	ch, e := a.config.Devices.SignInChallenge(c)
+	if e != nil {
+		registryError(w, e)
+		return
+	}
+	host, _ := url.Parse("https://" + a.config.Host)
+	reply(w, 200, map[string]any{"challenge": encode(ch), "rpId": host.Hostname(), "timeoutMs": 60000, "userVerification": "required", "allowCredentials": []any{}})
+}
+
+// signin opens a stepped-up session for the device whose key or passkey answered.
+func (a *API) signin(w http.ResponseWriter, p payload, key bool) {
+	ch, e := bin(p.Challenge)
+	sig, e2 := bin(p.Signature)
+	if e != nil || e2 != nil {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	var next session.Session
+	if key {
+		pub, e := bin(p.PublicKey)
+		if e != nil {
+			refuse(w, 400, "bad_request")
+			return
+		}
+		_, next, e = a.config.Devices.SignInWithKey(ch, pub, sig)
+		if e != nil {
+			registryError(w, e)
+			return
+		}
+	} else {
+		id, e := bin(p.CredentialID)
+		cd, e2 := bin(p.ClientDataJSON)
+		ad, e3 := bin(p.AuthenticatorData)
+		if e != nil || e2 != nil || e3 != nil {
+			refuse(w, 400, "bad_request")
+			return
+		}
+		_, next, e = a.config.Devices.SignInWithPasskey(ch, id, cd, ad, sig)
+		if e != nil {
+			registryError(w, e)
+			return
+		}
 	}
 	gate.SetSessionCookie(w, next.ID, 0)
 	reply(w, 200, map[string]any{"stepUpUntil": next.StepUp.Add(StepWindow).UnixMilli()})

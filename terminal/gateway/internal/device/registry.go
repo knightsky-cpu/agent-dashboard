@@ -33,7 +33,12 @@ const (
 )
 
 // Binding names exactly one server-issued session or enrollment grant.
-type Binding struct{ SessionID, GrantID string }
+// Binding says what a challenge belongs to: a session, a grant, or (SignIn) no
+// one yet, for a paired device signing in again. Exactly one is set.
+type Binding struct {
+	SessionID, GrantID string
+	SignIn             bool
+}
 type Device struct {
 	ID, Label  string
 	IssuerID   string // Empty for local bootstrap enrollment.
@@ -48,6 +53,10 @@ type Config struct {
 	Now      func() time.Time
 	Random   io.Reader
 	Audit    *audit.Log
+	// Saved is the durable state from an earlier run (empty for none). Save
+	// receives the new durable state whenever it changes; see state.go.
+	Saved []byte
+	Save  func([]byte) error
 }
 type Registry struct {
 	mu       sync.Mutex
@@ -74,6 +83,7 @@ type registryState struct {
 	usedIDs     map[string]bool // Tombstones survive Reset: a device ID is never reused.
 	grants      map[[32]byte]grant
 	challenges  map[[32]byte]pending
+	saved       []byte // The durable state last handed to Config.Save (state.go).
 }
 
 func New(c Config) (*Registry, error) {
@@ -90,7 +100,19 @@ func New(c Config) (*Registry, error) {
 	if c.Random == nil {
 		c.Random = rand.Reader
 	}
-	return &Registry{config: c, verifier: v, state: &registryState{codes: make(map[string]pairingCode), devices: make(map[string]*Device), usedIDs: make(map[string]bool), grants: make(map[[32]byte]grant), challenges: make(map[[32]byte]pending)}}, nil
+	st := &registryState{codes: make(map[string]pairingCode), devices: make(map[string]*Device), usedIDs: make(map[string]bool), grants: make(map[[32]byte]grant), challenges: make(map[[32]byte]pending)}
+	if len(c.Saved) > 0 {
+		devices, used, killed, err := decodeState(c.Saved)
+		if err != nil {
+			return nil, err
+		}
+		st.devices, st.usedIDs, st.killed = devices, used, killed
+		st.saved = encodeState(devices, used, killed)
+		if killed {
+			c.Sessions.Kill()
+		}
+	}
+	return &Registry{config: c, verifier: v, state: st}, nil
 }
 
 // with is the sole mutex/state owner. Each exported operation borrows exactly
@@ -267,6 +289,7 @@ func (r *Registry) FinishEnrollment(g, label string, ch, cd, ao []byte) (device 
 		}
 	}()
 	r.with(func(s *registryState) {
+		defer s.persist(r)
 		if err = s.prepare(r); err != nil {
 			return
 		}
@@ -334,6 +357,7 @@ func (r *Registry) StepUp(id string, ch, credentialID, cd, ad, sig []byte) (next
 	did := ""
 	defer func() { r.recordStep(id, did, err) }()
 	r.with(func(s *registryState) {
+		defer s.persist(r)
 		if err = s.prepare(r); err != nil {
 			return
 		}
@@ -397,6 +421,7 @@ func (r *Registry) AddPasskey(id string, ch, cd, ao []byte) (err error) {
 		}
 	}()
 	r.with(func(s *registryState) {
+		defer s.persist(r)
 		if err = s.prepare(r); err != nil {
 			return
 		}
@@ -440,6 +465,7 @@ func (r *Registry) Revoke(actor, target string) (err error) {
 		}
 	}()
 	r.with(func(s *registryState) {
+		defer s.persist(r)
 		if err = s.prepare(r); err != nil {
 			return
 		}
@@ -473,12 +499,18 @@ func (r *Registry) Revoke(actor, target string) (err error) {
 	return
 }
 func (r *Registry) Kill() {
-	r.with(func(s *registryState) { s.killed = true; clear(s.grants); clear(s.challenges); s.clearPairing() })
+	r.with(func(s *registryState) {
+		defer s.persist(r)
+		s.killed = true
+		clear(s.grants)
+		clear(s.challenges)
+		s.clearPairing()
+	})
 	r.config.Sessions.Kill()
 }
 func (r *Registry) ClearKill() {
 	r.config.Sessions.ClearKill()
-	r.with(func(s *registryState) { s.killed = false })
+	r.with(func(s *registryState) { defer s.persist(r); s.killed = false })
 }
 func (r *Registry) Reset() (err error) {
 	defer func() {
@@ -487,6 +519,7 @@ func (r *Registry) Reset() (err error) {
 		}
 	}()
 	r.with(func(s *registryState) {
+		defer s.persist(r)
 		if err = s.prepare(r); err != nil {
 			return
 		}
@@ -531,6 +564,7 @@ func (r *Registry) AddDeviceKey(id string, ch, pub, sig []byte) (err error) {
 		}
 	}()
 	r.with(func(s *registryState) {
+		defer s.persist(r)
 		if err = s.prepare(r); err != nil {
 			return
 		}
