@@ -1,0 +1,712 @@
+// Package agents is the hub's side of the terminal agents (docs/briefs/t4-agents.md,
+// Phase A): the enrolled agents and their durable file, one-time enrollment
+// codes, single-use challenges, the live connection per machine, requests by id
+// and the rendezvous of attached streams. It holds no HTTP or session logic; the
+// api package authorizes the owner's requests before calling in here.
+package agents
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/shells"
+
+	"github.com/coder/websocket"
+)
+
+var (
+	ErrBadRequest = errors.New("agents: bad request")
+	ErrForbidden  = errors.New("agents: forbidden")
+	ErrNotFound   = errors.New("agents: not found")
+	ErrLimit      = errors.New("agents: limit")
+	// ErrOffline covers every reason the machine cannot answer now: no live
+	// connection, a timeout, too many requests in flight, or the agent's own
+	// "unavailable". The page shows all of them as 503 unavailable.
+	ErrOffline = errors.New("agents: unavailable")
+)
+
+const (
+	CodeTTL      = 10 * time.Minute
+	CodeAttempts = 5
+	ChallengeTTL = time.Minute
+	MaxInFlight  = 16
+	// Request and stream timeouts, unless the config sets shorter ones (tests).
+	RequestTimeout = 10 * time.Second
+	StreamTimeout  = 10 * time.Second
+)
+
+type Config struct {
+	Origin, Hub string // the hub's origin (https://host[:port]) and its own machine name
+	Now         func() time.Time
+	// Saved is the agents.json of an earlier run (nil: none). Anything else,
+	// even empty, must decode in full or New refuses it.
+	Saved          []byte
+	Save           func([]byte) error
+	RequestTimeout time.Duration
+	StreamTimeout  time.Duration
+}
+
+type Machine struct {
+	Name   string
+	Online bool
+}
+
+type agent struct {
+	machine string
+	key     []byte // 65-byte uncompressed P-256 point
+}
+
+type code struct {
+	digest   [32]byte
+	expires  time.Time
+	failures int
+}
+
+type enrollment struct {
+	challenge []byte
+	machine   string
+	key       []byte
+	expires   time.Time
+}
+
+type pendingStream struct {
+	machine string
+	ch      chan *Stream // buffered 1; filled under the lock by ClaimStream
+}
+
+type Registry struct {
+	config  Config
+	mu      sync.Mutex
+	agents  map[string]agent // by lower-case machine name
+	saved   []byte
+	code    *code
+	enroll  *enrollment
+	links   map[string]*Link // by machine name as enrolled
+	pending map[string]*pendingStream
+	streams map[*Stream]struct{}
+}
+
+func New(c Config) (*Registry, error) {
+	u, err := url.Parse(c.Origin)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil || "https://"+u.Host != c.Origin {
+		return nil, errors.New("agents: origin must be https://host[:port]")
+	}
+	if c.Hub == "" {
+		return nil, errors.New("agents: the hub's machine name is required")
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	if c.RequestTimeout <= 0 {
+		c.RequestTimeout = RequestTimeout
+	}
+	if c.StreamTimeout <= 0 {
+		c.StreamTimeout = StreamTimeout
+	}
+	r := &Registry{config: c, agents: make(map[string]agent), links: make(map[string]*Link), pending: make(map[string]*pendingStream), streams: make(map[*Stream]struct{})}
+	if c.Saved != nil {
+		if r.agents, err = decode(c.Saved, c.Hub); err != nil {
+			return nil, err
+		}
+		r.saved = encode(r.agents)
+	}
+	return r, nil
+}
+
+func (r *Registry) Origin() string { return r.config.Origin }
+func (r *Registry) Hub() string    { return r.config.Hub }
+
+// Durable state: {"version":1,"agents":[{"machine","publicKey"}]}, sorted by
+// machine, so the same agents always give the same bytes.
+type savedState struct {
+	Version int          `json:"version"`
+	Agents  []savedAgent `json:"agents"`
+}
+type savedAgent struct {
+	Machine   string `json:"machine"`
+	PublicKey []byte `json:"publicKey"`
+}
+
+func encode(agents map[string]agent) []byte {
+	out := savedState{Version: 1, Agents: []savedAgent{}}
+	for _, a := range agents {
+		out.Agents = append(out.Agents, savedAgent{a.machine, a.key})
+	}
+	sort.Slice(out.Agents, func(i, j int) bool { return out.Agents[i].Machine < out.Agents[j].Machine })
+	b, _ := json.Marshal(out)
+	return b
+}
+
+// decode is strict: unknown fields, trailing data, bad names or keys, the
+// hub's own name and duplicates refuse the whole file.
+func decode(data []byte, hub string) (map[string]agent, error) {
+	bad := errors.New("agents: saved state is not valid")
+	var in savedState
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if d.Decode(&in) != nil || in.Version != 1 || in.Agents == nil {
+		return nil, bad
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, bad
+	}
+	out := make(map[string]agent)
+	keys := make(map[string]bool)
+	for _, a := range in.Agents {
+		id := strings.ToLower(a.Machine)
+		if !agentproto.ValidMachine(a.Machine) || strings.EqualFold(a.Machine, hub) || out[id].machine != "" || keys[string(a.PublicKey)] {
+			return nil, bad
+		}
+		if _, err := agentproto.PublicKey(a.PublicKey); err != nil {
+			return nil, bad
+		}
+		keys[string(a.PublicKey)] = true
+		out[id] = agent{a.Machine, bytes.Clone(a.PublicKey)}
+	}
+	return out, nil
+}
+
+// persistLocked saves when the durable state changed. It reports failure so
+// enrollment can be undone; removal stands and is saved again on the next change.
+func (r *Registry) persistLocked() error {
+	if r.config.Save == nil {
+		return nil
+	}
+	b := encode(r.agents)
+	if bytes.Equal(b, r.saved) {
+		return nil
+	}
+	if err := r.config.Save(b); err != nil {
+		return err
+	}
+	r.saved = b
+	return nil
+}
+
+// NewCode starts an enrollment window: 8 digits, 10 minutes, 5 failed
+// attempts. It replaces any earlier code and any enrollment in progress.
+func (r *Registry) NewCode() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(100_000_000))
+	if err != nil {
+		return "", err
+	}
+	value := fmt.Sprintf("%08d", n.Int64())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.code = &code{digest: sha256.Sum256([]byte(value)), expires: r.config.Now().Add(CodeTTL)}
+	r.enroll = nil
+	return value, nil
+}
+
+func (r *Registry) takenLocked(machine string, key []byte) bool {
+	if strings.EqualFold(machine, r.config.Hub) || r.agents[strings.ToLower(machine)].machine != "" {
+		return true
+	}
+	for _, a := range r.agents {
+		if bytes.Equal(a.key, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// BeginEnroll checks the code (constant time, single use) and returns the
+// 32-byte challenge the agent signs with purpose enroll. Malformed input is
+// refused before the code is looked at and costs no attempt.
+func (r *Registry) BeginEnroll(value, machine string, publicKey []byte) ([]byte, error) {
+	if !agentproto.ValidMachine(machine) {
+		return nil, ErrBadRequest
+	}
+	if _, err := agentproto.PublicKey(publicKey); err != nil {
+		return nil, ErrBadRequest
+	}
+	challenge, err := Challenge()
+	if err != nil {
+		return nil, ErrOffline
+	}
+	digest := sha256.Sum256([]byte(value))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.code
+	if c == nil || !r.config.Now().Before(c.expires) {
+		r.code = nil
+		return nil, ErrForbidden
+	}
+	if subtle.ConstantTimeCompare(digest[:], c.digest[:]) != 1 {
+		if c.failures++; c.failures >= CodeAttempts {
+			r.code = nil
+		}
+		return nil, ErrForbidden
+	}
+	r.code = nil
+	if r.takenLocked(machine, publicKey) {
+		return nil, ErrForbidden
+	}
+	r.enroll = &enrollment{challenge: challenge, machine: machine, key: bytes.Clone(publicKey), expires: r.config.Now().Add(ChallengeTTL)}
+	return bytes.Clone(challenge), nil
+}
+
+// FinishEnroll stores the agent when the signature over the enroll message
+// verifies. Any attempt uses the challenge up, right or wrong.
+func (r *Registry) FinishEnroll(challenge, signature []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.enroll
+	r.enroll = nil
+	if e == nil || len(challenge) != len(e.challenge) || subtle.ConstantTimeCompare(challenge, e.challenge) != 1 || !r.config.Now().Before(e.expires) {
+		return ErrForbidden
+	}
+	// No recheck of the name is needed: a pending enrollment exists only
+	// between BeginEnroll's check and here, and NewCode discards it.
+	if !verify(e.key, agentproto.Enroll, r.config.Origin, e.machine, e.challenge, "", signature) {
+		return ErrForbidden
+	}
+	id := strings.ToLower(e.machine)
+	r.agents[id] = agent{e.machine, e.key}
+	if err := r.persistLocked(); err != nil {
+		delete(r.agents, id)
+		return ErrOffline
+	}
+	return nil
+}
+
+func verify(key []byte, p agentproto.Purpose, origin, machine string, challenge []byte, stream string, signature []byte) bool {
+	pub, err := agentproto.PublicKey(key)
+	if err != nil {
+		return false
+	}
+	msg, err := agentproto.Message(p, origin, machine, challenge, stream)
+	if err != nil {
+		return false
+	}
+	return agentproto.Verify(pub, msg, signature)
+}
+
+func (r *Registry) lookup(machine string) (agent, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a := r.agents[strings.ToLower(machine)]
+	return a, a.machine != "" && a.machine == machine
+}
+
+// Verify checks a connect or stream signature from an enrolled machine, by
+// its exact enrolled name.
+func (r *Registry) Verify(p agentproto.Purpose, machine string, challenge []byte, stream string, signature []byte) bool {
+	if p == agentproto.Enroll {
+		return false
+	}
+	a, ok := r.lookup(machine)
+	return ok && verify(a.key, p, r.config.Origin, machine, challenge, stream, signature)
+}
+
+// Remove forgets an agent and ends its connection and streams at once.
+func (r *Registry) Remove(machine string) error {
+	if !agentproto.ValidMachine(machine) {
+		return ErrBadRequest
+	}
+	r.mu.Lock()
+	id := strings.ToLower(machine)
+	a := r.agents[id]
+	if a.machine == "" {
+		r.mu.Unlock()
+		return ErrNotFound
+	}
+	delete(r.agents, id)
+	_ = r.persistLocked()
+	link := r.links[a.machine]
+	var ended []*Stream
+	for s := range r.streams {
+		if s.machine == a.machine {
+			ended = append(ended, s)
+		}
+	}
+	for id, p := range r.pending {
+		if p.machine == a.machine {
+			delete(r.pending, id)
+		}
+	}
+	r.mu.Unlock()
+	if link != nil {
+		link.Close()
+	}
+	for _, s := range ended {
+		s.Close()
+	}
+	return nil
+}
+
+// CloseAll ends every live connection and stream (the kill switch).
+func (r *Registry) CloseAll() {
+	r.mu.Lock()
+	var links []*Link
+	for _, l := range r.links {
+		links = append(links, l)
+	}
+	var ended []*Stream
+	for s := range r.streams {
+		ended = append(ended, s)
+	}
+	r.pending = make(map[string]*pendingStream)
+	r.mu.Unlock()
+	for _, l := range links {
+		l.Close()
+	}
+	for _, s := range ended {
+		s.Close()
+	}
+}
+
+// Machines lists the enrolled agents by name, with whether each is connected.
+func (r *Registry) Machines() []Machine {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]Machine, 0, len(r.agents))
+	for _, a := range r.agents {
+		out = append(out, Machine{Name: a.machine, Online: r.links[a.machine] != nil})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Link is one live /agent/connect connection.
+type Link struct {
+	registry *Registry
+	machine  string
+	send     func(context.Context, []byte) error
+	hangup   func()
+	mu       sync.Mutex
+	next     uint64
+	waiting  map[string]chan agentproto.Frame
+	once     sync.Once
+	done     chan struct{}
+}
+
+// Connect makes this the machine's live connection, replacing an older one.
+// send writes one text frame; hangup closes the transport.
+func (r *Registry) Connect(machine string, send func(context.Context, []byte) error, hangup func()) (*Link, error) {
+	l := &Link{registry: r, machine: machine, send: send, hangup: hangup, waiting: make(map[string]chan agentproto.Frame), done: make(chan struct{})}
+	r.mu.Lock()
+	a := r.agents[strings.ToLower(machine)]
+	if a.machine == "" || a.machine != machine {
+		r.mu.Unlock()
+		return nil, ErrForbidden
+	}
+	old := r.links[machine]
+	r.links[machine] = l
+	r.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+	return l, nil
+}
+
+func (l *Link) Done() <-chan struct{} { return l.done }
+
+// Close ends the link: waiting requests fail, the transport is hung up, and
+// the machine goes offline unless a newer link has replaced this one.
+func (l *Link) Close() {
+	l.once.Do(func() {
+		l.registry.mu.Lock()
+		if l.registry.links[l.machine] == l {
+			delete(l.registry.links, l.machine)
+		}
+		l.registry.mu.Unlock()
+		l.mu.Lock()
+		close(l.done)
+		l.waiting = nil
+		l.mu.Unlock()
+		if l.hangup != nil {
+			l.hangup()
+		}
+	})
+}
+
+// Deliver hands an agent frame to the request waiting for it. Only results
+// are allowed; false means the agent broke the protocol and the link must end.
+// A result nobody waits for (it came after its timeout) is dropped.
+func (l *Link) Deliver(f agentproto.Frame) bool {
+	if f.Type != "result" || f.ID == "" {
+		return false
+	}
+	l.mu.Lock()
+	ch := l.waiting[f.ID]
+	delete(l.waiting, f.ID)
+	l.mu.Unlock()
+	if ch != nil {
+		ch <- f
+	}
+	return true
+}
+
+func (r *Registry) request(ctx context.Context, machine string, f agentproto.Frame) (agentproto.Frame, error) {
+	r.mu.Lock()
+	l := r.links[machine]
+	r.mu.Unlock()
+	if l == nil {
+		return agentproto.Frame{}, ErrOffline
+	}
+	l.mu.Lock()
+	if l.waiting == nil || len(l.waiting) >= MaxInFlight {
+		l.mu.Unlock()
+		return agentproto.Frame{}, ErrOffline
+	}
+	l.next++
+	f.ID = strconv.FormatUint(l.next, 10)
+	ch := make(chan agentproto.Frame, 1)
+	l.waiting[f.ID] = ch
+	l.mu.Unlock()
+	forget := func() {
+		l.mu.Lock()
+		if l.waiting != nil {
+			delete(l.waiting, f.ID)
+		}
+		l.mu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.config.RequestTimeout)
+	defer cancel()
+	if err := l.send(ctx, agentproto.Encode(f)); err != nil {
+		forget()
+		l.Close()
+		return agentproto.Frame{}, ErrOffline
+	}
+	select {
+	case res := <-ch:
+		switch res.Error {
+		case "":
+			return res, nil
+		case "not_found":
+			return res, ErrNotFound
+		case "limit":
+			return res, ErrLimit
+		case "bad_request":
+			return res, ErrBadRequest
+		default:
+			return res, ErrOffline
+		}
+	case <-l.done:
+		return agentproto.Frame{}, ErrOffline
+	case <-ctx.Done():
+		forget()
+		return agentproto.Frame{}, ErrOffline
+	}
+}
+
+// List returns the machine's lab-term shells; any other name is dropped.
+func (r *Registry) List(ctx context.Context, machine string) ([]agentproto.Shell, error) {
+	res, err := r.request(ctx, machine, agentproto.Frame{Type: "list"})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]agentproto.Shell, 0, len(res.Shells))
+	for _, s := range res.Shells {
+		if shells.Valid(s.Name) {
+			out = append(out, s)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (r *Registry) Create(ctx context.Context, machine, name string) (string, error) {
+	if name != "" && !shells.Valid(name) {
+		return "", ErrBadRequest
+	}
+	res, err := r.request(ctx, machine, agentproto.Frame{Type: "create", Name: name})
+	if err != nil {
+		return "", err
+	}
+	if !shells.Valid(res.Name) || name != "" && res.Name != name {
+		return "", ErrOffline
+	}
+	return res.Name, nil
+}
+
+func (r *Registry) End(ctx context.Context, machine, name string) error {
+	if !shells.Valid(name) {
+		return ErrBadRequest
+	}
+	_, err := r.request(ctx, machine, agentproto.Frame{Type: "end", Name: name})
+	return err
+}
+
+func (r *Registry) Exists(ctx context.Context, machine, name string) (bool, error) {
+	if !shells.Valid(name) {
+		return false, ErrBadRequest
+	}
+	list, err := r.List(ctx, machine)
+	if err != nil {
+		return false, err
+	}
+	for _, s := range list {
+		if s.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// StreamConn is the agent's /agent/stream WebSocket, as the hub holds it.
+type StreamConn interface {
+	Read(context.Context) (websocket.MessageType, []byte, error)
+	Write(context.Context, websocket.MessageType, []byte) error
+	CloseNow() error
+}
+
+// OpenStream asks the agent to attach the shell and waits, within the stream
+// timeout, for the agent's /agent/stream connection to claim the new stream id.
+func (r *Registry) OpenStream(ctx context.Context, machine, name string) (*Stream, error) {
+	if !shells.Valid(name) {
+		return nil, ErrBadRequest
+	}
+	raw := make([]byte, 24)
+	if _, err := io.ReadFull(rand.Reader, raw); err != nil {
+		return nil, ErrOffline
+	}
+	id := base64.RawURLEncoding.EncodeToString(raw)
+	p := &pendingStream{machine: machine, ch: make(chan *Stream, 1)}
+	r.mu.Lock()
+	r.pending[id] = p
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, r.config.StreamTimeout)
+	defer cancel()
+	// giveUp withdraws the offer; a stream claimed meanwhile is closed.
+	giveUp := func(err error) (*Stream, error) {
+		r.mu.Lock()
+		_, open := r.pending[id]
+		delete(r.pending, id)
+		r.mu.Unlock()
+		if !open {
+			select {
+			case s := <-p.ch:
+				s.Close()
+			default:
+			}
+		}
+		return nil, err
+	}
+	if _, err := r.request(ctx, machine, agentproto.Frame{Type: "attach", Name: name, Stream: id}); err != nil {
+		return giveUp(err)
+	}
+	select {
+	case s := <-p.ch:
+		return s, nil
+	case <-ctx.Done():
+		return giveUp(ErrOffline)
+	}
+}
+
+// ClaimStream binds the agent's verified stream connection to the stream id
+// the hub offered that same machine. Each id is claimed once.
+func (r *Registry) ClaimStream(machine, id string, conn StreamConn) (*Stream, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pending[id]
+	if p == nil || p.machine != machine {
+		return nil, ErrForbidden
+	}
+	delete(r.pending, id)
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Stream{registry: r, machine: machine, conn: conn, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	r.streams[s] = struct{}{}
+	p.ch <- s
+	return s, nil
+}
+
+// Stream is one attached shell on an agent. It is the browser socket's
+// terminal (wsterm.Terminal): input and resizes go to the agent, its binary
+// frames come back as output, and Close ends the agent's stream.
+type Stream struct {
+	// Touch, set before use, runs on every input and resize (session activity).
+	Touch    func()
+	registry *Registry
+	machine  string
+	conn     StreamConn
+	ctx      context.Context
+	cancel   context.CancelFunc
+	buf      []byte
+	once     sync.Once
+	done     chan struct{}
+}
+
+func (s *Stream) Done() <-chan struct{} { return s.done }
+
+func (s *Stream) touch() {
+	if s.Touch != nil {
+		s.Touch()
+	}
+}
+
+// Read is called by one reader at a time (the bridge's output loop).
+func (s *Stream) Read(b []byte) (int, error) {
+	for len(s.buf) == 0 {
+		kind, data, err := s.conn.Read(s.ctx)
+		if err != nil {
+			s.Close()
+			return 0, io.EOF
+		}
+		if kind != websocket.MessageBinary {
+			s.Close()
+			return 0, errors.New("agents: text frame on a stream")
+		}
+		s.buf = data
+	}
+	n := copy(b, s.buf)
+	s.buf = s.buf[n:]
+	return n, nil
+}
+
+func (s *Stream) Write(b []byte) (int, error) {
+	s.touch()
+	if err := s.conn.Write(s.ctx, websocket.MessageBinary, b); err != nil {
+		s.Close()
+		return 0, err
+	}
+	return len(b), nil
+}
+
+func (s *Stream) Resize(rows, cols uint16) error {
+	s.touch()
+	if err := s.conn.Write(s.ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "resize", Rows: rows, Cols: cols})); err != nil {
+		s.Close()
+		return err
+	}
+	return nil
+}
+
+// Close interrupts blocked reads and writes and closes the transport at once.
+func (s *Stream) Close() error {
+	s.once.Do(func() {
+		s.cancel()
+		_ = s.conn.CloseNow()
+		s.registry.mu.Lock()
+		delete(s.registry.streams, s)
+		s.registry.mu.Unlock()
+		close(s.done)
+	})
+	return nil
+}
+
+// Challenge is 32 fresh random bytes.
+func Challenge() ([]byte, error) {
+	b := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
