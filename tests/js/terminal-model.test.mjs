@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Tabs, scrollDecision, shortTabLabel } from '../../terminal/web/model.mjs';
+import { Tabs, scrollDecision, shortTabLabel, defaultFontSize, clampFontSize } from '../../terminal/web/model.mjs';
 
 test('tabs open, switch, detach, reuse and stop at six', () => {
   const tabs = new Tabs();
@@ -43,4 +43,14 @@ test('tab labels keep the shell number visible', () => {
   assert.equal(shortTabLabel('alpha', 'lab-term-6'), 'alpha 6');
   assert.equal(shortTabLabel('alpha', 'lab-term-build'), 'alpha build');
   assert.equal(shortTabLabel('beta', 'lab-term-12'), 'beta 12');
+});
+
+test('text size defaults by screen width and stays within bounds', () => {
+  assert.equal(defaultFontSize(382), 11);
+  assert.equal(defaultFontSize(703), 12);
+  assert.equal(defaultFontSize(1440), 14);
+  assert.equal(clampFontSize(5), 8);
+  assert.equal(clampFontSize(40), 22);
+  assert.equal(clampFontSize('12'), 12);
+  assert.equal(clampFontSize('x'), null);
 });
