@@ -14,17 +14,19 @@ import (
 // symlink or FIFO swapped in at the final path is refused without reading
 // through it.
 
-// swapAtLoad replaces path with what make builds, as loadState starts.
+// swapAtLoad replaces path with what make builds, as loadState starts. The
+// hook runs on loadState's goroutine, so it reports with t.Error, not t.Fatal.
 func swapAtLoad(t *testing.T, make func(path string) error) {
 	t.Helper()
 	t.Cleanup(func() { stateChecked = nil })
 	stateChecked = func(path string) {
 		stateChecked = nil
 		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return
 		}
 		if err := make(path); err != nil {
-			t.Fatal(err)
+			t.Error(err)
 		}
 	}
 }
@@ -101,6 +103,7 @@ func TestH5StateFileChecks(t *testing.T) {
 	}
 	// Owned by another user.
 	saved := stateOwner
+	t.Cleanup(func() { stateOwner = saved })
 	stateOwner = func() int { return os.Getuid() + 1 }
 	_, err := loadWithin(t, path)
 	stateOwner = saved
@@ -163,11 +166,33 @@ func TestH5StateFileCheckedOnTheOpenFile(t *testing.T) {
 	stateOpened = func(p string) {
 		stateOpened = nil
 		if err := os.Rename(wide, p); err != nil {
-			t.Fatal(err)
+			t.Error(err)
 		}
 	}
 	b, err := loadWithin(t, path)
 	if err != nil || string(b) != `{"version":1}` {
 		t.Fatalf("read %q, %v", b, err)
+	}
+}
+
+// Review 167 N1: the mode is exactly the one saveState writes, so a special
+// bit (setuid, setgid or sticky) beside 0600 is refused too.
+func TestH5StateFileSpecialBitsRefused(t *testing.T) {
+	tried := 0
+	for _, bit := range []os.FileMode{os.ModeSetuid, os.ModeSetgid, os.ModeSticky} {
+		path := goodState(t)
+		if err := os.Chmod(path, 0o600|bit); err != nil {
+			continue
+		}
+		if info, err := os.Lstat(path); err != nil || info.Mode()&bit == 0 {
+			continue // this system dropped the bit for an unprivileged owner
+		}
+		tried++
+		if _, err := loadWithin(t, path); err == nil {
+			t.Fatalf("mode 0600|%v accepted", bit)
+		}
+	}
+	if tried == 0 {
+		t.Skip("no special bit could be set here")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
@@ -54,19 +55,26 @@ var errNoPeerCredentials = errors.New("peer credentials unavailable")
 
 func allowed(peer, self uint32) bool { return peer == self }
 
-// readPeer is peerUID and folderOwned is ownedByMe; tests replace them to
+// readPeer is peerUID and adminOwner is os.Getuid; tests replace them to
 // prove refusals.
 var (
-	readPeer    = peerUID
-	folderOwned = ownedByMe
+	readPeer   = peerUID
+	adminOwner = os.Getuid
 )
+
+// ownedByMe reports whether info belongs to this user (the gateway runs on
+// Linux and macOS; both have Stat_t).
+func ownedByMe(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == uint32(adminOwner())
+}
 
 // Serve listens on path. Its folder must be owned by this user and closed to
 // everyone else (0700), and an existing file there is replaced only if it is a
 // socket left by an earlier run.
 func Serve(path string, commands Commands) (*Server, error) {
 	dir, err := os.Lstat(filepath.Dir(path))
-	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0o077 != 0 || !folderOwned(dir) {
+	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0o077 != 0 || !ownedByMe(dir) {
 		return nil, errors.New("admin folder must be a 0700 directory owned by this user")
 	}
 	if old, err := os.Lstat(path); err == nil {

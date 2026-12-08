@@ -212,7 +212,8 @@ func loadState(path string) ([]byte, error) {
 		return nil, refused
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || !ok || st.Uid != uint32(stateOwner()) || info.Mode().Perm() != 0o600 {
+	// Exactly the mode saveState writes: a regular file, 0600, no special bits.
+	if info.Mode() != 0o600 || !ok || st.Uid != uint32(stateOwner()) {
 		return nil, refused
 	}
 	b, err := io.ReadAll(f)

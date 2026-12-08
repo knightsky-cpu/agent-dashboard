@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 
 	"agentdashboard/terminal/gateway/internal/agents"
@@ -57,26 +58,67 @@ func TestH5OtherUIDRefusedThroughHandle(t *testing.T) {
 	}
 }
 
-// Review 128 F9: the socket's folder must be owned by this user, whatever its mode.
+// Review 128 F9 and review 167 F5: the socket's folder must be owned by this
+// user, whatever its mode. The real ownedByMe is checked, with only the uid it
+// compares against replaced.
 func TestH5ServeRefusesFolderOwnedByAnother(t *testing.T) {
 	inTempDir(t)
 	if err := os.Mkdir("safe", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	saved := folderOwned
-	defer func() { folderOwned = saved }()
-	folderOwned = func(os.FileInfo) bool { return false }
-	if s, err := Serve("safe/admin.sock", Commands{}); err == nil {
-		s.Close()
-		t.Fatal("a folder owned by another user was accepted")
+	saved := adminOwner
+	t.Cleanup(func() { adminOwner = saved })
+	adminOwner = func() int { return os.Getuid() + 1 }
+	// The refusal must be the owner check's own, not a sandbox's EPERM.
+	if s, err := Serve("safe/admin.sock", Commands{}); err == nil || !strings.Contains(err.Error(), "owned by this user") {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatal("a folder owned by another user was not refused by the owner check", err)
 	}
 	if _, err := os.Lstat("safe/admin.sock"); err == nil {
 		t.Fatal("a socket was made in a refused folder")
 	}
-	// The real check: this test's own folder is ours.
 	info, err := os.Lstat("safe")
-	if err != nil || !ownedByMe(info) {
-		t.Fatal("own folder not recognised", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ownedByMe(info) {
+		t.Fatal("own folder seen as ours under another uid")
+	}
+	adminOwner = saved
+	if !ownedByMe(info) {
+		t.Fatal("own folder not recognised")
+	}
+}
+
+// fakeInfo is a FileInfo with a chosen Sys().
+type fakeInfo struct {
+	os.FileInfo
+	sys any
+}
+
+func (f fakeInfo) Sys() any { return f.sys }
+
+// Review 167 F5: ownedByMe compares the file's uid with this user's, and is
+// false when the system gives no owner.
+func TestH5OwnedByMeDecision(t *testing.T) {
+	self := uint32(os.Getuid())
+	for _, c := range []struct {
+		sys  any
+		want bool
+	}{
+		{&syscall.Stat_t{Uid: self}, true},
+		{&syscall.Stat_t{Uid: self + 1}, false},
+		{nil, false},
+		{"not a stat", false},
+	} {
+		if got := ownedByMe(fakeInfo{sys: c.sys}); got != c.want {
+			t.Fatalf("%v: %v", c.sys, got)
+		}
+	}
+	if self != 0 && ownedByMe(fakeInfo{sys: &syscall.Stat_t{Uid: 0}}) {
+		t.Fatal("a root-owned folder seen as ours")
 	}
 }
 
