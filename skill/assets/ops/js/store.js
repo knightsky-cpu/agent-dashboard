@@ -10,6 +10,7 @@ const STATUS = { busy: 'busy', review: 'in review', wait: 'waiting', idle: 'idle
 
 export const initial = () => ({
   machines: [],
+  presenceMachines: [], // Machines page only; never an agent/host inventory
   network: null,
   source: null,
   updated: null,
@@ -66,13 +67,38 @@ function buildMachine(rec, metrics, deps) {
   };
 }
 
+function buildPresence(rec) {
+  return { id: rec.id, name: rec.name, color: rec.color, presence: rec.presence, agents: [] };
+}
+
+// A record can become presence-only while older snapshot/event state is held.
+// Remove its former host associations before any agent view reads that state.
+function excludePresence(state, phones) {
+  if (!phones.length) return state;
+  const ids = new Set(phones.map(m => m.id));
+  const wires = new Set(Object.entries(state.hostMap).filter(([, id]) => ids.has(id)).map(([id]) => id));
+  const belongs = x => ids.has(x.host) || ids.has(x.hostId) || wires.has(x.hostId);
+  const map = (values, keep) => Object.fromEntries(Object.entries(values).filter(([k, v]) => keep(k, v)));
+  const log = state.log.filter(e => !belongs(e));
+  return { ...state,
+    hosts: map(state.hosts, k => !ids.has(k)),
+    hostMap: map(state.hostMap, (k, v) => !ids.has(v) && !ids.has(k)),
+    unknown: map(state.unknown, k => !ids.has(k) && !wires.has(k)),
+    log, pulses: state.pulses.filter(e => !belongs(e)), breaks: state.breaks.filter(e => !belongs(e)),
+    sessions: map(state.sessions, (k, v) => !belongs(v)),
+    ...replayHooks(log, state.lastId),
+  };
+}
+
 function onLive(state, { body, now }, deps) {
   if (!isObj(body) || !Array.isArray(body.machines)) return state;
   const metrics = isObj(body.metrics) ? body.metrics : {};
   const { live, ...errors } = state.errors;
+  const presenceMachines = body.machines.filter(m => isObj(m) && typeof m.id === 'string' && isObj(m.presence)).map(buildPresence);
   return {
-    ...state,
-    machines: body.machines.filter(m => isObj(m) && typeof m.id === 'string').map(m => buildMachine(m, metrics, deps)),
+    ...excludePresence(state, presenceMachines),
+    machines: body.machines.filter(m => isObj(m) && typeof m.id === 'string' && !isObj(m.presence)).map(m => buildMachine(m, metrics, deps)),
+    presenceMachines,
     network: body.network ?? null,
     source: body.source ?? null,
     updated: body.updated ?? null,
@@ -110,6 +136,7 @@ function onSnapshot(state, { body, seen }) {
   let hostMap = {}, hosts = {}, unknown = {};
   for (const [id, h] of Object.entries(body.hosts)) {
     if (!isObj(h)) continue;
+    if ((base.presenceMachines || []).some(m => m.id === h.machine_id)) continue;
     const machine = idOk(h.machine_id) ? h.machine_id : null;
     const since = fin(h.stale_since);   // epoch seconds (float) or null
     const entry = {
@@ -382,6 +409,7 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   kind = kindOk(env.kind) ? env.kind : kind;
   if (!kindOk(kind)) return state;
   const hostId = str(env.host_id);
+  if ((state.presenceMachines || []).some(m => m.id === hostId)) return { ...state, lastId: id };
   const host = machineOf(state, hostId);
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
@@ -431,8 +459,8 @@ const OFF = 'Event feed not enabled yet: showing 15-second snapshots';
 // Records from /live.json and the collector flag do not come from the event feed, so they survive.
 // The hub identity and host mapping go too: the next /snapshot brings them back.
 function onReset(state) {
-  const { machines, network, source, updated, liveAt, collector, notice } = state;
-  return { ...initial(), machines, network, source, updated, liveAt, collector, notice };
+  const { machines, presenceMachines, network, source, updated, liveAt, collector, notice } = state;
+  return { ...initial(), machines, presenceMachines, network, source, updated, liveAt, collector, notice };
 }
 
 export function reduce(state, action, deps) {

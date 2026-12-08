@@ -182,3 +182,29 @@ for (const width of [382,669,786]) test(`PW1 maximised dock cannot move inspecto
   assert.equal(style.bottom, 'auto');
   assert.match(style['max-height'], /--card-vh/);
 });
+
+for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]])
+  test(`PH1 presence row and wrapping text fit the Machines grid ${width}x${height}`, () => {
+    const css = sheet('machines'), env = { width, height };
+    const chain = ['div.mcol.mgrid', 'div.mc-column.presence-column'];
+    const column = rules(css, width, chain);
+    const card = rules(css, width, [...chain, 'section.mc.presence']);
+    const header = rules(css, width, [...chain, 'section.mc.presence', 'header']);
+    const name = rules(css, width, [...chain, 'section.mc.presence', 'header', 'h3']);
+    const os = rules(css, width, [...chain, 'section.mc.presence', 'header', 'span.os']);
+    const status = rules(css, width, [...chain, 'section.mc.presence', 'p.presence-status']);
+    const available = width - 32;
+    const cardWidth = Math.min(value(column.width, env, available), value(column['max-width'], env, available));
+    assert.equal(column['grid-column'], '1/-1', 'own row below every lab column');
+    assert.ok(cardWidth > 0 && cardWidth <= available);
+    assert.equal(card['min-width'], '0');
+    assert.equal(card.cursor, 'default');
+    assert.equal(card.transition, 'none');
+    assert.equal(header['flex-wrap'], 'wrap');
+    for (const text of [name, os, status]) assert.equal(text['overflow-wrap'], 'anywhere', 'long text stays within the natural-height card');
+    assert.equal(name['white-space'], 'normal');
+    assert.equal(os['white-space'], 'normal');
+    assert.equal(os.display, 'block', 'OS remains visible at all tiers');
+    assert.equal(card.height, undefined, 'content grows in the scrolling grid');
+    assert.equal(card.position, 'relative', 'no overlay can leave the viewport');
+  });

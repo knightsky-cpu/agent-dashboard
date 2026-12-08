@@ -102,3 +102,11 @@
 /* Reduced motion: no transitions at all (the pulse becomes a brief static outline). .rm mirrors the live listener in main.js. */
 @media (prefers-reduced-motion:reduce){.mc{transition:none!important}}
 .mcol.rm .mc,.rm .mcol .mc{transition:none!important}
+
+/* Presence is a compact, non-interactive row after the lab stacks. */
+.mc-column.presence-column{grid-column:1/-1;width:100%;max-width:24rem}
+.mc.presence{cursor:default;min-width:0;overflow-wrap:anywhere;box-shadow:none;transition:none}
+.mc.presence header{flex-wrap:wrap}
+.mc.presence h3{white-space:normal;max-width:none;min-width:0;overflow-wrap:anywhere}
+.mc.presence .os{display:block;flex-basis:100%;white-space:normal;overflow-wrap:anywhere}
+.mc.presence .presence-status{margin:.3rem 0 0;font:400 .75rem/1.4 var(--mc-mono);overflow-wrap:anywhere}

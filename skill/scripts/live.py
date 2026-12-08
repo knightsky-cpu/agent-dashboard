@@ -37,6 +37,7 @@ from snapshot import collect  # noqa: E402
 from chat import read_feed  # noqa: E402
 import accounts_feed  # noqa: E402
 import ops_routes  # noqa: E402
+import presence  # noqa: E402
 
 # Importing starts no account commands or worker; main configures the approved feed.
 ACCOUNTS = accounts_feed.Feed(accounts_feed.subprocess_runner, time.time, enabled=False)
@@ -56,6 +57,7 @@ def start_hub(folder, runner, thread_factory):
     from hub_pull import Puller, select_machines
 
     machines = json.loads((Path(folder) / "dashboard.json").read_text())["machines"]
+    presence.warn_ignored(machines)
     selected, skipped = select_machines(machines)
     for item in skipped:
         if item["kind"] != "disabled":
@@ -136,8 +138,9 @@ def refresh(folder):
                 print(type(exc).__name__, flush=True)
                 return {}, {"hosts": {}}
     data, metrics = collect(folder, hub=hub_snapshot)
-    machines = [{key: value for key, value in machine.items() if key != "collector"}
-                for machine in data["machines"]]
+    machines = presence.payload(data["machines"], time.time())
+    phone_ids = {m["id"] for m in data["machines"] if presence.eligible(m)}
+    metrics = {key: value for key, value in metrics.items() if key not in phone_ids}
     payload = json.dumps({"updated": metrics["taken"], "metrics": metrics, "machines": machines,
                           "network": data.get("network"), "source": data.get("source")},
                          ensure_ascii=False).encode()

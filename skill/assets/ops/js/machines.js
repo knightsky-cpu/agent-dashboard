@@ -95,6 +95,14 @@ function lastEvent(state, id) {
 // Everything a block shows, from a store machine and the page state. `host` is never read.
 export function machineModel(m, i, state) {
   const st = isObj(state) ? state : {};
+  if (isObj(m.presence)) {
+    const p = m.presence, now = fin(st.liveAt) ? st.liveAt / 1000 : p.checked;
+    const minutes = fin(now) && fin(p.last_seen) ? Math.max(0, Math.floor((now - p.last_seen) / 60)) : null;
+    const ago = minutes === null ? '' : minutes < 60 ? minutes + ' min ago'
+      : minutes < 1440 ? Math.floor(minutes / 60) + ' h ago' : Math.floor(minutes / 1440) + ' d ago';
+    return { id: String(m.id), name: m.name || m.id, os: p.os, color: hex(m.color, i), presence: true,
+      status: p.state === 'online' ? 'Online' : p.state === 'offline' ? 'Offline' + (ago ? ' · last seen ' + ago : '') : 'Status unknown' };
+  }
   const h = hostOf(st, m.id);
   const x = isObj(m.metrics) ? m.metrics : null, ok = !!x && x.ok === true;
   const S = ok && isObj(x.sys) ? x.sys : {};
@@ -135,6 +143,9 @@ function detailsHTML(v) {
 
 // Parts of one block: the <section> attributes and its inner HTML (mount() updates them separately).
 export function cardParts(v, opts) {
+  if (v.presence) return { cls: 'mc presence', c: v.color, label: v.name + ', ' + v.status,
+    inner: '<header><span aria-hidden="true">📱</span><h3>' + esc(v.name) + '</h3><span class="os">' + esc(v.os || 'OS unknown')
+      + '</span></header><p class="presence-status">' + esc(v.status) + '</p>' };
   const o = opts || {}, on = !!o.expanded;
   const cls = 'mc' + (v.ok ? '' : ' off') + (v.stale ? ' stale' : '') + (o.pulse && !v.stale ? ' pulse' : '');
   const label = v.name + ', ' + v.agents + ' agents' + (v.stale ? ', stale' : '') + (v.ok ? '' : ', no metrics') + '. Enter shows or hides details.';
@@ -157,6 +168,8 @@ export function cardParts(v, opts) {
 
 export function cardHTML(v, opts) {
   const p = cardParts(v, opts);
+  if (v.presence) return '<section class="' + p.cls + '" data-c="' + esc(p.c) + '" data-m="' + esc(v.id)
+    + '" aria-label="' + esc(p.label) + '">' + p.inner + '</section>';
   return '<section class="' + p.cls + '" data-c="' + esc(p.c) + '" data-m="' + esc(v.id) + '" tabindex="0" role="button" aria-expanded="'
     + p.expanded + '" aria-label="' + esc(p.label) + '">' + p.inner + '</section>';
 }
@@ -165,7 +178,8 @@ const asSet = v => (v instanceof Set ? v : new Set(Array.isArray(v) ? v : []));
 
 export function models(state) {
   const ms = isObj(state) && Array.isArray(state.machines) ? state.machines : [];
-  return ms.map((m, i) => machineModel(m, i, state));
+  const phones = isObj(state) && Array.isArray(state.presenceMachines) ? state.presenceMachines : [];
+  return [...ms, ...phones].map((m, i) => machineModel(m, i, state));
 }
 
 // opts: {expanded: ids (array or Set), pulsing: ids (Set or array)}
@@ -210,17 +224,21 @@ export function trackCount(el) {
 // DOM and keyboard order both run down each column, then across to the next.
 export function stackColumns(el, nodes, count, positions, className) {
   if (!nodes.length) return;
-  for (const node of nodes) {
+  const phones = nodes.filter(n => n.classList?.contains('presence'));
+  const regular = nodes.filter(n => !phones.includes(n));
+  for (const node of regular) {
     const key = node.dataset.m ?? node.dataset.id ?? node.dataset.role;
     if (!positions.has(key)) positions.set(key, positions.size);
   }
   const ordinal = node => positions.get(node.dataset.m ?? node.dataset.id ?? node.dataset.role);
   const buckets = Array.from({ length: Math.max(1, count) }, () => []);
-  for (const node of nodes.slice().sort((a, b) => ordinal(a) - ordinal(b))) buckets[ordinal(node) % buckets.length].push(node);
+  for (const node of regular.slice().sort((a, b) => ordinal(a) - ordinal(b))) buckets[ordinal(node) % buckets.length].push(node);
   // Compact empty buckets after removals without splitting the surviving stacks.
   const groups = buckets.filter(group => group.length);
+  if (phones.length) groups.push(phones);
+  const columnClass = group => className + (group === phones ? ' presence-column' : '');
   const old = [...el.children];
-  if (old.length === groups.length && old.every((col, i) => col.className === className
+  if (old.length === groups.length && old.every((col, i) => col.className === columnClass(groups[i])
       && col.children.length === groups[i].length && groups[i].every((n, j) => col.children[j] === n))) return;
   const active = el.ownerDocument.activeElement;
   const restore = active && el.contains(active);
@@ -228,7 +246,7 @@ export function stackColumns(el, nodes, count, positions, className) {
   for (const col of [...el.children]) col.remove();
   for (const group of groups) {
     const col = el.ownerDocument.createElement('div');
-    col.className = className;
+    col.className = columnClass(group);
     col.append(...group);
     el.append(col);
   }
@@ -278,7 +296,7 @@ export function mount(el, ctx) {
       if (!node) continue;
       if (!prev || prev.cls !== p.cls) node.className = p.cls;
       if (!prev || prev.c !== p.c) node.dataset.c = p.c; // painted through the CSSOM (views.paint)
-      if (!prev || prev.expanded !== p.expanded) node.setAttribute('aria-expanded', String(p.expanded));
+      if (!v.presence && (!prev || prev.expanded !== p.expanded)) node.setAttribute('aria-expanded', String(p.expanded));
       if (!prev || prev.label !== p.label) node.setAttribute('aria-label', p.label);
       if (!prev || prev.inner !== p.inner) node.innerHTML = p.inner;
       cache.set(v.id, p);
@@ -286,6 +304,7 @@ export function mount(el, ctx) {
   }
   // Expansion changes only this column's natural height.
   function toggle(id) {
+    if (models(state).some(m => m.id === id && m.presence)) return;
     const list = toggleDetails([...expanded], id);
     expanded = new Set(list);
     if (typeof c.setUi === 'function') c.setUi({ machineDetails: list });
