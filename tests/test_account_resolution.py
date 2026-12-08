@@ -276,6 +276,30 @@ class ResolutionTests(unittest.TestCase):
                     os.environ["HOME"] = home
                 self.run_both((0, b"pwd-home"))
 
+    def test_pwd_home_uses_current_uid_only(self):
+        passwd = {}
+        targets = {}
+        for uid in (0, 12345, 12346):
+            home = self.temp / ("home-%d" % uid)
+            local = home / ".local/bin"
+            local.mkdir(parents=True, mode=0o755)
+            home.chmod(0o755)
+            (home / ".local").chmod(0o755)
+            passwd[uid] = SimpleNamespace(pw_dir=str(home))
+            targets[uid] = self.executable(local, output="uid-%d" % uid)
+        # Every home is trusted, so choosing a wrong uid cannot hide behind
+        # an ownership rejection. Two current uids rule out a constant lookup.
+        owners = {part: 0 for target in targets.values()
+                  for part in (target,) + tuple(target.parents)}
+        for uid in (12345, 12346):
+            with self.subTest(uid=uid), self.fake_owners(owners), \
+                    patch.object(os, "getuid", return_value=uid), \
+                    patch.object(pwd, "getpwuid", side_effect=passwd.__getitem__) as lookup, \
+                    patch.dict(os.environ, {"PATH": ""}):
+                self.assertEqual(self.af.resolve_command("claude"), str(targets[uid]))
+                self.run_both((0, ("uid-%d" % uid).encode()))
+                self.assertEqual([call.args for call in lookup.call_args_list], [(uid,)] * 3)
+
     def test_bad_pwd_home_or_lookup_error_skips_local_fallback(self):
         self.executable(self.local, output="planted")
         self.executable(self.brew, output="system")
@@ -329,6 +353,20 @@ class ResolutionTests(unittest.TestCase):
                 self.run_both((0, b"safe") if parent == self.path else (127, b""))
         with self.fake_owners({parent: 0 for parent in target.parents}):
             self.run_both((0, b"planted"))
+
+    def test_writable_root_refuses_every_candidate(self):
+        target = self.executable(self.path, output="planted")
+        for folder in (self.local, self.brew, self.usr_local):
+            self.executable(folder, output="planted")
+        root = Path("/")
+        with self.fake_owners({root: 0}, {root: 0o755}):
+            self.assertEqual(self.af.resolve_command("claude"), str(target))
+            self.run_both((0, b"planted"))
+        for mode in (0o775, 0o757, 0o777):
+            with self.subTest(mode=oct(mode)), self.fake_owners({root: 0}, {root: mode}):
+                self.assertIsNone(self.af.resolve_command("claude"))
+                with patch.object(self.af.subprocess, "Popen", side_effect=AssertionError("untrusted root spawned")):
+                    self.run_both((127, b""))
 
     def test_link_and_intermediate_hop_owner_is_checked(self):
         target = self.executable(self.brew, name="versioned", output="linked")
@@ -429,6 +467,18 @@ class ResolutionTests(unittest.TestCase):
             with self.subTest(entry=entry), patch.dict(os.environ, {"PATH": entry}), \
                     patch.object(Path, "lstat", lstat):
                 self.run_both((0, b"safe"))
+
+    def test_middle_dot_path_entry_is_skipped(self):
+        self.executable(self.path, output="planted")
+        fallback = self.executable(self.local, output="safe")
+        entry = str(self.path.parent) + "/./" + self.path.name
+        with patch.dict(os.environ, {"PATH": entry}):
+            self.assertEqual(self.af.resolve_command("claude"), str(fallback))
+            self.run_both((0, b"safe"))
+            fallback.unlink()
+            self.assertIsNone(self.af.resolve_command("claude"))
+            with patch.object(self.af.subprocess, "Popen", side_effect=AssertionError("skipped PATH spawned")):
+                self.run_both((127, b""))
 
     def test_relative_pwd_home_is_not_probed_at_root(self):
         self.executable(self.brew, output="system")
