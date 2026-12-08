@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
@@ -22,6 +23,11 @@ const (
 	maxSize    = 1000
 	// maxStreams caps the agent's open streams: two viewers per shell.
 	maxStreams = 2 * shells.Max
+	// maxQueued and maxQueuedFrames bound the hub input waiting for a PTY.
+	// A PTY whose program stops reading fills its own input buffer and then
+	// blocks every write: past these bounds the stream ends instead.
+	maxQueued       = 1 << 20
+	maxQueuedFrames = 1024
 )
 
 var errStreams = errors.New("the agent has as many streams open as it allows")
@@ -59,7 +65,8 @@ func (a *Agent) attach(conn, run context.Context, name, stream string) (err erro
 	}
 	c.SetReadLimit(maxInput)
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &pipe{a: a, c: c, raw: raw, argv: argv, ctx: ctx, cancel: cancel}
+	p := &pipe{a: a, c: c, raw: raw, argv: argv, ctx: ctx, cancel: cancel,
+		queue: make(chan inputItem, maxQueuedFrames), done: make(chan struct{})}
 	a.streams.Add(1)
 	go func() {
 		defer a.streams.Done()
@@ -71,6 +78,12 @@ func (a *Agent) attach(conn, run context.Context, name, stream string) (err erro
 
 // pipe is one attached stream. Its PTY starts on the first resize, like the
 // gateway's lazyTerminal, so an abandoned stream never runs a command.
+//
+// Only input reads the hub, and it never touches the PTY after starting it:
+// later resizes and all input go, in order, through a bounded queue to one
+// writer goroutine. A PTY that stops draining blocks only that writer, so the
+// hub closing the stream is still seen, and ending the stream closes the PTY,
+// which fails the blocked write.
 type pipe struct {
 	a      *Agent
 	c      *websocket.Conn
@@ -79,12 +92,22 @@ type pipe struct {
 	ctx    context.Context // the read context: cancelling it drops the transport
 	cancel context.CancelFunc
 
+	queue  chan inputItem // hub input for the writer, in arrival order
+	queued atomic.Int64   // bytes in queue or being written
+	done   chan struct{}  // closed when the stream ends: the writer stops
+
 	mu       sync.Mutex
 	terminal Terminal
 	ended    bool
-	output   sync.WaitGroup
+	pumps    sync.WaitGroup // the PTY's reader and writer goroutines
 	closing  sync.WaitGroup
 	once     sync.Once
+}
+
+// inputItem is one hub frame for the PTY: a resize when rows is set, else bytes.
+type inputItem struct {
+	b          []byte
+	rows, cols uint16
 }
 
 func (p *pipe) run(run context.Context) {
@@ -100,7 +123,7 @@ func (p *pipe) run(run context.Context) {
 	code := p.input()
 	close(stopped)
 	p.end(code)
-	p.output.Wait()
+	p.pumps.Wait()
 	p.closing.Wait()
 }
 
@@ -121,7 +144,11 @@ func (p *pipe) input() websocket.StatusCode {
 				f.Rows == 0 || f.Cols == 0 || f.Rows > maxSize || f.Cols > maxSize {
 				return websocket.StatusPolicyViolation
 			}
-			if err := p.resize(f.Rows, f.Cols); err != nil {
+			started, err := p.start(f.Rows, f.Cols)
+			if err != nil {
+				return websocket.StatusGoingAway
+			}
+			if !started && !p.enqueue(inputItem{rows: f.Rows, cols: f.Cols}) {
 				return websocket.StatusGoingAway
 			}
 			continue
@@ -132,37 +159,84 @@ func (p *pipe) input() websocket.StatusCode {
 		if t == nil {
 			return websocket.StatusPolicyViolation // input before the first resize
 		}
-		for len(b) > 0 {
-			n, err := t.Write(b)
-			if err != nil || n <= 0 || n > len(b) {
-				return websocket.StatusGoingAway
-			}
-			b = b[n:]
+		if !p.enqueue(inputItem{b: b}) {
+			return websocket.StatusGoingAway // the PTY is not draining its input
 		}
 	}
 }
 
-// resize starts the PTY on the first call and resizes it afterwards.
-func (p *pipe) resize(rows, cols uint16) error {
+// start starts the PTY, with its reader and writer, on the first resize and
+// reports whether it did; later resizes are left to the caller to queue.
+func (p *pipe) start(rows, cols uint16) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.ended {
-		return io.ErrClosedPipe
+		return false, io.ErrClosedPipe
 	}
 	if p.terminal != nil {
-		return p.terminal.Resize(rows, cols)
+		return false, nil
 	}
 	t, err := p.a.config.Start(p.ctx, p.argv, term.Options{Rows: rows, Cols: cols})
 	if err != nil {
-		return err
+		return false, err
 	}
 	p.terminal = t
-	p.output.Add(1)
+	p.pumps.Add(2)
 	go func() {
-		defer p.output.Done()
+		defer p.pumps.Done()
 		p.send(t)
 	}()
-	return nil
+	go func() {
+		defer p.pumps.Done()
+		p.write(t)
+	}()
+	return true, nil
+}
+
+// enqueue hands one frame to the writer without waiting; it reports false
+// when the queue is full, which means the PTY is not draining its input.
+func (p *pipe) enqueue(in inputItem) bool {
+	n := int64(len(in.b))
+	if p.queued.Load()+n > maxQueued {
+		return false
+	}
+	p.queued.Add(n)
+	select {
+	case p.queue <- in:
+		return true
+	default:
+		p.queued.Add(-n)
+		return false
+	}
+}
+
+// write applies the queued resizes and input to the PTY in order until the
+// stream ends. A failed write or resize ends the stream.
+func (p *pipe) write(t Terminal) {
+	for {
+		var in inputItem
+		select {
+		case <-p.done:
+			return
+		case in = <-p.queue:
+		}
+		if in.rows != 0 {
+			if err := t.Resize(in.rows, in.cols); err != nil {
+				p.end(websocket.StatusGoingAway)
+				return
+			}
+			continue
+		}
+		for b := in.b; len(b) > 0; {
+			n, err := t.Write(b)
+			if err != nil || n <= 0 || n > len(b) {
+				p.end(websocket.StatusGoingAway)
+				return
+			}
+			b = b[n:]
+		}
+		p.queued.Add(-int64(len(in.b)))
+	}
 }
 
 // send copies PTY output to the hub until the PTY ends, then ends the stream.
@@ -193,6 +267,7 @@ func (p *pipe) end(code websocket.StatusCode) {
 		p.ended = true
 		t := p.terminal
 		p.mu.Unlock()
+		close(p.done)
 		// Both run at once: a PTY drains within its own bound, and the hub
 		// gets its close frame without waiting for it. run waits for both.
 		p.closing.Add(2)

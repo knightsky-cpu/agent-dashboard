@@ -40,6 +40,9 @@ type Config struct {
 	Start func(context.Context, []string, term.Options) (Terminal, error)
 	// MinBackoff and MaxBackoff bound reconnect delays: 1 s and 60 s when zero.
 	MinBackoff, MaxBackoff time.Duration
+	// PingInterval and PingTimeout pace the control connection's heartbeat:
+	// a ping every 15 s, answered within 10 s, when zero.
+	PingInterval, PingTimeout time.Duration
 	// Jitter returns a number in [0, n); nil means math/rand/v2.
 	Jitter func(n int64) int64
 	// Log receives one plain line per connection event; nil discards.
@@ -122,6 +125,12 @@ func New(c Config) (*Agent, error) {
 	}
 	if c.MaxBackoff <= 0 {
 		c.MaxBackoff = time.Minute
+	}
+	if c.PingInterval <= 0 {
+		c.PingInterval = 15 * time.Second
+	}
+	if c.PingTimeout <= 0 {
+		c.PingTimeout = 10 * time.Second
 	}
 	if c.Jitter == nil {
 		c.Jitter = rand.Int64N
