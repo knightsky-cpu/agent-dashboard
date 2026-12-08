@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -133,7 +134,7 @@ func TestListReportsAttached(t *testing.T) {
 	var lastArgs []string
 	run := func(_ context.Context, argv []string, _ string) ([]byte, error) {
 		lastArgs = append([]string(nil), argv...)
-		return []byte("lab-term-1\t1\nlab-term-2\t0\nlab-term-3\t2\nunrelated\t1\nlab-term-4\tx\n"), nil
+		return []byte("1 lab-term-1\n0 lab-term-2\n2 lab-term-3\n1 unrelated\nx lab-term-4\n"), nil
 	}
 	m, err := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: run})
 	if err != nil {
@@ -147,7 +148,48 @@ func TestListReportsAttached(t *testing.T) {
 	if !reflect.DeepEqual(list, want) {
 		t.Fatalf("list=%v", list)
 	}
-	if !reflect.DeepEqual(lastArgs, []string{"/fake/tmux", "list-sessions", "-F", "#{session_name}\t#{session_attached}"}) {
+	if !reflect.DeepEqual(lastArgs, []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{session_name}"}) {
 		t.Fatalf("list argv=%q", lastArgs)
+	}
+}
+
+// tmux 3.8 prints control characters in -F output as "_", so a tab separator
+// arrived as "lab-term-1_0" and every shell vanished from the list (seen on the
+// Macs' Homebrew tmux; tmux 3.6 keeps the tab). This fake fills in whatever
+// format it is given and sanitizes like 3.8.
+func TestListSurvivesTmux38Formatting(t *testing.T) {
+	sessions := []struct {
+		name     string
+		attached int
+	}{{"lab-term-1", 0}, {"lab-term-2", 1}, {"lab-term-1 x", 0}, {"notes", 2}}
+	run := func(_ context.Context, argv []string, _ string) ([]byte, error) {
+		if argv[1] != "list-sessions" || len(argv) != 4 || argv[2] != "-F" {
+			return nil, nil
+		}
+		var out strings.Builder
+		for _, s := range sessions {
+			line := strings.NewReplacer("#{session_name}", s.name, "#{session_attached}", strconv.Itoa(s.attached)).Replace(argv[3])
+			out.WriteString(strings.Map(func(r rune) rune {
+				if r < 0x20 {
+					return '_'
+				}
+				return r
+			}, line) + "\n")
+		}
+		return []byte(out.String()), nil
+	}
+	m, err := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := m.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Shell{{"lab-term-1", false}, {"lab-term-2", true}}; !reflect.DeepEqual(list, want) {
+		t.Fatalf("list=%v", list)
+	}
+	if !m.Exists(context.Background(), "lab-term-2") {
+		t.Fatal("lab-term-2 not found")
 	}
 }

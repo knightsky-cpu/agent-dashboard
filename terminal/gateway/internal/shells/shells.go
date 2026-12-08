@@ -61,7 +61,10 @@ func (m *Manager) command(ctx context.Context, args ...string) ([]byte, error) {
 	return out, err
 }
 func (m *Manager) list(ctx context.Context) ([]Shell, error) {
-	out, err := m.command(ctx, "list-sessions", "-F", "#{session_name}\t#{session_attached}")
+	// "<attached> <name>": tmux 3.8 prints control characters such as a tab as
+	// "_", so the separator is a space, and the count comes first so the name is
+	// the whole rest of the line (a session called "lab-term-1 x" stays invalid).
+	out, err := m.command(ctx, "list-sessions", "-F", "#{session_attached} #{session_name}")
 	var absent *NoServerError
 	if errors.As(err, &absent) {
 		return []Shell{}, nil
@@ -71,7 +74,10 @@ func (m *Manager) list(ctx context.Context) ([]Shell, error) {
 	}
 	result := make([]Shell, 0)
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		name, attached, _ := strings.Cut(line, "\t")
+		attached, name, ok := strings.Cut(line, " ")
+		if !ok {
+			attached, name = "", line
+		}
 		if !Valid(name) {
 			continue
 		}
