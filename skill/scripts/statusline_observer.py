@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Silent status-line side observer; no transcript or harness files are read."""
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -166,11 +167,56 @@ def _append(home, provider, raw):
                     except BaseException:
                         os.ftruncate(descriptor, info.st_size)
                         raise
-                    return
+                    return append_raw != b"\n"
                 finally:
                     os.close(descriptor)
         finally:
             os.close(inbox)
+    finally:
+        os.close(root)
+
+
+def _deduplicated_append(home, provider, raw, data, now):
+    """Persist only sanitized fingerprints/times, independently of inbox drain."""
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    root = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        descriptor = os.open("accounts-%s.last" % provider,
+                             os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             0o600, dir_fd=root)
+        try:
+            info = os.fstat(descriptor)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                return
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            def digest(value):
+                return hashlib.sha256(json.dumps(value, sort_keys=True,
+                    separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            account = digest(data["account"])
+            fingerprint = digest({k: v for k, v in data.items() if k not in ("read_at", "attempt_at")})
+            try:
+                previous = json.loads(os.read(descriptor, 16385))
+                if not isinstance(previous, dict) or len(previous) > 64:
+                    previous = {}
+            except (ValueError, UnicodeError):
+                previous = {}
+            last = previous.get(account)
+            if (isinstance(last, list) and len(last) == 2 and last[0] == fingerprint
+                    and af.account_number(last[1]) and 0 <= now - last[1] < 60):
+                return
+            if not _append(home, provider, raw):
+                return
+            if account not in previous and len(previous) >= 64:
+                del previous[next(iter(previous))]
+            previous[account] = [fingerprint, now]
+            encoded = json.dumps(previous, separators=(",", ":"), allow_nan=False).encode()
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            os.ftruncate(descriptor, 0)
+            if os.write(descriptor, encoded) != len(encoded):
+                raise OSError("short fingerprint write")
+        finally:
+            os.close(descriptor)
     finally:
         os.close(root)
 
@@ -199,7 +245,7 @@ def main(provider=None, stream=None, environ=None, clock=time.time):
             home = environ.get("LAB_COLLECTOR_HOME")
             if home is None:
                 home = os.path.expanduser("~/.lab-collector")
-            _append(home, provider, line)
+            _deduplicated_append(home, provider, line, data, now)
     except BaseException:
         pass
     return 0

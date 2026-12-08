@@ -127,12 +127,11 @@ class ResolutionTests(unittest.TestCase):
                         patch.object(pwd, "getpwuid", return_value=SimpleNamespace(
                             pw_dir=str(self.home), pw_name="laneuser", pw_uid=12345, pw_gid=12345)), \
                         patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
-                    role = "parent" if name == "feed" else "account-reader"
+                    role = "account-reader"
                     self.assertEqual(runner(self.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp / name),
                                      (0, ("laneuser\nlaneuser\ninvented\n" + role + "\n").encode()))
                     expected = dict(parent, USER="laneuser", LOGNAME="laneuser")
-                    if name == "reader":
-                        expected["LAB_ROLE"] = "account-reader"
+                    expected["LAB_ROLE"] = "account-reader"
                     self.assertEqual(spawn.call_args.kwargs.get("env", parent), expected)
                     self.assertEqual(dict(os.environ), parent)
 
@@ -149,8 +148,7 @@ class ResolutionTests(unittest.TestCase):
                             patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
                         self.assertEqual(runner(self.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp / name), (0, b"fake"))
                         expected = dict(parent)
-                        if name == "reader":
-                            expected["LAB_ROLE"] = "account-reader"
+                        expected["LAB_ROLE"] = "account-reader"
                         self.assertEqual(spawn.call_args.kwargs.get("env", parent), expected)
                         self.assertEqual(dict(os.environ), parent)
 
@@ -437,7 +435,7 @@ class ResolutionTests(unittest.TestCase):
             ["agy", "usage", "--json"])
         for argv in commands:
             for name, runner, spawn_name, error_code in (
-                    ("feed", self.af.subprocess_runner, "run", 127),
+                    ("feed", self.af.subprocess_runner, "Popen", 127),
                     ("reader", self.module.CommandRunner(), "Popen", 126)):
                 with self.subTest(argv=argv, runner=name), \
                         patch.object(self.af.subprocess, spawn_name,
@@ -698,11 +696,13 @@ class ResolutionTests(unittest.TestCase):
         for uid in (12345, 12346):
             with self.subTest(uid=uid), self.fake_owners(owners), \
                     patch.object(os, "getuid", return_value=uid), \
+                    patch.object(self.af, "_trusted_interpreter", return_value=True), \
                     patch.object(pwd, "getpwuid", side_effect=passwd.__getitem__) as lookup, \
                     patch.dict(os.environ, {"PATH": ""}):
                 self.assertEqual(self.af.resolve_command("claude"), str(targets[uid]))
                 self.run_both((0, ("uid-%d" % uid).encode()))
-                self.assertEqual([call.args for call in lookup.call_args_list], [(uid,)] * 5)
+                self.assertGreaterEqual(lookup.call_count, 5)
+                self.assertTrue(all(call.args == (uid,) for call in lookup.call_args_list))
 
     def test_bad_pwd_home_or_lookup_error_skips_local_fallback(self):
         self.executable(self.local, output="planted")

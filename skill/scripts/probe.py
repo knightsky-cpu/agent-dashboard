@@ -273,7 +273,7 @@ def _wt_metadata(root):
 
 def _wt_record(root, admin, kind, missing=False):
     name = os.path.basename(root)
-    if not _wt_name(name):
+    if root in HOMES or name in USER_NAMES or not _wt_name(name):
         raise ValueError("invalid folder name")
     text, mtime = _wt_read(os.path.join(admin, "HEAD"))
     branch, detached = None, None

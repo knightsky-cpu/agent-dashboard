@@ -221,10 +221,28 @@ class ContractTests(unittest.TestCase):
 def trusted_fixture_ancestors(folder):
     """Invent trust metadata outside a fake installation, independent of host."""
     parents = set(Path(folder).parents)
+    interpreters = set()
+    # Fixture scripts use only these installed interpreters. Invent their trust
+    # metadata too: container/system ownership is not part of a command test.
+    pending = [sys.executable, "/bin/sh", "/usr/bin/env"]
+    checked = set()
+    while pending:
+        name = pending.pop()
+        if name in checked:
+            continue
+        checked.add(name)
+        path = Path(name)
+        for candidate in (path, path.resolve()):
+            interpreters.add(candidate)
+            interpreters.update(candidate.parents)
+        with path.open("rb") as stream:
+            first = stream.readline(4096)
+        if first.startswith(b"#!"):
+            pending.append(first[2:].decode().split()[0])
     real_lstat = Path.lstat
     def lstat(path, *args, **kwargs):
         info = real_lstat(path, *args, **kwargs)
-        if path in parents:
+        if path in parents or path in interpreters or path.resolve() in interpreters:
             values = list(info)
             values[0] = (info.st_mode & ~0o777) | 0o755
             values[4] = 0
@@ -731,6 +749,12 @@ class ObserverTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name) / "home"
         self.module = load("statusline_observer")
+        # These tests isolate metadata and append/rotation mechanics. The FC
+        # regressions exercise the real persistent deduplication policy.
+        append = patch.object(self.module, "_deduplicated_append",
+            side_effect=lambda home, provider, raw, data, now: self.module._append(home, provider, raw))
+        append.start()
+        self.addCleanup(append.stop)
 
     def invoke(self, provider, value):
         stream = io.BytesIO(value if isinstance(value, bytes) else json.dumps(value).encode())

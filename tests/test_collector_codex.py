@@ -205,7 +205,7 @@ class CodexRolloutTests(CollectorCase):
             for runner in runners:
                 runner.assert_not_called()
 
-    def test_long_cli_versions_use_bounded_source_and_normal_session_start(self):
+    def test_long_cli_versions_are_omitted_without_losing_session_or_turns(self):
         writer, adapter = self.spool(), self.adapter()
         for size in (1000, 300000):
             with self.subTest(size=size):
@@ -217,13 +217,13 @@ class CodexRolloutTests(CollectorCase):
                 self.assertEqual(len(self.events()), before + 1)
                 event = self.events()[-1]
                 self.assertEqual(event["kind"], "session.start")
-                self.assertEqual(event["source"], dict(adapter="codex-rollout", version=version[:64]))
-                self.assertEqual(event["data"]["version"], version[:200])
+                self.assertEqual(event["source"], dict(adapter="codex-rollout", version=""))
+                self.assertEqual(event["data"]["version"], "")
                 self.assertLess(len(line(event)), 262144)
                 self.append(path, dict(type="event_msg", payload=dict(type="task_started", turn_id="turn-a")))
                 self.poll(adapter, writer)
                 self.assertEqual(self.events()[-1]["kind"], "turn.start")
-                self.assertEqual(self.events()[-1]["source"]["version"], version[:64])
+                self.assertEqual(self.events()[-1]["source"]["version"], "")
 
     def test_shorter_rewritten_rollout_is_first_seen_again(self):
         writer, adapter = self.spool(), self.adapter()

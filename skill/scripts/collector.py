@@ -533,6 +533,45 @@ def read_command(text, home, out, err, now):
         return 1
 
 
+def _reverse_lines(stream):
+    """Complete lines from the tail, without loading or parsing the segment."""
+    position = stream.seek(0, os.SEEK_END)
+    pending = b""
+    tail = True
+    while position:
+        size = min(position, 65536)
+        position -= size
+        stream.seek(position)
+        parts = (stream.read(size) + pending).split(b"\n")
+        pending = parts[0]
+        if tail:
+            if len(parts) == 1:
+                continue
+            # The final fragment is either empty or an uncommitted torn line.
+            parts.pop()
+            tail = False
+        for line in reversed(parts[1:]):
+            yield line + b"\n"
+    if pending and not tail:
+        yield pending + b"\n"
+
+
+def _seek_since(stream, since, epoch):
+    """Binary seek in the writer's monotonically sequenced complete lines."""
+    low, high = 0, stream.seek(0, os.SEEK_END)
+    while low < high:
+        middle = (low + high) // 2
+        stream.seek(middle)
+        if middle:
+            stream.readline()  # Only inspect a complete line after the midpoint.
+        event = next((event for event in _events(stream) if event.get("epoch") == epoch), None)
+        if event is not None and event["host_seq"] <= since:
+            low = stream.tell()
+        else:
+            high = middle
+    stream.seek(low)
+
+
 def _read_reply(since, maximum, home, out, err, now):
     home = Path(home)
     try:
@@ -549,15 +588,14 @@ def _read_reply(since, maximum, home, out, err, now):
         return 3
     segments = _segments(home / "spool")
     last = reserved
-    parsed = {}
     for _, path in reversed(segments):
         complete = None
         try:
             with open(path, "rb") as stream:
-                parsed[path] = list(_events(stream))
-                for event in parsed[path]:
+                for event in _events(_reverse_lines(stream)):
                     if event.get("epoch") == epoch:
                         complete = event["host_seq"]
+                        break
         except FileNotFoundError:
             continue
         if complete is not None:
@@ -576,10 +614,10 @@ def _read_reply(since, maximum, home, out, err, now):
     count = 0
     for _, path in segments[start:]:
         try:
-            with ExitStack() as stack:
-                events = (parsed.pop(path) if path in parsed
-                          else _events(stack.enter_context(open(path, "rb"))))
-                for event in events:
+            with open(path, "rb") as stream:
+                if since >= int(path.name[4:-6]):
+                    _seek_since(stream, since, epoch)
+                for event in _events(stream):
                     if event.get("epoch") != epoch or not since < event["host_seq"] <= last:
                         continue
                     out.write(_json_line(event))
@@ -789,7 +827,7 @@ class CodexRollouts:
         if value.get("type") != "event_msg":
             return None, None
         event_type = payload.get("type")
-        if event_type in ("task_started", "task_complete") and isinstance(payload.get("turn_id"), str):
+        if event_type in ("task_started", "task_complete") and _hook_check(payload.get("turn_id"), "id"):
             data["turn_id"] = payload["turn_id"]
             if event_type == "task_started":
                 return "turn.start", data
@@ -839,6 +877,7 @@ class CodexRollouts:
                 continue
             if stat.S_ISREG(info.st_mode) and info.st_mtime >= now - 86400:
                 candidates.append((info.st_mtime, path))
+                seen.add(path.relative_to(self.sessions_root).as_posix())
         for _, path in sorted(candidates, reverse=True)[:50]:
             name = path.relative_to(self.sessions_root).as_posix()
             seen.add(name)
@@ -887,12 +926,12 @@ class CodexRollouts:
                         if state["session_id"] is None:
                             payload = value.get("payload")
                             if (value.get("type") != "session_meta" or not isinstance(payload, dict)
-                                    or not isinstance(payload.get("id"), str)
+                                    or not _hook_check(payload.get("id"), "id")
                                     or not isinstance(payload.get("cli_version"), str)):
                                 self._unsupported(spool, state, "first line not session_meta", now)
                                 break
                             state["session_id"] = payload["id"]
-                            state["version"] = payload["cli_version"]
+                            state["version"] = payload["cli_version"] if _hook_check(payload["cli_version"], "id") else ""
                             self._emit(spool, state, "session.start",
                                        {"harness": "codex", "session_id": state["session_id"],
                                         "version": state["version"]}, now)
@@ -1154,8 +1193,8 @@ class ClaudeRegister:
             if (not isinstance(register, dict)
                     or type(register.get("pid")) is not int
                     or not 1 <= register["pid"] <= 2147483647
-                    or not isinstance(register.get("sessionId"), str)
-                    or not isinstance(register.get("status"), str)):
+                    or not _hook_check(register.get("sessionId"), "id")
+                    or not _hook_check(register.get("status"), "name")):
                 if entry.name not in self.unsupported:
                     self.unsupported.add(entry.name)
                     spool.emit("adapter.unsupported", {"adapter": "claude-register",
@@ -1170,8 +1209,8 @@ class ClaudeRegister:
             for source, target in (("procStart", "proc_start"), ("kind", "kind"),
                                    ("entrypoint", "entrypoint"), ("version", "version"), ("name", "name")):
                 value = register.get(source)
-                data[target] = value if isinstance(value, str) else ""
-            data = _cap_strings(data)
+                form = "id" if target in ("proc_start", "version") else "name"
+                data[target] = value if _hook_check(value, form) else ""
             current["%s:%s" % (data["pid"], data["session_id"])] = data
         previous = spool.state["claude"]
         for key in list(previous):
