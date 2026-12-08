@@ -825,7 +825,8 @@ class SubprocessRunnerTests(unittest.TestCase):
     def test_no_shell_stdin_devnull_stderr_devnull_timeout(self):
         self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30, cwd=self.cwd), (0, b"{}"))
         (args, kwargs), = self.seen
-        self.assertEqual(args, ([str(self.fake_bin / "agy"), "usage", "--json"],))
+        self.assertEqual(args, (["agy", "usage", "--json"],))
+        self.assertEqual(kwargs["executable"], str(self.fake_bin / "agy"))
         self.assertFalse(kwargs.get("shell", False))
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
         self.assertIs(kwargs["stderr"], subprocess.DEVNULL)

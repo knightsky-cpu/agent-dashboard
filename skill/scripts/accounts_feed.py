@@ -12,6 +12,7 @@ their output into a small allow-listed shape and serves it at /accounts.json.
 - Emails are masked at once and the raw value dropped; the organisation name
   is reduced to a boolean.
 """
+import grp
 import json
 import math
 import os
@@ -229,7 +230,7 @@ METER_GROUPS = frozenset(("weekly", "session", "claude", "codex",
                          "Gemini Models", "Claude and GPT models"))
 METER_LABELS = frozenset(("all", "primary", "secondary", "Gemini", "Claude and GPT",
                          "Sonnet", "Opus", "Haiku", "Model-A", "Model-B",
-                         "Claude Sonnet", "Claude Opus", "Claude Haiku",
+                         "Claude Sonnet", "Claude Opus", "Claude Haiku", "Fable", "Claude Fable",
                          "Gemini Pro", "Gemini Flash"))
 METER_WINDOWS = frozenset(("5h", "7d", "quota"))
 MASK_RE = re.compile(r"[A-Za-z0-9]•••@[A-Za-z0-9]•••\.[A-Za-z]{2,12}")
@@ -366,15 +367,34 @@ def parse_agy_reading(raw):
 FIXED_COMMANDS = (CLAUDE_ACCOUNT_ARGV, CLAUDE_USAGE_ARGV, AGY_USAGE_ARGV)
 
 
-def _trusted_directory(info, uid):
+def _private_group(user):
+    """Return a primary gid only when its sole possible member is this user."""
+    try:
+        group = grp.getgrgid(user.pw_gid)
+        if (group.gr_name != user.pw_name
+                or any(member != user.pw_name for member in group.gr_mem)
+                or any(entry.pw_name != user.pw_name and entry.pw_gid == user.pw_gid
+                       for entry in pwd.getpwall())):
+            return None
+        return user.pw_gid
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+def _trusted_mode(info, private_gid):
+    return (not info.st_mode & 0o002
+            and (not info.st_mode & 0o020 or info.st_gid == private_gid))
+
+
+def _trusted_directory(info, uid, private_gid):
     return (stat.S_ISDIR(info.st_mode) and info.st_uid in (0, uid)
-            and not info.st_mode & 0o022)
+            and _trusted_mode(info, private_gid))
 
 
-def _command_target(candidate, uid):
+def _command_target(candidate, uid, private_gid):
     """Walk links without normalizing away any unchecked parent directory."""
     current = Path("/")
-    if not _trusted_directory(current.lstat(), uid):
+    if not _trusted_directory(current.lstat(), uid, private_gid):
         return None
     pending = deque(str(candidate).split("/"))
     hops = 0
@@ -397,13 +417,13 @@ def _command_target(candidate, uid):
                 current = Path("/")
             pending.extendleft(reversed(link.split("/")))
         elif pending:
-            if not _trusted_directory(info, uid):
+            if not _trusted_directory(info, uid, private_gid):
                 return None
             current = target
         else:
             if (not stat.S_ISREG(info.st_mode)
                     or info.st_uid not in (0, uid)
-                    or info.st_mode & 0o022
+                    or not _trusted_mode(info, private_gid)
                     or not os.access(target, os.X_OK)):
                 return None
             return str(target)
@@ -421,8 +441,11 @@ def resolve_command(name):
     uid = os.getuid()
     folders = [Path(part) for part in os.get_exec_path()
                if part.startswith("/") and not any(piece in (".", "..") for piece in part.split("/"))]
+    private_gid = None
     try:
-        home = pwd.getpwuid(uid).pw_dir
+        user = pwd.getpwuid(uid)
+        private_gid = _private_group(user)
+        home = user.pw_dir
         if home.startswith("/"):
             folders.append(Path(home) / ".local/bin")
     except (KeyError, OSError, ValueError):
@@ -430,12 +453,23 @@ def resolve_command(name):
     folders.extend((Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
     for folder in folders:
         try:
-            target = _command_target(folder / name, uid)
+            target = _command_target(folder / name, uid, private_gid)
             if target is not None:
                 return target
         except (OSError, ValueError, RuntimeError):
             continue
     return None
+
+
+def command_environment():
+    """Restore the login names absent from sparse service environments."""
+    child_env = dict(os.environ)
+    try:
+        name = pwd.getpwuid(os.getuid()).pw_name
+    except (KeyError, OSError, ValueError):
+        return child_env
+    child_env.update(USER=name, LOGNAME=name)
+    return child_env
 
 
 def subprocess_runner(argv, timeout, cwd):
@@ -453,9 +487,9 @@ def subprocess_runner(argv, timeout, cwd):
     try:
         cwd = Path(cwd)
         cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
-        done = subprocess.run([executable] + list(argv[1:]), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        done = subprocess.run(list(argv), executable=executable, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=timeout, shell=False,
-                              check=False, cwd=cwd)
+                              check=False, cwd=cwd, env=command_environment())
     except subprocess.TimeoutExpired:
         return None, b""
     except OSError:

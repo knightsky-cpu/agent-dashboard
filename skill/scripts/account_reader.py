@@ -76,8 +76,8 @@ class CommandRunner:
             cwd = Path(cwd)
             cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
             cwd.chmod(0o700)
-            child_env = dict(os.environ, LAB_ROLE="account-reader")
-            process = subprocess.Popen([executable] + list(argv[1:]), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            child_env = dict(af.command_environment(), LAB_ROLE="account-reader")
+            process = subprocess.Popen(list(argv), executable=executable, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, shell=False, cwd=cwd, env=child_env, start_new_session=True)
             with self.lock:
                 self.active[process.pid] = process

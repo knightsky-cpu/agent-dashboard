@@ -1,9 +1,12 @@
 """AI3 regression tests: invented meters and fake executable installations only."""
 from contextlib import ExitStack
+import grp
 import json
 import os
 from pathlib import Path
 import pwd
+import stat
+import sys
 from types import SimpleNamespace
 import tempfile
 import unittest
@@ -49,6 +52,22 @@ class SessionMeterTests(unittest.TestCase):
                      ROOT / "skill/scripts/account_reader.py"):
             self.assertEqual(violations(path.read_text()), [])
 
+    def test_fable_scoped_labels_keep_two_weekly_meters_and_refuse_unknowns(self):
+        raw = (ROOT / "tests/fixtures/p4b/claude-usage-fable.jsonl").read_bytes()
+        for label in ("Fable", "Claude Fable", "Other", "Fable ", "fable"):
+            payload = json.loads(raw)
+            payload["usage_report"]["rate_limits"]["limits"][1]["scope"]["model"]["display_name"] = label
+            parsed = self.af.parse_claude_usage(json.dumps(payload).encode())
+            self.assertEqual(parsed["status"], "ok")
+            with self.subTest(label=label):
+                if label in ("Fable", "Claude Fable"):
+                    self.assertEqual(self.af.account_command_meters("claude", parsed["meters"]), [
+                        dict(group="weekly", label="all", window="7d", used_percent=17, resets_at=2000000400),
+                        dict(group="weekly", label=label, window="7d", used_percent=29, resets_at=2000000500)])
+                else:
+                    with self.assertRaises(ValueError):
+                        self.af.account_command_meters("claude", parsed["meters"])
+
 
 class ResolutionTests(unittest.TestCase):
     def setUp(self):
@@ -72,7 +91,7 @@ class ResolutionTests(unittest.TestCase):
         self.module = load("account_reader")
         self.af = self.module.af
         self.stack.enter_context(patch.object(pwd, "getpwuid",
-            return_value=SimpleNamespace(pw_dir=str(self.home))))
+            return_value=SimpleNamespace(pw_dir=str(self.home), pw_name="laneuser", pw_gid=12345)))
         # Redirect only the two system fallbacks; never inspect real installations.
         real_path = self.af.Path
         def fake_path(value):
@@ -93,6 +112,194 @@ class ResolutionTests(unittest.TestCase):
             with self.subTest(runner=name):
                 self.assertEqual(runner(argv, 2, self.temp / "work" / name), expected)
 
+    def test_children_receive_pwd_login_names_and_preserve_other_variables(self):
+        # Removing/ignoring either name breaks sparse launchd environments.
+        program = self.path / "claude"
+        program.write_text("#!/bin/sh\nprintf '%s\\n' \"$USER\" \"$LOGNAME\" \"$KEEP_ME\" \"$LAB_ROLE\"\n")
+        program.chmod(0o700)
+        for parent in ({"PATH": str(self.path), "KEEP_ME": "invented", "LAB_ROLE": "parent"},
+                       {"PATH": str(self.path), "KEEP_ME": "invented", "LAB_ROLE": "parent",
+                        "USER": "wrong", "LOGNAME": "also-wrong"}):
+            for name, runner in (("feed", self.af.subprocess_runner),
+                                 ("reader", self.module.CommandRunner())):
+                with self.subTest(parent=parent, runner=name), \
+                        patch.dict(os.environ, parent, clear=True), \
+                        patch.object(pwd, "getpwuid", return_value=SimpleNamespace(
+                            pw_dir=str(self.home), pw_name="laneuser", pw_gid=12345)), \
+                        patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
+                    role = "parent" if name == "feed" else "account-reader"
+                    self.assertEqual(runner(self.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp / name),
+                                     (0, ("laneuser\nlaneuser\ninvented\n" + role + "\n").encode()))
+                    expected = dict(parent, USER="laneuser", LOGNAME="laneuser")
+                    if name == "reader":
+                        expected["LAB_ROLE"] = "account-reader"
+                    self.assertEqual(spawn.call_args.kwargs.get("env", parent), expected)
+                    self.assertEqual(dict(os.environ), parent)
+
+    def test_login_lookup_failure_preserves_inherited_environment(self):
+        self.executable(self.path)
+        for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
+            for parent in ({"PATH": str(self.path), "KEEP_ME": "invented"},
+                           {"PATH": str(self.path), "USER": "existing", "LOGNAME": "existing-log"}):
+                for name, runner in (("feed", self.af.subprocess_runner),
+                                     ("reader", self.module.CommandRunner())):
+                    with self.subTest(error=type(error).__name__, runner=name, parent=parent), \
+                            patch.dict(os.environ, parent, clear=True), \
+                            patch.object(pwd, "getpwuid", side_effect=error), \
+                            patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
+                        self.assertEqual(runner(self.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp / name), (0, b"fake"))
+                        expected = dict(parent)
+                        if name == "reader":
+                            expected["LAB_ROLE"] = "account-reader"
+                        self.assertEqual(spawn.call_args.kwargs.get("env", parent), expected)
+                        self.assertEqual(dict(os.environ), parent)
+
+    def private_group_metadata(self, modes=None, gids=None, owners=None, members=(),
+                               group_name="laneuser", passwd=None, group_error=None):
+        # Every fact is invented; no real group membership is consulted.
+        user = SimpleNamespace(pw_name="laneuser", pw_uid=12345, pw_gid=23456, pw_dir=str(self.home))
+        others = [user] if passwd is None else [user] + passwd
+        real_lstat = Path.lstat
+        def lstat(path, *args, **kwargs):
+            values = list(real_lstat(path, *args, **kwargs))
+            values[4] = (owners or {}).get(path, 12345)
+            values[5] = (gids or {}).get(path, 23456)
+            if path in (modes or {}):
+                values[0] = (values[0] & ~0o777) | modes[path]
+            return os.stat_result(values)
+        stack = ExitStack()
+        stack.enter_context(patch.object(os, "getuid", return_value=12345))
+        stack.enter_context(patch.object(pwd, "getpwuid", return_value=user))
+        stack.enter_context(patch.object(pwd, "getpwall", return_value=others))
+        stack.enter_context(patch.object(grp, "getgrgid", side_effect=group_error,
+            return_value=SimpleNamespace(gr_name=group_name, gr_mem=list(members), gr_gid=23456)))
+        stack.enter_context(patch.object(Path, "lstat", lstat))
+        return stack
+
+    def test_private_group_writable_directories_and_final_file_are_trusted(self):
+        target = self.executable(self.path, output="private")
+        for members in ((), ("laneuser",)):
+            with self.subTest(members=members), self.private_group_metadata(
+                    modes={self.path: 0o775, target: 0o775}, members=members):
+                self.assertEqual(self.af.resolve_command("claude"), str(target))
+                self.run_both((0, b"private"))
+        # Unrelated primary groups do not make this user's group shared.
+        other = SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=23457)
+        with self.private_group_metadata(modes={Path("/"): 0o775, target: 0o775},
+                owners={Path("/"): 0, target: 0}, passwd=[other]):
+            self.run_both((0, b"private"))
+
+    def test_private_group_rejects_each_untrusted_fact_for_directory_and_file(self):
+        target = self.executable(self.path, output="unsafe")
+        self.executable(self.local, output="fallback")
+        cases = [
+            dict(members=("other",)), dict(members=("laneuser", "other")),
+            dict(group_name="other"), dict(group_name="staff"),
+            dict(passwd=[SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=23456)]),
+            dict(passwd=[SimpleNamespace(pw_name="alias", pw_uid=12345, pw_gid=23456)]),
+            dict(group_error=KeyError("synthetic")), dict(group_error=OSError("synthetic")),
+            dict(group_error=ValueError("synthetic"))]
+        for node in (self.path, target):
+            for facts in cases + [dict(gids={node: 23457}), dict(owners={node: 12346})]:
+                with self.subTest(node=node.name, facts=facts), \
+                        self.private_group_metadata(modes={node: 0o775}, **facts):
+                    self.run_both((0, b"fallback"))
+            for mode in (0o757, 0o777):
+                with self.subTest(node=node.name, mode=mode), \
+                        self.private_group_metadata(modes={node: mode}):
+                    self.run_both((0, b"fallback"))
+
+    def test_private_group_looks_up_facts_once_across_all_candidates(self):
+        target = self.executable(self.usr_local, output="last")
+        with self.private_group_metadata(modes={target: 0o775}), \
+                patch.object(grp, "getgrgid", wraps=grp.getgrgid) as group, \
+                patch.object(pwd, "getpwall", wraps=pwd.getpwall) as passwd:
+            self.assertEqual(self.af.resolve_command("claude"), str(target))
+            self.assertEqual(group.call_args_list[0].args, (23456,))
+            self.assertEqual(group.call_count, 1)
+            self.assertEqual(passwd.call_count, 1)
+
+    def test_private_group_versioned_symlink_layout_keeps_owner_only_links(self):
+        versions = self.home / ".local/share/claude/versions"
+        versions.mkdir(parents=True)
+        target = self.executable(versions, name="v1", output="versioned")
+        link = self.local / "claude"
+        link.symlink_to("../share/claude/versions/v1")
+        modes = {folder: 0o775 for folder in
+                 (self.local, self.home / ".local/share/claude", versions)}
+        modes[link] = 0o777
+        with self.private_group_metadata(modes=modes):
+            self.run_both((0, b"versioned"))
+        with self.private_group_metadata(modes=modes, owners={link: 12346}):
+            self.run_both((127, b""))
+
+    def test_private_group_passwd_lookup_errors_keep_strict_permissions(self):
+        target = self.executable(self.path, output="unsafe")
+        self.executable(self.local, output="fallback")
+        self.executable(self.brew, output="system")
+        for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
+            with self.subTest(error=type(error).__name__), \
+                    self.private_group_metadata(modes={self.path: 0o775, target: 0o775}), \
+                    patch.object(pwd, "getpwall", side_effect=error):
+                self.run_both((0, b"fallback"))
+            with self.private_group_metadata(modes={self.path: 0o775, target: 0o775}), \
+                    patch.object(pwd, "getpwuid", side_effect=error):
+                self.run_both((0, b"system"))
+
+    def test_socket_candidate_is_refused_without_binding_a_socket(self):
+        target = self.executable(self.path, output="unsafe")
+        self.executable(self.local, output="fallback")
+        real_lstat = Path.lstat
+        def lstat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if path == target:
+                values = list(info)
+                values[0] = stat.S_IFSOCK | 0o700
+                return os.stat_result(values)
+            return info
+        with patch.object(Path, "lstat", lstat):
+            self.run_both((0, b"fallback"))
+
+    def test_failed_pwd_lookup_never_trusts_group_writable_gid_zero(self):
+        target = self.executable(self.path, output="unsafe")
+        self.executable(self.brew, output="system")
+        for node in (self.path, target):
+            with self.subTest(node=node.name), \
+                    self.private_group_metadata(modes={node: 0o775}, gids={node: 0}), \
+                    patch.object(pwd, "getpwuid", side_effect=KeyError("synthetic")):
+                self.run_both((0, b"system"))
+
+    def test_multicall_symlinks_preserve_command_argv0_and_resolved_executable(self):
+        # The interpreter is our fake multicall binary. Its C API exposes the
+        # actual native argv[0], unlike a shebang script (whose kernel rewrites it).
+        target = Path(sys.executable).resolve()
+        for name in ("claude", "agy"):
+            (self.path / name).symlink_to(target)
+        code = ("import ctypes, json, sys\n"
+                "ctypes.pythonapi.Py_GetProgramName.restype = ctypes.c_wchar_p\n"
+                "print(json.dumps([ctypes.pythonapi.Py_GetProgramName(), sys.argv[1:]]))\n")
+        cwd = self.temp / "multicall"
+        cwd.mkdir()
+        (cwd / "auth").write_text(code)
+        (cwd / "usage").write_text(code)
+        owners = {part: 0 for part in (target,) + tuple(target.parents)}
+        for argv, trailing in ((self.af.CLAUDE_ACCOUNT_ARGV, ["status", "--json"]),
+                               (self.af.AGY_USAGE_ARGV, ["--json"])):
+            for name, runner in (("feed", self.af.subprocess_runner),
+                                 ("reader", self.module.CommandRunner(start_key=lambda pid: "fake-start"))):
+                with self.subTest(argv=argv, runner=name), \
+                        self.fake_owners(owners, {part: 0o755 for part in target.parents}), \
+                        patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
+                    code, output = runner(argv, 2, cwd)
+                    self.assertEqual(code, 0)
+                    self.assertEqual(json.loads(output), [argv[0], trailing])
+                    self.assertEqual(spawn.call_args.args[0], list(argv))
+                    self.assertEqual(spawn.call_args.kwargs["executable"], str(target))
+                    if name == "reader":
+                        self.assertEqual(len(runner.pids), 1)
+                        pid = next(iter(runner.pids))
+                        self.assertTrue(runner.ignored(pid))
+
     def test_path_match_runs_before_local_fallback(self):
         self.executable(self.path, output="path")
         self.executable(self.local, output="local")
@@ -106,7 +313,9 @@ class ResolutionTests(unittest.TestCase):
                 patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
             self.run_both((0, b"second"))
         self.assertEqual([call.args[0] for call in spawn.call_args_list],
-                         [[str(self.local / "claude"), "auth", "status", "--json"]] * 2)
+                         [["claude", "auth", "status", "--json"]] * 2)
+        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list],
+                         [str(self.local / "claude")] * 2)
 
     def test_local_fallback_precedes_system_fallbacks(self):
         self.executable(self.local, output="local")
@@ -124,14 +333,19 @@ class ResolutionTests(unittest.TestCase):
         with patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
             self.run_both((0, b"linked"))
         self.assertEqual([call.args[0] for call in spawn.call_args_list],
-                         [[str(target), "auth", "status", "--json"]] * 2)
+                         [["claude", "auth", "status", "--json"]] * 2)
+        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list], [str(target)] * 2)
 
     def test_fallback_order_and_all_fixed_commands(self):
         for name in ("claude", "agy"):
             self.executable(self.brew, name=name, output="brew")
             self.executable(self.usr_local, name=name, output="usr-local")
         for argv in self.af.FIXED_COMMANDS:
-            self.run_both((0, b"brew"), argv)
+            with patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
+                self.run_both((0, b"brew"), argv)
+            self.assertEqual([call.args[0] for call in spawn.call_args_list], [list(argv)] * 2)
+            self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list],
+                             [str(self.brew / argv[0])] * 2)
         for name in ("claude", "agy"):
             (self.brew / name).unlink()
         for argv in self.af.FIXED_COMMANDS:
@@ -285,7 +499,7 @@ class ResolutionTests(unittest.TestCase):
             local.mkdir(parents=True, mode=0o755)
             home.chmod(0o755)
             (home / ".local").chmod(0o755)
-            passwd[uid] = SimpleNamespace(pw_dir=str(home))
+            passwd[uid] = SimpleNamespace(pw_dir=str(home), pw_name="laneuser", pw_gid=12345)
             targets[uid] = self.executable(local, output="uid-%d" % uid)
         # Every home is trusted, so choosing a wrong uid cannot hide behind
         # an ownership rejection. Two current uids rule out a constant lookup.
@@ -298,14 +512,14 @@ class ResolutionTests(unittest.TestCase):
                     patch.dict(os.environ, {"PATH": ""}):
                 self.assertEqual(self.af.resolve_command("claude"), str(targets[uid]))
                 self.run_both((0, ("uid-%d" % uid).encode()))
-                self.assertEqual([call.args for call in lookup.call_args_list], [(uid,)] * 3)
+                self.assertEqual([call.args for call in lookup.call_args_list], [(uid,)] * 5)
 
     def test_bad_pwd_home_or_lookup_error_skips_local_fallback(self):
         self.executable(self.local, output="planted")
         self.executable(self.brew, output="system")
         for home in ("", ".", "relative", "~"):
             with self.subTest(home=home), patch.object(pwd, "getpwuid",
-                    return_value=SimpleNamespace(pw_dir=home)):
+                    return_value=SimpleNamespace(pw_dir=home, pw_name="laneuser", pw_gid=12345)):
                 self.run_both((0, b"system"))
         for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
             with self.subTest(error=type(error).__name__), patch.object(pwd, "getpwuid", side_effect=error):
@@ -422,7 +636,8 @@ class ResolutionTests(unittest.TestCase):
         with patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
             self.run_both((0, b"versioned"))
         self.assertEqual([call.args[0] for call in spawn.call_args_list],
-                         [[str(target), "auth", "status", "--json"]] * 2)
+                         [["claude", "auth", "status", "--json"]] * 2)
+        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list], [str(target)] * 2)
 
     def test_eight_symlink_hops_allowed_but_ninth_is_refused(self):
         target = self.executable(self.brew, name="versioned", output="linked")
@@ -488,7 +703,7 @@ class ResolutionTests(unittest.TestCase):
             return real_lstat(path, *args, **kwargs)
         for home in ("", ".", "relative", "~"):
             with self.subTest(home=home), patch.object(pwd, "getpwuid",
-                    return_value=SimpleNamespace(pw_dir=home)), patch.object(Path, "lstat", lstat):
+                    return_value=SimpleNamespace(pw_dir=home, pw_name="laneuser", pw_gid=12345)), patch.object(Path, "lstat", lstat):
                 self.run_both((0, b"system"))
 
     def test_regular_file_cannot_be_a_dotdot_parent(self):
@@ -524,4 +739,5 @@ class ResolutionTests(unittest.TestCase):
                 patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
             self.run_both((0, b"linked-directory"))
         self.assertEqual([call.args[0] for call in spawn.call_args_list],
-                         [[str(target), "auth", "status", "--json"]] * 2)
+                         [["claude", "auth", "status", "--json"]] * 2)
+        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list], [str(target)] * 2)
