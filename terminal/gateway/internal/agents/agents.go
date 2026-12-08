@@ -60,6 +60,9 @@ type Config struct {
 	Save           func([]byte) error
 	RequestTimeout time.Duration
 	StreamTimeout  time.Duration
+	// Killed reports the kill switch (nil: never on). While it is on no agent
+	// connects, no stream is claimed and no enrollment starts.
+	Killed func() bool
 }
 
 type Machine struct {
@@ -100,6 +103,11 @@ type Registry struct {
 	links   map[string]*Link // by machine name as enrolled
 	pending map[string]*pendingStream
 	streams map[*Stream]struct{}
+	// closed is set for good by Shutdown. epoch is cancelled by every
+	// CloseAll, which ends the handshakes in progress, then renewed unless closed.
+	closed bool
+	epoch  context.Context
+	cut    context.CancelFunc
 }
 
 func New(c Config) (*Registry, error) {
@@ -120,6 +128,7 @@ func New(c Config) (*Registry, error) {
 		c.StreamTimeout = StreamTimeout
 	}
 	r := &Registry{config: c, agents: make(map[string]agent), links: make(map[string]*Link), pending: make(map[string]*pendingStream), streams: make(map[*Stream]struct{})}
+	r.epoch, r.cut = context.WithCancel(context.Background())
 	if c.Saved != nil {
 		if r.agents, err = decode(c.Saved, c.Hub); err != nil {
 			return nil, err
@@ -127,6 +136,26 @@ func New(c Config) (*Registry, error) {
 		r.saved = encode(r.agents)
 	}
 	return r, nil
+}
+
+// stoppedLocked: shut down, or the kill switch is on.
+func (r *Registry) stoppedLocked() bool {
+	return r.closed || r.config.Killed != nil && r.config.Killed()
+}
+
+// Context is cancelled by the next CloseAll or Shutdown: an agent handshake
+// runs under it, so the kill switch and shutdown end the ones in progress.
+func (r *Registry) Context() context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.epoch
+}
+
+// Closed reports whether Shutdown has run.
+func (r *Registry) Closed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closed
 }
 
 func (r *Registry) Origin() string { return r.config.Origin }
@@ -209,6 +238,9 @@ func (r *Registry) NewCode() (string, error) {
 	value := fmt.Sprintf("%08d", n.Int64())
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stoppedLocked() {
+		return "", ErrForbidden
+	}
 	r.code = &code{digest: sha256.Sum256([]byte(value)), expires: r.config.Now().Add(CodeTTL)}
 	r.enroll = nil
 	return value, nil
@@ -243,6 +275,9 @@ func (r *Registry) BeginEnroll(value, machine string, publicKey []byte) ([]byte,
 	digest := sha256.Sum256([]byte(value))
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stoppedLocked() {
+		return nil, ErrForbidden
+	}
 	c := r.code
 	if c == nil || !r.config.Now().Before(c.expires) {
 		r.code = nil
@@ -339,6 +374,7 @@ func (r *Registry) Remove(machine string) error {
 	for id, p := range r.pending {
 		if p.machine == a.machine {
 			delete(r.pending, id)
+			p.ch <- nil
 		}
 	}
 	r.mu.Unlock()
@@ -351,9 +387,17 @@ func (r *Registry) Remove(machine string) error {
 	return nil
 }
 
-// CloseAll ends every live connection and stream (the kill switch).
+// CloseAll ends every live connection and stream (the kill switch), every
+// handshake in progress, every stream offer, and the enrollment window: a
+// code or challenge given out before it no longer enrolls.
 func (r *Registry) CloseAll() {
 	r.mu.Lock()
+	r.cut()
+	if !r.closed {
+		r.epoch, r.cut = context.WithCancel(context.Background())
+	}
+	r.code = nil
+	r.enroll = nil
 	var links []*Link
 	for _, l := range r.links {
 		links = append(links, l)
@@ -361,6 +405,10 @@ func (r *Registry) CloseAll() {
 	var ended []*Stream
 	for s := range r.streams {
 		ended = append(ended, s)
+	}
+	// A waiting OpenStream is woken now, not at its timeout.
+	for _, p := range r.pending {
+		p.ch <- nil
 	}
 	r.pending = make(map[string]*pendingStream)
 	r.mu.Unlock()
@@ -370,6 +418,15 @@ func (r *Registry) CloseAll() {
 	for _, s := range ended {
 		s.Close()
 	}
+}
+
+// Shutdown is CloseAll for good: from now on no agent connects, no stream is
+// offered or claimed, and no enrollment starts.
+func (r *Registry) Shutdown() {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	r.CloseAll()
 }
 
 // Machines lists the enrolled agents by name, with whether each is connected.
@@ -397,13 +454,16 @@ type Link struct {
 	done     chan struct{}
 }
 
-// Connect makes this the machine's live connection, replacing an older one.
-// send writes one text frame; hangup closes the transport.
-func (r *Registry) Connect(machine string, send func(context.Context, []byte) error, hangup func()) (*Link, error) {
+// Connect checks the agent's connect signature over the hub's challenge and,
+// in the same step, makes this the machine's live connection, replacing an
+// older one. The key that verifies is the one enrolled at that moment, so a
+// key removed meanwhile can never take the link. send writes one text frame;
+// hangup closes the transport. Nothing is connected while killed or shut down.
+func (r *Registry) Connect(machine string, challenge, signature []byte, send func(context.Context, []byte) error, hangup func()) (*Link, error) {
 	l := &Link{registry: r, machine: machine, send: send, hangup: hangup, waiting: make(map[string]chan agentproto.Frame), done: make(chan struct{})}
 	r.mu.Lock()
 	a := r.agents[strings.ToLower(machine)]
-	if a.machine == "" || a.machine != machine {
+	if r.stoppedLocked() || a.machine == "" || a.machine != machine || !verify(a.key, agentproto.Connect, r.config.Origin, machine, challenge, "", signature) {
 		r.mu.Unlock()
 		return nil, ErrForbidden
 	}
@@ -579,8 +639,14 @@ func (r *Registry) OpenStream(ctx context.Context, machine, name string) (*Strea
 		return nil, ErrOffline
 	}
 	id := base64.RawURLEncoding.EncodeToString(raw)
+	// The channel receives once: the claimed stream, or nil when the offer is
+	// withdrawn (CloseAll, Remove).
 	p := &pendingStream{machine: machine, ch: make(chan *Stream, 1)}
 	r.mu.Lock()
+	if r.stoppedLocked() {
+		r.mu.Unlock()
+		return nil, ErrOffline
+	}
 	r.pending[id] = p
 	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, r.config.StreamTimeout)
@@ -594,7 +660,9 @@ func (r *Registry) OpenStream(ctx context.Context, machine, name string) (*Strea
 		if !open {
 			select {
 			case s := <-p.ch:
-				s.Close()
+				if s != nil {
+					s.Close()
+				}
 			default:
 			}
 		}
@@ -605,6 +673,9 @@ func (r *Registry) OpenStream(ctx context.Context, machine, name string) (*Strea
 	}
 	select {
 	case s := <-p.ch:
+		if s == nil {
+			return nil, ErrOffline
+		}
 		return s, nil
 	case <-ctx.Done():
 		return giveUp(ErrOffline)
@@ -612,12 +683,13 @@ func (r *Registry) OpenStream(ctx context.Context, machine, name string) (*Strea
 }
 
 // ClaimStream binds the agent's verified stream connection to the stream id
-// the hub offered that same machine. Each id is claimed once.
+// the hub offered that same machine. Each id is claimed once, and none while
+// killed or shut down.
 func (r *Registry) ClaimStream(machine, id string, conn StreamConn) (*Stream, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.pending[id]
-	if p == nil || p.machine != machine {
+	if r.stoppedLocked() || p == nil || p.machine != machine {
 		return nil, ErrForbidden
 	}
 	delete(r.pending, id)

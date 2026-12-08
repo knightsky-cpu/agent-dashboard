@@ -233,13 +233,15 @@ func saveState(path string, b []byte) error {
 
 // openAgents loads the enrolled terminal agents (T4) from agents.json in the
 // state folder, under the same rules as devices.json, and saves every change.
-func openAgents(dir, origin, hub string, stderr io.Writer) (*agents.Registry, error) {
+// killed is the kill switch: while it is on no agent connects or enrolls and
+// no agent code is given out.
+func openAgents(dir, origin, hub string, killed func() bool, stderr io.Writer) (*agents.Registry, error) {
 	path := filepath.Join(dir, "agents.json")
 	saved, err := loadState(path)
 	if err != nil {
 		return nil, err
 	}
-	return agents.New(agents.Config{Origin: origin, Hub: hub, Saved: saved, Save: func(b []byte) error {
+	return agents.New(agents.Config{Origin: origin, Hub: hub, Saved: saved, Killed: killed, Save: func(b []byte) error {
 		err := saveState(path, b)
 		if err != nil {
 			fmt.Fprintln(stderr, "labterm: could not save agents:", err)
@@ -249,7 +251,8 @@ func openAgents(dir, origin, hub string, stderr io.Writer) (*agents.Registry, er
 }
 
 // agentCommands are the admin socket's agent commands, and its kill switch,
-// which also ends every agent connection and stream at once.
+// which also ends every agent connection, stream and handshake at once, and
+// the enrollment window.
 func agentCommands(reg *agents.Registry, kill func()) admin.Commands {
 	return admin.Commands{
 		Kill:      func() { kill(); reg.CloseAll() },
@@ -329,7 +332,7 @@ func serve(c serveConfig, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	hub, err := openAgents(c.stateDir, origin, c.machine, stderr)
+	hub, err := openAgents(c.stateDir, origin, c.machine, func() bool { return registry.Counts().Killed }, stderr)
 	if err != nil {
 		return err
 	}

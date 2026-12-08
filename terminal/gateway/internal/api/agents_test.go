@@ -1,12 +1,16 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -115,9 +119,10 @@ func TestAgentEnrollmentRoutes(t *testing.T) {
 			}
 		}
 	}
-	// Killed refuses enrollment.
+	// Killed refuses enrollment (and gives out no code: mint it first).
+	code = f.agentCode(t)
 	f.devices.Kill()
-	if f.request(t, "POST", "/agent/enroll", map[string]any{"code": f.agentCode(t), "machine": "delta", "publicKey": encode(agentproto.MarshalPublic(&newAgentKey(t).PublicKey))}, 503)["error"] != "killed" {
+	if f.request(t, "POST", "/agent/enroll", map[string]any{"code": code, "machine": "delta", "publicKey": encode(agentproto.MarshalPublic(&newAgentKey(t).PublicKey))}, 503)["error"] != "killed" {
 		t.Fatal("killed")
 	}
 }
@@ -385,6 +390,9 @@ func TestAgentConnectRefusals(t *testing.T) {
 		},
 		"other challenge": func(ch []byte) agentproto.Frame {
 			return agentproto.Frame{Type: "hello", Machine: "beta", Signature: encode(agentSign(t, k, agentproto.Connect, "beta", make([]byte, 32), ""))}
+		},
+		"stream id on a hello": func(ch []byte) agentproto.Frame {
+			return agentproto.Frame{Type: "hello", Machine: "beta", Stream: "c3RyZWFtLWlkLTAwMDAwMQ", Signature: encode(agentSign(t, k, agentproto.Connect, "beta", ch, ""))}
 		},
 	} {
 		if err := a.connect(ctx, reply); err == nil {
@@ -656,5 +664,267 @@ func TestAgentInputRefreshesIdle(t *testing.T) {
 	}
 	if !f.table.Allowed(f.cookie.Value) {
 		t.Fatal("session expired while the owner was typing on an agent")
+	}
+}
+
+// --- Review 145 -----------------------------------------------------------------
+
+// dialStatus dials an agent route and returns the refusal's status, or 101.
+func dialStatus(ctx context.Context, server *httptest.Server, path string) (*websocket.Conn, int) {
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		r.Host = "alpha.invalid"
+		return http.DefaultTransport.RoundTrip(r)
+	})
+	c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+path, &websocket.DialOptions{HTTPClient: &http.Client{Transport: transport}})
+	if err != nil {
+		if resp == nil {
+			return nil, 0
+		}
+		return nil, resp.StatusCode
+	}
+	return c, 101
+}
+
+// readChallenge reads the hub's challenge on a fresh agent socket.
+func readChallenge(t *testing.T, ctx context.Context, c *websocket.Conn) []byte {
+	t.Helper()
+	kind, data, err := c.Read(ctx)
+	if err != nil || kind != websocket.MessageText {
+		t.Fatal("no challenge", err)
+	}
+	f, err := agentproto.Decode(data)
+	if err != nil || f.Type != "challenge" {
+		t.Fatal("bad challenge frame")
+	}
+	ch, err := bin(f.Challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ch
+}
+
+// F1: only a few agent handshakes may be in progress at once; more are
+// refused before the upgrade, and a finished one frees its place.
+func TestAgentHandshakesCapped(t *testing.T) {
+	f := setup(t)
+	server := listen(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// A connected agent and a claimed stream hold no place.
+	k := newAgentKey(t)
+	f.enrollAgent(t, "beta", k)
+	a := newFakeAgent(t, server, "beta", k)
+	if err := a.connect(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	s, err := f.api.config.Agents.OpenStream(ctx, "beta", "lab-term-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var stalled []*websocket.Conn
+	defer func() {
+		for _, c := range stalled {
+			c.CloseNow()
+		}
+	}()
+	for i := 0; i < 16; i++ {
+		c, status := dialStatus(ctx, server, "/agent/connect")
+		if status != 101 {
+			t.Fatal("handshake", i, "refused", status)
+		}
+		readChallenge(t, ctx, c)
+		stalled = append(stalled, c)
+	}
+	if _, status := dialStatus(ctx, server, "/agent/stream"); status != 503 {
+		t.Fatal("handshake over the cap", status)
+	}
+	stalled[0].CloseNow()
+	for {
+		c, status := dialStatus(ctx, server, "/agent/connect")
+		if status == 101 {
+			c.CloseNow()
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("a finished handshake kept its place")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// rawAgent is an agent socket with no WebSocket library behind it, so it
+// never answers a close frame.
+func rawAgent(t *testing.T, server *httptest.Server, path string) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: alpha.invalid\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", path)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != 101 {
+		t.Fatal("upgrade", err)
+	}
+	return conn, br
+}
+
+func readRawFrame(br *bufio.Reader) (byte, []byte, error) {
+	var h [2]byte
+	if _, err := io.ReadFull(br, h[:]); err != nil {
+		return 0, nil, err
+	}
+	n := uint64(h[1] & 0x7f)
+	switch n {
+	case 126:
+		var b [2]byte
+		if _, err := io.ReadFull(br, b[:]); err != nil {
+			return 0, nil, err
+		}
+		n = uint64(binary.BigEndian.Uint16(b[:]))
+	case 127:
+		var b [8]byte
+		if _, err := io.ReadFull(br, b[:]); err != nil {
+			return 0, nil, err
+		}
+		n = binary.BigEndian.Uint64(b[:])
+	}
+	p := make([]byte, n)
+	_, err := io.ReadFull(br, p)
+	return h[0] & 0x0f, p, err
+}
+
+// F1: a refused handshake drops the connection at once, even when the agent
+// never answers the hub's close frame.
+func TestRefusedHandshakeDropsPromptly(t *testing.T) {
+	f := setup(t)
+	server := listen(t, f)
+	for _, path := range []string{"/agent/connect", "/agent/stream"} {
+		conn, br := rawAgent(t, server, path)
+		if op, _, err := readRawFrame(br); err != nil || op != 1 {
+			t.Fatal("no challenge", err)
+		}
+		// One masked text frame, {}, with an all-zero mask.
+		if _, err := conn.Write([]byte{0x81, 0x82, 0, 0, 0, 0, '{', '}'}); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		for {
+			if _, _, err := readRawFrame(br); err != nil {
+				break
+			}
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Fatal(path, "connection held for", d)
+		}
+	}
+}
+
+// F2: after Close no agent connects, and a handshake in progress is ended.
+func TestNoAgentAfterClose(t *testing.T) {
+	f := setup(t)
+	server := listen(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	k := newAgentKey(t)
+	f.enrollAgent(t, "beta", k)
+	c, status := dialStatus(ctx, server, "/agent/connect")
+	if status != 101 {
+		t.Fatal(status)
+	}
+	defer c.CloseNow()
+	ch := readChallenge(t, ctx, c)
+	if err := f.api.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hello := agentproto.Frame{Type: "hello", Machine: "beta", Signature: encode(agentSign(t, k, agentproto.Connect, "beta", ch, ""))}
+	_ = c.Write(ctx, websocket.MessageText, agentproto.Encode(hello))
+	if _, data, err := c.Read(ctx); err == nil {
+		t.Fatal("an in-flight handshake went on after Close:", string(data))
+	}
+	if f.api.config.Agents.Machines()[0].Online {
+		t.Fatal("online after Close")
+	}
+	if _, status := dialStatus(ctx, server, "/agent/connect"); status != 503 {
+		t.Fatal("a new agent connection after Close", status)
+	}
+}
+
+// F3: the kill switch, thrown while a handshake is in progress, refuses it.
+func TestKillRefusesInFlightHandshake(t *testing.T) {
+	f := setup(t)
+	server := listen(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	k := newAgentKey(t)
+	f.enrollAgent(t, "beta", k)
+	c, status := dialStatus(ctx, server, "/agent/connect")
+	if status != 101 {
+		t.Fatal(status)
+	}
+	defer c.CloseNow()
+	ch := readChallenge(t, ctx, c)
+	f.devices.Kill()
+	hello := agentproto.Frame{Type: "hello", Machine: "beta", Signature: encode(agentSign(t, k, agentproto.Connect, "beta", ch, ""))}
+	_ = c.Write(ctx, websocket.MessageText, agentproto.Encode(hello))
+	if _, data, err := c.Read(ctx); err == nil {
+		t.Fatal("ready while killed:", string(data))
+	}
+	if f.api.config.Agents.Machines()[0].Online {
+		t.Fatal("online while killed")
+	}
+}
+
+type quietStream struct{ closed chan struct{} }
+
+func (q *quietStream) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+	select {
+	case <-q.closed:
+		return 0, nil, io.EOF
+	case <-ctx.Done():
+		return 0, nil, ctx.Err()
+	}
+}
+func (q *quietStream) Write(context.Context, websocket.MessageType, []byte) error { return nil }
+func (q *quietStream) CloseNow() error                                            { return nil }
+
+// F3: while killed, no stream is claimed and no agent code is given out.
+func TestKillRefusesClaimAndCode(t *testing.T) {
+	f := setup(t)
+	reg := f.api.config.Agents
+	k := newAgentKey(t)
+	f.enrollAgent(t, "beta", k)
+	sent := make(chan agentproto.Frame, 4)
+	ch, _ := agents.Challenge()
+	if _, err := reg.Connect("beta", ch, agentSign(t, k, agentproto.Connect, "beta", ch, ""), func(_ context.Context, b []byte) error {
+		fr, _ := agentproto.Decode(b)
+		sent <- fr
+		return nil
+	}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	go reg.OpenStream(context.Background(), "beta", "lab-term-1")
+	attach := <-sent
+	f.devices.Kill()
+	if _, err := reg.ClaimStream("beta", attach.Stream, &quietStream{closed: make(chan struct{})}); err == nil {
+		t.Fatal("a stream was claimed while killed")
+	}
+	if _, err := reg.NewCode(); err == nil {
+		t.Fatal("an agent code while killed")
+	}
+}
+
+// F3: the kill check runs at once, not first after one poll interval.
+func TestUntilKilledChecksAtOnce(t *testing.T) {
+	f := setup(t)
+	f.devices.Kill()
+	start := time.Now()
+	stopped := false
+	f.api.untilKilled(make(chan struct{}), func() { stopped = true })
+	if !stopped || time.Since(start) >= killPoll/2 {
+		t.Fatal("kill noticed late", time.Since(start))
 	}
 }

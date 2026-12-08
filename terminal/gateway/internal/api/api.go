@@ -54,6 +54,8 @@ type API struct {
 	mu        sync.Mutex
 	tickets   map[[32]byte]ticketBinding
 	assets    map[string]asset
+	// One place per agent handshake in progress (maxAgentHandshakes).
+	handshakes chan struct{}
 }
 
 func New(c Config) (*API, error) {
@@ -68,7 +70,8 @@ func New(c Config) (*API, error) {
 		c.Now = time.Now
 	}
 	if c.Agents == nil {
-		if c.Agents, err = agents.New(agents.Config{Origin: "https://" + c.Host, Hub: c.Machine, Now: c.Now}); err != nil {
+		devices := c.Devices
+		if c.Agents, err = agents.New(agents.Config{Origin: "https://" + c.Host, Hub: c.Machine, Now: c.Now, Killed: func() bool { return devices.Counts().Killed }}); err != nil {
 			return nil, errors.New("invalid API agents")
 		}
 	}
@@ -81,7 +84,7 @@ func New(c Config) (*API, error) {
 			return term.Start(ctx, args, o)
 		}
 	}
-	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), routes: map[string][]string{
+	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), handshakes: make(chan struct{}, maxAgentHandshakes), routes: map[string][]string{
 		"/": {"GET"}, "/api/enroll/begin": {"POST"}, "/api/challenge": {"POST"}, "/api/enroll/finish": {"POST"}, "/api/stepup/finish": {"POST"}, "/api/passkeys/add": {"POST"}, "/api/me": {"GET"}, "/api/devices": {"GET"}, "/api/devices/revoke": {"POST"}, "/api/shells": {"GET", "POST"}, "/api/shells/end": {"POST"}, "/api/ticket": {"POST"}, "/ws": {"GET"}, "/api/pair/mint": {"POST"}, "/api/pair/redeem": {"POST"}, "/api/pair/finish": {"POST"},
 		"/api/pair/finish-key": {"POST"}, "/api/stepup/key": {"POST"},
 		"/api/signin/challenge": {"POST"}, "/api/signin/key": {"POST"}, "/api/signin/passkey": {"POST"},
@@ -111,10 +114,12 @@ func New(c Config) (*API, error) {
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.handler.ServeHTTP(&jsonErrors{ResponseWriter: w}, r)
 }
+
+// Close shuts the gateway down: no agent connects from here on, handshakes in
+// progress end, and the bridge's sockets close.
 func (a *API) Close(ctx context.Context) error {
-	err := a.config.Bridge.Shutdown(ctx)
-	a.config.Agents.CloseAll()
-	return err
+	a.config.Agents.Shutdown()
+	return a.config.Bridge.Shutdown(ctx)
 }
 func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
