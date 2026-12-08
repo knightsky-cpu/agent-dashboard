@@ -204,3 +204,13 @@ Run your own condition sweep. Report to `.tmp/lane-ai/report-ai3b.md`.
   - absolute search directories only, and the pwd home;
   - the hop limit.
 - **Test both directions:** a symlink owned by another user is refused even in a safe directory, and a user-owned symlink with mode `0777` in a `0755` user-owned directory is accepted.
+
+## Pass AI3c · the home lookup is tested against the real uid (lane AI; full bar; tests only)
+
+Base AI3b as committed (`ca3bcaf`). Files: `tests/test_account_resolution.py` only. Review 117 found the code correct. Its scripts are in `.tmp/lane-ai/evidence/review-117/`; replay them.
+1. **F1 (M107, blocking).** Patch `os.getuid` to a fake uid, and `pwd.getpwuid` to a table mapping several uids, root included, to different absolute homes, each holding a trusted `.local/bin/claude`. Assert that the lookup uses the current uid's home only. Replacing the uid with 0 or any constant must fail.
+2. **F2.** Test a group- or world-writable `/` directly. Patch `lstat` on the root path: the candidate is refused.
+3. **F3.** Test a PATH entry with a middle `/./` component (`/a/./b`): it is skipped.
+4. **F4** is equivalent: no work.
+
+Report to `.tmp/lane-ai/report-ai3c.md`.
