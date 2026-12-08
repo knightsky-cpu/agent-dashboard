@@ -68,3 +68,41 @@ test('page-6: shared requests ignore late stale results and last-subscriber dest
     const before = el.textContent; pending[2].resolve({ reading: 90 }); await flush(); assert.equal(el.textContent, before);
   } finally { chip.destroy(); panel.destroy(); }
 });
+
+for (const [label, value] of [['missing', undefined], ['null', null], ['number', 0], ['boolean', false],
+  ['string', 'unavailable'], ['object', {}], ['array', []]]) {
+  for (const kind of ['chip', 'panel']) test(`FP1-3: ${kind} degrades and cleans up with ${label} fetchJSON`, async () => {
+    const { el } = dom(), h = context();
+    if (label === 'missing') delete h.ctx.fetchJSON;
+    else h.ctx.fetchJSON = value;
+    let handle;
+    try {
+      assert.doesNotThrow(() => { handle = (kind === 'chip' ? mountAccountsChip : mountAccountsPanel)(el, h.ctx); });
+      await flush();
+      const expected = kind === 'panel' ? /Account readings unavailable right now/ : /Accounts/;
+      assert.match(el.textContent, expected);
+      [...h.intervals.values()][0](); await flush();
+      if (kind === 'panel') { fire(el.querySelector('[data-act="refresh"]'), 'click'); await flush(); }
+      assert.match(el.textContent, expected);
+    } finally { handle?.destroy(); }
+    assert.equal(h.intervals.size, 0); assert.equal(h.timeouts.size, 0); assert.equal(h.subs.size, 0);
+  });
+}
+
+for (const kind of ['chip', 'panel']) test(`FP1-4: ${kind} skips DOM patch work for identical frame, feed and poll output`, async () => {
+  const { el, doc } = dom(), h = context();
+  const handle = (kind === 'chip' ? mountAccountsChip : mountAccountsPanel)(el, h.ctx);
+  try {
+    await flush();
+    let created = 0;
+    const create = doc.createElement;
+    doc.createElement = tag => { created++; return create(tag); };
+    h.dispatch();
+    for (let frame = 0; frame < 60; frame++) handle.update();
+    [...h.intervals.values()][0](); await flush();
+    assert.equal(created, 0, 'identical output must not parse a detached patch tree');
+    h.reading(34); [...h.intervals.values()][0](); await flush();
+    assert.ok(created > 0, 'changed output is still patched');
+    assert.match(el.textContent, /34%/);
+  } finally { handle.destroy(); }
+});

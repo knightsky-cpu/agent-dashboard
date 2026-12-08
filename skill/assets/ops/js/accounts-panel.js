@@ -139,7 +139,8 @@ function safe(fn, fallback) {
 // The shell passes the same fetch boundary to both slots. Own one reading/poller until its last slot leaves.
 const sources = new WeakMap();
 function sourceFor(ctx) {
-  const key = ctx.fetchJSON;
+  // Invalid fetch boundaries still fail inside load's promise and render the fallback.
+  const key = typeof ctx.fetchJSON === 'function' ? ctx.fetchJSON : {};
   if (sources.has(key)) return sources.get(key);
   const timers = {
     si: ctx.setInterval || ((f, ms) => globalThis.setInterval(f, ms)),

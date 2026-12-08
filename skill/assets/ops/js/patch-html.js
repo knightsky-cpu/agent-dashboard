@@ -12,7 +12,8 @@ function children(parent, next) {
     const old = id ? keyed.get(id) : (!key(cursor || {}) && same(cursor, fresh) ? cursor : null);
     if (same(old, fresh)) {
       if (old.nodeType === 1) {
-        for (const a of [...old.attributes]) if (!fresh.hasAttribute(a.name)) old.removeAttribute(a.name);
+        // Generated markup omits styles for CSP; the painter owns CSSOM styles on reused nodes.
+        for (const a of [...old.attributes]) if (a.name !== 'style' && !fresh.hasAttribute(a.name)) old.removeAttribute(a.name);
         for (const a of [...fresh.attributes]) if (old.getAttribute(a.name) !== a.value) old.setAttribute(a.name, a.value);
         children(old, fresh);
       } else if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
