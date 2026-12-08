@@ -554,10 +554,51 @@ Branch `t3/t2d-webauthn` from main, worktree `.worktrees/lane-gd`. Files: new on
 
 Report to `.tmp/lane-gd/report-t2d.md`.
 
-**Next (proposal only, not started): T2e, pairing and devices.**
-- A device registry with credentials and device keys (D59: a Secure Enclave P-256 key unlocked by the device's biometric, signing a server challenge bound to the exact origin).
-- Single-use server challenges bound to ceremony and session.
-- Pairing codes from a stepped-up session: few, short-lived, locked out after failures, stored with their issuer, and cancelled with every unused grant when the issuer is revoked (rule 2).
-- Revoking another device needs a fresh step-up; a device can always revoke itself; the kill switch and a local re-bootstrap override everything (D7r).
-- Step-up freshness: 5 minutes for "open shell".
-- Rotation on step-up and pairing.
+### Pass T2e · devices, challenges, enrollment, step-up and revocation (lane GD; full security bar; stacked on T2d)
+
+Branch `t3/t2e-devices`, stacked on `t3/t2d-webauthn` (T2d at `4cc49a3`, in review). Files: new only, `terminal/gateway/internal/device/…` and its `_test.go` files. It may import `internal/session`, `internal/audit` and `internal/webauthn`; it changes none of them. If it needs a change there, stop and report. Standard library only. No files, no network: state lives in memory, and a later wiring pass persists it. Design rules: D7r, D30, D34, D59 and rule 2 in `terminal/docs/`; §7.6 of the private design is summarised here.
+
+**State.** A `Registry`, safe for concurrent use. All state sits under one lock, as in `internal/session`. Callbacks and audit writes that can block run outside the lock; any that cannot are documented.
+- **Devices.** A server-minted 128-bit ID, a label (1 to 40 characters from `[A-Za-z0-9 ._-]`), created time, passkey credentials (`webauthn.Credential`, at most 4), device keys (P-256 public keys, at most 2) and a revoked flag. A revoked device can never act again, and its ID is never reused.
+- **Challenges.** 32 bytes from the injected random source, valid for 2 minutes and single-use. Each is bound to one ceremony (`register`, `assert` or `devicekey`) and to one session or one grant. At most 4 are outstanding per session or grant; one more fails closed. Expired ones are removed.
+
+**Operations (each a test-first behaviour).**
+1. **First enrollment.**
+   - The caller passes a bootstrap code. The registry calls `session.UseBootstrap`, which keeps its single use, expiry and lockout. Success yields an enrollment grant: single-use, valid 10 minutes.
+   - With that grant, one passkey registration (`webauthn.VerifyRegistration` against a challenge bound to the grant) creates the first device and a session for it (`session.Create`).
+   - Refused while the kill switch is on, and refused after the grant is used or expires.
+2. **Step-up.**
+   - An assertion from the session's own device, against a challenge bound to that session, verifies with `webauthn.VerifyAssertion` and stores the new sign count.
+   - It then rotates the session (`session.Rotate` with the step-up reason) and records the step-up time.
+   - `StepUpFresh(sessionID, within)` reports freshness. "Open shell" will use 5 minutes.
+   - A credential of another device, a revoked device, an ended session, a challenge of another session or ceremony, a reused or expired challenge, and a killed table are all refused.
+3. **Device keys (D59).** The iOS app holds a Secure Enclave P-256 key unlocked by the device's biometric.
+   - Message format v1, which the lead set: the UTF-8 bytes of `lab-term-devicekey-v1` LF ceremony LF origin LF base64url-unpadded(challenge). The ceremony is `register` or `assert`, and the origin is the configured terminal origin, exact.
+   - The signature is ECDSA P-256 with SHA-256 in strict DER. The public key is uncompressed SEC1, 65 bytes, and must be on the curve.
+   - Registering a device key needs a fresh step-up on that same device's session (within 5 minutes) plus a signature over a `devicekey` challenge.
+   - A device-key assertion is a step-up exactly like a passkey assertion, with the same refusals.
+4. **Revocation (D7r).**
+   - A device may always revoke itself.
+   - Revoking another device needs a step-up on the acting session within the last 2 minutes.
+   - Revoking ends all of the device's sessions (`session.RevokeDevice`), drops its outstanding challenges and grants, and from then on refuses its credentials and keys.
+   - The kill switch (`session.Kill`) overrides everything: while it is on, every registry operation fails closed.
+   - `Reset()`, the local re-bootstrap, removes every device.
+5. **Audit (metadata only, rule 5).** Device enrolled, step-up ok or refused (with the webauthn reason code), device key added, device revoked (self or other) and reset. Only shortened tags of the IDs are recorded, never a challenge, a key or input bytes.
+
+**Tests (RED first).**
+- A synthetic authenticator and a synthetic Secure Enclave key, both from fixed seeds.
+- A fake clock and fake random source, as in `internal/session`.
+- Every refusal above, each boundary (2 minutes, 5 minutes, 10 minutes, the caps) at the limit and one past it.
+- Concurrency:
+  - one winner for a contended grant or challenge, under plain `go test`, 10 out of 10;
+  - revoke against a concurrent step-up of the same device, where the device must never end up live.
+- A lock-structure test in the style of `internal/session`.
+- Your own condition sweep, reported as for T2d.
+
+Report to `.tmp/lane-gd/report-t2e.md`.
+
+**T2f, next (proposal only):** pairing codes from a stepped-up session.
+- 6 digits, valid 2 minutes, at most 2 outstanding per issuing device, locked out after 5 wrong tries.
+- Stored with their issuer.
+- Redeeming a code gives a pairing grant (as in item 1) for a new device's passkey or device key.
+- Revoking the issuer cancels its unredeemed codes and unused grants (rule 2).
