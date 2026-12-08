@@ -163,6 +163,57 @@ func prepareStateDir(dir string) error {
 	return nil
 }
 
+// loadState reads the device state: nil when there is none, an error unless it
+// is a regular 0600 file owned by this user (a symlink is refused).
+func loadState(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || !ok || st.Uid != uint32(os.Getuid()) || info.Mode().Perm() != 0o600 {
+		return nil, errors.New("device state must be a 0600 file owned by this user")
+	}
+	return os.ReadFile(path)
+}
+
+// saveState writes the device state atomically: a 0600 temporary file in the
+// same folder, synced, then renamed over the old one.
+func saveState(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".devices-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
 func serve(c serveConfig, stderr io.Writer) error {
 	if err := prepareStateDir(c.stateDir); err != nil {
 		return err
@@ -197,7 +248,20 @@ func serve(c serveConfig, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	registry, err := device.New(device.Config{Sessions: table, WebAuthn: webauthn.Config{RPID: u.Hostname(), Origin: origin}, Audit: log})
+	// Paired devices survive restarts (pass W7); sessions never do.
+	statePath := filepath.Join(c.stateDir, "devices.json")
+	saved, err := loadState(statePath)
+	if err != nil {
+		return err
+	}
+	registry, err := device.New(device.Config{Sessions: table, WebAuthn: webauthn.Config{RPID: u.Hostname(), Origin: origin}, Audit: log,
+		Saved: saved, Save: func(b []byte) error {
+			err := saveState(statePath, b)
+			if err != nil {
+				fmt.Fprintln(stderr, "labterm: could not save devices:", err)
+			}
+			return err
+		}})
 	if err != nil {
 		return err
 	}

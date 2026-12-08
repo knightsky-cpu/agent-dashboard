@@ -221,6 +221,7 @@ func (r *Registry) finishPairing(g, label string, c Ceremony, ch, a, b []byte) (
 		}
 	}()
 	r.with(func(s *registryState) {
+		defer s.persist(r)
 		if err = s.prepare(r); err != nil {
 			return
 		}

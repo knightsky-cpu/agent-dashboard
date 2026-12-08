@@ -1,0 +1,127 @@
+package device
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"encoding/json"
+	"errors"
+	"sort"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/webauthn"
+)
+
+// Durable state (pass W7): devices with their passkeys and keys, device-ID
+// tombstones and the kill switch. Sessions, grants, challenges and pairing codes
+// are never saved; after a restart a paired device signs in again with its own
+// credential. Version 1 is strict: unknown fields, bad keys, bad labels and
+// duplicates refuse the whole file, so a damaged file never half-loads.
+
+type savedState struct {
+	Version int           `json:"version"`
+	Killed  bool          `json:"killed"`
+	UsedIDs []string      `json:"usedIds"`
+	Devices []savedDevice `json:"devices"`
+}
+type savedDevice struct {
+	ID         string         `json:"id"`
+	Label      string         `json:"label"`
+	IssuerID   string         `json:"issuerId"`
+	Created    time.Time      `json:"created"`
+	Revoked    bool           `json:"revoked"`
+	Passkeys   []savedPasskey `json:"passkeys"`
+	DeviceKeys [][]byte       `json:"deviceKeys"`
+}
+type savedPasskey struct {
+	ID             []byte `json:"id"`
+	PublicKey      []byte `json:"publicKey"`
+	SignCount      uint32 `json:"signCount"`
+	BackupEligible bool   `json:"backupEligible"`
+	BackedUp       bool   `json:"backedUp"`
+}
+
+func marshalKey(k *ecdsa.PublicKey) []byte { return elliptic.Marshal(elliptic.P256(), k.X, k.Y) }
+
+// encodeState is deterministic, so an unchanged state gives the same bytes.
+func encodeState(devices map[string]*Device, used map[string]bool, killed bool) []byte {
+	out := savedState{Version: 1, Killed: killed, UsedIDs: []string{}, Devices: []savedDevice{}}
+	for id := range used {
+		out.UsedIDs = append(out.UsedIDs, id)
+	}
+	sort.Strings(out.UsedIDs)
+	for _, d := range devices {
+		sd := savedDevice{ID: d.ID, Label: d.Label, IssuerID: d.IssuerID, Created: d.Created.UTC(), Revoked: d.Revoked, Passkeys: []savedPasskey{}, DeviceKeys: [][]byte{}}
+		for _, c := range d.Passkeys {
+			sd.Passkeys = append(sd.Passkeys, savedPasskey{c.ID, marshalKey(c.PublicKey), c.SignCount, c.BackupEligible, c.BackedUp})
+		}
+		for _, k := range d.DeviceKeys {
+			sd.DeviceKeys = append(sd.DeviceKeys, marshalKey(k))
+		}
+		out.Devices = append(out.Devices, sd)
+	}
+	sort.Slice(out.Devices, func(i, j int) bool { return out.Devices[i].ID < out.Devices[j].ID })
+	b, _ := json.Marshal(out)
+	return b
+}
+
+// decodeState runs before the registry exists, on the bytes of an earlier run.
+func decodeState(data []byte) (map[string]*Device, map[string]bool, bool, error) {
+	bad := errors.New("device: saved state is not valid")
+	var in savedState
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if d.Decode(&in) != nil || d.More() || in.Version != 1 {
+		return nil, nil, false, bad
+	}
+	used := make(map[string]bool)
+	for _, id := range in.UsedIDs {
+		if id == "" || used[id] {
+			return nil, nil, false, bad
+		}
+		used[id] = true
+	}
+	devices := make(map[string]*Device)
+	credentials := make(map[string]bool)
+	keys := make(map[string]bool)
+	for _, sd := range in.Devices {
+		if sd.ID == "" || !used[sd.ID] || devices[sd.ID] != nil || !validLabel(sd.Label) {
+			return nil, nil, false, bad
+		}
+		dev := &Device{ID: sd.ID, Label: sd.Label, IssuerID: sd.IssuerID, Created: sd.Created, Revoked: sd.Revoked}
+		for _, p := range sd.Passkeys {
+			pub, e := devicePublic(p.PublicKey)
+			if e != nil || len(p.ID) == 0 || credentials[string(p.ID)] {
+				return nil, nil, false, bad
+			}
+			credentials[string(p.ID)] = true
+			dev.Passkeys = append(dev.Passkeys, webauthn.Credential{ID: bytes.Clone(p.ID), PublicKey: pub, SignCount: p.SignCount, BackupEligible: p.BackupEligible, BackedUp: p.BackedUp})
+		}
+		for _, raw := range sd.DeviceKeys {
+			pub, e := devicePublic(raw)
+			if e != nil || keys[string(raw)] {
+				return nil, nil, false, bad
+			}
+			keys[string(raw)] = true
+			dev.DeviceKeys = append(dev.DeviceKeys, pub)
+		}
+		devices[sd.ID] = dev
+	}
+	return devices, used, in.Killed, nil
+}
+
+// persist is deferred at the start of every borrow that can change durable
+// state, so it runs under the lock after the change. It saves only when the
+// durable state changed; a failed save is retried on the next such borrow.
+func (s *registryState) persist(r *Registry) {
+	if r.config.Save == nil {
+		return
+	}
+	b := encodeState(s.devices, s.usedIDs, s.killed)
+	if bytes.Equal(b, s.saved) {
+		return
+	}
+	if r.config.Save(b) == nil {
+		s.saved = b
+	}
+}

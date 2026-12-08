@@ -1,0 +1,150 @@
+package device
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/session"
+)
+
+// A paired device signs in again with its own credential and no code (pass W7):
+// the Lab Ops app with its Touch ID device key, a browser with its passkey. The
+// challenge belongs to no session and no grant; it is single-use, lives two
+// minutes and at most maxSignIn are outstanding. The device is found by the key
+// or credential, never by anything the client names, and the new session is
+// stepped up because the owner has just passed Touch ID.
+const maxSignIn = 16
+
+func (r *Registry) SignInChallenge(c Ceremony) (value []byte, err error) {
+	r.with(func(s *registryState) {
+		if err = s.prepare(r); err != nil {
+			return
+		}
+		if c != Assert && c != DeviceKey {
+			err = errors.New("device: ceremony")
+			return
+		}
+		count := 0
+		for _, ch := range s.challenges {
+			if ch.binding.SignIn {
+				count++
+			}
+		}
+		if count >= maxSignIn {
+			err = errors.New("device: challenge limit")
+			return
+		}
+		for range 8 {
+			raw := make([]byte, 32)
+			if _, e := io.ReadFull(r.config.Random, raw); e != nil {
+				err = errors.New("device: entropy")
+				return
+			}
+			id := sha256.Sum256(raw)
+			if _, exists := s.challenges[id]; exists {
+				continue
+			}
+			s.challenges[id] = pending{Binding{SignIn: true}, c, "", r.config.Now().Add(2 * time.Minute)}
+			value = raw
+			return
+		}
+		err = errors.New("device: entropy collision")
+	})
+	return
+}
+
+// SignInWithKey checks the v1 assert proof and finds the live device holding the key.
+func (r *Registry) SignInWithKey(ch, pub, sig []byte) (device Device, next session.Session, err error) {
+	did := ""
+	defer func() { r.recordStep(next.ID, did, err) }()
+	r.with(func(s *registryState) {
+		defer s.persist(r)
+		if err = s.prepare(r); err != nil {
+			return
+		}
+		if e := s.take(r, Binding{SignIn: true}, DeviceKey, ch); e != nil {
+			err = e
+			return
+		}
+		k, e := r.keyProof("assert", ch, pub, sig)
+		if e != nil {
+			err = e
+			return
+		}
+		for _, d := range s.devices {
+			if d.Revoked {
+				continue
+			}
+			for _, old := range d.DeviceKeys {
+				if old.Equal(k) {
+					did = d.ID
+					next, err = s.openStepped(r, d)
+					if err == nil {
+						device = cloneDevice(d)
+					}
+					return
+				}
+			}
+		}
+		err = errors.New("device: key")
+	})
+	return
+}
+
+// SignInWithPasskey verifies a WebAuthn assertion from the live device owning the credential.
+func (r *Registry) SignInWithPasskey(ch, credentialID, cd, ad, sig []byte) (device Device, next session.Session, err error) {
+	did := ""
+	defer func() { r.recordStep(next.ID, did, err) }()
+	r.with(func(s *registryState) {
+		defer s.persist(r)
+		if err = s.prepare(r); err != nil {
+			return
+		}
+		if e := s.take(r, Binding{SignIn: true}, Assert, ch); e != nil {
+			err = e
+			return
+		}
+		for _, d := range s.devices {
+			if d.Revoked {
+				continue
+			}
+			for i, c := range d.Passkeys {
+				if !bytes.Equal(c.ID, credentialID) {
+					continue
+				}
+				did = d.ID
+				result, e := r.verifier.VerifyAssertion(ch, c, credentialID, cd, ad, sig)
+				if e != nil {
+					err = e
+					return
+				}
+				d.Passkeys[i].SignCount = result.SignCount
+				d.Passkeys[i].BackedUp = result.BackedUp
+				next, err = s.openStepped(r, d)
+				if err == nil {
+					device = cloneDevice(d)
+				}
+				return
+			}
+		}
+		err = errors.New("device: credential")
+	})
+	return
+}
+
+// openStepped opens a session for the device and steps it up at once.
+func (s *registryState) openStepped(r *Registry, d *Device) (session.Session, error) {
+	item, e := r.config.Sessions.Create(d.ID)
+	if e != nil {
+		return session.Session{}, errors.New("device: session")
+	}
+	next, e := r.config.Sessions.Rotate(item.ID, session.StepUpRotation)
+	if e != nil {
+		r.config.Sessions.Revoke(item.ID)
+		return session.Session{}, errors.New("device: session")
+	}
+	return next, nil
+}

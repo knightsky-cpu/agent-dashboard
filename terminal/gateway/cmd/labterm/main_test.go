@@ -104,3 +104,48 @@ func TestStateDirSymlinkWithTrailingSlash(t *testing.T) {
 		t.Fatalf("paths not cleaned: %q %q %v", c.stateDir, c.web, err)
 	}
 }
+
+// Pass W7: the device state file is written atomically, owner-only, and read
+// back only from a regular 0600 file this user owns (never through a symlink).
+func TestDeviceStateFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "devices.json")
+	if b, err := loadState(path); err != nil || b != nil {
+		t.Fatal("missing file must mean no saved state", b, err)
+	}
+	if err := saveState(path, []byte(`{"version":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode().Perm() != 0o600 || !info.Mode().IsRegular() {
+		t.Fatal("state file mode", info, err)
+	}
+	if err := saveState(path, []byte(`{"version":1,"devices":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := loadState(path); err != nil || string(b) != `{"version":1,"devices":[]}` {
+		t.Fatal("round trip", string(b), err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatal("temporary files left behind", entries)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadState(path); err == nil {
+		t.Fatal("a state file others can read was accepted")
+	}
+	os.Remove(path)
+	outside := filepath.Join(t.TempDir(), "x.json")
+	if err := os.WriteFile(outside, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadState(path); err == nil {
+		t.Fatal("a symlinked state file was accepted")
+	}
+}
