@@ -162,6 +162,10 @@ html .side.compact{display:flex}
 .app[data-area="runlog"] .hdr-strip .clock{margin-left:0}
 .app[data-area="runlog"] .hdr-strip::after{content:"";order:1;flex:0 0 100%;height:0}
 .app[data-area="runlog"] .hdr-strip .view-peer{order:2}
+/* Review 172 B1: a feed update ("Collector off", a stale count) never wraps the status line. Only the title and the
+   pill set its width; the other items take the room left over (zero basis, up to their own width) and ellipsise. */
+.app[data-area="runlog"] .hdr-strip .strip-n,.app[data-area="runlog"] .hdr-strip .clock,.app[data-area="runlog"] .hdr-strip .age,.app[data-area="runlog"] .hdr-strip .stl{flex:1 1 0;min-width:0;max-width:max-content;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:700px){.app[data-area="runlog"] .hdr-strip .age{display:none}}
 @media (max-width:519.98px){
   .app[data-area="runlog"] .hdr-strip .strip-n,.app[data-area="pipeline"] .hdr-strip .strip-n{display:none}
 }

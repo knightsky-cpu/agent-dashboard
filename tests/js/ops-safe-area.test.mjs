@@ -76,6 +76,11 @@ const SHORT = {
   'padding-bottom': ['padding', v => (v.length > 2 ? v[2] : v[0])],
   'padding-left': ['padding', v => (v.length > 3 ? v[3] : v.length > 1 ? v[1] : v[0])],
   'padding-right': ['padding', v => (v.length > 1 ? v[1] : v[0])],
+  'column-gap': ['gap', v => v[1] ?? v[0]],
+  top: ['inset', v => v[0]],
+  right: ['inset', v => v[1] ?? v[0]],
+  bottom: ['inset', v => v[2] ?? v[0]],
+  left: ['inset', v => v[3] ?? v[1] ?? v[0]],
   'row-gap': ['gap', v => v[0]],
   'flex-basis': ['flex', v => v[2] ?? (v.length === 1 && /^[\d.]+$/.test(v[0]) ? '0%' : 'auto')],
   'flex-grow': ['flex', v => (/^[\d.]+$/.test(v[0]) ? v[0] : v[0] === 'none' ? '0' : '1')],
@@ -90,7 +95,7 @@ function value(selectors, prop, size, fallback) {
       if (!r.selectors.includes(sel) || !applies(r.media, size)) continue;
       for (const [p, v] of r.decls) {
         if (p === prop) out = v;
-        else if (short && p === short[0]) out = short[1](splitTop(v, ' ').flatMap(x => x.split(/\s+/)));
+        else if (short && p === short[0]) out = short[1](splitTop(v.replace(/\s+/g, ' '), ' '));
       }
     }
     if (out !== undefined) return out;
@@ -106,6 +111,20 @@ function px(v) {
   return Function('return (' + s + ')')();
 }
 const zoneHit = (r, w) => r.top < ZONE.top && r.bottom > 0 && r.right > w * (1 - ZONE.right) && r.left < w;
+// A control taken out of flow (position absolute or fixed) is placed by its own offsets: fixed against the
+// viewport, absolute against `cb`, its containing block's box in the viewport. Otherwise its flow box stands.
+function placed(selectors, size, flow, cb) {
+  const pos = value(selectors, 'position', size, 'static');
+  if (pos !== 'absolute' && pos !== 'fixed') return flow;
+  const box = pos === 'fixed' ? { top: 0, left: 0, right: size.w, bottom: size.h } : cb;
+  const w = flow.right - flow.left, h = flow.bottom - flow.top;
+  const off = k => { const v = value(selectors, k, size, 'auto'); return v === 'auto' ? null : px(v); };
+  const top = off('top'), left = off('left'), right = off('right'), bottom = off('bottom');
+  const t = top !== null ? box.top + top : bottom !== null ? box.bottom - bottom - h : flow.top;
+  const l = left !== null ? box.left + left : right !== null ? box.right - right - w : flow.left;
+  return { ...flow, top: t, bottom: t + h, left: l, right: l + w };
+}
+const viewport = size => ({ top: 0, left: 0, right: size.w, bottom: size.h });
 
 // ---------- the Pipeline header (/view/pipeline) ----------
 const P = '.app.view[data-fit="pipeline"]';
@@ -124,7 +143,7 @@ function pipelineHeader(size) {
   if (value(NAV, 'margin-left', size, '0px') === 'auto') { right = size.w - padSide; left = right - width; }
   else if (value(NAV, 'justify-content', size, 'normal') === 'center' && own) { left = size.w / 2 - width / 2; right = left + width; }
   else { left = padSide; right = left + width; }
-  return { top, bottom: top + 36, left, right, own, centred: own && value(NAV, 'justify-content', size) === 'center' };
+  return placed(NAV, size, { top, bottom: top + 36, left, right, own, centred: own && value(NAV, 'justify-content', size) === 'center' }, viewport(size));
 }
 
 test('SA1 Pipeline: the view switch and Run Log sit centred on their own line in the header', () => {
@@ -173,7 +192,7 @@ function runlogHeader(size) {
   // On one line the link is the strip's last item, pushed right by the clock's auto margin.
   const top = own ? padTop + px(value(['.hdr-strip .strip-t', RS + ' .strip-t'], 'min-height', size, '0px')) + 2 * gap : padTop;
   const left = centred ? size.w / 2 - width / 2 : size.w - padRight - width;
-  return { top, bottom: top + 44, left, right: left + width, own, centred };
+  return placed(RL_LINK, size, { top, bottom: top + 44, left, right: left + width, own, centred }, viewport(size));
 }
 
 test('SA1 Run Log: the Pipeline link sits centred on its own line in the strip', () => {
@@ -192,6 +211,61 @@ test('SA1 Run Log: no strip control lies in the corner zone at the four sizes; t
     assert.ok(!zoneHit(g, size.w), size.w + 'x' + size.h + ': link at ' + JSON.stringify(g));
     assert.ok(g.top >= ZONE.top, size.w + 'x' + size.h + ': the link starts below the zone (' + g.top + ')');
     assert.equal(px(value(RL_LINK, 'min-height', size)), 44, 'tap target');
+  }
+});
+
+// Review 172 B1: a feed update must never wrap the Run Log status line. The items' widths are estimates from
+// their fonts (caps display text with tracking, monospace digits); an item whose flex-basis is zero adds no width
+// to the line-breaking sum, it only takes the room left over (and ellipsises).
+const RL_ITEMS = [
+  ['strip-t', 'runlog', t => t.length * (0.72 * 13 + 1.3)],
+  ['pill', null, t => t.length * (0.72 * 11 + 0.88) + 16],
+  ['strip-n', '14 agents', t => t.length * 0.6 * 12],
+  ['clock', '12:00:00', t => t.length * 0.6 * 12],
+  ['age', 'updated 2 d 6 h ago', t => t.length * 0.6 * 12],
+  ['stl', null, t => t.length * 0.6 * 12],
+];
+const STATUS = Object.freeze({ short: { pill: 'Live', stl: '' }, long: { pill: 'Collector off', stl: '2 hosts stale' } });
+function runlogStrip(size, status) {
+  const padSide = px(value(['.app.view', RL], 'padding-left', size)) + px(value(['.app.view', RL], 'padding-right', size));
+  const colGap = px(value(RL_STRIP, 'column-gap', size, '0px')), rowGap = px(value(RL_STRIP, 'row-gap', size, '0px'));
+  let sum = 0, n = 0;
+  for (const [cls, text, est] of RL_ITEMS) {
+    const t = text ?? status[cls];
+    if (cls === 'stl' && !t) continue; // .stl:empty is display:none
+    const sel = ['.hdr-strip .' + cls, RS + ' .' + cls];
+    if (cls === 'pill') sel.unshift('.pill');
+    if (value(sel, 'display', size, 'inline') === 'none') continue;
+    n++;
+    if (!/^0(?:px|%)?$/.test(value(sel, 'flex-basis', size, 'auto'))) sum += est(t);
+  }
+  const lines = sum + colGap * (n - 1) > size.w - padSide ? 2 : 1;
+  const line = px(value(['.hdr-strip .strip-t', RS + ' .strip-t'], 'min-height', size, '0px'));
+  const linkTop = px(value(['.app.view', RL], 'padding-top', size)) + lines * line + (lines - 1) * rowGap + 2 * rowGap;
+  const strip = lines * line + (lines + 1) * rowGap + 44 + px(value(RL_STRIP, 'padding-bottom', size, '0px')) + 1;
+  const panelTop = px(value(['.app.view', RL], 'padding-top', size)) + strip + px(value(['.app.view', RL], 'row-gap', size));
+  return { lines, linkTop, strip, panelTop };
+}
+
+test('SA1 Run Log (review 172 B1): a long status line never wraps the strip, so the link and the panel never move', () => {
+  for (const size of [{ w: 562, h: 382, coarse: true }, ...SIZES]) {
+    const short = runlogStrip(size, STATUS.short), long = runlogStrip(size, STATUS.long);
+    const at = size.w + 'x' + size.h;
+    assert.equal(long.lines, 1, at + ': "Collector off" and a stale count stay on one line');
+    assert.equal(short.lines, 1, at + ': the short status is one line');
+    assert.equal(long.strip, short.strip, at + ': strip height');
+    assert.equal(long.linkTop, short.linkTop, at + ': link top');
+    assert.equal(long.panelTop, short.panelTop, at + ': panel top');
+    // What still shows stays on its line: no wrap, clipped with an ellipsis.
+    for (const cls of ['strip-n', 'clock', 'age', 'stl']) {
+      const sel = ['.hdr-strip .' + cls, RS + ' .' + cls];
+      if (value(sel, 'display', size, 'inline') === 'none') continue;
+      assert.equal(value(sel, 'min-width', size, 'auto'), '0', at + ' ' + cls + ' may shrink');
+      assert.equal(value(sel, 'overflow', size), 'hidden', at + ' ' + cls);
+      assert.equal(value(sel, 'text-overflow', size), 'ellipsis', at + ' ' + cls);
+    }
+    assert.equal(value(RL_STRIP, 'white-space', size), 'nowrap');
+    assert.equal(value(RL_STRIP, 'overflow', size), 'hidden');
   }
 });
 
@@ -215,8 +289,13 @@ function graphHeader(size, dockTop, state) {
   if (brk) top += Math.max(CTS_LINE, px(value(['.dk-cts', state + ' .dk-cts'], 'min-height', size, '0px'))) + 2 * gap;
   else if (ctsFirst) top += CTS_LINE + gap;
   const width = SW_MIN + BTN_MIN + gap;
-  const left = centred ? size.w / 2 - width / 2 : size.w - width, right = left + width;
-  return { top, bottom: top + BTN_MIN, left, right, centred, twoLines: brk || ctsFirst };
+  const left = centred ? size.w / 2 - width / 2 : size.w - width;
+  // .dk-hd is position:relative, so it is the containing block of a positioned switch or button group.
+  const cb = { top: dockTop, left: 0, right: size.w, bottom: dockTop + 120 };
+  const sw = placed(['.dk-sw', state + ' .dk-sw'], size, { top, bottom: top + BTN_MIN, left, right: left + SW_MIN }, cb);
+  const bts = placed(['.dk-bts', state + ' .dk-bts'], size, { top, bottom: top + BTN_MIN, left: left + SW_MIN + gap, right: left + width }, cb);
+  return { top: Math.min(sw.top, bts.top), bottom: Math.max(sw.bottom, bts.bottom), left: Math.min(sw.left, bts.left),
+    right: Math.max(sw.right, bts.right), parts: [sw, bts], centred, twoLines: brk || ctsFirst };
 }
 // The focused graph's page: the app's top padding, the status strip, the grid gap, then the dock's 1px border.
 function graphPageDockTop(size) {
@@ -238,11 +317,11 @@ test('SA1 Graph: the mode switch, counts and expand button are centred in the he
 test('SA1 Graph: no header control lies in the corner zone at the four sizes, normal and expanded', () => {
   for (const size of SIZES) {
     const normal = graphHeader(size, graphPageDockTop(size), D);
-    assert.ok(!zoneHit(normal, size.w), size.w + 'x' + size.h + ' normal: ' + JSON.stringify(normal));
+    for (const part of normal.parts) assert.ok(!zoneHit(part, size.w), size.w + 'x' + size.h + ' normal: ' + JSON.stringify(part));
     assert.ok(normal.top >= ZONE.top, size.w + 'x' + size.h + ' normal starts below the zone (' + normal.top + ')');
     const max = graphHeader(size, 0, X);
     assert.ok(max.twoLines, size.w + 'x' + size.h + ' expanded: the counts line sits above the controls');
-    assert.ok(!zoneHit(max, size.w), size.w + 'x' + size.h + ' expanded: ' + JSON.stringify(max));
+    for (const part of max.parts) assert.ok(!zoneHit(part, size.w), size.w + 'x' + size.h + ' expanded: ' + JSON.stringify(part));
     assert.ok(max.top >= ZONE.top, size.w + 'x' + size.h + ' expanded starts below the zone (' + max.top + ')');
   }
 });
@@ -269,7 +348,7 @@ test('SA1 Graph: Holo and Ring share the header layout, so the expanded view hol
       assert.equal(el.dataset.mode, mode, view + ' ' + mode);
       for (const size of SIZES) {
         const g = graphHeader(size, 0, '.dock[data-state="' + el.dataset.state + '"]');
-        assert.ok(g.top >= ZONE.top && g.centred && !zoneHit(g, size.w), view + ' ' + mode + ' ' + size.w + 'x' + size.h);
+        assert.ok(g.top >= ZONE.top && g.centred && !g.parts.some(p => zoneHit(p, size.w)), view + ' ' + mode + ' ' + size.w + 'x' + size.h);
       }
     }
   }
