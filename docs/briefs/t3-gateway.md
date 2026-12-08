@@ -629,8 +629,44 @@ Report to `.tmp/lane-gd/report-t2e.md`.
 - **Audit:** a new additive Kind, "passkey added".
 - Removing a single passkey is not part of T2e; revoking the device covers loss.
 
-**T2f, next (proposal only):** pairing codes from a stepped-up session.
-- 6 digits, valid 2 minutes, at most 2 outstanding per issuing device, locked out after 5 wrong tries.
-- Stored with their issuer.
-- Redeeming a code gives a pairing grant (as in item 1) for a new device's passkey or device key.
-- Revoking the issuer cancels its unredeemed codes and unused grants (rule 2).
+### Pass T2f · pairing codes (lane GD; full security bar; stacked on T2e)
+
+Branch `t3/t2f-pairing`, stacked on `t3/t2e-devices` (T2e and T2d in review). Files:
+- `terminal/gateway/internal/device/…` and its tests;
+- additive Kinds and Reasons in `internal/audit`, as in T2e stop 1.
+
+`internal/session` and `internal/webauthn` stay unchanged. Every T2e rule applies: lock order, the kill switch through the Registry, and audit outside the lock.
+
+1. **Mint (rule 2).**
+   - A session whose device stepped up within the last 5 minutes may mint a pairing code.
+   - The code is 6 decimal digits from the injected random source, drawn uniformly by rejection sampling, with no modulo bias.
+   - It is valid for 2 minutes, single-use, and stored with its issuing device.
+   - At most 2 codes may be outstanding per issuing device; a third mint is refused.
+   - Refused while killed, for a revoked device, or for an ended session.
+2. **Redeem.**
+   - Typing a code on the new device's terminal origin redeems it.
+   - The lookup compares in constant time over every outstanding code, with no early exit that would leak which digit was wrong.
+   - A match consumes the code and returns a pairing grant: single-use, valid 10 minutes, and carrying the issuer.
+   - **Lockout:**
+     - 5 failed redemptions since the last success cancel every outstanding code;
+     - redemption is then refused for 2 minutes;
+     - after that, a fresh code must be minted.
+   - A failed redemption never reveals whether a code exists.
+3. **Pair.**
+   - With a pairing grant, one passkey registration against a `register` challenge bound to the grant, or one device-key registration (v1 message, ceremony `register`, over a `devicekey` challenge bound to the grant), creates a new device and a session for it.
+   - Then rotate as on step-up (D30).
+   - The new device's label defaults to "Paired device", and the issuer's device ID is recorded on it.
+4. **Revocation and kill (rule 2).**
+   - Revoking the issuer cancels its unredeemed codes and its unused grants, including a grant mid-ceremony; its outstanding challenges then fail.
+   - Devices already paired from those codes stay, unless revoked themselves.
+   - Kill and Reset drop every code, grant and lockout state; ClearKill revives none of them.
+5. **Audit:** code minted, code redeemed, redemption failed (counted, never the typed value), lockout, device paired (with the issuer's short tag). No code value is ever written.
+
+**Tests (RED first):**
+- every refusal, and every boundary (2 minutes, 10 minutes, 5 minutes of freshness, 2 codes, 5 failures) at the limit and one past it;
+- a uniform-distribution check on minting with a counting random source, plus a test that fails if modulo is used;
+- a contended code: one winner, 10 of 10 plain runs;
+- revoke-issuer racing a redemption and a mid-ceremony pairing: nothing pairs after the revoke returns;
+- Kill racing redemption.
+
+Run your own condition sweep. Report to `.tmp/lane-gd/report-t2f.md`.
