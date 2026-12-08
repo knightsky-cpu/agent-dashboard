@@ -26,3 +26,16 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - F7: exact matching for group names and members.
   
   The brief for pass AI3f in `docs/briefs/account-info.md` lists the fixes.
+
+## Pairing codes (`internal/device/pairing.go`)
+
+- **Review 127** (T2f, merged, PASS):
+  - F1: no test asserts that a newly paired session is not stepped up.
+  - F2: the constant-time scan test would accept an extra `==` beside the compare.
+  - F3: split-lock and session-outside-lock mutants of mint, redeem and finish survive plain tests. They need T2e-f-style queued-contention tests.
+  - F4: issuer revocation is not tested against other issuers' codes and grants.
+  - F5: a partial failure count is not tested across Kill or Reset.
+  - F6: the paired device's clone and ID tombstone are untested.
+  - F7: the mint lockout boundary and some defence-in-depth rechecks are untested.
+  - F8: some audit reason mappings are untested.
+  - F9 (nit): deferred audit after a seam panic.
