@@ -514,3 +514,41 @@ test('a session refusal while listing shells locks the page instead of marking m
     assert.equal(g.connections.length, 0, code);
   }
 });
+
+// The + picker opens at once and asks every machine together; each machine's
+// shells appear as that machine answers, so a slow one holds only its own row.
+test('the picker opens at once, asks machines together and fills each as it answers', async () => {
+  const f = fixture(); await f.app.start();
+  const held = {};
+  f.api.shells = machine => { f.calls.push(['shells', machine]); return new Promise(resolve => { held[machine ?? 'alpha'] = resolve; }); };
+  const pending = f.app.picker();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.nodes.panel.hidden, false, 'panel shown before any shell list');
+  assert.equal(f.nodes['panel-title'].textContent, 'Shells');
+  assert.deepEqual(Object.keys(held).sort(), ['alpha', 'beta'], 'both online machines asked at once');
+  held.beta({ machine: 'beta', max: 8, shells: [{ name: 'lab-term-1', attached: false }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(button(f.nodes['panel-body'], '+ new on beta'), 'beta usable while alpha is slow');
+  assert.ok(descendants(f.nodes['panel-body']).some(c => c.textContent === 'Loading…' && !c.hidden), 'alpha still loading');
+  held.alpha({ machine: 'alpha', max: 8, shells: [] });
+  await pending;
+  assert.ok(button(f.nodes['panel-body'], '+ new on alpha'));
+  assert.ok(!descendants(f.nodes['panel-body']).some(c => c.textContent === 'Loading…' && !c.hidden));
+  assert.ok(descendants(f.nodes['panel-body']).some(c => c.textContent === 'gamma · offline'));
+});
+
+// A second tap while a shell is starting must not start another one.
+test('repeated taps on + new start one shell', async () => {
+  const f = fixture(); await f.app.start(); await f.app.picker();
+  let finish;
+  f.api.createShell = () => { f.calls.push(['create']); return new Promise(resolve => { finish = resolve; }); };
+  const create = button(f.nodes['panel-body'], '+ new on alpha');
+  const first = create.click();
+  const second = create.click();
+  const other = button(f.nodes['panel-body'], '+ new on beta').click();
+  assert.equal(f.calls.filter(c => c[0] === 'create').length, 1);
+  assert.equal(create.disabled, true);
+  finish({ name: 'lab-term-8' }); await Promise.all([first, second, other]);
+  assert.deepEqual(f.stored(), ['alpha/lab-term-8']);
+  assert.equal(f.calls.filter(c => c[0] === 'create').length, 1);
+});
