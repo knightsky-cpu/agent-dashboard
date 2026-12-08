@@ -98,14 +98,15 @@ class ObserverReviewTests(CollectorCase):
         self.invoke(10, 102)
         self.assertEqual(self.percentages(), [10, 85, 10])
 
-    def test_f3_slow_append_does_not_hold_fingerprint_lock(self):
+    def test_f3_slow_append_holds_fingerprint_lock_per_fc1d(self):
         self.invoke(10, 100)
         append = self.observer._append
-        def check_unlocked(*args):
+        def check_locked(*args):
             with (self.home / "accounts-claude.last").open("rb") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return append(*args)
-        with patch.object(self.observer, "_append", side_effect=check_unlocked):
+        with patch.object(self.observer, "_append", side_effect=check_locked):
             self.invoke(85, 101)
         self.assertEqual(self.percentages(), [10, 85])
         self.invoke(85, 102)

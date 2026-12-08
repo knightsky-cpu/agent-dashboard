@@ -177,7 +177,7 @@ class CollectorFixTests(CollectorCase):
 
 
 class ObserverFixTests(CollectorCase):
-    def test_unchanged_readings_wait_sixty_seconds_across_restarts_and_drain(self):
+    def test_unchanged_readings_wait_sixty_seconds_until_inbox_drain(self):
         payload = dict(rate_limits={"five_hour": dict(used_percentage=12)})
         def invoke(now, value=payload, provider="claude"):
             module = load("statusline_observer")
@@ -189,11 +189,13 @@ class ObserverFixTests(CollectorCase):
         self.assertEqual(len(path.read_bytes().splitlines()), 1)
         path.unlink()  # Collector drains and retires the inbox between renders.
         invoke(159)
-        self.assertFalse(path.exists() and path.stat().st_size)
+        self.assertEqual(len(path.read_bytes().splitlines()), 1)  # FC1d: missing inbox is stale.
         invoke(160)
         self.assertEqual(len(path.read_bytes().splitlines()), 1)
-        invoke(161, dict(rate_limits={"five_hour": dict(used_percentage=13)}))
+        invoke(219)
         self.assertEqual(len(path.read_bytes().splitlines()), 2)
+        invoke(220, dict(rate_limits={"five_hour": dict(used_percentage=13)}))
+        self.assertEqual(len(path.read_bytes().splitlines()), 3)
         invoke(162, dict(email="unit@example.invalid", quota={"gemini": dict(remaining_fraction=.5)}), "agy")
         self.assertEqual(len((self.home / "inbox/accounts-agy.jsonl").read_bytes().splitlines()), 1)
 
@@ -209,10 +211,12 @@ class ObserverFixTests(CollectorCase):
         self.assertEqual(len(path.read_bytes().splitlines()), 1)
         # Fingerprint files never hold account names, raw payloads or addresses.
         state = json.loads((self.home / "accounts-claude.last").read_bytes())
-        for key, (fingerprint, stamp) in state.items():
+        for key, (fingerprint, stamp, identity) in state.items():
             self.assertRegex(key, r"^[a-f0-9]{64}$")
             self.assertRegex(fingerprint, r"^[a-f0-9]{64}$")
             self.assertEqual(stamp, 100)
+            info = path.stat()
+            self.assertEqual(identity, [info.st_dev, info.st_ino, info.st_size])
 
 
 class ProbeFixTests(CollectorCase):
