@@ -6,8 +6,9 @@ import { Connection } from './socket.mjs';
 
 export class TerminalApp {
   constructor({ document, window, api = new Api(), storage, confirm = message => window.confirm(message),
-    createPane, makeConnection = options => new Connection(options) }) {
-    Object.assign(this, { document, window, api, storage, confirm, createPane, makeConnection });
+    createPane, makeConnection = options => new Connection(options), now = () => Date.now() }) {
+    Object.assign(this, { document, window, api, storage, confirm, createPane, makeConnection, now });
+    this.pairTimer = null;
     this.tabs = new Tabs();
     this.panes = new Map();
     this.saved = readTabs(storage);
@@ -23,14 +24,18 @@ export class TerminalApp {
         try {
           if (this.mode === 'unlock') await api.unlock();
           else {
-            const code = this.$('code').value.trim();
+            const setup = this.$('kind-setup').checked;
+            const typed = this.$('code').value;
             this.$('code').value = '';
-            await api.enroll(code, this.$('label').value.trim() || api.platform);
+            const label = this.$('label').value.trim() || api.platform;
+            if (setup) await api.enroll(typed.trim(), label);
+            else await api.pair(typed.replace(/\s+/g, ''), label);
           }
           await this.start();
         } finally { this.$('signin-submit').disabled = false; }
       });
     };
+    this.$('kind-pair').onchange = this.$('kind-setup').onchange = () => this.codeKind();
     this.$('add-shell').onclick = () => this.run(() => this.picker());
     this.$('devices-button').onclick = () => this.run(() => this.devices());
     this.$('current-tab').onclick = () => this.showTabs();
@@ -85,13 +90,25 @@ export class TerminalApp {
     this.$('signin-screen').hidden = false;
     this.$('enroll-fields').hidden = mode !== 'enroll';
     this.$('code').required = mode === 'enroll';
-    this.$('signin-title').textContent = mode === 'enroll' ? 'Enter your one-time code'
+    this.$('kind-pair').checked = true;
+    this.$('kind-setup').checked = false;
+    this.codeKind();
+    this.$('signin-title').textContent = mode === 'enroll' ? 'Sign in this device'
       : mode === 'unlock' ? 'Unlock with Touch ID' : 'Terminal switched off';
     this.$('signin-submit').textContent = mode === 'enroll' ? 'Create passkey' : 'Unlock with Touch ID';
     this.$('signin-submit').hidden = mode === 'killed';
     this.$('add-shell').disabled = this.$('devices-button').disabled = true;
     this.closePanel();
     this.renderTabs();
+  }
+  // A pairing code is six digits typed from another screen; the setup code stays hidden.
+  codeKind() {
+    const setup = this.$('kind-setup').checked;
+    const code = this.$('code');
+    this.$('code-label').textContent = setup ? 'First-time setup code' : 'Pairing code from another device';
+    code.type = setup ? 'password' : 'text';
+    code.setAttribute('inputmode', setup ? 'text' : 'numeric');
+    code.setAttribute('autocomplete', setup ? 'off' : 'one-time-code');
   }
   async start() {
     const epoch = ++this.epoch;
@@ -176,12 +193,13 @@ export class TerminalApp {
     this.renderKeys();
   }
   panel(title) {
+    this.stopPairTimer();
     this.$('panel-title').textContent = title;
     this.$('panel-body').replaceChildren();
     this.$('panel').hidden = false;
     return this.$('panel-body');
   }
-  closePanel() { this.$('panel').hidden = true; }
+  closePanel() { this.stopPairTimer(); this.$('panel').hidden = true; }
   showTabs() {
     if (this.mode !== 'ready') return;
     const body = this.panel('Open shells');
@@ -226,7 +244,38 @@ export class TerminalApp {
         this.button('Revoke', () => this.revoke(device), 'danger'));
       body.append(row);
     }
-    body.append(this.element('h3', 'Pair a device'), this.element('p', 'Device pairing is not connected yet.', 'muted'));
+    const pairing = this.element('div', undefined, 'pairing');
+    pairing.append(this.element('p', 'Open this page on the new device and enter the code shown here. A code works once, for two minutes.', 'muted'),
+      this.button('Show pairing code', () => this.pairCode(pairing)));
+    body.append(this.element('h3', 'Pair a device'), pairing);
+  }
+  async pairCode(pairing) {
+    const epoch = this.epoch;
+    let minted;
+    try { minted = await this.api.mintPairing(); } catch (error) {
+      if (error?.code !== 'stepup_required') throw error;
+      // Unlock in place so the open terminals stay attached.
+      await this.api.unlock();
+      if (epoch !== this.epoch || this.mode !== 'ready') return;
+      minted = await this.api.mintPairing();
+    }
+    if (epoch !== this.epoch || this.mode !== 'ready') return;
+    this.stopPairTimer();
+    const code = this.element('p', `${minted.code.slice(0, 3)} ${minted.code.slice(3)}`, 'pair-code');
+    const left = this.element('p', '', 'muted');
+    pairing.replaceChildren(code, left);
+    const update = () => {
+      const seconds = Math.max(0, Math.ceil((minted.expiresAt - this.now()) / 1000));
+      if (seconds > 0) { left.textContent = `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; return; }
+      this.stopPairTimer();
+      pairing.replaceChildren(this.element('p', 'Code expired.', 'muted'), this.button('Show a new code', () => this.pairCode(pairing)));
+    };
+    update();
+    if (minted.expiresAt > this.now()) this.pairTimer = this.window.setInterval(update, 1000);
+  }
+  stopPairTimer() {
+    if (this.pairTimer !== null) this.window.clearInterval(this.pairTimer);
+    this.pairTimer = null;
   }
   async revoke(device) {
     if (!this.confirm(`Revoke ${device.label}? Its terminal connections will close.`)) return;

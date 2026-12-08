@@ -11,7 +11,7 @@ export function decode64(value) {
 }
 const messages = {
   bad_request: 'Please check what you entered and try again.',
-  unauthorized: 'Please sign in with a one-time code.',
+  unauthorized: 'Sign in with a code from another device or a first-time setup code.',
   stepup_required: 'Unlock with Touch ID to continue.',
   forbidden: 'That request could not be allowed. Please try again.',
   not_found: 'That shell or device is no longer available.',
@@ -45,8 +45,12 @@ export class Api {
     }
     return response.status === 204 ? undefined : response.json();
   }
-  async enroll(code, label = this.platform) {
-    const { grant } = await this.request('/api/enroll/begin', { code });
+  enroll(code, label = this.platform) { return this.register('/api/enroll/begin', '/api/enroll/finish', code, label); }
+  // A new device redeems a code from a trusted device, then registers its own passkey.
+  pair(code, label = this.platform) { return this.register('/api/pair/redeem', '/api/pair/finish', code, label); }
+  mintPairing() { return this.request('/api/pair/mint', {}); }
+  async register(begin, finish, code, label) {
+    const { grant } = await this.request(begin, { code });
     const options = await this.request('/api/challenge', { ceremony: 'register', grant });
     if (!this.credentials?.create) throw new ApiError('passkeys_unavailable');
     const credential = await this.credentials.create({ publicKey: {
@@ -56,7 +60,7 @@ export class Api {
       authenticatorSelection: { userVerification: 'required' }, attestation: 'none',
     } });
     if (!credential) throw { name: 'NotAllowedError' };
-    return this.request('/api/enroll/finish', { grant, label, challenge: options.challenge,
+    return this.request(finish, { grant, label, challenge: options.challenge,
       clientDataJSON: encode64(credential.response.clientDataJSON),
       attestationObject: encode64(credential.response.attestationObject) });
   }

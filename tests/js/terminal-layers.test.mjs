@@ -21,3 +21,12 @@ test('xterm layers stay inside the terminal frame', () => {
   assert.ok(rule, '.terminal-frame rule exists');
   assert.match(rule[1], /isolation:\s*isolate/);
 });
+
+// Owner's first session: the space below the last whole row showed as a black
+// strip, from xterm.css's black viewport. It must match the terminal background.
+test('the space below the last terminal row matches the terminal background', () => {
+  const theme = readFileSync(new URL('../../terminal/web/terminal.mjs', import.meta.url), 'utf8').match(/background:\s*'(#[0-9a-f]{6})'/i)[1];
+  const rule = css('app.css').match(/\.terminal-pane \.xterm-viewport\s*\{([^}]*)\}/);
+  assert.ok(rule, '.terminal-pane .xterm-viewport rule exists');
+  assert.match(rule[1], new RegExp(`background-color:\\s*${theme}`, 'i'));
+});

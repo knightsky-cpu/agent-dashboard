@@ -18,6 +18,7 @@ class Element {
   click() { return this.onclick?.({ preventDefault() {}, stopPropagation() {} }); }
 }
 const ids = ['app', 'terminal-screen', 'signin-screen', 'signin-form', 'enroll-fields', 'code', 'label',
+  'code-label', 'kind-pair', 'kind-setup',
   'signin-title', 'signin-submit', 'tabs', 'current-tab', 'add-shell', 'devices-button', 'terminal-stack',
   'latest', 'keybar', 'key-cells', 'symbol-toggle', 'message', 'panel', 'panel-title', 'panel-body',
   'panel-close', 'empty', 'connection-state'];
@@ -26,7 +27,7 @@ function button(element, text) {
   const found = descendants(element).find(child => child.tagName === 'button' && child.textContent === text);
   assert.ok(found, `missing button ${text}`); return found;
 }
-function fixture({ error, fresh = true, saved = [], answer = true } = {}) {
+function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const rules = {};
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }),
@@ -36,7 +37,9 @@ function fixture({ error, fresh = true, saved = [], answer = true } = {}) {
   const window = { innerHeight: 562, location: { host: 'terminal.example', origin: 'https://terminal.example' },
     visualViewport: { height: 310, width: 382, offsetTop: 12, offsetLeft: 0,
       addEventListener: (name, fn) => { viewportEvents[name] = fn; } },
-    addEventListener: (name, fn) => { events[name] = fn; } };
+    addEventListener: (name, fn) => { events[name] = fn; },
+    setInterval: fn => { timers.set(++timerId, fn); return timerId; }, clearInterval: id => { timers.delete(id); } };
+  const timers = new Map(); let timerId = 0; const clock = { now: 1000000 };
   let stored = JSON.stringify(saved);
   const storage = { getItem: () => stored, setItem: (key, value) => { assert.equal(key, 'terminal-tabs'); stored = value; } };
   const shellList = Array.from({ length: 7 }, (_, i) => ({ name: `lab-term-${i + 1}`, attached: false }));
@@ -51,8 +54,14 @@ function fixture({ error, fresh = true, saved = [], answer = true } = {}) {
     async devices() { return { devices: [{ id: 'device-a', label: 'Browser', self: true, passkeys: 1 },
       { id: 'device-b', label: '<fake label>', self: false, passkeys: 1 }] }; },
     async revoke(target) { calls.push(['revoke', target]); },
+    async pair(code, label) { calls.push(['pair', code, label]); error = null; fresh = false; },
+    async mintPairing() {
+      calls.push(['mint']);
+      if (mintNeedsUnlock && !calls.some(c => c[0] === 'unlock')) throw { code: 'stepup_required' };
+      return { code: '123456', expiresAt: clock.now + 120000 };
+    },
   };
-  const app = new TerminalApp({ document, window, api, storage, confirm: message => { confirms.push(message); return answer; },
+  const app = new TerminalApp({ document, window, api, storage, now: () => clock.now, confirm: message => { confirms.push(message); return answer; },
     createPane(options) {
       paneOptions.push(options);
       return { keys: {}, setActive(active) { this.active = active; }, dispose() { this.disposed = true; },
@@ -63,14 +72,18 @@ function fixture({ error, fresh = true, saved = [], answer = true } = {}) {
       connections.push(conn); return conn;
     },
   });
-  return { app, nodes, api, calls, paneOptions, connections, confirms, events, viewportEvents, rules, stored: () => JSON.parse(stored) };
+  return { app, nodes, api, calls, paneOptions, connections, confirms, events, viewportEvents, rules, timers, clock,
+    stored: () => JSON.parse(stored), tick() { for (const fn of [...timers.values()]) fn(); } };
 }
 
 test('no session enrolls with platform label then requires explicit passkey unlock; no code persists', async () => {
   const f = fixture({ error: 'unauthorized' }); await f.app.start();
-  assert.equal(f.nodes['signin-title'].textContent, 'Enter your one-time code');
+  assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
   assert.equal(f.nodes.label.value, 'Browser');
   assert.equal(f.nodes['terminal-screen'].hidden, true);
+  f.nodes['kind-pair'].checked = false; f.nodes['kind-setup'].checked = true; f.nodes['kind-setup'].onchange();
+  assert.equal(f.nodes['code-label'].textContent, 'First-time setup code');
+  assert.equal(f.nodes.code.type, 'password');
   f.nodes.code.value = 'fake-code';
   await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
   assert.ok(f.calls.some(c => c[0] === 'enroll' && c[1] === 'fake-code' && c[2] === 'Browser'));
@@ -126,7 +139,7 @@ test('device screen marks self, renders labels as text, pairs by placeholder and
   await f.app.revoke({ id: 'device-b', label: 'Other', self: false });
   assert.ok(f.calls.some(c => c[0] === 'revoke' && c[1] === 'device-b'));
   await f.app.revoke({ id: 'device-a', label: 'Browser', self: true });
-  assert.equal(f.nodes['signin-title'].textContent, 'Enter your one-time code');
+  assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
   const refused = fixture({ answer: false }); await refused.app.revoke({ id: 'device-b' });
   assert.equal(refused.calls.some(c => c[0] === 'revoke'), false);
 });
@@ -199,4 +212,61 @@ test('a shell created after leaving the page does not open a new attachment', as
   f.events.pagehide();
   finish({ name: 'lab-term-8' }); await pending;
   assert.equal(f.connections.length, 0);
+});
+
+// Pass W3: pairing.
+test('a new device pairs by default with a 6-digit code from a trusted device, then unlocks', async () => {
+  const f = fixture({ error: 'unauthorized' }); await f.app.start();
+  assert.equal(f.nodes['kind-pair'].checked, true);
+  assert.equal(f.nodes['kind-setup'].checked, false);
+  assert.equal(f.nodes['code-label'].textContent, 'Pairing code from another device');
+  assert.equal(f.nodes.code.type, 'text');
+  assert.equal(f.nodes.code.attributes.inputmode, 'numeric');
+  assert.equal(f.nodes.code.attributes.autocomplete, 'one-time-code');
+  f.nodes.label.value = 'Phone';
+  f.nodes.code.value = ' 123 456 ';
+  await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
+  assert.ok(f.calls.some(c => c[0] === 'pair' && c[1] === '123456' && c[2] === 'Phone'));
+  assert.equal(f.calls.some(c => c[0] === 'enroll'), false);
+  assert.equal(f.nodes.code.value, '');
+  assert.equal(f.nodes['signin-title'].textContent, 'Unlock with Touch ID');
+  await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
+  assert.equal(f.nodes['signin-screen'].hidden, true);
+});
+
+test('signing in again resets the choice to a pairing code', async () => {
+  const f = fixture({ error: 'unauthorized' }); await f.app.start();
+  f.nodes['kind-pair'].checked = false; f.nodes['kind-setup'].checked = true; f.nodes['kind-setup'].onchange();
+  f.app.signin('enroll');
+  assert.equal(f.nodes['kind-pair'].checked, true);
+  assert.equal(f.nodes['code-label'].textContent, 'Pairing code from another device');
+});
+
+test('a trusted device shows a pairing code with a countdown that expires and can be renewed', async () => {
+  const f = fixture(); await f.app.start(); await f.app.devices();
+  await button(f.nodes['panel-body'], 'Show pairing code').click();
+  assert.ok(f.calls.some(c => c[0] === 'mint'));
+  const text = () => descendants(f.nodes['panel-body']).map(c => c.textContent).join(' ');
+  assert.match(text(), /123 456/);
+  assert.match(text(), /Expires in 2:00/);
+  f.clock.now += 61000; f.tick();
+  assert.match(text(), /Expires in 0:59/);
+  f.clock.now += 60000; f.tick();
+  assert.doesNotMatch(text(), /123 456/);
+  assert.match(text(), /Code expired/);
+  assert.equal(f.timers.size, 0);
+  await button(f.nodes['panel-body'], 'Show a new code').click();
+  assert.equal(f.calls.filter(c => c[0] === 'mint').length, 2);
+  f.app.closePanel();
+  assert.equal(f.timers.size, 0);
+});
+
+test('a stale unlock asks for Touch ID in place and keeps the open terminals', async () => {
+  const f = fixture({ mintNeedsUnlock: true, saved: ['lab-term-1'] }); await f.app.start(); await f.app.devices();
+  await button(f.nodes['panel-body'], 'Show pairing code').click();
+  assert.deepEqual(f.calls.filter(c => c[0] === 'mint' || c[0] === 'unlock').map(c => c[0]), ['mint', 'unlock', 'mint']);
+  assert.equal(f.nodes['terminal-screen'].hidden, false);
+  assert.equal(f.paneOptions.length, 1);
+  assert.equal(f.connections[0].stopped, undefined);
+  assert.match(descendants(f.nodes['panel-body']).map(c => c.textContent).join(' '), /123 456/);
 });

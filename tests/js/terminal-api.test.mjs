@@ -119,3 +119,35 @@ test('unknown error codes including object property names always become generic 
   for (const code of ['constructor', '__proto__', 'toString', 'fake_unknown'])
     assert.equal(friendlyError({ code }), 'Could not connect. Please try again.');
 });
+
+// Pass W3: a new device pairs with a 6-digit code from a trusted device, then
+// registers its own passkey exactly as enrollment does, finishing by grant.
+test('pairing redeems the code, registers a verified ES256 passkey and finishes by grant', async () => {
+  let options;
+  const { api, calls } = fixture([{ body: { grant: 'fake-pair-grant' } }, { body: registration },
+    { body: { device: { id: 'device-b', label: 'Phone' } } }], {
+    create: async value => {
+      options = value.publicKey;
+      return { response: { clientDataJSON: bytes(3).buffer, attestationObject: bytes(4).buffer } };
+    },
+  });
+  assert.deepEqual(await api.pair('123456', 'Phone'), { device: { id: 'device-b', label: 'Phone' } });
+  assert.deepEqual(options.authenticatorSelection, { userVerification: 'required' });
+  assert.deepEqual(options.pubKeyCredParams, [{ type: 'public-key', alg: -7 }]);
+  assert.equal(options.attestation, 'none');
+  assert.deepEqual(calls.map(c => [c.path, c.method, c.body]), [
+    ['/api/pair/redeem', 'POST', { code: '123456' }],
+    ['/api/challenge', 'POST', { ceremony: 'register', grant: 'fake-pair-grant' }],
+    ['/api/pair/finish', 'POST', { grant: 'fake-pair-grant', label: 'Phone', challenge: 'AP_-', clientDataJSON: 'Aw', attestationObject: 'BA' }],
+  ]);
+});
+
+test('a trusted device mints a pairing code with an empty JSON body', async () => {
+  const { api, calls } = fixture([{ body: { code: '123456', expiresAt: 120000 } }]);
+  assert.deepEqual(await api.mintPairing(), { code: '123456', expiresAt: 120000 });
+  assert.deepEqual(calls.map(c => [c.path, c.method, c.body]), [['/api/pair/mint', 'POST', {}]]);
+});
+
+test('signing in names both kinds of code', () => {
+  assert.equal(friendlyError({ code: 'unauthorized' }), 'Sign in with a code from another device or a first-time setup code.');
+});

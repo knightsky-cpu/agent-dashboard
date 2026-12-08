@@ -24,8 +24,13 @@
         <p class="eyebrow">Lab terminal</p>
         <h1 id="signin-title">Connecting…</h1>
         <div id="enroll-fields" hidden>
-          <label for="code">One-time code</label>
-          <input id="code" type="password" autocomplete="off" spellcheck="false" autocapitalize="none">
+          <fieldset class="code-kind">
+            <legend>Which code do you have?</legend>
+            <label><input id="kind-pair" type="radio" name="code-kind" value="pair" checked> From another device</label>
+            <label><input id="kind-setup" type="radio" name="code-kind" value="setup"> First-time setup</label>
+          </fieldset>
+          <label id="code-label" for="code">Pairing code from another device</label>
+          <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" autocapitalize="none" maxlength="80">
           <label for="label">Device label</label>
           <input id="label" type="text" autocomplete="off" maxlength="80">
         </div>
