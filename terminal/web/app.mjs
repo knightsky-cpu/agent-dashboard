@@ -246,8 +246,13 @@ export class TerminalApp {
     this.select(this.tabs.current);
     this.persist();
   }
-  // Open tabs first, then saved tabs whose machine was offline at the last restore (review 156 R7).
-  persist() { this.saved = [...this.tabs.names, ...this.offline]; saveTabs(this.storage, this.saved); }
+  // Open tabs first, then saved tabs whose machine was offline at the last restore (review 156 R7),
+  // six in all in memory as in storage, so a later restore never passes six (review 161 F1).
+  persist() {
+    this.offline = this.offline.slice(0, Math.max(0, 6 - this.tabs.names.length)); // open() already took out what is open
+    this.saved = [...this.tabs.names, ...this.offline];
+    saveTabs(this.storage, this.saved);
+  }
   tabLabel(key) { const t = parseTab(key); return t ? `${t.machine} · ${t.shell}` : key; }
   renderTabs() {
     this.$('tabs').replaceChildren();
@@ -411,16 +416,17 @@ export class TerminalApp {
     let minted;
     try {
       try { minted = await this.api.mintPairing(); } catch (error) {
-        if (error?.code !== 'stepup_required' || !current()) throw error;
+        if (error?.code !== 'stepup_required') throw error;
+        if (!current()) return; // no Touch ID once the panel is gone (review 136)
         // Unlock in place so the open terminals stay attached.
         await this.api.unlock();
         if (!current()) return;
         minted = await this.api.mintPairing();
       }
     } catch (error) {
-      // An abandoned request's error never banners a newer panel (review 137 F137-1);
-      // only "killed" still shows, because the switch is off for every panel.
-      if (current() || error?.code === 'killed') throw error;
+      // An abandoned request drops errors that do not lock, so none banners a newer
+      // panel (review 137 F137-1); lock errors still lock, as in the picker (review 161 F2).
+      if (current() || locks(error)) throw error;
       return;
     }
     if (!current()) return;

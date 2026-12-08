@@ -1208,7 +1208,13 @@ test('a killed answer to an action pending across a lock shows the switched-off 
       return button(f.nodes['panel-body'], '+ new on alpha').click();
     },
     machines: f => { f.api.machines = () => new Promise((_, r) => { f.fail = r; }); return f.app.run(() => f.app.picker()); },
-    shells: f => { f.api.shells = () => new Promise((_, r) => { f.fail = r; }); return f.app.run(() => f.app.picker()); },
+    // Both online machines are asked; every held list fails, so a surviving mutant fails an assertion (review 161 F4).
+    shells: f => {
+      const rejecters = [];
+      f.api.shells = () => new Promise((_, r) => { rejecters.push(r); });
+      f.fail = reason => { assert.equal(rejecters.length, 2); for (const r of rejecters) r(reason); };
+      return f.app.run(() => f.app.picker());
+    },
     mint: async f => {
       await f.app.devices();
       f.api.mintPairing = () => new Promise((_, r) => { f.fail = r; });
@@ -1250,4 +1256,91 @@ test('a stale killed answer is dropped once a newer session is ready, and other 
   fail({ code: 'forbidden' }); await other;
   assert.equal(g.app.mode, 'unlock');
   assert.equal(g.nodes.message.textContent, 'Unlock with Touch ID to continue.');
+});
+
+// Review 161 F1: the saved tabs in memory keep the same six-tab cap as storage; open tabs win.
+test('saved tabs stay within six in memory, so a later restore never passes six', async () => {
+  // The fixture's gamma never answers, so beta plays the machine that goes and comes back.
+  // Case 1: two open, one offline; four more opened; the machine returns; a lock and Touch ID unlock.
+  const f = fixture({ saved: ['alpha/lab-term-1', 'alpha/lab-term-2', 'beta/lab-term-1'] });
+  let betaDown = true; const shells = f.api.shells;
+  f.api.shells = machine => machine === 'beta' && betaDown ? Promise.reject({ code: 'unavailable' }) : shells(machine);
+  await f.app.start();
+  for (let i = 3; i <= 6; i++) await f.app.open(`alpha/lab-term-${i}`);
+  assert.equal(f.app.saved.length, 6);
+  assert.deepEqual(f.app.saved, f.stored(), 'memory and storage agree');
+  betaDown = false;
+  f.app.handleError({ code: 'stepup_required' });
+  await submit(f);
+  assert.equal(f.app.mode, 'ready');
+  assert.equal(f.nodes.message.hidden, true, 'six-tab banner after an unlock');
+  assert.deepEqual(f.app.tabs.names, ['alpha/lab-term-1', 'alpha/lab-term-2', 'alpha/lab-term-3', 'alpha/lab-term-4',
+    'alpha/lab-term-5', 'alpha/lab-term-6']);
+  // Case 2: three hub tabs and three offline; three more opened; the page is left and comes back.
+  const g = fixture({ saved: ['alpha/lab-term-1', 'alpha/lab-term-2', 'alpha/lab-term-3', 'beta/lab-term-1',
+    'beta/lab-term-2', 'beta/lab-term-3'] });
+  let down = true; const gShells = g.api.shells;
+  g.api.shells = machine => machine === 'beta' && down ? Promise.reject({ code: 'unavailable' }) : gShells(machine);
+  await g.app.start();
+  assert.deepEqual(g.stored().length, 6);
+  for (let i = 4; i <= 6; i++) await g.app.open(`alpha/lab-term-${i}`);
+  assert.deepEqual(g.app.saved, g.stored(), 'memory and storage agree');
+  down = false;
+  g.events.pagehide(); await g.events.pageshow({ persisted: true });
+  assert.equal(g.nodes.message.hidden, true, 'six-tab banner after a back-forward return');
+  assert.equal(g.app.tabs.names.length, 6);
+  assert.ok(g.app.tabs.names.every(key => key.startsWith('alpha/')), 'open tabs win');
+});
+
+// Review 161 F2: an abandoned pairing request drops only errors that do not lock; lock errors lock, as in the picker.
+test('a lock error from an abandoned pairing request still locks the page, as the picker does', async () => {
+  for (const [code, mode] of [['unauthorized', 'enroll'], ['key_reset', 'enroll'], ['killed', 'killed']]) {
+    const mint = later();
+    const f = fixture({ hold: { mint: mint.promise } }); await f.app.start(); await f.app.devices();
+    f.api.mintPairing = () => mint.promise.then(() => { throw { code }; });
+    const pending = button(f.nodes['panel-body'], 'Show pairing code').click();
+    await settle();
+    f.app.closePanel();
+    mint.resolve(); await pending;
+    assert.equal(f.app.mode, mode, code);
+    // The same answer to a closed picker does the same.
+    const g = fixture(); await g.app.start();
+    const machines = later();
+    g.api.machines = () => machines.promise.then(() => { throw { code }; });
+    const picking = g.app.run(() => g.app.picker());
+    await settle();
+    g.app.closePanel();
+    machines.resolve(); await picking;
+    assert.equal(g.app.mode, mode, `picker ${code}`);
+  }
+  // A first code request needing Touch ID after its panel closed still asks for nothing and stays unlocked (review 136).
+  const mint = later();
+  const h = fixture({ mintNeedsUnlock: true, hold: { mint: mint.promise } }); await h.app.start(); await h.app.devices();
+  const pending = button(h.nodes['panel-body'], 'Show pairing code').click();
+  await settle();
+  h.app.closePanel();
+  mint.resolve(); await pending;
+  assert.equal(h.app.mode, 'ready');
+  assert.equal(h.calls.filter(c => c[0] === 'unlock').length, 0);
+});
+
+// Review 161 F5: an old-session "+ new" finishing must not clear the new session's one-at-a-time guard.
+test('an old-session + new finishing leaves the new session\'s pending start guarded', async () => {
+  const f = fixture({ saved: ['alpha/lab-term-1'] }); await f.app.start(); await f.app.picker();
+  const held = [];
+  f.api.createShell = machine => { f.calls.push(['create', machine]); const d = later(); held.push(d); return d.promise; };
+  const old = button(f.nodes['panel-body'], '+ new on alpha').click();
+  await settle();
+  f.connections[0].options.onError({ code: 'stepup_required' });
+  await f.app.start(); await f.app.picker();
+  const fresh = button(f.nodes['panel-body'], '+ new on alpha').click();
+  await settle();
+  held[0].resolve({ name: 'lab-term-8' }); await old;
+  const other = button(f.nodes['panel-body'], '+ new on beta');
+  const taps = [other.click(), other.click()];
+  await settle();
+  assert.equal(f.calls.filter(c => c[0] === 'create').length, 2, 'a tap started a second shell while one was pending');
+  held[1].resolve({ name: 'lab-term-9' }); await fresh; await Promise.all(taps);
+  assert.ok(f.stored().includes('alpha/lab-term-9'));
+  assert.ok(!f.stored().includes('alpha/lab-term-8'));
 });

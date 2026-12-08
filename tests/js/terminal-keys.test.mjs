@@ -101,6 +101,13 @@ test('only Shift+Page Up and Shift+Page Down are scrollback keys', () => {
   assert.equal(scrollKey(key('PageDown', { shiftKey: true })), 1);
   for (const event of [key('PageUp'), key('PageDown'), key('PageUp', { shiftKey: true, ctrlKey: true }),
     key('PageDown', { shiftKey: true, altKey: true }), key('PageUp', { shiftKey: true, metaKey: true }),
+    key('PageUp', { shiftKey: true, isComposing: true }), key('PageDown', { shiftKey: true, isComposing: true }),
     { ...key('PageUp', { shiftKey: true }), type: 'keyup' }, key('ArrowUp', { shiftKey: true }), null])
     assert.equal(scrollKey(event), null, JSON.stringify(event));
+});
+
+// Review 161 F3: Ctrl+Alt with Backspace, Enter or Escape stays with xterm.
+test('Ctrl+Alt with Backspace, Enter or Escape is left to xterm', () => {
+  for (const name of ['Backspace', 'Enter', 'Escape'])
+    assert.equal(hardwareKey(key(name, { ctrlKey: true, altKey: true })), null, name);
 });

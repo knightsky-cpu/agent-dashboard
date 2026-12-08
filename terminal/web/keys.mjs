@@ -53,7 +53,7 @@ export function hardwareKey(event, applicationCursor = false) {
 // Shift+Page Up and Shift+Page Down scroll the scrollback by a page (-1 up, 1 down)
 // instead of reaching the shell (review 157 K2). Any other key: null.
 export function scrollKey(event) {
-  if (event?.type !== 'keydown' || !event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return null;
+  if (event?.type !== 'keydown' || event.isComposing || !event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return null;
   return event.key === 'PageUp' ? -1 : event.key === 'PageDown' ? 1 : null;
 }
 // iPhone, iPad, and iPadOS reporting itself as a Mac with touch.
