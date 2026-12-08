@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -21,6 +22,8 @@ const (
 	maxID            = 128
 	// closeWindow bounds a close handshake with a peer that stops answering.
 	closeWindow = time.Second
+	// maxHandlers caps the control requests one connection serves at once.
+	maxHandlers = 16
 )
 
 var errRefused = errors.New("the hub sent a frame the protocol refuses")
@@ -71,16 +74,87 @@ func (a *Agent) backoff(attempt int) time.Duration {
 	return d
 }
 
-func (a *Agent) dial(ctx context.Context, path string) (*websocket.Conn, error) {
+// rawConns are the transport connections one dial opened. The library's
+// close handshake reads from the peer with no time limit and its CloseNow
+// cannot interrupt a Close in progress; closing these ends both at once.
+type rawConns struct {
+	mu     sync.Mutex
+	conns  []net.Conn
+	closed bool
+}
+
+func (r *rawConns) add(c net.Conn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		c.Close()
+		return
+	}
+	r.conns = append(r.conns, c)
+}
+
+func (r *rawConns) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	for _, c := range r.conns {
+		c.Close()
+	}
+	r.conns = nil
+	return nil
+}
+
+type dialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func (r *rawConns) wrap(next dialFunc) dialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := next(ctx, network, addr)
+		if err == nil {
+			r.add(c)
+		}
+		return c, err
+	}
+}
+
+// dial opens one WebSocket through its own copy of the agent's transport,
+// keeping the connection underneath so a bounded close can drop it.
+func (a *Agent) dial(ctx context.Context, path string) (*websocket.Conn, *rawConns, error) {
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
+	raw := &rawConns{}
+	t := a.transport.Clone()
+	next := t.DialContext
+	if next == nil && t.Dial != nil {
+		d := t.Dial
+		next = func(_ context.Context, network, addr string) (net.Conn, error) { return d(network, addr) }
+	}
+	if next == nil {
+		next = (&net.Dialer{Timeout: handshakeTimeout, KeepAlive: 30 * time.Second}).DialContext
+	}
+	t.Dial, t.DialContext = nil, raw.wrap(next)
+	if tlsNext := t.DialTLSContext; tlsNext != nil {
+		t.DialTLSContext = raw.wrap(tlsNext)
+	} else if d := t.DialTLS; d != nil {
+		t.DialTLSContext = raw.wrap(func(_ context.Context, network, addr string) (net.Conn, error) { return d(network, addr) })
+	}
+	t.DialTLS = nil
+	client := *a.config.Client
+	client.Transport = t
 	c, _, err := websocket.Dial(ctx, "wss://"+a.host+path, &websocket.DialOptions{
-		HTTPClient: a.config.Client, HTTPHeader: http.Header{"Origin": {a.origin}}, CompressionMode: websocket.CompressionDisabled})
+		HTTPClient: &client, HTTPHeader: http.Header{"Origin": {a.origin}}, CompressionMode: websocket.CompressionDisabled})
+	t.CloseIdleConnections()
 	if err != nil {
-		return nil, errors.New("cannot reach the hub")
+		raw.Close()
+		return nil, nil, errors.New("cannot reach the hub")
 	}
 	c.SetReadLimit(agentproto.MaxFrame)
-	return c, nil
+	return c, raw, nil
+}
+
+// drop ends a connection without waiting on the peer.
+func drop(c *websocket.Conn, raw *rawConns) {
+	raw.Close()
+	c.CloseNow()
 }
 
 // same reports whether f carries exactly the fields of want: anything extra is refused.
@@ -133,14 +207,14 @@ func (a *Agent) answer(ctx context.Context, c *websocket.Conn, p agentproto.Purp
 // session is one control connection: handshake, then requests until either
 // side ends it. ready reports whether the hub accepted this agent.
 func (a *Agent) session(ctx context.Context) (ready bool, err error) {
-	c, err := a.dial(ctx, "/agent/connect")
+	c, raw, err := a.dial(ctx, "/agent/connect")
 	if err != nil {
 		return false, err
 	}
-	defer c.CloseNow()
+	defer drop(c, raw)
 	if err := a.answer(ctx, c, agentproto.Connect, ""); err != nil {
 		if errors.Is(err, errRefused) {
-			c.Close(websocket.StatusPolicyViolation, "")
+			closeWithin(c, raw, websocket.StatusPolicyViolation, func() {})
 		}
 		return false, err
 	}
@@ -150,7 +224,7 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 	}
 	if err != nil {
 		if errors.Is(err, errRefused) {
-			c.Close(websocket.StatusPolicyViolation, "")
+			closeWithin(c, raw, websocket.StatusPolicyViolation, func() {})
 		}
 		return false, err
 	}
@@ -165,13 +239,14 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 	go func() {
 		select {
 		case <-ctx.Done():
-			closeWithin(c, websocket.StatusGoingAway, cancel)
+			closeWithin(c, raw, websocket.StatusGoingAway, cancel)
 		case <-stopped:
 		}
 	}()
 	var handlers sync.WaitGroup
 	defer handlers.Wait()
 	defer cancel()
+	slots := make(chan struct{}, maxHandlers)
 	for {
 		kind, b, err := c.Read(conn)
 		if err != nil {
@@ -179,7 +254,7 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 		}
 		f, derr := agentproto.Decode(b)
 		if kind != websocket.MessageText || derr != nil {
-			c.Close(websocket.StatusPolicyViolation, "")
+			closeWithin(c, raw, websocket.StatusPolicyViolation, cancel)
 			return true, errRefused
 		}
 		switch f.Type {
@@ -190,9 +265,19 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 		if f.ID == "" || len(f.ID) > maxID {
 			continue // nothing to answer to
 		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			// Over the cap: answer here, so a flood never queues goroutines.
+			wctx, wcancel := context.WithTimeout(conn, writeTimeout)
+			_ = c.Write(wctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "result", ID: f.ID, Error: "limit"}))
+			wcancel()
+			continue
+		}
 		handlers.Add(1)
 		go func() {
 			defer handlers.Done()
+			defer func() { <-slots }()
 			res := a.handle(conn, ctx, f)
 			wctx, wcancel := context.WithTimeout(conn, writeTimeout)
 			defer wcancel()
@@ -245,7 +330,9 @@ func (a *Agent) handle(conn, run context.Context, f agentproto.Frame) agentproto
 		if !m.Exists(conn, f.Name) {
 			return fail("not_found")
 		}
-		if err := a.attach(conn, run, f.Name, f.Stream); err != nil {
+		if err := a.attach(conn, run, f.Name, f.Stream); errors.Is(err, errStreams) {
+			return fail("limit")
+		} else if err != nil {
 			return fail("unavailable")
 		}
 		return res

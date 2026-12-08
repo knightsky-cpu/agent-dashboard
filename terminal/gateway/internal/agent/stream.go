@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/shells"
 	"agentdashboard/terminal/gateway/internal/term"
 
 	"github.com/coder/websocket"
@@ -19,33 +20,50 @@ const (
 	// outputRead is one PTY read sent as one binary frame.
 	outputRead = 32 << 10
 	maxSize    = 1000
+	// maxStreams caps the agent's open streams: two viewers per shell.
+	maxStreams = 2 * shells.Max
 )
+
+var errStreams = errors.New("the agent has as many streams open as it allows")
 
 // attach opens one stream to the hub for an existing shell: dial, prove the
 // stream id with the agent key, then pipe in the background until either side
-// ends it. conn bounds the handshake; run bounds the stream's life.
-func (a *Agent) attach(conn, run context.Context, name, stream string) error {
+// ends it. conn bounds the handshake; run bounds the stream's life. A stream
+// holds one of maxStreams slots from before its dial until it ends.
+func (a *Agent) attach(conn, run context.Context, name, stream string) (err error) {
+	select {
+	case a.slots <- struct{}{}:
+	default:
+		return errStreams
+	}
+	release := func() { <-a.slots }
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
 	argv, err := a.config.Shells.Attach(name)
 	if err != nil {
 		return err
 	}
-	c, err := a.dial(conn, "/agent/stream")
+	c, raw, err := a.dial(conn, "/agent/stream")
 	if err != nil {
 		return err
 	}
 	if err := a.answer(conn, c, agentproto.Stream, stream); err != nil {
 		if errors.Is(err, errRefused) {
-			c.Close(websocket.StatusPolicyViolation, "")
+			closeWithin(c, raw, websocket.StatusPolicyViolation, func() {})
 		}
-		c.CloseNow()
+		drop(c, raw)
 		return err
 	}
 	c.SetReadLimit(maxInput)
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &pipe{a: a, c: c, argv: argv, ctx: ctx, cancel: cancel}
+	p := &pipe{a: a, c: c, raw: raw, argv: argv, ctx: ctx, cancel: cancel}
 	a.streams.Add(1)
 	go func() {
 		defer a.streams.Done()
+		defer release()
 		p.run(run)
 	}()
 	return nil
@@ -56,6 +74,7 @@ func (a *Agent) attach(conn, run context.Context, name, stream string) error {
 type pipe struct {
 	a      *Agent
 	c      *websocket.Conn
+	raw    *rawConns
 	argv   []string
 	ctx    context.Context // the read context: cancelling it drops the transport
 	cancel context.CancelFunc
@@ -91,6 +110,9 @@ func (p *pipe) input() websocket.StatusCode {
 	for {
 		kind, b, err := p.c.Read(p.ctx)
 		if err != nil {
+			// The stream is over and the reader may sit mid-frame: a close
+			// handshake now would read the rest with no limit, so drop it.
+			p.raw.Close()
 			return websocket.StatusNormalClosure
 		}
 		if kind == websocket.MessageText {
@@ -182,14 +204,17 @@ func (p *pipe) end(code websocket.StatusCode) {
 		}()
 		go func() {
 			defer p.closing.Done()
-			closeWithin(p.c, code, p.cancel)
+			closeWithin(p.c, p.raw, code, p.cancel)
 		}()
 	})
 }
 
-// closeWithin sends the close frame, then gives the peer closeWindow to answer
-// before cancelling the pending Read, which drops the transport.
-func closeWithin(c *websocket.Conn, code websocket.StatusCode, cancelRead context.CancelFunc) {
+// closeWithin sends the close frame and gives the peer closeWindow to answer.
+// Then it cancels the pending Read and closes the transport itself: the
+// library's close handshake reads with no time limit, and cancelling a Read
+// that is not running closes nothing. With the transport gone the Close
+// returns at once; waiting for it is bounded too, so no goroutine is left.
+func closeWithin(c *websocket.Conn, raw *rawConns, code websocket.StatusCode, cancelRead context.CancelFunc) {
 	done := make(chan struct{})
 	go func() { c.Close(code, ""); close(done) }()
 	timer := time.NewTimer(closeWindow)
@@ -199,4 +224,10 @@ func closeWithin(c *websocket.Conn, code websocket.StatusCode, cancelRead contex
 	case <-timer.C:
 	}
 	cancelRead()
+	raw.Close()
+	timer.Reset(closeWindow)
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
