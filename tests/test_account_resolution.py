@@ -269,6 +269,31 @@ class ResolutionTests(unittest.TestCase):
                     patch.object(pwd, "getpwuid", side_effect=KeyError("synthetic")):
                 self.run_both((0, b"system"))
 
+    def test_fixed_commands_pass_name_and_resolved_executable_to_spawn(self):
+        # Catch target-path argv[0], a missing executable, or a second PATH lookup
+        # at the OS boundary, independent of an interpreter's re-exec behavior.
+        target = self.executable(self.brew, name="multicall")
+        for name in ("claude", "agy"):
+            (self.path / name).symlink_to(target)
+        commands = (
+            ["claude", "auth", "status", "--json"],
+            ["claude", "-p", "/usage", "--output-format", "stream-json",
+             "--verbose", "--no-session-persistence"],
+            ["agy", "usage", "--json"])
+        for argv in commands:
+            for name, runner, spawn_name, error_code in (
+                    ("feed", self.af.subprocess_runner, "run", 127),
+                    ("reader", self.module.CommandRunner(), "Popen", 126)):
+                with self.subTest(argv=argv, runner=name), \
+                        patch.object(self.af.subprocess, spawn_name,
+                                     side_effect=OSError("synthetic spawn refusal")) as spawn:
+                    # Refuse the spawn after recording it: no child, selector or
+                    # process-group double can hide what the runner hands the OS.
+                    self.assertEqual(runner(argv, 2, self.temp / name), (error_code, b""))
+                    self.assertEqual(spawn.call_count, 1)
+                    self.assertEqual(spawn.call_args.args[0], argv)
+                    self.assertEqual(spawn.call_args.kwargs.get("executable"), str(target))
+
     def test_multicall_symlinks_preserve_command_argv0_and_resolved_executable(self):
         # The interpreter is our fake multicall binary. Its C API exposes the
         # actual native argv[0], unlike a shebang script (whose kernel rewrites it).
@@ -280,6 +305,16 @@ class ResolutionTests(unittest.TestCase):
                 "print(json.dumps([ctypes.pythonapi.Py_GetProgramName(), sys.argv[1:]]))\n")
         cwd = self.temp / "multicall"
         cwd.mkdir()
+        probe_name = "account-argv0-probe"
+        probe = self.af.subprocess.run(
+            [probe_name, "-I", "-c", code], executable=str(target),
+            stdin=self.af.subprocess.DEVNULL, stdout=self.af.subprocess.PIPE,
+            stderr=self.af.subprocess.PIPE, cwd=cwd, timeout=2, check=False)
+        self.assertEqual(probe.returncode, 0)
+        program_name, trailing = json.loads(probe.stdout)
+        self.assertEqual(trailing, [])
+        if program_name != probe_name:
+            self.skipTest("interpreter rewrites native argv[0]; spawn arguments are tested separately")
         (cwd / "auth").write_text(code)
         (cwd / "usage").write_text(code)
         owners = {part: 0 for part in (target,) + tuple(target.parents)}
