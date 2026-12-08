@@ -3,8 +3,10 @@ from contextlib import redirect_stderr
 import copy
 import io
 import json
+from pathlib import Path
+import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from tests.test_collector_spool import CollectorCase
 from tests import test_collector_run as run_support
@@ -26,7 +28,33 @@ READING = {
 }
 
 
-class ContractTests(CollectorCase):
+class SyntheticPython:
+    version_info = (3, 9)
+
+    def __getattr__(self, name):
+        return getattr(sys, name)
+
+
+class VitalsCollectorCase(CollectorCase):
+    def setUp(self):
+        # Collector import computes label exclusions from the home directory.
+        home = Path(__file__).resolve().parents[1] / ".tmp/lane-mv/home"
+        with patch("os.path.expanduser", return_value=str(home)):
+            super().setUp()
+        for guard in (
+            patch.object(self.collector.secrets, "token_hex", return_value="a" * 32),
+            patch.object(self.collector, "sys", SyntheticPython()),
+        ):
+            guard.start()
+            self.addCleanup(guard.stop)
+
+
+class ContractTests(VitalsCollectorCase):
+    def test_spool_epoch_is_synthetic(self):
+        self.config()
+        self.assertEqual(self.spool().state["epoch"], "a" * 32)
+        self.assertEqual(self.collector.USER_NAMES, {"home"})
+
     def test_spool_never_writes_a_partially_cleaned_vitals_sample(self):
         self.config()
         writer = self.spool()
@@ -137,7 +165,7 @@ class ContractTests(CollectorCase):
         self.assertEqual(event["source"]["adapter"], "sampler")
 
 
-class VitalsTimerTests(CollectorCase):
+class VitalsTimerTests(VitalsCollectorCase):
     def setUp(self):
         super().setUp()
         self.config()
@@ -152,6 +180,7 @@ class VitalsTimerTests(CollectorCase):
         probe.vitals = Mock(return_value=READING)
         self.assertEqual(self.run_loop(probe, max_loops=31), 0)
         events = self.events()
+        self.assertEqual(events[0]["data"]["python"], "3.9")
         self.assertEqual([e["ts"] for e in events if e["kind"] == "host.vitals"], [1000 + n for n in range(31)])
         self.assertEqual([e["ts"] for e in events if e["kind"] == "host.sample"], [1000, 1015, 1030])
         self.assertEqual(probe.vitals.call_count, 31)
