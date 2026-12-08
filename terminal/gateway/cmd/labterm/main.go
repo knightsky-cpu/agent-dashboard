@@ -1,0 +1,244 @@
+// Command labterm is the lab terminal gateway.
+//
+//	labterm serve --listen 127.0.0.1:PORT --host NAME[:PORT] --state-dir DIR [--web DIR] [--machine NAME]
+//	labterm admin bootstrap|kill|clear-kill|reset|status [--state-dir DIR]
+//
+// serve listens on loopback only; `tailscale serve` is the only way in.
+// admin talks to the running gateway through its private socket in the state
+// folder: this is how the owner reads a first-enrollment code, on this machine.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/admin"
+	"agentdashboard/terminal/gateway/internal/api"
+	"agentdashboard/terminal/gateway/internal/audit"
+	"agentdashboard/terminal/gateway/internal/device"
+	"agentdashboard/terminal/gateway/internal/session"
+	"agentdashboard/terminal/gateway/internal/shells"
+	"agentdashboard/terminal/gateway/internal/webauthn"
+	"agentdashboard/terminal/gateway/internal/wsterm"
+)
+
+type serveConfig struct {
+	listen, host, stateDir, web, machine string
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: labterm serve … | labterm admin <command>")
+		return 2
+	}
+	switch args[0] {
+	case "serve":
+		c, err := parseServe(args[1:])
+		if err != nil {
+			fmt.Fprintln(stderr, "labterm:", err)
+			return 2
+		}
+		if err := serve(c, stderr); err != nil {
+			fmt.Fprintln(stderr, "labterm:", err)
+			return 1
+		}
+		return 0
+	case "admin":
+		command, dir, err := parseAdmin(args[1:])
+		if err != nil {
+			fmt.Fprintln(stderr, "labterm:", err)
+			return 2
+		}
+		reply, err := admin.Client(filepath.Join(dir, "admin.sock"), command)
+		if err != nil {
+			fmt.Fprintln(stderr, "labterm:", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, reply)
+		return 0
+	}
+	fmt.Fprintln(stderr, "labterm: unknown command")
+	return 2
+}
+
+func parseServe(args []string) (serveConfig, error) {
+	var c serveConfig
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&c.listen, "listen", "", "loopback address and port")
+	fs.StringVar(&c.host, "host", "", "tailnet HTTPS name, with its port if not 443")
+	fs.StringVar(&c.stateDir, "state-dir", "", "private state folder")
+	fs.StringVar(&c.web, "web", "", "page folder")
+	fs.StringVar(&c.machine, "machine", "", "this machine's display name")
+	if err := fs.Parse(args); err != nil {
+		return c, err
+	}
+	if fs.NArg() != 0 {
+		return c, errors.New("unexpected arguments")
+	}
+	host, port, err := net.SplitHostPort(c.listen)
+	ip := net.ParseIP(host)
+	n, perr := strconv.Atoi(port)
+	if err != nil || ip == nil || !ip.IsLoopback() || perr != nil || n < 1 || n > 65535 {
+		return c, errors.New("--listen must be a loopback IP address and port")
+	}
+	u, err := url.Parse("https://" + c.host)
+	if c.host == "" || err != nil || u.Host != c.host || u.Hostname() == "" || u.User != nil || strings.ContainsAny(c.host, "/@ ") {
+		return c, errors.New("--host must be a host name, with an optional port")
+	}
+	if !filepath.IsAbs(c.stateDir) || (c.web != "" && !filepath.IsAbs(c.web)) {
+		return c, errors.New("--state-dir and --web must be absolute paths")
+	}
+	if c.machine == "" {
+		c.machine, _ = os.Hostname()
+	}
+	return c, nil
+}
+
+func parseAdmin(args []string) (command, dir string, err error) {
+	if len(args) == 0 {
+		return "", "", errors.New("admin needs a command")
+	}
+	command = args[0]
+	switch command {
+	case "bootstrap", "kill", "clear-kill", "reset", "status":
+	default:
+		return "", "", errors.New("unknown admin command")
+	}
+	fs := flag.NewFlagSet("admin", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	home, _ := os.UserHomeDir()
+	fs.StringVar(&dir, "state-dir", filepath.Join(home, ".local", "state", "labterm"), "private state folder")
+	if err := fs.Parse(args[1:]); err != nil {
+		return "", "", err
+	}
+	if fs.NArg() != 0 || !filepath.IsAbs(dir) {
+		return "", "", errors.New("bad admin arguments")
+	}
+	return command, dir, nil
+}
+
+// prepareStateDir creates the folder 0700, or accepts an existing one only if
+// it is a real directory owned by this user and closed to everyone else.
+func prepareStateDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		return os.Chmod(dir, 0o700)
+	}
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ok || st.Uid != uint32(os.Getuid()) || info.Mode().Perm()&0o077 != 0 {
+		return errors.New("state folder must be a 0700 directory owned by this user")
+	}
+	return nil
+}
+
+func serve(c serveConfig, stderr io.Writer) error {
+	if err := prepareStateDir(c.stateDir); err != nil {
+		return err
+	}
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		return errors.New("tmux not found")
+	}
+	if tmux, err = filepath.Abs(tmux); err != nil {
+		return err
+	}
+	me, err := user.Current()
+	if err != nil || !filepath.IsAbs(me.HomeDir) {
+		return errors.New("cannot find this user's home folder")
+	}
+	shell := os.Getenv("SHELL")
+	if !filepath.IsAbs(shell) {
+		shell = "/bin/sh"
+	}
+	logFile, err := os.OpenFile(filepath.Join(c.stateDir, "audit.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer logFile.Close()
+	log, err := audit.New(logFile, nil, nil)
+	if err != nil {
+		return err
+	}
+	origin := "https://" + c.host
+	u, _ := url.Parse(origin)
+	table, err := session.New(session.Config{AbsoluteTTL: 24 * time.Hour, IdleTTL: 4 * time.Hour, TicketTTL: 30 * time.Second, BootstrapTTL: 10 * time.Minute, BootstrapAttempts: 5, Audit: log})
+	if err != nil {
+		return err
+	}
+	registry, err := device.New(device.Config{Sessions: table, WebAuthn: webauthn.Config{RPID: u.Hostname(), Origin: origin}, Audit: log})
+	if err != nil {
+		return err
+	}
+	bridge, err := wsterm.New(origin, table)
+	if err != nil {
+		return err
+	}
+	table.OnEnd(bridge.End)
+	manager, err := shells.New(shells.Config{Tmux: tmux, Home: me.HomeDir, LoginShell: shell})
+	if err != nil {
+		return err
+	}
+	gateway, err := api.New(api.Config{Host: c.host, Machine: c.machine, Web: c.web, Sessions: table, Devices: registry, Bridge: bridge, Shells: manager})
+	if err != nil {
+		return err
+	}
+	control, err := admin.Serve(filepath.Join(c.stateDir, "admin.sock"), admin.Commands{
+		Bootstrap: table.NewBootstrap,
+		Kill:      registry.Kill,
+		ClearKill: registry.ClearKill,
+		Reset:     registry.Reset,
+		Status: func() string {
+			n := registry.Counts()
+			return fmt.Sprintf("devices=%d revoked=%d passkeys=%d killed=%t", n.Devices, n.Revoked, n.Passkeys, n.Killed)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	defer control.Close()
+	listener, err := net.Listen("tcp", c.listen)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: gateway, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	fmt.Fprintln(stderr, "labterm: listening on", c.listen, "for", origin)
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = gateway.Close(shutdown)
+	return server.Shutdown(shutdown)
+}

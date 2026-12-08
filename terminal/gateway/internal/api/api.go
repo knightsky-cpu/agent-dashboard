@@ -1,0 +1,458 @@
+// Package api connects the terminal gateway's authorization libraries.
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/device"
+	"agentdashboard/terminal/gateway/internal/gate"
+	"agentdashboard/terminal/gateway/internal/session"
+	"agentdashboard/terminal/gateway/internal/shells"
+	"agentdashboard/terminal/gateway/internal/term"
+	"agentdashboard/terminal/gateway/internal/webauthn"
+	"agentdashboard/terminal/gateway/internal/wsterm"
+)
+
+const TicketTTL = 30 * time.Second
+const StepWindow = 5 * time.Minute
+
+type Config struct {
+	Host, Machine, Web string
+	Sessions           *session.Table
+	Devices            *device.Registry
+	Bridge             *wsterm.Bridge
+	Shells             *shells.Manager
+	Now                func() time.Time
+	Start              func(context.Context, []string, term.Options) (wsterm.Terminal, error)
+}
+type ticketBinding struct {
+	session, shell string
+	expires        time.Time
+}
+type API struct {
+	config    Config
+	handler   http.Handler
+	routes    map[string][]string
+	passkeyMu sync.Mutex
+	mu        sync.Mutex
+	tickets   map[[32]byte]ticketBinding
+	assets    map[string]asset
+}
+
+func New(c Config) (*API, error) {
+	u, err := url.Parse("https://" + c.Host)
+	if err != nil || u.Host != c.Host || u.Hostname() == "" || c.Sessions == nil || c.Devices == nil || c.Bridge == nil || c.Shells == nil {
+		return nil, errors.New("invalid API configuration")
+	}
+	if _, err := webauthn.NewVerifier(webauthn.Config{RPID: u.Hostname(), Origin: "https://" + c.Host}); err != nil {
+		return nil, errors.New("invalid API host")
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	if c.Start == nil {
+		c.Start = func(ctx context.Context, args []string, o term.Options) (wsterm.Terminal, error) {
+			return term.Start(ctx, args, o)
+		}
+	}
+	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), routes: map[string][]string{
+		"/": {"GET"}, "/api/enroll/begin": {"POST"}, "/api/challenge": {"POST"}, "/api/enroll/finish": {"POST"}, "/api/stepup/finish": {"POST"}, "/api/passkeys/add": {"POST"}, "/api/me": {"GET"}, "/api/devices": {"GET"}, "/api/devices/revoke": {"POST"}, "/api/shells": {"GET", "POST"}, "/api/shells/end": {"POST"}, "/api/ticket": {"POST"}, "/ws": {"GET"}, "/api/pair/mint": {"POST"}, "/api/pair/redeem": {"POST"}, "/api/pair/finish": {"POST"},
+	}}
+	if a.assets, err = loadAssets(c.Web); err != nil {
+		return nil, err
+	}
+	for route := range a.assets {
+		a.routes[route] = []string{"GET"}
+	}
+	a.handler, err = gate.New(gate.Config{Hosts: []string{c.Host}, Origin: "https://" + c.Host, Routes: a.routes, MaxBodyBytes: 32768}, http.HandlerFunc(a.dispatch))
+	if err != nil {
+		return nil, err
+	}
+	c.Sessions.OnEnd(func(id string) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for key, t := range a.tickets {
+			if t.session == id {
+				delete(a.tickets, key)
+			}
+		}
+	})
+	return a, nil
+}
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.handler.ServeHTTP(w, r) }
+func (a *API) Close(ctx context.Context) error                  { return a.config.Bridge.Shutdown(ctx) }
+func reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+func refuse(w http.ResponseWriter, status int, code string) {
+	reply(w, status, map[string]string{"error": code})
+}
+func registryError(w http.ResponseWriter, err error) {
+	switch err.Error() {
+	case "device: killed":
+		refuse(w, 503, "killed")
+	case "device: stale step-up":
+		refuse(w, 403, "stepup_required")
+	case "device: passkey limit", "device: key limit", "device: pairing limit", "device: challenge limit":
+		refuse(w, 409, "limit")
+	default:
+		refuse(w, 403, "forbidden")
+	}
+}
+
+type payload struct {
+	Code              string `json:"code"`
+	Grant             string `json:"grant"`
+	Ceremony          string `json:"ceremony"`
+	Label             string `json:"label"`
+	Challenge         string `json:"challenge"`
+	ClientDataJSON    string `json:"clientDataJSON"`
+	AttestationObject string `json:"attestationObject"`
+	CredentialID      string `json:"credentialId"`
+	AuthenticatorData string `json:"authenticatorData"`
+	Signature         string `json:"signature"`
+	Target            string `json:"target"`
+	Name              string `json:"name"`
+	Shell             string `json:"shell"`
+}
+
+func bin(s string) ([]byte, error) {
+	b, e := base64.RawURLEncoding.Strict().DecodeString(s)
+	if e != nil || s == "" || base64.RawURLEncoding.EncodeToString(b) != s {
+		return nil, errors.New("bad binary")
+	}
+	return b, nil
+}
+func encode(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
+	if a.config.Devices.Counts().Killed {
+		refuse(w, 503, "killed")
+		return
+	}
+	var p payload
+	if r.Method == "POST" {
+		d := json.NewDecoder(r.Body)
+		d.DisallowUnknownFields()
+		if d.Decode(&p) != nil {
+			refuse(w, 400, "bad_request")
+			return
+		}
+	}
+	path := r.URL.Path
+	public := path == "/" || strings.HasPrefix(path, "/assets/")
+	byGrant := path == "/api/enroll/begin" || path == "/api/enroll/finish" || path == "/api/pair/redeem" || path == "/api/pair/finish" || path == "/api/challenge" && p.Grant != ""
+	var item session.Session
+	if !public && !byGrant {
+		id, _ := gate.SessionCookie(r)
+		if !a.config.Sessions.Touch(id) {
+			refuse(w, 401, "unauthorized")
+			return
+		}
+		var ok bool
+		item, ok = a.config.Sessions.Get(id)
+		if !ok {
+			refuse(w, 401, "unauthorized")
+			return
+		}
+	}
+	if public {
+		file, ok := a.assets[path]
+		if !ok {
+			refuse(w, 404, "not_found")
+			return
+		}
+		w.Header().Set("Content-Type", file.ctype)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(file.body)
+		return
+	}
+	switch path {
+	case "/api/enroll/begin":
+		g, e := a.config.Devices.BeginEnrollment(p.Code)
+		if e != nil {
+			registryError(w, e)
+			return
+		}
+		reply(w, 200, map[string]any{"grant": g})
+	case "/api/challenge":
+		a.challenge(w, p, item)
+	case "/api/enroll/finish":
+		a.finish(w, p, false)
+	case "/api/pair/redeem":
+		g, e := a.config.Devices.RedeemPairingCode(p.Code)
+		if e != nil {
+			registryError(w, e)
+			return
+		}
+		reply(w, 200, map[string]any{"grant": g})
+	case "/api/pair/finish":
+		a.finish(w, p, true)
+	case "/api/pair/mint":
+		code, e := a.config.Devices.MintPairingCode(item.ID)
+		if e != nil {
+			registryError(w, e)
+			return
+		}
+		reply(w, 200, map[string]any{"code": code, "expiresAt": a.config.Now().Add(2 * time.Minute).UnixMilli()})
+	case "/api/stepup/finish":
+		a.stepup(w, p, item)
+	case "/api/passkeys/add":
+		a.addPasskey(w, p, item)
+	case "/api/me":
+		d, ok := a.config.Devices.DeviceInfo(item.DeviceID)
+		if !ok || d.Revoked {
+			refuse(w, 401, "unauthorized")
+			return
+		}
+		var until any
+		if !item.StepUp.IsZero() {
+			until = item.StepUp.Add(StepWindow).UnixMilli()
+		}
+		reply(w, 200, map[string]any{"device": map[string]any{"id": d.ID, "label": d.Label}, "stepUpFresh": a.config.Devices.StepUpFresh(item.ID, StepWindow), "stepUpUntil": until, "machine": a.config.Machine})
+	case "/api/devices":
+		list := make([]any, 0)
+		for _, d := range a.config.Devices.Devices() {
+			if !d.Revoked {
+				list = append(list, map[string]any{"id": d.ID, "label": d.Label, "created": d.Created.UnixMilli(), "self": d.ID == item.DeviceID, "passkeys": d.Passkeys})
+			}
+		}
+		reply(w, 200, map[string]any{"devices": list})
+	case "/api/devices/revoke":
+		if e := a.config.Devices.Revoke(item.ID, p.Target); e != nil {
+			registryError(w, e)
+			return
+		}
+		reply(w, 204, nil)
+	case "/api/shells", "/api/shells/end", "/api/ticket":
+		if r.Method == "POST" && !a.config.Devices.StepUpFresh(item.ID, StepWindow) {
+			refuse(w, 403, "stepup_required")
+			return
+		}
+		a.shellRoute(w, r, p, item)
+	case "/ws":
+		a.socket(w, r, item)
+	default:
+		refuse(w, 404, "not_found")
+	}
+}
+func (a *API) challenge(w http.ResponseWriter, p payload, item session.Session) {
+	if p.Grant != "" && p.Ceremony != "register" {
+		refuse(w, 403, "forbidden")
+		return
+	}
+	b := device.Binding{SessionID: item.ID, GrantID: p.Grant}
+	ch, e := a.config.Devices.Challenge(b, device.Ceremony(p.Ceremony))
+	if e != nil {
+		registryError(w, e)
+		return
+	}
+	host, _ := url.Parse("https://" + a.config.Host)
+	rp := host.Hostname()
+	o := map[string]any{"challenge": encode(ch), "rpId": rp, "timeoutMs": 60000, "userVerification": "required"}
+	if p.Ceremony == "register" {
+		handle := make([]byte, 16)
+		if _, e := io.ReadFull(rand.Reader, handle); e != nil {
+			refuse(w, 403, "forbidden")
+			return
+		}
+		label := "New device"
+		if d, ok := a.config.Devices.DeviceInfo(item.DeviceID); ok {
+			label = d.Label
+		}
+		o["rp"] = map[string]any{"id": rp, "name": "Lab terminal"}
+		o["user"] = map[string]any{"id": encode(handle), "name": "lab-terminal · " + label, "displayName": label}
+		o["pubKeyCredParams"] = []any{map[string]any{"type": "public-key", "alg": -7}}
+		o["attestation"] = "none"
+	}
+	if p.Ceremony == "assert" {
+		list := make([]any, 0)
+		for _, id := range a.config.Devices.CredentialIDs(item.DeviceID) {
+			list = append(list, map[string]any{"type": "public-key", "id": encode(id)})
+		}
+		o["allowCredentials"] = list
+	}
+	reply(w, 200, o)
+}
+func (a *API) finish(w http.ResponseWriter, p payload, pair bool) {
+	ch, e := bin(p.Challenge)
+	cd, e2 := bin(p.ClientDataJSON)
+	ao, e3 := bin(p.AttestationObject)
+	if e != nil || e2 != nil || e3 != nil {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	var d device.Device
+	var item session.Session
+	if pair {
+		d, item, e = a.config.Devices.FinishPairing(p.Grant, p.Label, ch, cd, ao)
+	} else {
+		d, item, e = a.config.Devices.FinishEnrollment(p.Grant, p.Label, ch, cd, ao)
+	}
+	if e != nil {
+		registryError(w, e)
+		return
+	}
+	gate.SetSessionCookie(w, item.ID, 0)
+	reply(w, 200, map[string]any{"device": map[string]any{"id": d.ID, "label": d.Label}})
+}
+
+func (a *API) stepup(w http.ResponseWriter, p payload, item session.Session) {
+	ch, e := bin(p.Challenge)
+	id, e2 := bin(p.CredentialID)
+	cd, e3 := bin(p.ClientDataJSON)
+	ad, e4 := bin(p.AuthenticatorData)
+	sig, e5 := bin(p.Signature)
+	if e != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	next, e := a.config.Devices.StepUp(item.ID, ch, id, cd, ad, sig)
+	if e != nil {
+		registryError(w, e)
+		return
+	}
+	gate.SetSessionCookie(w, next.ID, 0)
+	reply(w, 200, map[string]any{"stepUpUntil": next.StepUp.Add(StepWindow).UnixMilli()})
+}
+func (a *API) addPasskey(w http.ResponseWriter, p payload, item session.Session) {
+	if !a.config.Devices.StepUpFresh(item.ID, StepWindow) {
+		refuse(w, 403, "stepup_required")
+		return
+	}
+	ch, e := bin(p.Challenge)
+	cd, e2 := bin(p.ClientDataJSON)
+	ao, e3 := bin(p.AttestationObject)
+	if e != nil || e2 != nil || e3 != nil {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	a.passkeyMu.Lock()
+	defer a.passkeyMu.Unlock()
+	d, ok := a.config.Devices.DeviceInfo(item.DeviceID)
+	if !ok || d.Revoked {
+		refuse(w, 403, "forbidden")
+		return
+	}
+	if d.Passkeys >= 2 {
+		refuse(w, 409, "limit")
+		return
+	}
+	if e := a.config.Devices.AddPasskey(item.ID, ch, cd, ao); e != nil {
+		registryError(w, e)
+		return
+	}
+	reply(w, 204, nil)
+}
+
+func shellError(w http.ResponseWriter, e error) {
+	switch {
+	case errors.Is(e, shells.ErrName):
+		refuse(w, 400, "bad_request")
+	case errors.Is(e, shells.ErrLimit):
+		refuse(w, 409, "limit")
+	case errors.Is(e, shells.ErrNotFound):
+		refuse(w, 404, "not_found")
+	default:
+		refuse(w, 403, "forbidden")
+	}
+}
+func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item session.Session) {
+	switch r.URL.Path {
+	case "/api/shells":
+		if r.Method == "GET" {
+			list, e := a.config.Shells.List(r.Context())
+			if e != nil {
+				shellError(w, e)
+				return
+			}
+			reply(w, 200, map[string]any{"machine": a.config.Machine, "max": shells.Max, "shells": list})
+			return
+		}
+		name, e := a.config.Shells.Create(r.Context(), p.Name)
+		if e != nil {
+			shellError(w, e)
+			return
+		}
+		reply(w, 201, map[string]any{"name": name})
+	case "/api/shells/end":
+		if e := a.config.Shells.End(r.Context(), p.Name); e != nil {
+			shellError(w, e)
+			return
+		}
+		reply(w, 204, nil)
+	case "/api/ticket":
+		if !shells.Valid(p.Shell) {
+			refuse(w, 400, "bad_request")
+			return
+		}
+		if !a.config.Shells.Exists(r.Context(), p.Shell) {
+			refuse(w, 404, "not_found")
+			return
+		}
+		value, e := a.config.Sessions.MintTicket(item.ID)
+		if e != nil {
+			refuse(w, 409, "limit")
+			return
+		}
+		expires := a.config.Now().Add(TicketTTL)
+		a.mu.Lock()
+		for k, t := range a.tickets {
+			if !a.config.Now().Before(t.expires) {
+				delete(a.tickets, k)
+			}
+		}
+		a.tickets[sha256.Sum256([]byte(value))] = ticketBinding{item.ID, p.Shell, expires}
+		a.mu.Unlock()
+		reply(w, 200, map[string]any{"ticket": value, "expiresAt": expires.UnixMilli()})
+	}
+}
+func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Session) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["ticket"]) != 1 || len(q["shell"]) != 1 || len(q) != 2 {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	value, name := q.Get("ticket"), q.Get("shell")
+	// Burn the table ticket on every presentation, including a wrong shell.
+	used := a.config.Sessions.UseTicket(item.ID, value)
+	key := sha256.Sum256([]byte(value))
+	a.mu.Lock()
+	binding, ok := a.tickets[key]
+	delete(a.tickets, key)
+	a.mu.Unlock()
+	if !used || !ok || binding.session != item.ID || binding.shell != name || !a.config.Now().Before(binding.expires) {
+		refuse(w, 403, "forbidden")
+		return
+	}
+	if !a.config.Devices.StepUpFresh(item.ID, StepWindow) {
+		refuse(w, 403, "stepup_required")
+		return
+	}
+	if !a.config.Shells.Exists(r.Context(), name) {
+		refuse(w, 404, "not_found")
+		return
+	}
+	argv, e := a.config.Shells.Attach(name)
+	if e != nil {
+		shellError(w, e)
+		return
+	}
+	terminal := newLazy(r.Context(), argv, a.config.Start)
+	defer terminal.Close()
+	a.config.Bridge.Handler(item.ID, terminal).ServeHTTP(w, r)
+}
