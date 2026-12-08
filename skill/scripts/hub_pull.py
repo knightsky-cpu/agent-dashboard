@@ -105,6 +105,7 @@ class Puller:
         self.store = store
         self.machines = list(machines)
         self.runner = runner
+        self.tailnet = None
         self.interval = interval
         self.clock = time.time if clock is None else clock
         self.last_housekeeping = self.clock()
@@ -212,6 +213,11 @@ class Puller:
                 delay = self.tick(now)
             except Exception:
                 delay = max(0.5, self.interval)
+            if self.tailnet is not None:
+                try:
+                    self.tailnet.tick(now)
+                except Exception:
+                    pass
             if now - self.last_housekeeping >= 600:
                 self.last_housekeeping = now
                 try:

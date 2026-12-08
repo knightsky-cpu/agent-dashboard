@@ -1,4 +1,7 @@
 """Private SQLite storage for validated collector envelopes (Python 3.9)."""
+from collections import deque
+from contextlib import contextmanager
+import copy
 import importlib.util
 import json
 import math
@@ -25,7 +28,7 @@ HOST_PATTERN = r"[a-z0-9-]{1,32}"
 EPOCH_PATTERN = r"[0-9a-f]{32}"
 SAMPLE_KEYS = {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct",
                "mem_note", "procs", "sys"}
-COLLECTOR_KINDS = {"git.worktrees", "collector.start", "heartbeat", "host.sample", "proc.start", "proc.exit",
+COLLECTOR_KINDS = {"git.worktrees", "collector.start", "heartbeat", "host.sample", "host.vitals", "proc.start", "proc.exit",
                    "session.start", "session.update", "session.end", "turn.start", "turn.end",
                    "token.usage", "compaction", "adapter.unsupported", "tool.start", "tool.end",
                    "subagent.start", "subagent.stop", "message.send", "approval.wait",
@@ -221,7 +224,46 @@ def _worktree_links(data):
                     raise ValueError("invalid worktree link")
 
 
+def _vitals_data(data):
+    """Reject a malformed reading atomically; never carry arbitrary text."""
+    nonnegative = lambda value: _number(value) and value >= 0
+    integer = lambda value: _integer(value) and 0 <= value < 2 ** 63
+    pct = lambda value: _number(value) and 0 <= value <= 100
+    def array(check, cap, exact=False):
+        return lambda value: (isinstance(value, list) and
+            (len(value) == cap if exact else len(value) <= cap) and all(check(v) for v in value))
+    schema = {
+        "v": lambda value: type(value) is int and value == 1,
+        "cpu": {"pct": pct, "cores": array(pct, 256), "mhz": integer},
+        "mem": {"used": integer, "total": integer, "pressure": lambda v: v in ("normal", "warn", "critical"),
+                "swap_used": integer, "swap_total": integer},
+        "disk": {key: integer for key in ("used", "total", "read_bps", "write_bps")},
+        "net": {"rx_bps": integer, "tx_bps": integer},
+        "temp": {"cpu_c": _number, "gpu_c": _number, "fans_rpm": array(integer, 8)},
+        "gpu": {"kind": lambda v: v in ("nvidia", "amd", "none"),
+                "util_pct": lambda v: _integer(v) and 0 <= v <= 100,
+                "vram_used": integer, "vram_total": integer},
+        "power": {"w": nonnegative, "source": lambda v: v in ("gpu", "package", "battery")},
+        "battery": {"pct": pct, "charging": lambda v: type(v) is bool},
+        "gw_ms": nonnegative, "uptime_s": integer, "load": array(nonnegative, 3, exact=True)}
+    def check(value, fields):
+        if not isinstance(value, dict) or set(value) - set(fields):
+            raise ValueError("invalid vitals fields")
+        for key, item in value.items():
+            if item is None and key != "v":
+                continue
+            rule = fields[key]
+            if isinstance(rule, dict):
+                check(item, rule)
+            elif not rule(item):
+                raise ValueError("invalid vitals value")
+    check(data, schema)
+    return copy.deepcopy(data)
+
+
 def _data(kind, data, adapter=None):
+    if kind == "host.vitals":
+        return _vitals_data(data)
     if kind == "git.worktrees":
         if adapter != "sampler":
             raise ValueError("invalid worktree source")
@@ -379,6 +421,7 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.parent.chmod(0o700)
         self.lock = threading.RLock()
+        self.vitals = {}
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         path.chmod(0o600)
         self.db.row_factory = sqlite3.Row
@@ -427,6 +470,18 @@ class Store:
         self.db.execute("UPDATE hosts SET last_error = ? WHERE host_id = ?", (kind, host_id))
 
     def _insert(self, event, now, serialized=None):
+        if event["kind"] == "host.vitals":
+            # Reserve a durable id, never a durable sensor payload. The allocator
+            # also prevents id reuse after a restart or a history prune.
+            row = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchone()
+            event_id = (row[0] if row else 0) + 1
+            if row:
+                self.db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='events'", (event_id,))
+            else:
+                self.db.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('events', ?)", (event_id,))
+            self.vitals.setdefault(event["host_id"], deque(maxlen=150)).append(
+                dict(event, id=event_id, ts_ingest=now))
+            return 1
         return self.db.execute("""
             INSERT OR IGNORE INTO events
                 (host_id, epoch, host_seq, kind, ts_host, ts_ingest, provenance, body)
@@ -483,6 +538,22 @@ class Store:
             WHERE excluded.source = 'session' OR excluded.host_seq > latest_accounts.host_seq""",
             (event["host_id"], data["provider"], data["source"], event["host_seq"], _json(data)))
 
+    @contextmanager
+    def _ingest_transaction(self, host_id):
+        # Memory publication and SQL cursor/id allocation form one transaction.
+        with self.lock:
+            before = self.vitals.get(host_id)
+            before = deque(before, maxlen=150) if before is not None else None
+            try:
+                with self.db:
+                    yield
+            except BaseException:
+                if before is None:
+                    self.vitals.pop(host_id, None)
+                else:
+                    self.vitals[host_id] = before
+                raise
+
     def ingest(self, host_id, header, raw_lines, since, now):
         _validate_host_id(host_id)
         try:
@@ -529,13 +600,14 @@ class Store:
                 if _integer(seq) and since < seq <= header["last_seq"]:
                     previous = max(previous, seq)
 
-        with self.lock, self.db:
+        with self._ingest_transaction(host_id):
             self._ensure_host(host_id, now)
             host = self.db.execute("SELECT * FROM hosts WHERE host_id = ?", (host_id,)).fetchone()
             changed = host["epoch"] is not None and host["epoch"] != header["epoch"]
             self.db.execute("UPDATE hosts SET epoch = ?, boot_id = ? WHERE host_id = ?",
                             (header["epoch"], header["boot_id"], host_id))
             if changed:
+                self.vitals.pop(host_id, None)
                 self.db.execute("DELETE FROM latest_accounts WHERE host_id = ?", (host_id,))
                 self.db.execute("""UPDATE hosts SET last_seq = 0, latest_sample = NULL,
                     latest_sample_seq = NULL, latest_sample_ts = NULL,
@@ -552,6 +624,15 @@ class Store:
             inserted = 0
             for body, serialized, sample in prepared:
                 seq = body["host_seq"]
+                # Pull cursors survive restarts even though vitals do not.
+                if any(event["host_seq"] == seq for event in self.vitals.get(host_id, ())):
+                    continue
+                if body["kind"] == "host.vitals":
+                    if seq <= (0 if changed else host["last_seq"]):
+                        continue
+                    if self.db.execute("SELECT 1 FROM events WHERE host_id=? AND epoch=? AND host_seq=?",
+                                       (host_id, body["epoch"], seq)).fetchone():
+                        continue
                 count = self._insert(body, now, serialized)
                 inserted += count
                 if count:
@@ -618,6 +699,7 @@ class Store:
                     stale_since = (row["last_ok"] + 3 * interval
                                    if row["last_ok"] is not None else row["stale_since"])
                 hosts[row["host_id"]] = {
+                    "vitals": copy.deepcopy(list(self.vitals.get(row["host_id"], ()))),
                     "last_seq": row["last_seq"], "stale": stale, "stale_since": stale_since,
                     "offset_s": row["offset_s"],
                     "worktrees": json.loads(row["latest_worktrees"])
@@ -630,7 +712,7 @@ class Store:
                 if row["host_id"] in hosts:
                     hosts[row["host_id"]].setdefault("accounts", {}).setdefault(row["provider"], {})[
                         row["source"]] = json.loads(row["body"])
-            maximum = self.db.execute("SELECT MAX(id) FROM events").fetchone()[0] or 0
+            maximum = self.id_range()[1]
             return {"last_id": maximum, "store_id": self.store_id(), "hosts": hosts}
 
     def events_since(self, since, limit):
@@ -639,10 +721,21 @@ class Store:
                     for row in self.db.execute("SELECT id, ts_ingest, body FROM events "
                                                "WHERE id > ? ORDER BY id LIMIT ?", (since, limit))]
 
+    def stream_events_since(self, since, limit):
+        with self.lock:
+            events = self.events_since(since, limit)
+            events.extend(copy.deepcopy(event) for series in self.vitals.values()
+                          for event in series if event["id"] > since)
+            return sorted(events, key=lambda event: event["id"])[:limit]
+
     def id_range(self):
         with self.lock:
             row = self.db.execute("SELECT MIN(id), MAX(id) FROM events").fetchone()
-            return row[0] or 0, row[1] or 0
+            ids = [series[0]["id"] for series in self.vitals.values() if series]
+            if row[0] is not None:
+                ids.append(row[0])
+            maxima = [series[-1]["id"] for series in self.vitals.values() if series]
+            return min(ids) if ids else 0, max(maxima + [row[1] or 0])
 
     def rollup(self, now):
         with self.lock, self.db:
