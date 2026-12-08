@@ -109,3 +109,18 @@ Files: those of PH1, plus `skill/scripts/build.py` and `skill/assets/template.ht
 11. **F11:** cover the lowercase `t` mutant (M07), add `flush=True` to the log line, and repaint when an id switches between a lab machine and a presence entry.
 
 Re-run every mutant in review 110's scripts on scratch copies and list each as killed. Report to `.tmp/lane-ph/report-ph1c.md`.
+
+## Pass PH1d · review 115's test gaps (lane PH; full bar; tests only)
+
+Base PH1c as committed (`29b1f24`). Files: `tests/test_presence.py`, `tests/js/ops-presence.test.mjs` and `tests/js/classic-presence.test.mjs` only. Review 115 found the code correct. Its scripts are in `.tmp/lane-ph/evidence/review-115/`; replay every mutant.
+
+1. **F1 (P22):** a tailscale child killed by a signal (negative return code) gives status "unknown". Use a real child that kills itself with SIGTERM or SIGKILL.
+2. **F2 (P01):** assert the literal binary order, `/Applications/Tailscale.app/Contents/MacOS/Tailscale` and then `tailscale`, against a constant written in the test, never against `BINARIES` itself.
+3. **F3 (J04):** offline with a null `last_seen` renders exactly "Offline", with no " · last seen" suffix. Assert the exact status text.
+4. **Minor:**
+   - F4 (S09, S12, S13): the presence switch clears pulses, breaks and unknown entries, using a fresh machine that really has a pulse queued;
+   - F5 (P103): offsets with hour 09 and 19 are accepted;
+   - F6 (P18): the read chunk never exceeds 65536 bytes;
+   - F7 (J12a, J12b, F7b): `liveAt` and `checked` differ in the test, and a phone listed before an uncoloured lab machine does not shift the lab machine's colour.
+
+Report to `.tmp/lane-ph/report-ph1d.md`.
