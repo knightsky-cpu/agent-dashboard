@@ -104,3 +104,24 @@ export function circleHitsBox(c, b) {
   const nx = Math.max(b.x, Math.min(c.x, b.x + b.w)), ny = Math.max(b.y, Math.min(c.y, b.y + b.h));
   return Math.hypot(c.x - nx, c.y - ny) < c.r - 0.01;
 }
+
+// PW4b: the real-shaped lab (tests/fixtures/p4/live-crowded.json, from make_crowded.py), run through the page's own
+// store reducer exactly as the dev server feeds it: /live.json, then /snapshot, then /history. CROWDED_NOW is a few
+// seconds after the newest event, so the failed tool is still fresh.
+import { readFileSync as readFixture } from 'node:fs';
+import vmFixture from 'node:vm';
+import { initial as initialState, reduce as reduceState } from '../../skill/assets/ops/js/store.js';
+export const CROWDED = JSON.parse(readFixture(new URL('../fixtures/p4/live-crowded.json', import.meta.url), 'utf8'));
+export const CROWDED_NOW = Math.round(CROWDED.events.at(-1).ts_ingest * 1000) + 3000;
+const statusDeps = (() => {
+  const template = readFixture(new URL('../../skill/assets/template.html', import.meta.url), 'utf8');
+  const begin = '// @pure:status begin', end = '// @pure:status end';
+  const block = template.slice(template.indexOf(begin) + begin.length, template.indexOf(end));
+  return vmFixture.runInContext(block + '\n;({ liveStatus, liveBasis, badgeParts })', vmFixture.createContext({ LIVE: true }));
+})();
+export function crowdedState(now = CROWDED_NOW) {
+  let s = reduceState(initialState(), { type: 'live', body: structuredClone(CROWDED.live), now: now - 2000 }, statusDeps);
+  s = reduceState(s, { type: 'collector', on: true }, statusDeps);
+  s = reduceState(s, { type: 'snapshot', body: structuredClone(CROWDED.snapshot), now }, statusDeps);
+  return reduceState(s, { type: 'history', body: { events: structuredClone(CROWDED.events) }, now }, statusDeps);
+}

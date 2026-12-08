@@ -52,6 +52,7 @@ export function defaultFontSize(width) {
 }
 export function clampFontSize(value) {
   const n = Number(value);
-  if (value === null || value === '' || !Number.isFinite(n)) return null;
+  // A blank stored size, spaces included, means the default (review 143 F3).
+  if (value === null || String(value).trim() === '' || !Number.isFinite(n)) return null;
   return Math.min(22, Math.max(8, Math.round(n)));
 }

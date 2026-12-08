@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dom, fire } from './board-dom.mjs';
-import { NOW, WT, viewState, withTool, crowdState, SIZES, region, recording, textBox, px, overlaps, circleHitsBox } from './pipeline-views-fixture.mjs';
+import { NOW, WT, viewState, withTool, crowdState, SIZES, region, recording, textBox, px, overlaps, circleHitsBox,
+  crowdedState, CROWDED_NOW } from './pipeline-views-fixture.mjs';
 import { buildBoard } from '../../skill/assets/ops/js/board.js';
 const sys = await import('../../skill/assets/ops/js/systems.js').catch(e => { if (e.code === 'ERR_MODULE_NOT_FOUND') return {}; throw e; });
 
@@ -70,8 +71,11 @@ function checkSystems(G, w, h) {
     for (const d of G.cells.slice(i + 1)) assert.ok(!overlaps(c, d), 'systems do not overlap');
     const inCell = b => b.x >= c.x - .01 && b.y >= c.y - .01 && b.x + b.w <= c.x + c.w + .01 && b.y + b.h <= c.y + c.h + .01;
     const core = { x: c.star.x, y: c.star.y, r: c.core };
-    const boxes = [c.name, c.note].filter(Boolean);
-    for (const b of boxes) { assert.ok(inCell(b), 'star name and note inside the cell'); assert.ok(!circleHitsBox(core, b), 'name below the star'); }
+    const boxes = [c.name, c.note, c.idleMore, c.ringMore].filter(Boolean);
+    for (const [j, b] of boxes.entries()) {
+      assert.ok(inCell(b), 'star name, note and +N labels inside the cell'); assert.ok(!circleHitsBox(core, b), 'clear of the star and its rings');
+      for (const d of boxes.slice(j + 1)) assert.ok(!overlaps(b, d), 'fixed labels do not overlap');
+    }
     for (const [j, p] of c.planets.entries()) {
       assert.ok(inCell({ x: p.x - p.ext, y: p.y - p.ext, w: 2 * p.ext, h: 2 * p.ext }), 'planet and its moons inside the cell');
       assert.ok(Math.hypot(p.x - c.star.x, p.y - c.star.y) >= p.ext + c.core, 'planet clear of the star');
@@ -119,7 +123,9 @@ for (const [W, H] of SIZES) test(`PW4 Systems overflows to +N rather than shrink
   assert.ok(G.moreMachines > 0, 'thirty systems never fit');
   assert.equal(G.cells.length + G.moreMachines, 30);
   checkSystems(G, w, h);
-  assert.ok(G.cells.some(c => c.more > 0), 'crowded systems count hidden planets');
+  assert.ok(G.cells.every(c => c.idleMore), 'crowded systems group their idle worktrees (PW4b)');
+  for (const c of G.cells) assert.equal(c.planets.length + c.more + (c.idleMore ? c.idleMore.n : 0), c.machine.worktrees.length,
+    'every worktree is a planet, grouped or counted');
   assert.ok(G.cells.some(c => c.moonsMore > 0), 'crowded rings count hidden moons');
   const calls = draw(m, G);
   assert.ok(calls.some(c => c.op === 'text' && /^\+\d+ machines/.test(c.text)));
@@ -323,4 +329,118 @@ for (const [W, H] of SIZES) test(`PW4 Systems caps a crowded ring with +N and it
   draw(m, G, NOW + 777, false);
   for (const [i, a] of moons.entries()) for (const b of moons.slice(i + 1)) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= a.r + b.r, 'moons do not overlap');
   if (lane.label) assert.match(lane.label.lines[0], new RegExp('\\+' + lane.hiddenMoons + '$'));
+});
+
+// ---------- PW4b: orbits, a few planets, moons on visible rings, on real-shaped data ----------
+const crowded = () => model(crowdedState(), CROWDED_NOW);
+const FIXTURES = [['PW4 fixture', () => model()], ['crowded fixture', crowded]];
+
+test('PW4b Systems planets: main, every linked worktree and the three newest idle ones; the rest are grouped', () => {
+  const m = crowded(), alpha = m.machines.find(x => x.id === 'alpha');
+  assert.equal(alpha.planetWts.length, 6, 'main, two lanes and three idle worktrees');
+  const idle = alpha.worktrees.filter(w => !w.linked.length && w.rank !== 0).sort((a, b) => a.ageS - b.ageS);
+  assert.deepEqual(alpha.planetWts.filter(w => !w.linked.length && w.rank !== 0).map(w => w.id).sort(), idle.slice(0, 3).map(w => w.id).sort());
+  assert.deepEqual(alpha.grouped.map(w => w.id), idle.slice(3).map(w => w.id), 'the rest, newest first');
+  for (let i = 1; i < alpha.planetWts.length; i++) assert.ok(alpha.planetWts[i].rank >= alpha.planetWts[i - 1].rank, 'orbits stay in kind order');
+  const basic = model().machines[0];
+  assert.equal(basic.planetWts.length, 5); assert.deepEqual(basic.grouped, []);
+  const n = m.machines.reduce((a, x) => a + x.agents.length + x.worktrees.length, 0);
+  assert.equal(m.entries.length, n, 'the keyboard list has every agent and worktree, grouped ones too');
+  assert.equal(new Set(m.entries.map(e => e.key)).size, n);
+  assert.equal((fn('mirrorHTML')(m).match(/data-board-key=/g) || []).length, n);
+});
+
+for (const [name, make] of FIXTURES) for (const [W, H] of SIZES) test(`PW4b Systems draws thin orbits, a few labelled planets and "+N idle worktrees" at ${W}x${H} (${name})`, () => {
+  const [w, h] = region(W, H), m = make(), G = layout(m, w, h), calls = draw(m, G), texts = calls.filter(c => c.op === 'text');
+  assert.equal(G.moreMachines, 0);
+  checkSystems(G, w, h);
+  for (const t of texts) {
+    assert.ok(px(t) >= 11, t.font);
+    const b = textBox(t); assert.ok(b.x >= -.01 && b.x + b.w <= w + .1 && t.y >= 4 && t.y <= h - 2, JSON.stringify(t));
+  }
+  for (const c of G.cells) {
+    assert.ok(c.planets.length <= c.machine.planetWts.length, 'never a cloud: only the chosen worktrees are planets');
+    assert.equal(c.planets.length + c.more, c.machine.planetWts.length, 'every chosen planet is drawn or counted');
+    for (const p of c.planets) {
+      const orbit = calls.find(x => x.op === 'stroke' && x.path.some(q => q.op === 'ellipse' && q.args[0] === c.star.x && q.args[1] === c.star.y
+        && q.args[2] === p.rx && q.args[3] === p.ry));
+      assert.ok(orbit, 'each planet has a visible orbit around its star');
+      assert.ok(orbit.width <= 1.2 && orbit.alpha >= .45, 'thin and visible');
+      assert.equal(orbit.dash.length > 0, p.entry.orphan, 'dashed only for an orphan');
+    }
+    const grouped = c.machine.grouped.length;
+    assert.equal(!!c.idleMore, grouped > 0);
+    if (grouped) {
+      assert.equal(c.idleMore.text, '+' + grouped + (c.machine.linksReported ? ' idle worktrees' : ' worktrees'));
+      assert.ok(texts.some(t => t.text === c.idleMore.text), 'the group is labelled in the system');
+    }
+  }
+  assert.ok(!calls.some(c => c.op === 'fill' && typeof c.color === 'object'), 'no hatched fill');
+  const alpha = cellOf(G, 'alpha');
+  if (name === 'crowded fixture') assert.ok(alpha.planets.length >= 3 && alpha.planets.length <= 6);
+  if (!G.compact) assert.ok(alpha.planets.filter(p => p.entry.linked.length).every(p => p.label), 'planets with agents are labelled');
+});
+
+for (const [name, make] of FIXTURES) for (const [W, H] of SIZES) test(`PW4b Systems unlinked moons orbit the star on visible rings, reference-sized, at ${W}x${H} (${name})`, () => {
+  const [w, h] = region(W, H), m = make(), G = layout(m, w, h), calls = draw(m, G);
+  for (const c of G.cells) {
+    const star = c.moons.filter(o => !o.planet);
+    for (const o of star) {
+      assert.ok(o.r >= 3 * .85 - 1e-9, 'moons are moon-sized, not specks');
+      assert.ok(o.rr - o.r >= c.star.r + 6, 'off the star disc and its glow core');
+      const ring = calls.find(x => x.op === 'stroke' && x.path.some(q => q.op === 'arc' && q.args[0] === c.star.x && q.args[1] === c.star.y && q.args[2] === o.rr));
+      assert.ok(ring && ring.alpha >= .45, 'the ring is drawn');
+    }
+    assert.equal(star.length + (c.ringMore ? c.ringMore.n : 0) >= c.machine.loose.length, true, 'every loose agent is drawn or counted');
+  }
+});
+
+test('PW4b M1: a full star ring and unplaced planets end in a drawn "+N"', () => {
+  const s = viewState();
+  s.machines[2].agents = Array.from({ length: 60 }, (_, i) => ({ name: 'many-' + i + 'x', kind: 'codex', status: ['busy', 'idle', 'wait'][i % 3], procs: [] }));
+  const [w, h] = region(669, 951), m = model(s), G = layout(m, w, h), c = cellOf(G, 'charlie'), calls = draw(m, G);
+  assert.ok(c.ringMore && c.ringMore.n > 0, 'the ring is full');
+  assert.equal(c.moons.filter(o => !o.planet).length + c.ringMore.n, 60);
+  assert.equal(c.ringMore.text, '+' + c.ringMore.n);
+  assert.ok(calls.some(t => t.op === 'text' && t.text === c.ringMore.text), 'moonsMore is drawn');
+  checkSystems(G, w, h);
+});
+
+test('PW4b M3: a Systems failure stamped ahead of the page clock flashes at once', () => {
+  const s = withTool(viewState(), { ok: false, ts: NOW / 1000 + 5 }), m = model(s), G = layout(m, 645, 815);
+  const mo = cellOf(G, 'alpha').moons.find(x => x.entry.name === 'builder-1'), calls = draw(m, G, NOW, false);
+  const fill = calls.filter(x => x.op === 'fill' && x.path.some(p => p.op === 'arc' && Math.abs(p.args[0] - mo.x) < .01 && p.args[2] === mo.r)).at(-1);
+  assert.equal(fill.color, '#ff5a6e');
+  const ring = calls.filter(x => x.op === 'stroke' && x.color === '#ff5a6e' && x.path.some(p => p.op === 'arc' && Math.abs(p.args[0] - mo.x) < .01));
+  assert.ok(ring.length && ring.every(x => x.alpha === 1), 'full strength at once');
+});
+
+test('PW4b Systems keyboard list on the crowded lab lists every agent and worktree', () => {
+  const x = dom(); x.el.clientWidth = 645; x.el.clientHeight = 815;
+  const handle = fn('mount')(x.el, { view: 'pipeline', now: () => CROWDED_NOW, invalidate() {}, reducedMotion: () => true });
+  try {
+    handle.resize(645, 815); handle.render(crowdedState());
+    const m = handle.model(), n = m.machines.reduce((a, y) => a + y.agents.length + y.worktrees.length, 0);
+    assert.equal(x.el.querySelectorAll('[data-board-key]').length, n);
+  } finally { handle.destroy(); }
+});
+
+// R164-S1: the star's name (and note) never meet the "+N idle worktrees" label, even on short, loose-heavy cells.
+const boxOverlap = (a, b) => a.x < b.x + b.w - .01 && b.x < a.x + a.w - .01 && a.y < b.y + b.h - .01 && b.y < a.y + a.h - .01;
+function noTextOverlap(G) {
+  for (const c of G.cells) {
+    const boxes = [c.name, c.note, c.idleMore, c.ringMore, ...c.planets.map(p => p.label)].filter(Boolean);
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++)
+      assert.ok(!boxOverlap(boxes[i], boxes[j]), c.machine.id + ': "' + (boxes[i].text || boxes[i].lines) + '" overlaps "' + (boxes[j].text || boxes[j].lines) + '"');
+  }
+}
+test('R164-S1 Systems: loose-heavy machines with grouped worktrees keep every label apart at 382x562', () => {
+  const [w, h] = region(382, 562), s = crowdedState();
+  for (const p of s.hosts.alpha.sample.procs) if (p.label !== 'coordinator') p.wt = null; // the real shape: most agents unlinked
+  const G = layout(model(s, CROWDED_NOW), w, h);
+  assert.ok(cellOf(G, 'alpha').idleMore && cellOf(G, 'alpha').machine.loose.length >= 5, 'precondition');
+  noTextOverlap(G); checkSystems(G, w, h);
+  for (const M of [2, 4, 6]) for (const A of [8, 12, 20]) for (const T of [12, 24, 40]) {
+    const G2 = layout(model(crowdState(M, A, T)), w, h); noTextOverlap(G2); checkSystems(G2, w, h);
+  }
 });

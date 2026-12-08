@@ -371,10 +371,14 @@ def _private_group(user):
     """Return a primary gid only when its sole possible member is this user."""
     try:
         group = grp.getgrgid(user.pw_gid)
+        entries = pwd.getpwall()
         if (group.gr_name != user.pw_name
+                or not user.pw_name
                 or any(member != user.pw_name for member in group.gr_mem)
-                or any(entry.pw_name != user.pw_name and entry.pw_gid == user.pw_gid
-                       for entry in pwd.getpwall())):
+                or not any(entry.pw_name == user.pw_name and entry.pw_uid == user.pw_uid
+                           for entry in entries)
+                or any((entry.pw_name != user.pw_name or entry.pw_uid != user.pw_uid)
+                       and entry.pw_gid == user.pw_gid for entry in entries)):
             return None
         return user.pw_gid
     except (KeyError, OSError, ValueError):

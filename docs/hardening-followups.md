@@ -26,6 +26,21 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - F7: exact matching for group names and members.
   
   The brief for pass AI3f in `docs/briefs/account-info.md` lists the fixes.
+- **Review 160** (AI3f, PASS; agy on Gemini, checked by the lead): every review 126 mutant and every F6 condition is killed. Test gaps left:
+  - F1: `_private_group`'s rejection returning `os.getgid()` survives; the rejected-group tests never check the process gid.
+  - F2: shorter prefix or substring matches for `gr_name` and `gr_mem` survive; F7 tests only longer names.
+  - F3: case-insensitive `pw_name` checks in the `getpwall()` scan survive.
+  - F4 (minor): `.strip()` on `gr_name` or `gr_mem` survives.
+  - F5 (minor): an empty member list with an empty name, and `os.getgid()` beside a verified private gid, are untested.
+  - F6 (minor): a duplicate user name with another uid and another primary gid still passes through `gr_mem` (an invalid passwd file).
+  - F7 (nit): five `pwd.getpwuid` stubs lack `pw_uid`.
+
+  Pass AI3g (tests only) takes these.
+- **Review 168** (AI3g, PASS; Claude review agent): all 15 named mutants are killed on macOS and Linux and on Python 3.9 and 3.15.
+  - R168-1 (minor): a group named after the uid string survives (no test uses `group_name="12345"`).
+  - R168-2 (nit): skipping empty `gr_mem` entries survives.
+  - R168-3 (nit): reading the name from `USER` survives, because setUp clears the environment.
+  - Flake (older than this pass): `test_unsafe_containing_directories_are_skipped` can hit `run_both`'s 2-second timeout under load.
 
 ## Pairing codes (`internal/device/pairing.go`)
 
@@ -147,3 +162,6 @@ Reports are kept in the lead's private review folder as `agy-<n>.md` (agy review
   - M3: `failAt` uses the hub's event time without the Board's clamp to zero, so the Systems and Circuit failure flash starts late when the hub clock runs ahead.
   - N1 (nit): the new `flareAt` loop doubles the per-frame events-by-pulses cost in `buildBoard`.
   - N2 (nit): on a narrow, crowded Circuit board header, the loose-LED "+N" and the hidden-worktree "+N" sit side by side without a label.
+- **Reviews 164 and 166** (PW4b; 164 FAIL on C1 and S1, both fixed in 49d6741; 166 PASS):
+  - R166-n1 (nit): on the outer screen a crowded board can show only its header, with its loose agents counted in "+N more" but not drawn.
+  - R166-n2 (nit): if no corner of a Systems cell is clear, the grouped "+N idle worktrees" label is not drawn. No case was found in 7518 scanned cells.
