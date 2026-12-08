@@ -171,7 +171,7 @@ test('PW3 fixed frame rules exclude feed-dependent sizes, reserve tabs/safe area
   assert.match(rule('.pw-board'), /position:relative/); assert.match(rule('.pw-board'), /height:100%/);
   assert.match(rule('.pw-a11y'), /position:absolute/);
   assert.match(rule('.pw-a11y:focus-within'), /overflow:auto/);
-  assert.match(main, /plan\.view === 'pipeline'.*location\.hash !== '#board'/);
+  assert.match(main, /const view = pipelineViewOf\(location\.hash\);\n\s*if \(location\.hash !== '#' \+ view\)/);
   assert.match(main, /history\.replaceState/);
 });
 test('PW3 canvas pixel dimensions stay constant as roster grows and shrink only on resize', () => {

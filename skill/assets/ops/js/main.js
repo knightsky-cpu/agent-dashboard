@@ -7,7 +7,8 @@ import { createFeed } from './feed.js';
 import { esc, hex, withKey } from './fmt.js';
 import { load, save, keyAction, step, parseHash } from './ui-state.js';
 import { autoMode, widthTier } from './tiers.js';
-import { planFor, dirtyOf, createLoop, mountRegions, sheetHref, dprOf, DIRTY, bindVisibility, paint, PAINT_ATTRS, graphFrame, viewLinkHTML } from './views.js';
+import { planFor, dirtyOf, createLoop, mountRegions, sheetHref, dprOf, DIRTY, bindVisibility, paint, PAINT_ATTRS, graphFrame, viewLinkHTML,
+  pipelineViewOf, markPipelineView } from './views.js';
 import * as header from './header.js';
 import * as legend from './legend.js';
 import * as inspector from './inspector.js';
@@ -17,8 +18,14 @@ const deps = { liveStatus, liveBasis, badgeParts };
 const doc = document, root = doc.documentElement, search = location.search;
 const app = doc.getElementById('app');
 const plan = planFor(doc.body.dataset.view);
+// PW4: /view/pipeline keeps a valid view hash (#board, #systems, #circuit) and replaces anything else with
+// #board. Once the header and loop exist, pipelineViewChange re-marks the switch and redraws the region.
+let pipelineViewChange = null;
 function boardHash() {
-  if (plan.view === 'pipeline' && location.hash !== '#board') history.replaceState(null, '', location.pathname + search + '#board');
+  if (plan.view !== 'pipeline') return;
+  const view = pipelineViewOf(location.hash);
+  if (location.hash !== '#' + view) history.replaceState(null, '', location.pathname + search + '#' + view);
+  if (pipelineViewChange) pipelineViewChange(view);
 }
 boardHash();
 const PULSE_MS = 5000;
@@ -124,6 +131,7 @@ const shared = {
   esc, hex, setUi, select, selected, openInspector, view: plan.view,
   now: () => Date.now(),
   reducedMotion: () => rm,
+  pipelineView: () => pipelineViewOf(location.hash),
   dpr: () => dprOf(window.devicePixelRatio),
   invalidate: key => { if (DIRTY.includes(key)) dirty.add(key); loop.request(); },
   getState: () => state, subscribe, fetchJSON, addSheet, keepPlace,
@@ -376,6 +384,10 @@ addEventListener('hashchange', () => {
   setUi(patch);
 });
 setInterval(() => loop.request(), 1000);
+
+// Switching views is a fragment change: the region swaps its drawing; nothing else is sized again.
+pipelineViewChange = view => { markPipelineView(hdrEl, view); dirty.add('ui'); loop.request(); };
+if (plan.view === 'pipeline') markPipelineView(hdrEl, pipelineViewOf(location.hash));
 
 // ---------- mount the regions, then start the feed ----------
 mountRegions(plan, {

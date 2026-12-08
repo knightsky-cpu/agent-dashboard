@@ -38,7 +38,9 @@ export function buildBoard(state, nowMs) {
         color: m.color, stale: m.stale, inferred: c.inferred, hookKeys: c.hookKeys || [], ref: inspectRef(c),
         wt: agentWorktree(state, source, a, c.notInRecords),
         waitS: since.length ? Math.max(0, now - Math.min(...since)) : null,
-        tool: array(c.hooks).map(h => h.currentTool).filter(Boolean).at(-1) || null, flash: false };
+        tool: array(c.hooks).map(h => h.currentTool).filter(Boolean).at(-1) || null, flash: false,
+        // PW4: the latest observed tool pulse (page ms) and failed tool (event ms), for Systems and Circuit.
+        flareAt: null, failAt: null };
     });
     const bays = worktreesOf(state, m.id).map(w => ({ ...w, kind: 'bay', worktreeKind: w.kind, key: 'bay:' + m.id + ':' + w.id,
       label: w.branch || (w.detached ? '@' + w.detached : w.name),
@@ -60,6 +62,8 @@ export function buildBoard(state, nowMs) {
     if (array(state.pulses).some(x => x.id === e.id && nowMs - x.at >= 0 && nowMs - x.at < 650)) {
       p.flash = !p.stale; p.tool = e.hook?.tool_name || p.tool;
     }
+    for (const x of array(state.pulses)) if (x?.id === e.id && finite(x.at) && (p.flareAt === null || x.at > p.flareAt)) p.flareAt = x.at;
+    if (e.kind === 'tool.end' && e.hook?.ok === false && t !== null && (p.failAt === null || t * 1000 > p.failAt)) p.failAt = t * 1000;
     if (e.kind === 'tool.end' && e.hook?.ok === false && age !== null && age < 20) tiles.push({
       kind: 'failure', key: 'failure:' + e.id, name: p.name, machine: p.machine, machineName: p.machineName,
       tool: text(e.hook.tool_name) || 'Tool', opacity: 1 - age / 20, ref: { ...p.ref, eventId: e.id },

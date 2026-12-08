@@ -42,11 +42,30 @@ export function planFor(view) {
     scroll: v !== 'ops' && v !== 'pipeline' && v !== 'terminal' && v !== 'runlog', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
 }
 
+// PW4: the Pipeline's drawn views, chosen by the URL hash (#board, #systems or #circuit). Board is the default.
+export const PIPELINE_VIEWS = Object.freeze(['board', 'systems', 'circuit']);
+const VIEW_NAMES = Object.freeze({ board: 'Board', systems: 'Systems', circuit: 'Circuit' });
+export function pipelineViewOf(hash) {
+  const v = typeof hash === 'string' && hash[0] === '#' ? hash.slice(1) : '';
+  return PIPELINE_VIEWS.includes(v) ? v : 'board';
+}
+// The switch links are same-document fragments: choosing one fires hashchange, never a reload.
+export function markPipelineView(root, view) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  const v = pipelineViewOf('#' + view);
+  for (const a of root.querySelectorAll('[data-pipeline-view]')) {
+    if (a.dataset.pipelineView === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  }
+}
+
 // Native same-origin navigation keeps the focused pages usable in the app and in a browser.
-export function viewLinkHTML(view, withKey) {
-  if (view === 'pipeline') return '<nav class="pw-views" aria-label="Pipeline view"><a class="view-peer" href="'
-    + esc(withKey('/view/pipeline') + '#board') + '" aria-current="page">Board</a><a class="view-peer" href="'
-    + esc(withKey('/view/runlog')) + '">Run Log</a></nav>';
+export function viewLinkHTML(view, withKey, current) {
+  if (view === 'pipeline') {
+    const on = pipelineViewOf('#' + current);
+    return '<nav class="pw-views" aria-label="Pipeline view">' + PIPELINE_VIEWS.map(v => '<a class="view-peer" href="'
+      + esc(withKey('/view/pipeline') + '#' + v) + '" data-pipeline-view="' + v + '"' + (v === on ? ' aria-current="page"' : '')
+      + '>' + VIEW_NAMES[v] + '</a>').join('') + '<a class="view-peer" href="' + esc(withKey('/view/runlog')) + '">Run Log</a></nav>';
+  }
   const dest = view === 'pipeline' ? ['runlog', 'Run Log'] : view === 'runlog' ? ['pipeline', 'Pipeline'] : null;
   return dest ? '<a class="view-peer" href="' + esc(withKey('/view/' + dest[0])) + '">' + dest[1] + '</a>' : '';
 }
