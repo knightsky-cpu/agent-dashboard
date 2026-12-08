@@ -207,3 +207,33 @@ test('a reset app key asks the owner to pair this phone again', async () => {
   await assert.rejects(api.unlock(), error => error.code === 'key_reset');
   assert.equal(friendlyError({ code: 'key_reset' }), "This phone's Touch ID key was reset. Pair it again with a code from another device.");
 });
+
+// Pass W8: a paired device signs in again with no code.
+test('inside the app, signing in again signs a sign-in challenge with the app key', async () => {
+  const bridge = appBridge();
+  const calls = [];
+  const replies = [{ body: { challenge: 'AP_-', rpId: 'terminal.example', timeoutMs: 60000, allowCredentials: [] } }, { body: { stepUpUntil: 1 } }];
+  const api = new Api(async (path, options) => {
+    calls.push([path, JSON.parse(options.body)]);
+    const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body };
+  }, {}, 'Browser', bridge);
+  await api.signIn();
+  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'AP_-' }]);
+  assert.deepEqual(calls, [['/api/signin/challenge', { ceremony: 'devicekey' }],
+    ['/api/signin/key', { challenge: 'AP_-', publicKey: 'BAE', signature: 'MEU' }]]);
+});
+
+test('in a browser, signing in again asks for any passkey of this site and sends the assertion', async () => {
+  let options;
+  const calls = [];
+  const replies = [{ body: { challenge: 'AP_-', rpId: 'terminal.example', timeoutMs: 60000, allowCredentials: [] } }, { body: { stepUpUntil: 1 } }];
+  const api = new Api(async (path, init) => {
+    calls.push([path, JSON.parse(init.body)]);
+    const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body };
+  }, { get: async value => { options = value.publicKey; return { rawId: bytes(5).buffer,
+    response: { clientDataJSON: bytes(6).buffer, authenticatorData: bytes(7).buffer, signature: bytes(8).buffer } }; } }, 'Browser');
+  await api.signIn();
+  assert.deepEqual(options, { challenge: bytes(0, 255, 254), rpId: 'terminal.example', timeout: 60000, userVerification: 'required', allowCredentials: [] });
+  assert.deepEqual(calls, [['/api/signin/challenge', { ceremony: 'assert' }],
+    ['/api/signin/passkey', { challenge: 'AP_-', credentialId: 'BQ', clientDataJSON: 'Bg', authenticatorData: 'Bw', signature: 'CA' }]]);
+});

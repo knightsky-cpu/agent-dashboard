@@ -87,6 +87,25 @@ export class Api {
       clientDataJSON: encode64(credential.response.clientDataJSON),
       attestationObject: encode64(credential.response.attestationObject) });
   }
+  // A paired device with no session signs in again (W8): the app's key, or any
+  // passkey this site's browser holds; the gateway finds the device by it.
+  async signIn() {
+    if (this.inApp) {
+      const { challenge } = await this.request('/api/signin/challenge', { ceremony: 'devicekey' });
+      const { publicKey, signature } = await this.appSign('assert', challenge);
+      return this.request('/api/signin/key', { challenge, publicKey, signature });
+    }
+    const options = await this.request('/api/signin/challenge', { ceremony: 'assert' });
+    if (!this.credentials?.get) throw new ApiError('passkeys_unavailable');
+    const credential = await this.credentials.get({ publicKey: {
+      challenge: decode64(options.challenge), rpId: options.rpId, timeout: options.timeoutMs,
+      userVerification: 'required', allowCredentials: [],
+    } });
+    if (!credential) throw { name: 'NotAllowedError' };
+    return this.request('/api/signin/passkey', { challenge: options.challenge, credentialId: encode64(credential.rawId),
+      clientDataJSON: encode64(credential.response.clientDataJSON),
+      authenticatorData: encode64(credential.response.authenticatorData), signature: encode64(credential.response.signature) });
+  }
   async unlock() {
     if (this.inApp) {
       const { challenge } = await this.request('/api/challenge', { ceremony: 'devicekey' });

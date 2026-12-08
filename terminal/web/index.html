@@ -16,6 +16,7 @@
       <nav id="tabs" aria-label="Session tabs" role="tablist"></nav>
       <button id="current-tab" type="button" aria-haspopup="dialog" disabled>Choose a shell</button>
       <button id="add-shell" type="button" aria-label="Open shell picker" disabled>+</button>
+      <button id="font-button" type="button" aria-label="Text size">Aa</button>
       <button id="devices-button" type="button" disabled>Devices</button>
     </header>
     <p id="message" role="alert" hidden></p>
@@ -35,6 +36,7 @@
           <input id="label" type="text" autocomplete="off" maxlength="80">
         </div>
         <button id="signin-submit" type="submit">Continue</button>
+        <button id="signin-pair" class="link" type="button" hidden>Pair this device instead</button>
       </form>
     </main>
     <main id="terminal-screen" hidden>

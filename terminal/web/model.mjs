@@ -29,3 +29,16 @@ export function scrollDecision(atBottom, action) {
 export function shortTabLabel(machine, name) {
   return `${machine} ${String(name).replace(/^lab-term-/, '')}`;
 }
+
+// Text size (owner, 2026-12-08: too large on the phone). Narrow screens start
+// smaller; the owner's own choice is kept per device within these bounds.
+export function defaultFontSize(width) {
+  if (width < 600) return 11;
+  if (width < 1000) return 12;
+  return 14;
+}
+export function clampFontSize(value) {
+  const n = Number(value);
+  if (value === null || value === '' || !Number.isFinite(n)) return null;
+  return Math.min(22, Math.max(8, Math.round(n)));
+}

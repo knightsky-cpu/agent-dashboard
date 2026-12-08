@@ -18,7 +18,7 @@ class Element {
   click() { return this.onclick?.({ preventDefault() {}, stopPropagation() {} }); }
 }
 const ids = ['app', 'terminal-screen', 'signin-screen', 'signin-form', 'enroll-fields', 'code', 'label',
-  'code-label', 'kind-pair', 'kind-setup', 'kind-setup-option',
+  'code-label', 'kind-pair', 'kind-setup', 'kind-setup-option', 'signin-pair', 'font-button',
   'signin-title', 'signin-submit', 'tabs', 'current-tab', 'add-shell', 'devices-button', 'terminal-stack',
   'latest', 'keybar', 'key-cells', 'symbol-toggle', 'message', 'panel', 'panel-title', 'panel-body',
   'panel-close', 'empty', 'connection-state'];
@@ -27,7 +27,8 @@ function button(element, text) {
   const found = descendants(element).find(child => child.tagName === 'button' && child.textContent === text);
   assert.ok(found, `missing button ${text}`); return found;
 }
-function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false, hold = {}, inApp = false, unlockError = null } = {}) {
+function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false, hold = {}, inApp = false, unlockError = null,
+  paired = null, font = null, signInError = null } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const rules = {};
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }),
@@ -40,8 +41,9 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
     addEventListener: (name, fn) => { events[name] = fn; },
     setInterval: fn => { timers.set(++timerId, fn); return timerId; }, clearInterval: id => { timers.delete(id); } };
   const timers = new Map(); let timerId = 0; const clock = { now: 1000000 };
-  let stored = JSON.stringify(saved);
-  const storage = { getItem: () => stored, setItem: (key, value) => { assert.equal(key, 'terminal-tabs'); stored = value; } };
+  const store = { 'terminal-tabs': JSON.stringify(saved), 'terminal-paired': paired, 'terminal-font': font };
+  const storage = { getItem: key => store[key] ?? null, setItem: (key, value) => { store[key] = String(value); },
+    removeItem: key => { store[key] = null; } };
   const shellList = Array.from({ length: 7 }, (_, i) => ({ name: `lab-term-${i + 1}`, attached: false }));
   const api = {
     platform: 'Browser', inApp,
@@ -55,6 +57,7 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
       { id: 'device-b', label: '<fake label>', self: false, passkeys: 1 }] }; },
     async revoke(target) { calls.push(['revoke', target]); },
     async pair(code, label) { calls.push(['pair', code, label]); error = null; fresh = false; },
+    async signIn() { calls.push(['signIn']); if (signInError) throw { code: signInError }; error = null; fresh = true; },
     async mintPairing() {
       calls.push(['mint']);
       if (hold.mint && calls.filter(c => c[0] === 'mint').length === 1) await hold.mint;
@@ -66,6 +69,7 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
     createPane(options) {
       paneOptions.push(options);
       return { keys: {}, setActive(active) { this.active = active; }, dispose() { this.disposed = true; },
+        setFontSize(size) { this.fontSize = size; },
         latest() { this.jumped = true; }, key(value) { calls.push(['key', value]); }, output(data) { calls.push(['output', data]); } };
     },
     makeConnection(options) {
@@ -74,7 +78,7 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
     },
   });
   return { app, nodes, api, calls, paneOptions, connections, confirms, events, viewportEvents, rules, timers, clock,
-    stored: () => JSON.parse(stored), tick() { for (const fn of [...timers.values()]) fn(); } };
+    store, stored: () => JSON.parse(store['terminal-tabs']), tick() { for (const fn of [...timers.values()]) fn(); } };
 }
 
 test('no session enrolls with platform label then requires explicit passkey unlock; no code persists', async () => {
@@ -393,4 +397,65 @@ test('a reset app key goes back to pairing instead of looping on unlock', async 
   assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
   assert.equal(f.nodes['signin-submit'].textContent, 'Pair with Touch ID');
   assert.match(f.nodes.message.textContent, /Pair it again/);
+});
+
+// Pass W8: a paired device unlocks with Touch ID on reopen instead of pairing again.
+test('a paired device with no session unlocks with Touch ID, not a code', async () => {
+  const f = fixture({ error: 'unauthorized', paired: '1', saved: ['lab-term-1'] }); await f.app.start();
+  assert.equal(f.nodes['signin-title'].textContent, 'Unlock with Touch ID');
+  assert.equal(f.nodes['enroll-fields'].hidden, true);
+  assert.equal(f.nodes['signin-pair'].hidden, false);
+  await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
+  assert.ok(f.calls.some(c => c[0] === 'signIn'));
+  assert.equal(f.calls.some(c => c[0] === 'pair' || c[0] === 'enroll'), false);
+  assert.equal(f.nodes['signin-screen'].hidden, true);
+  assert.equal(f.paneOptions.length, 1);
+});
+
+test('a device that was never paired still starts with pairing', async () => {
+  const f = fixture({ error: 'unauthorized' }); await f.app.start();
+  assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
+  assert.equal(f.nodes['signin-pair'].hidden, true);
+});
+
+test('pairing remembers the device is paired; revoking itself forgets it', async () => {
+  const f = fixture({ error: 'unauthorized' }); await f.app.start();
+  f.nodes.code.value = '123456';
+  await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
+  assert.equal(f.store['terminal-paired'], '1');
+  await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
+  await f.app.revoke({ id: 'device-a', label: 'Browser', self: true });
+  assert.equal(f.store['terminal-paired'], null);
+  assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
+});
+
+test('a refused sign-in forgets the pairing and asks for a code', async () => {
+  const f = fixture({ error: 'unauthorized', paired: '1', signInError: 'forbidden' }); await f.app.start();
+  await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
+  assert.equal(f.store['terminal-paired'], null);
+  assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
+  assert.match(f.nodes.message.textContent, /not paired/);
+});
+
+test('"Pair this device instead" switches to pairing', async () => {
+  const f = fixture({ error: 'unauthorized', paired: '1' }); await f.app.start();
+  f.nodes['signin-pair'].onclick();
+  assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
+  assert.equal(f.nodes['enroll-fields'].hidden, false);
+});
+
+// Owner, 2026-12-08: the text was too large on the phone.
+test('text size starts smaller on a narrow screen, A+ and A- change every pane and are remembered', async () => {
+  const f = fixture({ saved: ['lab-term-1', 'lab-term-2'] }); await f.app.start();
+  assert.equal(f.paneOptions[0].fontSize, 11);
+  f.nodes['font-button'].onclick();
+  assert.equal(f.nodes['panel-title'].textContent, 'Text size');
+  await button(f.nodes['panel-body'], 'A+').click();
+  assert.equal(f.store['terminal-font'], '12');
+  for (const { pane } of f.app.panes.values()) assert.equal(pane.fontSize, 12);
+  await button(f.nodes['panel-body'], 'A−').click();
+  await button(f.nodes['panel-body'], 'A−').click();
+  assert.equal(f.store['terminal-font'], '10');
+  const again = fixture({ saved: ['lab-term-1'], font: '10' }); await again.app.start();
+  assert.equal(again.paneOptions[0].fontSize, 10);
 });

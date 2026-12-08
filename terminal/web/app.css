@@ -92,3 +92,8 @@ h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; overflow-wrap: anywhere;
   .terminal-status { height: 18px; flex-basis: 18px; }
   #signin-form { margin: 0 auto; }
 }
+
+#signin-pair { display: block; margin: 14px auto 0; background: none; border: 0; color: #9aedfe; text-decoration: underline; }
+.font-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.font-row button { min-width: 56px; }
+.font-size { min-width: 52px; text-align: center; }

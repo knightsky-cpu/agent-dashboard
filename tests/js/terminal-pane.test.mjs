@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OPTIONS, TerminalPane, viewportBox, readTabs, saveTabs } from '../../terminal/web/terminal.mjs';
 
-export function paneFixture({ glFails = false } = {}) {
+export function paneFixture({ glFails = false, fontSize } = {}) {
   const events = {}, sent = [], sizes = [], latest = [], disposals = [];
   const term = {
     buffer: { active: { viewportY: 0, baseY: 0 } }, rows: 24, cols: 80,
@@ -33,7 +33,7 @@ export function paneFixture({ glFails = false } = {}) {
     removeEventListener(type, fn) { assert.equal(fn, resize); disposals.push('viewport'); },
   };
   const host = { hidden: false };
-  const pane = new TerminalPane({ host, Terminal, FitAddon: Fit, WebglAddon: GL, ResizeObserver: Observer,
+  const pane = new TerminalPane({ host, Terminal, FitAddon: Fit, WebglAddon: GL, ResizeObserver: Observer, ...(fontSize ? { fontSize } : {}),
     viewport, connection: { send: v => sent.push(v), resize: (...v) => sizes.push(v), stop: () => disposals.push('socket') },
     onLatest: v => latest.push(v) });
   return { pane, term, events, sent, sizes, latest, disposals, host,
@@ -132,4 +132,15 @@ test('scrolling up while output is pending prevents its completion from pulling 
   finish();
   assert.equal(f.term.buffer.active.viewportY, 4);
   assert.equal(f.latest.at(-1), true);
+});
+
+// Owner, 2026-12-08: the text was too large for normal output on the phone.
+test('the pane starts at the chosen text size and changes it in place, then refits', () => {
+  const f = paneFixture({ fontSize: 11 });
+  assert.equal(f.options().fontSize, 11);
+  f.term.options = { fontSize: 11 };
+  const before = f.fitted();
+  f.pane.setFontSize(13);
+  assert.equal(f.term.options.fontSize, 13);
+  assert.ok(f.fitted() > before);
 });

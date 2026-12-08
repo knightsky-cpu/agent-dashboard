@@ -17,11 +17,11 @@ export const OPTIONS = {
 };
 export class TerminalPane {
   constructor({ host, Terminal, FitAddon, WebglAddon, ResizeObserver = globalThis.ResizeObserver,
-    viewport = globalThis.visualViewport, connection, onLatest = () => {}, onKeys = () => {} }) {
+    viewport = globalThis.visualViewport, connection, onLatest = () => {}, onKeys = () => {}, fontSize = OPTIONS.fontSize }) {
     Object.assign(this, { host, connection, viewport, onLatest, onKeys });
     this.keys = new KeyMap();
     this.scrollVersion = 0;
-    this.term = new Terminal({ ...OPTIONS, theme: { ...OPTIONS.theme } });
+    this.term = new Terminal({ ...OPTIONS, fontSize, theme: { ...OPTIONS.theme } });
     this.addon = new FitAddon();
     this.term.loadAddon(this.addon);
     this.term.open(host);
@@ -42,6 +42,10 @@ export class TerminalPane {
     this.observer = new ResizeObserver(this.resize);
     this.observer.observe(host);
     viewport?.addEventListener('resize', this.resize);
+    this.fit();
+  }
+  setFontSize(size) {
+    this.term.options.fontSize = size;
     this.fit();
   }
   dropGL() {

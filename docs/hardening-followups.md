@@ -108,3 +108,18 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - F4: no API-level tests for authority confusion, replay, another device's key or duplicate-key re-pairing.
   - F5 (nit): the new routes are missing from the 401 and method matrices.
 
+## Sign-in again and saved devices (W7, W8)
+
+- **Review 142** (W7, FAIL on F1–F3; fixed by the lead, re-reviewed as review 144):
+  - F5: `decodeState` skips the WebAuthn credential-ID bounds, the passkey and key caps, and issuer checks.
+  - F6: `loadState` uses Lstat then ReadFile rather than O_NOFOLLOW plus fstat.
+  - F7, F8: sign-in, persistence, API and state-file test gaps (listed in review 142).
+- **Review 143** (W8 page, PASS):
+  - F1: a paired device's unlock screen still shows the "sign in with a code" banner (fix in the agents page pass).
+  - F2: sign-in, flag, storage-key and text-size test gaps.
+  - F3 (nit): a whitespace-only stored size clamps to 8. F4 (nit): the panel says "pt" while xterm uses CSS px.
+- **Review 144** (W7 fixes, PASS):
+  - M1, M2: sign-in refusal and persistence test gaps.
+  - M3: `loadState` hardening (O_NOFOLLOW, full mode check) and tests for non-regular files and symlink replacement.
+  - N1 (nit): the `Config.Saved` comment still says "empty for none"; `decodeState` checks only that a credential ID is non-empty.
+

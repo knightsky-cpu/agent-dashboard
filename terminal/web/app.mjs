@@ -1,5 +1,5 @@
 import { Api, friendlyError } from './api.mjs';
-import { Tabs, shortTabLabel } from './model.mjs';
+import { Tabs, shortTabLabel, defaultFontSize, clampFontSize } from './model.mjs';
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
@@ -14,6 +14,8 @@ export class TerminalApp {
     this.tabs = new Tabs();
     this.panes = new Map();
     this.saved = readTabs(storage);
+    this.fontSize = clampFontSize(this.read('terminal-font'))
+      ?? defaultFontSize(window.visualViewport?.width ?? window.innerWidth ?? 1440);
     this.machine = '';
     this.epoch = 0;
     this.symbols = false;
@@ -25,19 +27,31 @@ export class TerminalApp {
         this.$('signin-submit').disabled = true;
         try {
           if (this.mode === 'unlock') await api.unlock();
-          else {
+          else if (this.mode === 'signin') {
+            try { await api.signIn(); } catch (error) {
+              if (error?.code !== 'forbidden' && error?.code !== 'unauthorized') throw error;
+              // The gateway no longer knows this device (revoked, or reset): pair again.
+              this.forget();
+              this.signin('enroll');
+              this.message('This device is not paired any more. Pair it with a code from another device.');
+              return;
+            }
+          } else {
             const setup = this.$('kind-setup').checked;
             const typed = this.$('code').value;
             this.$('code').value = '';
             const label = this.$('label').value.trim() || api.platform;
             if (setup) await api.enroll(typed.trim(), label);
             else await api.pair(typed.replace(/\s+/g, ''), label);
+            this.remember();
           }
           await this.start();
         } finally { this.$('signin-submit').disabled = false; }
       });
     };
     this.$('kind-pair').onchange = this.$('kind-setup').onchange = () => this.codeKind();
+    this.$('signin-pair').onclick = () => { this.signin('enroll'); this.message(''); };
+    this.$('font-button').onclick = () => this.run(() => this.fontPanel());
     this.$('add-shell').onclick = () => this.run(() => this.picker());
     this.$('devices-button').onclick = () => this.run(() => this.devices());
     this.$('current-tab').onclick = () => this.showTabs();
@@ -55,6 +69,13 @@ export class TerminalApp {
     window.addEventListener('pageshow', event => event.persisted ? this.start() : undefined);
     this.resize();
   }
+  read(key) { try { return this.storage?.getItem(key) ?? null; } catch { return null; } }
+  write(key, value) { try { if (value === null) this.storage?.removeItem(key); else this.storage?.setItem(key, value); } catch { /* Storage may be disabled. */ } }
+  // Whether this browser or app has paired before, so a lost session unlocks
+  // with Touch ID instead of asking for a code. Not a secret: the gateway decides.
+  isPaired() { return this.read('terminal-paired') === '1'; }
+  remember() { this.write('terminal-paired', '1'); }
+  forget() { this.write('terminal-paired', null); }
   element(tag, text, className) {
     const element = this.document.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -73,7 +94,8 @@ export class TerminalApp {
   }
   message(text) { this.$('message').textContent = text; this.$('message').hidden = !text; }
   handleError(error) {
-    if (error?.code === 'unauthorized' || error?.code === 'key_reset') this.signin('enroll');
+    if (error?.code === 'unauthorized') this.signin(this.isPaired() ? 'signin' : 'enroll');
+    if (error?.code === 'key_reset') { this.forget(); this.signin('enroll'); }
     if (error?.code === 'stepup_required') this.signin('unlock');
     if (error?.code === 'killed') this.signin('killed');
     this.message(friendlyError(error));
@@ -94,6 +116,7 @@ export class TerminalApp {
     this.$('terminal-screen').hidden = true;
     this.$('signin-screen').hidden = false;
     this.$('enroll-fields').hidden = mode !== 'enroll';
+    this.$('signin-pair').hidden = mode !== 'signin';
     this.$('code').required = mode === 'enroll';
     this.$('kind-pair').checked = true;
     this.$('kind-setup').checked = false;
@@ -101,7 +124,7 @@ export class TerminalApp {
     // phone pairs with a code from a trusted device and its own Touch ID key.
     this.$('kind-setup-option').hidden = Boolean(this.api.inApp);
     this.codeKind();
-    this.$('signin-title').textContent = mode === 'enroll' ? 'Sign in this device'
+    this.$('signin-title').textContent = mode === 'signin' ? 'Unlock with Touch ID' : mode === 'enroll' ? 'Sign in this device'
       : mode === 'unlock' ? 'Unlock with Touch ID' : 'Terminal switched off';
     this.$('signin-submit').textContent = mode === 'enroll' ? (this.api.inApp ? 'Pair with Touch ID' : 'Create passkey') : 'Unlock with Touch ID';
     this.$('signin-submit').hidden = mode === 'killed';
@@ -156,7 +179,7 @@ export class TerminalApp {
         },
         onError: error => this.handleError(error),
       });
-      const pane = this.createPane({ host, connection,
+      const pane = this.createPane({ host, connection, fontSize: this.fontSize,
         onLatest: show => { if (this.tabs.current === name) this.$('latest').hidden = !show; },
         onKeys: () => { if (this.tabs.current === name) this.renderKeys(); },
       });
@@ -302,7 +325,22 @@ export class TerminalApp {
   async revoke(device) {
     if (!this.confirm(`Revoke ${device.label}? Its terminal connections will close.`)) return;
     await this.api.revoke(device.id);
-    if (device.self) this.signin('enroll'); else await this.devices();
+    if (device.self) { this.forget(); this.signin('enroll'); } else await this.devices();
+  }
+  fontPanel() {
+    const body = this.panel('Text size');
+    const row = this.element('div', undefined, 'font-row');
+    row.append(this.button('A−', () => this.setFont(this.fontSize - 1)),
+      this.element('span', `${this.fontSize} pt`, 'font-size'),
+      this.button('A+', () => this.setFont(this.fontSize + 1)));
+    body.append(row, this.button('Default for this screen', () => this.setFont(null)));
+  }
+  setFont(size) {
+    const width = this.window.visualViewport?.width ?? this.window.innerWidth ?? 1440;
+    this.fontSize = size === null ? defaultFontSize(width) : clampFontSize(size);
+    this.write('terminal-font', size === null ? null : String(this.fontSize));
+    for (const { pane } of this.panes.values()) pane.setFontSize?.(this.fontSize);
+    this.fontPanel();
   }
   renderKeys() {
     this.$('key-cells').replaceChildren();
