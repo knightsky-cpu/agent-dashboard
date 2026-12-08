@@ -44,8 +44,11 @@ test('enrollment creates an ES256 verified passkey with binary challenge/user an
     challenge: bytes(0, 255, 254), rp: registration.rp,
     user: { ...registration.user, id: bytes(1, 2) },
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 60000,
-    userVerification: 'required', attestation: 'none',
+    authenticatorSelection: { userVerification: 'required' }, attestation: 'none',
   });
+  // Review 129 F1: creation options define userVerification only inside
+  // authenticatorSelection; a top-level member is ignored and means "preferred".
+  assert.equal('userVerification' in options, false);
   assert.deepEqual(calls.map(c => [c.path, c.body]), [
     ['/api/enroll/begin', { code: 'fake-code' }],
     ['/api/challenge', { ceremony: 'register', grant: 'fake-grant' }],

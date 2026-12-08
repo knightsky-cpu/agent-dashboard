@@ -13,3 +13,11 @@ test('the latest button sits above every xterm layer', () => {
   const z = rule[1].match(/z-index:\s*(\d+)/);
   assert.ok(z && Number(z[1]) > xtermMax, `#latest z-index must exceed ${xtermMax}`);
 });
+
+// Review 129 F2: xterm's scrollbar (z-index 11) painted over the shell picker
+// and devices panel. The terminal frame keeps xterm's layers to itself.
+test('xterm layers stay inside the terminal frame', () => {
+  const rule = css('app.css').match(/\.terminal-frame\s*\{([^}]*)\}/);
+  assert.ok(rule, '.terminal-frame rule exists');
+  assert.match(rule[1], /isolation:\s*isolate/);
+});

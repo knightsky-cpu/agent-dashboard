@@ -53,7 +53,7 @@ export class Api {
       challenge: decode64(options.challenge), rp: options.rp,
       user: { ...options.user, id: decode64(options.user.id) },
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: options.timeoutMs,
-      userVerification: 'required', attestation: 'none',
+      authenticatorSelection: { userVerification: 'required' }, attestation: 'none',
     } });
     if (!credential) throw { name: 'NotAllowedError' };
     return this.request('/api/enroll/finish', { grant, label, challenge: options.challenge,

@@ -48,7 +48,7 @@ label { display: block; margin: 18px 0 6px; }
 input { width: 100%; min-width: 0; padding: 12px; border: 1px solid #3b5949; border-radius: 6px; background: #19231d; }
 #signin-submit { width: 100%; margin-top: 20px; padding: 12px; }
 #terminal-screen { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; padding: 0 6px; }
-.terminal-frame { position: relative; flex: 1; min-height: 0; min-width: 0; border: 2px solid var(--machine); border-radius: 5px; overflow: hidden; background: #101713; }
+.terminal-frame { position: relative; isolation: isolate; flex: 1; min-height: 0; min-width: 0; border: 2px solid var(--machine); border-radius: 5px; overflow: hidden; background: #101713; }
 #terminal-stack { position: absolute; inset: 4px; overflow: hidden; }
 .terminal-pane { position: absolute; inset: 0; min-width: 0; min-height: 0; }
 .terminal-pane .xterm { height: 100%; }
