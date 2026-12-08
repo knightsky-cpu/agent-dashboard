@@ -845,6 +845,23 @@ Report to `.tmp/lane-gd/report-t2e-e.md`.
 
 **T2e-e stop 1 resolution (lead, 2026-12-08).** The builder was right: the brief's line "audit and session calls happen outside the lock" contradicted the T2e stop 1 resolution. The stop 1 contract stands unchanged: session calls run inside the registry lock (registry then session), `OnEnd` never calls the Registry, and only audit writes happen after `with` returns. Item 2 is corrected above. Still tests only; no production change.
 
+### Pass T2e-f · review 124's behaviour gaps (lane GD; full bar under the owner ruling; tests only)
+
+Base T2e-e as committed (`8349a44`, rebased on main). Files: `terminal/gateway/internal/device/*_test.go` only; no production change. Review 124 found the registry's code correct, but under the T2e-e owner ruling these ordinary-Go production mutants change observable security behaviour while every existing test still passes, 10 of 10 plain and under load. Its report is in `.tmp/lane-gd/evidence/review-124/REPORT.md`, with its campaign scripts beside it. Read the report's reproduction descriptions and write your own tests. Each new test must fail 10 of 10, plain and under 8 CPU burners you start and stop by exact pid, on its mutant, and pass 10 of 10 on HEAD.
+
+1. **F1 (M01, M02):** BeginEnrollment with its session call (`UseBootstrap`) moved outside `with`, and a grant inserted after Kill returns. Add "bootstrap" to the Kill-waits-for-session-commit test, with the pause inside `UseBootstrap` through the session config's timer seam: no live grant after Kill returns, and nothing enrols after ClearKill.
+2. **F2 (M27):** a split Kill that clears capabilities in one `with` and sets the killed flag in another. Run continuous Challenge and grant issuance from 8 goroutines while Kill runs: nothing live after Kill returns.
+3. **F3 (M19):** AddDeviceKey checking the challenge in one `with` and deleting it in a second. Contend one device-key challenge between two AddDeviceKey calls with different keys: exactly one winner.
+4. **F4 (M06):** FinishEnrollment verifying in one `with` and committing in a second without rechecking the killed flag. Pause between the two while Kill and ClearKill run: no device and no session from the pre-Kill grant.
+5. **F5 (M14, M17):** AddPasskey and AddDeviceKey verifying outside `with`. Neither commits after Revoke or Kill has returned (check the credential count before and after, and use a fresh challenge each round, never one already burned). Add a concurrent device-key cap test: the cap of 2 holds under contention.
+6. **F6 (M07, M15, M18):** uniqueness checked in one `with` and stored in a second. Contend the same passkey credential in FinishEnrollment and AddPasskey, and the same device key in AddDeviceKey, with enough goroutines and rounds that a split fails 10 of 10: at most one device ever holds it.
+7. **F7 (M69):** a StepUp split between verification and the sign-count commit must fail reliably, not 2 in 10. Widen the window deterministically with the existing pause seams rather than by more rounds.
+8. **F8 (M34, M40):** Revoke writing `Revoked` after `with` through an escaped pointer. Read the device's revoked state from inside the session `OnEnd` during `RevokeDevice`, as the passkey-state test does, and run two concurrent Revokes on the same target. Both mutants must fail, without depending on `-race`.
+9. **F9 (M03, M25, M43):** the challenge cap of 4 holds under contention; Reset leaves no allowed session when a FinishEnrollment races it; "other revoke" joins the Kill-waits-for-session-commit test.
+10. **Minors:** M1 (the rule's alias blind spots) and M3 are shape-only: list them, no work. M2 depends on the macOS `-race` run: say which of your tests exercise it.
+
+List every mutant above with the test that kills it and its failure rate. Run the device package `-count=200`. Report to `.tmp/lane-gd/report-t2e-f.md`.
+
 ### Pass T2f · pairing codes (lane GD; full security bar; stacked on T2e)
 
 Branch `t3/t2f-pairing`, stacked on `t3/t2e-devices` (T2e and T2d in review). Files:
