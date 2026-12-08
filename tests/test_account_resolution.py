@@ -91,7 +91,7 @@ class ResolutionTests(unittest.TestCase):
         self.module = load("account_reader")
         self.af = self.module.af
         self.stack.enter_context(patch.object(pwd, "getpwuid",
-            return_value=SimpleNamespace(pw_dir=str(self.home), pw_name="laneuser", pw_gid=12345)))
+            return_value=SimpleNamespace(pw_dir=str(self.home), pw_name="laneuser", pw_uid=12345, pw_gid=12345)))
         # Redirect only the two system fallbacks; never inspect real installations.
         real_path = self.af.Path
         def fake_path(value):
@@ -125,7 +125,7 @@ class ResolutionTests(unittest.TestCase):
                 with self.subTest(parent=parent, runner=name), \
                         patch.dict(os.environ, parent, clear=True), \
                         patch.object(pwd, "getpwuid", return_value=SimpleNamespace(
-                            pw_dir=str(self.home), pw_name="laneuser", pw_gid=12345)), \
+                            pw_dir=str(self.home), pw_name="laneuser", pw_uid=12345, pw_gid=12345)), \
                         patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
                     role = "parent" if name == "feed" else "account-reader"
                     self.assertEqual(runner(self.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp / name),
@@ -258,6 +258,31 @@ class ResolutionTests(unittest.TestCase):
                                 patch.object(module, lookup, side_effect=error):
                             self.assertIsNone(self.af.resolve_command("claude"))
 
+    def test_rejected_private_group_never_trusts_process_gid(self):
+        target = self.executable(self.path)
+        rejections = (dict(group_name="staff"), dict(members=("other",)),
+                      dict(passwd=[SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=23456)]))
+        # The shared process gid is neither the uid nor the private primary gid.
+        for node in (self.path, target, self.temp, Path("/")):
+            for facts in rejections:
+                with self.subTest(node=node.name, facts=facts), \
+                        self.private_group_metadata(modes={node: 0o775}, gids={node: 20}, **facts), \
+                        patch.object(os, "getgid", return_value=20):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+                    self.run_both((127, b""))
+
+    def test_private_group_lookup_errors_never_trust_process_gid(self):
+        target = self.executable(self.path)
+        for lookup, module in (("getgrgid", grp), ("getpwall", pwd)):
+            for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
+                for node in (self.path, target, self.temp, Path("/")):
+                    with self.subTest(lookup=lookup, error=type(error).__name__, node=node.name), \
+                            self.private_group_metadata(modes={node: 0o775}, gids={node: 20}), \
+                            patch.object(os, "getgid", return_value=20), \
+                            patch.object(module, lookup, side_effect=error):
+                        self.assertIsNone(self.af.resolve_command("claude"))
+                        self.run_both((127, b""))
+
     def test_failed_user_lookup_never_trusts_any_candidate_gid(self):
         target = self.executable(self.path)
         # A shared macOS-like process gid differs from both the uid and passwd gid.
@@ -278,6 +303,16 @@ class ResolutionTests(unittest.TestCase):
                         self.private_group_metadata(modes={node: 0o775}, gids={node: 0}, owners={node: owner}):
                     self.assertIsNone(self.af.resolve_command("claude"))
 
+    def test_verified_private_group_never_trusts_process_gid(self):
+        target = self.executable(self.path)
+        for node in (self.path, target, self.temp, Path("/")):
+            for owner in (0, 12345):
+                with self.subTest(node=node.name, owner=owner), \
+                        self.private_group_metadata(modes={node: 0o775}, gids={node: 20}, owners={node: owner}), \
+                        patch.object(os, "getgid", return_value=20):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+                    self.run_both((127, b""))
+
     def test_private_group_names_and_members_require_exact_matches(self):
         target = self.executable(self.path)
         for node in (self.path, target):
@@ -287,12 +322,53 @@ class ResolutionTests(unittest.TestCase):
                             self.private_group_metadata(modes={node: 0o775}, **facts):
                         self.assertIsNone(self.af.resolve_command("claude"))
 
+    def test_private_group_names_and_members_refuse_shorter_matches(self):
+        target = self.executable(self.path)
+        for node in (self.path, target):
+            for value in ("lane", "user"):
+                for facts in (dict(group_name=value), dict(members=(value,))):
+                    with self.subTest(node=node.name, facts=facts), \
+                            self.private_group_metadata(modes={node: 0o775}, **facts):
+                        self.assertIsNone(self.af.resolve_command("claude"))
+                        self.run_both((127, b""))
+
+    def test_private_group_names_and_members_refuse_padding(self):
+        target = self.executable(self.path)
+        for node in (self.path, target):
+            for facts in (dict(group_name="laneuser "), dict(members=("laneuser ",))):
+                with self.subTest(node=node.name, facts=facts), \
+                        self.private_group_metadata(modes={node: 0o775}, **facts):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+                    self.run_both((127, b""))
+
     def test_private_group_requires_nonempty_user_name(self):
         target = self.executable(self.path)
         for node in (self.path, target):
+            for members in ((), ("",)):
+                with self.subTest(node=node.name, members=members), self.private_group_metadata(
+                        modes={node: 0o775}, user_name="", group_name="", members=members):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+                    self.run_both((127, b""))
+
+    def test_private_group_passwd_case_variant_is_not_verified_self(self):
+        target = self.executable(self.path)
+        # A different primary gid isolates self recognition from the shared-gid check.
+        entry = SimpleNamespace(pw_name="LANEUSER", pw_uid=12345, pw_gid=23457)
+        for node in (self.path, target):
             with self.subTest(node=node.name), self.private_group_metadata(
-                    modes={node: 0o775}, user_name="", group_name="", members=("",)):
+                    modes={node: 0o775}, include_self=False, passwd=[entry]):
+                self.assertIsNone(self.af.resolve_command("claude"))
                 self.run_both((127, b""))
+
+    def test_private_group_refuses_case_variant_passwd_entry_sharing_gid(self):
+        target = self.executable(self.path)
+        for uid in (12345, 12346):
+            entry = SimpleNamespace(pw_name="LANEUSER", pw_uid=uid, pw_gid=23456)
+            for node in (self.path, target):
+                with self.subTest(node=node.name, uid=uid), self.private_group_metadata(
+                        modes={node: 0o775}, passwd=[entry]):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+                    self.run_both((127, b""))
 
     def test_private_group_requires_passwd_self_with_matching_name_and_uid(self):
         target = self.executable(self.path)
@@ -613,7 +689,7 @@ class ResolutionTests(unittest.TestCase):
             local.mkdir(parents=True, mode=0o755)
             home.chmod(0o755)
             (home / ".local").chmod(0o755)
-            passwd[uid] = SimpleNamespace(pw_dir=str(home), pw_name="laneuser", pw_gid=12345)
+            passwd[uid] = SimpleNamespace(pw_dir=str(home), pw_name="laneuser", pw_uid=uid, pw_gid=12345)
             targets[uid] = self.executable(local, output="uid-%d" % uid)
         # Every home is trusted, so choosing a wrong uid cannot hide behind
         # an ownership rejection. Two current uids rule out a constant lookup.
@@ -633,7 +709,7 @@ class ResolutionTests(unittest.TestCase):
         self.executable(self.brew, output="system")
         for home in ("", ".", "relative", "~"):
             with self.subTest(home=home), patch.object(pwd, "getpwuid",
-                    return_value=SimpleNamespace(pw_dir=home, pw_name="laneuser", pw_gid=12345)):
+                    return_value=SimpleNamespace(pw_dir=home, pw_name="laneuser", pw_uid=12345, pw_gid=12345)):
                 self.run_both((0, b"system"))
         for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
             with self.subTest(error=type(error).__name__), patch.object(pwd, "getpwuid", side_effect=error):
@@ -817,7 +893,7 @@ class ResolutionTests(unittest.TestCase):
             return real_lstat(path, *args, **kwargs)
         for home in ("", ".", "relative", "~"):
             with self.subTest(home=home), patch.object(pwd, "getpwuid",
-                    return_value=SimpleNamespace(pw_dir=home, pw_name="laneuser", pw_gid=12345)), patch.object(Path, "lstat", lstat):
+                    return_value=SimpleNamespace(pw_dir=home, pw_name="laneuser", pw_uid=12345, pw_gid=12345)), patch.object(Path, "lstat", lstat):
                 self.run_both((0, b"system"))
 
     def test_regular_file_cannot_be_a_dotdot_parent(self):

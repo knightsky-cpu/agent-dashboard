@@ -36,6 +36,11 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - F7 (nit): five `pwd.getpwuid` stubs lack `pw_uid`.
 
   Pass AI3g (tests only) takes these.
+- **Review 168** (AI3g, PASS; Claude review agent): all 15 named mutants are killed on macOS and Linux and on Python 3.9 and 3.15.
+  - R168-1 (minor): a group named after the uid string survives (no test uses `group_name="12345"`).
+  - R168-2 (nit): skipping empty `gr_mem` entries survives.
+  - R168-3 (nit): reading the name from `USER` survives, because setUp clears the environment.
+  - Flake (older than this pass): `test_unsafe_containing_directories_are_skipped` can hit `run_both`'s 2-second timeout under load.
 
 ## Pairing codes (`internal/device/pairing.go`)
 
