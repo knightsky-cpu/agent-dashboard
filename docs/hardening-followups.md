@@ -101,4 +101,10 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
 - N2: the signing path ignores `delete`'s result and reports `reset` even if the delete failed (one compiler warning).
 - N3: a failed Settings reset shows nothing, and a reset never revokes the old public key on the gateway; revoke the old device from another device after pairing again.
 - T1/T2: `SecureEnclaveSigner`'s save, compare, delete and `reset()`, and the Settings reset, have no tests; the fingerprint-change reset needs one check on a real phone.
+- **Review 140** (W5 app-key routes, PASS):
+  - F1: the API layer does not test a register proof or a wrong-origin proof on `/api/stepup/key` (the registry tests do).
+  - F2: base64url checks in `stepupKey` and the key and signature checks in `finishKey` survive mutation.
+  - F3: the unlock test does not check that the old session ends, the exact `stepUpUntil`, or the paired device ID.
+  - F4: no API-level tests for authority confusion, replay, another device's key or duplicate-key re-pairing.
+  - F5 (nit): the new routes are missing from the 401 and method matrices.
 
