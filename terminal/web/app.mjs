@@ -163,10 +163,15 @@ export class TerminalApp {
       const restore = [];
       for (const machine of [...new Set(saved.map(key => parseTab(key).machine))]) {
         let shells;
-        try { ({ shells } = await this.api.shells(this.remote(machine))); } catch (error) { if (epoch === this.epoch && locks(error)) throw error; continue; }
+        try { ({ shells } = await this.api.shells(this.remote(machine))); } catch (error) {
+          if (epoch !== this.epoch) return; // stale: nothing opens in the new session (review 156 R3)
+          if (locks(error)) throw error;
+          continue;
+        }
         if (epoch !== this.epoch) return;
         restore.push(...saved.filter(key => parseTab(key).machine === machine && shells.some(s => s.name === parseTab(key).shell)));
       }
+      if (epoch !== this.epoch) return;
       for (const key of saved) if (restore.includes(key)) await this.open(key);
       this.renderTabs();
     });
@@ -337,7 +342,11 @@ export class TerminalApp {
     if (!parseTab(key)) key = tabKey(this.machine, key);
     const { machine, shell } = parseTab(key);
     if (!this.confirm(`End ${shell} on ${machine}? Its running work will stop.`)) return;
-    await this.api.endShell(shell, this.remote(machine));
+    // An End that answers after a lock or a left page belongs to the old session:
+    // it must not detach (which would rewrite the saved tabs) or lock the new one (review 156 R1, R2).
+    const epoch = this.epoch;
+    try { await this.api.endShell(shell, this.remote(machine)); } catch (error) { if (epoch === this.epoch) throw error; return; }
+    if (epoch !== this.epoch) return;
     this.detach(key);
     await this.picker();
   }

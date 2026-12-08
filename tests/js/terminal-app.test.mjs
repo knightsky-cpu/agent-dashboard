@@ -620,3 +620,41 @@ test('a stale failed shell start does not lock the unlocked session', async () =
   assert.equal(f.app.mode, 'ready');
   assert.equal(f.nodes.message.hidden, true);
 });
+
+// Review 156 R1/R2: an End that finishes after a lock neither wipes saved tabs nor locks the new session.
+test('a stale End neither wipes saved tabs nor locks the unlocked session', async () => {
+  const f = fixture({ saved: ['alpha/lab-term-1', 'alpha/lab-term-2'] }); await f.app.start();
+  let finish;
+  f.api.endShell = () => new Promise(resolve => { finish = resolve; });
+  const ending = f.app.run(() => f.app.endShell('alpha/lab-term-3'));
+  f.app.handleError({ code: 'stepup_required' });
+  finish(); await ending;
+  assert.deepEqual(f.stored(), ['alpha/lab-term-1', 'alpha/lab-term-2'], 'saved tabs wiped by a stale End');
+  await f.app.start();
+  assert.deepEqual([...f.app.tabs.names].sort(), ['alpha/lab-term-1', 'alpha/lab-term-2'], 'tabs not restored after unlock');
+  const g = fixture({ saved: ['alpha/lab-term-1'] }); await g.app.start();
+  let fail;
+  g.api.endShell = () => new Promise((_, reject) => { fail = reject; });
+  const stale = g.app.run(() => g.app.endShell('alpha/lab-term-2'));
+  g.app.handleError({ code: 'stepup_required' });
+  await g.app.start();
+  fail({ code: 'stepup_required' }); await stale;
+  assert.equal(g.app.mode, 'ready', 'a stale End refusal locked the session');
+  assert.equal(g.nodes.message.hidden, true);
+});
+
+// Review 156 R3: a restore that fails after a lock and unlock does not reopen tabs in the new session.
+test('a stale restore failure opens nothing in the new session', async () => {
+  const f = fixture({ saved: ['alpha/lab-term-1', 'beta/lab-term-2'] });
+  let failBeta; let held = true;
+  const shells = f.api.shells;
+  f.api.shells = machine => machine === 'beta' && held ? (held = false, new Promise((_, reject) => { failBeta = reject; })) : shells(machine);
+  const first = f.app.start();
+  await new Promise(resolve => setImmediate(resolve));
+  f.app.handleError({ code: 'stepup_required' });
+  await f.app.start();
+  f.app.detach('alpha/lab-term-1');
+  const before = f.stored();
+  failBeta({ code: 'unavailable' }); await first;
+  assert.deepEqual(f.stored(), before, 'a stale restore reopened tabs');
+});
