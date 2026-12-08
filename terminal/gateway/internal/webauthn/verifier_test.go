@@ -69,3 +69,53 @@ func TestConfigDNSRule(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigFinalLabelBoundary(t *testing.T) {
+	// Each digit must be rejected, including the reachable boundary at '9'.
+	for digit := '0'; digit <= '9'; digit++ {
+		for _, host := range []string{"a." + string(digit), "a." + string(digit) + "x", "127.0.0." + string(digit)} {
+			t.Run("refuse/"+host, func(t *testing.T) {
+				_, err := NewVerifier(Config{host, "https://" + host})
+				requireCode(t, err, "config_rpid")
+			})
+		}
+	}
+	for _, host := range []string{"a.a", "a.ax", "a.a9"} {
+		t.Run("accept/"+host, func(t *testing.T) {
+			if _, err := NewVerifier(Config{host, "https://" + host}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestConfigMiddleLabelLength(t *testing.T) {
+	t.Run("accept63", func(t *testing.T) {
+		host := "a." + strings.Repeat("b", 63) + ".test"
+		if _, err := NewVerifier(Config{host, "https://" + host}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("refuse64", func(t *testing.T) {
+		host := "a." + strings.Repeat("b", 64) + ".test"
+		_, err := NewVerifier(Config{host, "https://" + host})
+		requireCode(t, err, "config_rpid")
+	})
+}
+
+func TestConfigASCIIAndIDNAForms(t *testing.T) {
+	// ASCII xn-- labels follow the DNS grammar; Unicode is never normalised.
+	for _, host := range []string{"xn--alpha.example", "a.xn--alpha.example", "a.xn--test"} {
+		t.Run("accept/"+host, func(t *testing.T) {
+			if _, err := NewVerifier(Config{host, "https://" + host}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, host := range []string{"xn--.example", "a.xn--.example", "a.xn--", "é.example", "a.é.example", "a.éxample", "a.９x", "a." + string([]byte{0xff}) + ".test"} {
+		t.Run("refuse/"+host, func(t *testing.T) {
+			_, err := NewVerifier(Config{host, "https://" + host})
+			requireCode(t, err, "config_rpid")
+		})
+	}
+}
