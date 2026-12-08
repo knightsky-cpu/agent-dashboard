@@ -166,3 +166,32 @@ Tests: RED first.
 Report to `.tmp/lane-ai/report-ai3.md`.
 
 **After merge (lead):** install `account_reader.py` and `accounts_feed.py` on every machine, restart the collectors, and check that Claude and agy readings come back as ok.
+
+## Pass AI3b · program lookup that cannot be steered (lane AI; full bar)
+
+Base AI3 as committed (`cb2cab0`). Files: `skill/scripts/accounts_feed.py`, `skill/scripts/account_reader.py` and their tests. Review 112 failed AI3 on the lookup. Its scripts are in `.tmp/lane-ai/evidence/review-112/`: `security_probes.py` reproduces every finding, and `run_all_mutants.py` holds the mutants. Replay all of them. Production fixes need RED first and the six questions.
+
+**Replace the lookup with this rule. Nothing outside it is accepted.**
+1. **Search directories (F1, F2, F6).**
+   - Every PATH entry that is an absolute path (starts with `/`) and contains no `.` or `..` component is searched. Every other entry is skipped:
+     - empty entries (including leading, trailing and `::`);
+     - `.` and `./`;
+     - relative entries;
+     - anything starting with `~`.
+   - When PATH is unset, use `os.defpath` under the same rule.
+   - Then the fallbacks: `<home>/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`. `<home>` is `pwd.getpwuid(os.getuid()).pw_dir`, never `$HOME`. It must be absolute; if it is not, or the lookup fails, that fallback is skipped.
+2. **A candidate is trusted only if its whole chain is (F3, F4, F5).**
+   - The candidate is `<dir>/<name>`, and `name` must be one of the fixed command names (F7: `resolve_command` refuses any name containing `/` or equal to `.` or `..`).
+   - Use `lstat` on every path component from `/` to the candidate, including each symlink itself, and on every component of each symlink's target, following hops one at a time up to a small limit (for example 8). Each directory and each symlink in that chain must be owned by root or the current user and not group- or world-writable.
+   - The final target must be a regular file (FIFOs, devices, sockets and directories are refused), executable, owned by root or the current user, and not group- or world-writable.
+   - Execute the final resolved absolute path; never look it up again by name.
+   - Any doubt (a stat error, too many hops, a loop) skips that candidate. When nothing is trusted, the result is 127, which reads as "missing".
+3. **F8.** Keep `ValueError` in the error handling, and add a test that reaches it, such as a NUL byte in a path, through the public function.
+
+**Tests (RED first):**
+- every probe in review 112's `security_probes.py`, plus a FIFO candidate (F5) and an unset PATH (F6);
+- a planted executable in the current directory under each bad PATH shape is never run;
+- a foreign-owned `0755` parent directory, and a symlink or intermediate hop owned by another user, are refused (patch `os.getuid` and `lstat`);
+- the real-world layout still works: `~/.local/bin/claude` as a symlink to a versioned file under the user's home, all owned by the user, in `0755` directories.
+
+Run your own condition sweep. Report to `.tmp/lane-ai/report-ai3b.md`.
