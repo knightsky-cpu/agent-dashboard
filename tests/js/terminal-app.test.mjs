@@ -48,7 +48,10 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
   const api = {
     platform: 'Browser', inApp,
     async me() { calls.push(['me']); if (error) throw { code: error }; return { device: { id: 'device-a' }, stepUpFresh: fresh, machine: 'alpha' }; },
-    async shells() { return { machine: 'alpha', max: 8, shells: shellList }; },
+    async shells(machine) { calls.push(['shells', machine]); if (machine === 'gamma') throw { code: 'unavailable' };
+      return { machine: machine ?? 'alpha', max: 8, shells: shellList }; },
+    async machines() { return { machines: [{ name: 'alpha', online: true, local: true }, { name: 'beta', online: true, local: false },
+      { name: 'gamma', online: false, local: false }] }; },
     async createShell() { calls.push(['create']); return { name: 'lab-term-8' }; },
     async endShell(name) { calls.push(['end', name]); },
     async enroll(code, label) { calls.push(['enroll', code, label]); error = null; fresh = false; },
@@ -109,31 +112,32 @@ test('restores only available shells, switches tabs, caps six and detaches witho
   await f.app.open('lab-term-7');
   assert.equal(f.connections.length, 6);
   assert.match(f.nodes.message.textContent, /six/i);
-  f.app.select('lab-term-2');
+  f.app.select('alpha/lab-term-2');
   assert.equal(f.nodes['current-tab'].textContent, 'alpha · lab-term-2');
   assert.equal(f.nodes.tabs.children.length, 6);
   f.app.showTabs();
   await button(f.nodes['panel-body'], 'alpha · lab-term-1').click();
   assert.equal(f.nodes['current-tab'].textContent, 'alpha · lab-term-1');
-  f.app.detach('lab-term-1');
+  f.app.detach('alpha/lab-term-1');
   assert.equal(f.stored().length, 5);
+  assert.ok(f.stored().every(k => k.startsWith('alpha/lab-term-')));
   assert.equal(f.calls.some(c => c[0] === 'end'), false);
   assert.ok(f.connections.every(c => c.started));
 });
 
 test('picker lists machine shells, disconnected machines, creates a shell and confirms shell ending', async () => {
   const f = fixture(); await f.app.start(); await f.app.picker();
-  assert.match(f.nodes['panel-title'].textContent, /alpha/);
-  assert.ok(descendants(f.nodes['panel-body']).some(c => /not connected yet/i.test(c.textContent)));
-  assert.equal(button(f.nodes['panel-body'], '+ new').disabled, false);
-  await button(f.nodes['panel-body'], '+ new').click();
+  assert.equal(f.nodes['panel-title'].textContent, 'Shells');
+  assert.ok(descendants(f.nodes['panel-body']).some(c => c.textContent === 'gamma · offline'));
+  assert.equal(button(f.nodes['panel-body'], '+ new on alpha').disabled, false);
+  await button(f.nodes['panel-body'], '+ new on alpha').click();
   assert.ok(f.calls.some(c => c[0] === 'create'));
-  assert.deepEqual(f.stored(), ['lab-term-8']);
-  await f.app.endShell('lab-term-8');
+  assert.deepEqual(f.stored(), ['alpha/lab-term-8']);
+  await f.app.endShell('alpha/lab-term-8');
   assert.equal(f.confirms.length, 1);
   assert.ok(f.calls.some(c => c[0] === 'end' && c[1] === 'lab-term-8'));
   assert.deepEqual(f.stored(), []);
-  const refused = fixture({ answer: false }); await refused.app.endShell('lab-term-1');
+  const refused = fixture({ answer: false }); await refused.app.endShell('alpha/lab-term-1');
   assert.equal(refused.calls.some(c => c[0] === 'end'), false);
 });
 
@@ -190,8 +194,8 @@ test('pending panels cannot reappear after the session is locked', async () => {
   for (const method of ['picker', 'devices']) {
     const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
     let finish;
-    const reply = method === 'picker' ? { machine: 'alpha', max: 8, shells: [] } : { devices: [] };
-    f.api[method === 'picker' ? 'shells' : 'devices'] = () => new Promise(resolve => { finish = resolve; });
+    const reply = method === 'picker' ? { machines: [{ name: 'alpha', online: true, local: true }] } : { devices: [] };
+    f.api[method === 'picker' ? 'machines' : 'devices'] = () => new Promise(resolve => { finish = resolve; });
     const pending = f.app[method]();
     f.connections[0].options.onError({ code: 'stepup_required' });
     finish(reply); await pending;
@@ -213,7 +217,7 @@ test('a shell created after leaving the page does not open a new attachment', as
   const f = fixture(); await f.app.start(); await f.app.picker();
   let finish;
   f.api.createShell = () => new Promise(resolve => { finish = resolve; });
-  const pending = button(f.nodes['panel-body'], '+ new').click();
+  const pending = button(f.nodes['panel-body'], '+ new on alpha').click();
   f.events.pagehide();
   finish({ name: 'lab-term-8' }); await pending;
   assert.equal(f.connections.length, 0);
@@ -458,4 +462,228 @@ test('text size starts smaller on a narrow screen, A+ and A- change every pane a
   assert.equal(f.store['terminal-font'], '10');
   const again = fixture({ saved: ['lab-term-1'], font: '10' }); await again.app.start();
   assert.equal(again.paneOptions[0].fontSize, 10);
+});
+
+// T4: the picker lists every machine; a tab is one machine's shell.
+test('the picker lists every machine, opens another machine\'s shell and labels and colours its tab', async () => {
+  const f = fixture(); await f.app.start(); await f.app.picker();
+  const text = descendants(f.nodes['panel-body']).map(c => c.textContent).join(' | ');
+  assert.match(text, /alpha/); assert.match(text, /beta/); assert.match(text, /gamma.*offline/);
+  assert.ok(text.indexOf('alpha') < text.indexOf('beta'));
+  await f.app.open('beta/lab-term-1');
+  const conn = f.connections.at(-1);
+  assert.equal(conn.options.shell, 'lab-term-1');
+  assert.equal(conn.options.machine, 'beta');
+  const tab = descendants(f.nodes.tabs).find(c => c.textContent === 'beta 1');
+  assert.ok(tab, 'tab labelled beta 1');
+  assert.deepEqual(f.stored(), ['beta/lab-term-1']);
+});
+
+test('the hub\'s own shells connect without naming a machine', async () => {
+  const f = fixture(); await f.app.start();
+  await f.app.open('alpha/lab-term-2');
+  assert.equal(f.connections.at(-1).options.machine, undefined);
+});
+
+test('tabs saved before machines existed reopen as the hub\'s shells', async () => {
+  const f = fixture({ saved: ['lab-term-1'] }); await f.app.start();
+  assert.deepEqual(f.stored(), ['alpha/lab-term-1']);
+  assert.equal(f.paneOptions.length, 1);
+});
+
+test('a paired device unlocking after a closed app sees no code banner', async () => {
+  const f = fixture({ error: 'unauthorized', paired: '1' }); await f.app.start();
+  assert.equal(f.nodes['signin-title'].textContent, 'Unlock with Touch ID');
+  assert.equal(f.nodes.message.hidden, true);
+});
+
+// Review 146 F1: a session refusal while listing a machine's shells locks the page; it is not "offline".
+test('a session refusal while listing shells locks the page instead of marking machines offline', async () => {
+  for (const [code, mode] of [['killed', 'killed'], ['stepup_required', 'unlock'], ['unauthorized', 'enroll']]) {
+    const f = fixture(); await f.app.start();
+    f.api.shells = async () => { throw { code }; };
+    await f.app.run(() => f.app.picker());
+    assert.equal(f.nodes.panel.hidden, true, code);
+    assert.equal(f.nodes['signin-screen'].hidden, false, code);
+    assert.equal(f.app.mode, mode, code);
+    const g = fixture({ saved: ['alpha/lab-term-1'] });
+    g.api.shells = async () => { throw { code }; };
+    await g.app.start();
+    assert.equal(g.nodes['terminal-screen'].hidden, true, code);
+    assert.equal(g.app.mode, mode, code);
+    assert.equal(g.connections.length, 0, code);
+  }
+});
+
+// The + picker opens at once and asks every machine together; each machine's
+// shells appear as that machine answers, so a slow one holds only its own row.
+test('the picker opens at once, asks machines together and fills each as it answers', async () => {
+  const f = fixture(); await f.app.start();
+  const held = {};
+  f.api.shells = machine => { f.calls.push(['shells', machine]); return new Promise(resolve => { held[machine ?? 'alpha'] = resolve; }); };
+  const pending = f.app.picker();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.nodes.panel.hidden, false, 'panel shown before any shell list');
+  assert.equal(f.nodes['panel-title'].textContent, 'Shells');
+  assert.deepEqual(Object.keys(held).sort(), ['alpha', 'beta'], 'both online machines asked at once');
+  held.beta({ machine: 'beta', max: 8, shells: [{ name: 'lab-term-1', attached: false }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(button(f.nodes['panel-body'], '+ new on beta'), 'beta usable while alpha is slow');
+  assert.ok(descendants(f.nodes['panel-body']).some(c => c.textContent === 'Loading…' && !c.hidden), 'alpha still loading');
+  held.alpha({ machine: 'alpha', max: 8, shells: [] });
+  await pending;
+  assert.ok(button(f.nodes['panel-body'], '+ new on alpha'));
+  assert.ok(!descendants(f.nodes['panel-body']).some(c => c.textContent === 'Loading…' && !c.hidden));
+  assert.ok(descendants(f.nodes['panel-body']).some(c => c.textContent === 'gamma · offline'));
+});
+
+// A second tap while a shell is starting must not start another one.
+test('repeated taps on + new start one shell', async () => {
+  const f = fixture(); await f.app.start(); await f.app.picker();
+  let finish;
+  f.api.createShell = () => { f.calls.push(['create']); return new Promise(resolve => { finish = resolve; }); };
+  const create = button(f.nodes['panel-body'], '+ new on alpha');
+  const first = create.click();
+  const second = create.click();
+  const other = button(f.nodes['panel-body'], '+ new on beta').click();
+  assert.equal(f.calls.filter(c => c[0] === 'create').length, 1);
+  assert.equal(create.disabled, true);
+  finish({ name: 'lab-term-8' }); await Promise.all([first, second, other]);
+  assert.deepEqual(f.stored(), ['alpha/lab-term-8']);
+  assert.equal(f.calls.filter(c => c[0] === 'create').length, 1);
+});
+
+// Review 153 F1: the picker never opens unless the session is ready.
+test('the picker does not open after the page is left or the session locks', async () => {
+  const f = fixture(); await f.app.start();
+  f.events.pagehide();
+  await f.app.picker();
+  assert.equal(f.nodes.panel.hidden, true, 'picker opened while suspended');
+  const g = fixture(); await g.app.start(); await g.app.open('lab-term-1');
+  g.connections[0].options.onError({ code: 'stepup_required' });
+  await g.app.picker();
+  assert.equal(g.nodes.panel.hidden, true, 'picker opened while locked');
+});
+
+// Review 153 F2: a late answer from before a lock cannot lock the new session or banner a newer picker.
+test('late answers from before a lock and unlock are ignored', async () => {
+  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  let reject;
+  f.api.shells = machine => machine === 'beta' ? new Promise((_, r) => { reject = r; }) : Promise.resolve({ machine: 'alpha', max: 8, shells: [] });
+  const pending = f.app.run(() => f.app.picker());
+  await new Promise(resolve => setImmediate(resolve));
+  f.connections[0].options.onError({ code: 'stepup_required' });
+  assert.equal(f.app.mode, 'unlock');
+  await f.app.start();
+  assert.equal(f.app.mode, 'ready');
+  reject({ code: 'stepup_required' }); await pending;
+  assert.equal(f.app.mode, 'ready', 'a stale refusal locked the unlocked session');
+  assert.equal(f.nodes['terminal-screen'].hidden, false);
+  // A first picker failing after a second one opened shows no banner over it.
+  const g = fixture(); await g.app.start();
+  let failFirst; let first = true;
+  g.api.machines = () => first ? (first = false, new Promise((_, r) => { failFirst = r; })) : Promise.resolve({ machines: [{ name: 'alpha', online: true, local: true }] });
+  const one = g.app.run(() => g.app.picker());
+  await g.app.run(() => g.app.picker());
+  failFirst({ code: 'http_error' }); await one;
+  assert.equal(g.nodes.message.hidden, true, 'stale error bannered the open picker');
+  assert.equal(g.nodes.panel.hidden, false);
+});
+
+// Review 153 F3: a "+ new" from before a lock neither blocks new taps nor opens its shell later.
+test('a shell started before a lock does not block or open after the unlock', async () => {
+  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  const finish = [];
+  f.api.createShell = () => { f.calls.push(['create']); return new Promise(resolve => finish.push(resolve)); };
+  await f.app.picker();
+  const old = button(f.nodes['panel-body'], '+ new on alpha').click();
+  f.connections[0].options.onError({ code: 'stepup_required' });
+  await f.app.start(); await f.app.picker();
+  const fresh = button(f.nodes['panel-body'], '+ new on alpha').click();
+  assert.equal(f.calls.filter(c => c[0] === 'create').length, 2, 'the new tap was ignored');
+  finish[0]({ name: 'lab-term-8' }); await old;
+  assert.ok(!f.stored().includes('alpha/lab-term-8'), 'the stale shell opened');
+  finish[1]({ name: 'lab-term-9' }); await fresh;
+  assert.ok(f.stored().includes('alpha/lab-term-9'));
+});
+
+// Review 153 F2/F3: a "+ new" from before a lock that fails later cannot lock the new session.
+test('a stale failed shell start does not lock the unlocked session', async () => {
+  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  let fail;
+  f.api.createShell = () => new Promise((_, reject) => { fail = reject; });
+  await f.app.picker();
+  const old = button(f.nodes['panel-body'], '+ new on alpha').click();
+  f.connections[0].options.onError({ code: 'stepup_required' });
+  await f.app.start();
+  fail({ code: 'stepup_required' }); await old;
+  assert.equal(f.app.mode, 'ready');
+  assert.equal(f.nodes.message.hidden, true);
+});
+
+// Review 156 R1/R2: an End that finishes after a lock neither wipes saved tabs nor locks the new session.
+test('a stale End neither wipes saved tabs nor locks the unlocked session', async () => {
+  const f = fixture({ saved: ['alpha/lab-term-1', 'alpha/lab-term-2'] }); await f.app.start();
+  let finish;
+  f.api.endShell = () => new Promise(resolve => { finish = resolve; });
+  const ending = f.app.run(() => f.app.endShell('alpha/lab-term-3'));
+  f.app.handleError({ code: 'stepup_required' });
+  finish(); await ending;
+  assert.deepEqual(f.stored(), ['alpha/lab-term-1', 'alpha/lab-term-2'], 'saved tabs wiped by a stale End');
+  await f.app.start();
+  assert.deepEqual([...f.app.tabs.names].sort(), ['alpha/lab-term-1', 'alpha/lab-term-2'], 'tabs not restored after unlock');
+  const g = fixture({ saved: ['alpha/lab-term-1'] }); await g.app.start();
+  let fail;
+  g.api.endShell = () => new Promise((_, reject) => { fail = reject; });
+  const stale = g.app.run(() => g.app.endShell('alpha/lab-term-2'));
+  g.app.handleError({ code: 'stepup_required' });
+  await g.app.start();
+  fail({ code: 'stepup_required' }); await stale;
+  assert.equal(g.app.mode, 'ready', 'a stale End refusal locked the session');
+  assert.equal(g.nodes.message.hidden, true);
+});
+
+// Review 156 R3: a restore that fails after a lock and unlock does not reopen tabs in the new session.
+test('a stale restore failure opens nothing in the new session', async () => {
+  const f = fixture({ saved: ['alpha/lab-term-1', 'beta/lab-term-2'] });
+  let failBeta; let held = true;
+  const shells = f.api.shells;
+  f.api.shells = machine => machine === 'beta' && held ? (held = false, new Promise((_, reject) => { failBeta = reject; })) : shells(machine);
+  const first = f.app.start();
+  await new Promise(resolve => setImmediate(resolve));
+  f.app.handleError({ code: 'stepup_required' });
+  await f.app.start();
+  f.app.detach('alpha/lab-term-1');
+  const before = f.stored();
+  failBeta({ code: 'unavailable' }); await first;
+  assert.deepEqual(f.stored(), before, 'a stale restore reopened tabs');
+});
+
+// Review 157 V1/V3: any action's error that answers after the session changed is dropped, in one place (run).
+test('late errors from an older session never lock, sign out or banner the newer one', async () => {
+  // V1: the sign-in check of an older start() fails after a newer start() is ready.
+  const f = fixture({ saved: ['alpha/lab-term-1'], paired: '1' }); await f.app.start();
+  let failMe; const me = f.api.me;
+  f.api.me = () => new Promise((_, reject) => { failMe = reject; });
+  const old = f.app.start();
+  f.app.handleError({ code: 'stepup_required' });
+  f.api.me = me; await f.app.start();
+  assert.equal(f.app.mode, 'ready');
+  failMe({ code: 'stepup_required' }); await old;
+  assert.equal(f.app.mode, 'ready', 'a stale sign-in failure locked the new session');
+  assert.equal(f.nodes.message.hidden, true);
+  assert.equal(f.app.tabs.names.length, 1);
+  // V3: a Devices list that fails after a lock and unlock.
+  const g = fixture(); await g.app.start();
+  let failDevices;
+  g.api.devices = () => new Promise((_, reject) => { failDevices = reject; });
+  const stale = g.app.run(() => g.app.devices());
+  g.app.handleError({ code: 'stepup_required' });
+  await g.app.start();
+  failDevices({ code: 'stepup_required' }); await stale;
+  assert.equal(g.app.mode, 'ready', 'a stale Devices refusal locked the new session');
+  // A current error is still handled.
+  g.api.devices = async () => { throw { code: 'stepup_required' }; };
+  await g.app.run(() => g.app.devices());
+  assert.equal(g.app.mode, 'unlock');
 });

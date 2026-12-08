@@ -147,3 +147,76 @@ func TestPeerCredentials(t *testing.T) {
 		t.Fatalf("peer uid %d: %v", uid, err)
 	}
 }
+
+func agentCommands(calls *[]string) Commands {
+	return Commands{
+		AgentCode: func() (string, error) { *calls = append(*calls, "agent-code"); return "12345678", nil },
+		Agents: func() []string {
+			*calls = append(*calls, "agents")
+			return []string{"beta online", "error offline"}
+		},
+		AgentRemove: func(name string) error {
+			*calls = append(*calls, "agent-remove "+name)
+			if name != "beta" {
+				return errors.New("no such agent")
+			}
+			return nil
+		},
+	}
+}
+
+// The agent commands, decided without a listener.
+func TestAgentCommandDecisions(t *testing.T) {
+	var calls []string
+	c := agentCommands(&calls)
+	for _, x := range []struct{ in, want string }{
+		{"agent-code", "12345678"},
+		{"agents", "beta online\nerror offline"},
+		{"agent-remove beta", "ok"},
+		{"agent-remove gamma", "error not found"},
+		{"agent-remove", "error unknown command"},
+		{"agent-remove a b", "error unknown command"},
+		{"agent-remove a/b", "error bad request"},
+		{"agent-remove " + strings.Repeat("a", 25), "error bad request"},
+		{"agent-remove  beta", "error unknown command"},
+	} {
+		if got := run(c, x.in); got != x.want {
+			t.Fatalf("%q: %q want %q", x.in, got, x.want)
+		}
+	}
+	if strings.Join(calls, ",") != "agent-code,agents,agent-remove beta,agent-remove gamma" {
+		t.Fatal(calls)
+	}
+	if got := run(Commands{Agents: func() []string { return nil }}, "agents"); got != "none" {
+		t.Fatal("no agents", got)
+	}
+	for _, cmd := range []string{"agent-code", "agents", "agent-remove beta"} {
+		if got := run(Commands{}, cmd); got != "error unavailable" {
+			t.Fatal("missing command", cmd, got)
+		}
+	}
+	if got := run(Commands{AgentCode: func() (string, error) { return "", errors.New("x") }}, "agent-code"); got != "error unavailable" {
+		t.Fatal(got)
+	}
+}
+
+func TestAgentCommandsOverSocket(t *testing.T) {
+	inTempDir(t)
+	var calls []string
+	s, err := Serve("admin.sock", agentCommands(&calls))
+	skipDenied(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Several lines come back whole, and an agent named "error" is not an error.
+	if got, err := Client("admin.sock", "agents"); err != nil || got != "beta online\nerror offline" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if got, err := Client("admin.sock", "agent-remove beta"); err != nil || got != "ok" {
+		t.Fatal(got, err)
+	}
+	if _, err := Client("admin.sock", "agent-remove gamma"); err == nil || err.Error() != "error not found" {
+		t.Fatal(err)
+	}
+}

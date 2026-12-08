@@ -1,8 +1,10 @@
 import { Api, friendlyError } from './api.mjs';
-import { Tabs, shortTabLabel, defaultFontSize, clampFontSize } from './model.mjs';
+import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, machineColour } from './model.mjs';
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
+// Session refusals lock the page; only other failures mark a machine offline.
+const locks = error => ['unauthorized', 'stepup_required', 'killed', 'key_reset'].includes(error?.code);
 
 export class TerminalApp {
   constructor({ document, window, api = new Api(), storage, confirm = message => window.confirm(message),
@@ -90,7 +92,11 @@ export class TerminalApp {
   }
   async run(action) {
     this.message('');
-    try { return await action(); } catch (error) { this.handleError(error); }
+    // An error that answers after the session changed (a lock, an unlock, a left
+    // page) belongs to the old session: it never locks, signs out or banners the
+    // new one (reviews 153, 156, 157). start() bumps the epoch before calling run.
+    const epoch = this.epoch;
+    try { return await action(); } catch (error) { if (epoch === this.epoch) this.handleError(error); }
   }
   message(text) { this.$('message').textContent = text; this.$('message').hidden = !text; }
   handleError(error) {
@@ -98,7 +104,8 @@ export class TerminalApp {
     if (error?.code === 'key_reset') { this.forget(); this.signin('enroll'); }
     if (error?.code === 'stepup_required') this.signin('unlock');
     if (error?.code === 'killed') this.signin('killed');
-    this.message(friendlyError(error));
+    // A paired device going back to "Unlock with Touch ID" needs no code banner.
+    this.message(error?.code === 'unauthorized' && this.mode === 'signin' ? '' : friendlyError(error));
   }
   stopPanes() {
     this.epoch++;
@@ -154,23 +161,40 @@ export class TerminalApp {
       this.$('signin-screen').hidden = true;
       this.$('terminal-screen').hidden = false;
       this.$('add-shell').disabled = this.$('devices-button').disabled = false;
-      let hash = 0;
-      for (const char of this.machine) hash = (hash + char.charCodeAt(0)) % 6;
-      for (let i = 0; i < 6; i++) this.$('app').classList.toggle(`machine-${i}`, i === hash);
-      const { shells } = await this.api.shells();
+      this.colour(this.machine);
+      // Reopen saved tabs whose shells still exist; plain names saved before T4 are the hub's.
+      const saved = this.saved.map(key => parseTab(key) ? key : tabKey(this.machine, key));
+      const restore = [];
+      for (const machine of [...new Set(saved.map(key => parseTab(key).machine))]) {
+        let shells;
+        try { ({ shells } = await this.api.shells(this.remote(machine))); } catch (error) {
+          if (epoch !== this.epoch) return; // stale: nothing opens in the new session (review 156 R3)
+          if (locks(error)) throw error;
+          continue;
+        }
+        if (epoch !== this.epoch) return;
+        restore.push(...saved.filter(key => parseTab(key).machine === machine && shells.some(s => s.name === parseTab(key).shell)));
+      }
       if (epoch !== this.epoch) return;
-      const restore = this.saved.filter(name => shells.some(shell => shell.name === name));
-      for (const name of restore) await this.open(name);
+      for (const key of saved) if (restore.includes(key)) await this.open(key);
       this.renderTabs();
     });
   }
+  // The machine to name in requests: none for the hub's own shells.
+  remote(machine) { return machine === this.machine ? undefined : machine; }
+  colour(machine) {
+    const hash = machineColour(machine);
+    for (let i = 0; i < 6; i++) this.$('app').classList.toggle(`machine-${i}`, i === hash);
+  }
   async open(name) {
     if (this.mode !== 'ready') return;
+    if (!parseTab(name)) name = tabKey(this.machine, name);
     if (!this.tabs.open(name)) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
     if (!this.panes.has(name)) {
       const host = this.element('div', undefined, 'terminal-pane');
       this.$('terminal-stack').append(host);
-      const connection = this.makeConnection({ api: this.api, shell: name, host: this.window.location.host,
+      const { machine, shell } = parseTab(name);
+      const connection = this.makeConnection({ api: this.api, shell, machine: this.remote(machine), host: this.window.location.host,
         onData: data => this.panes.get(name)?.pane.output(data),
         onState: state => {
           const entry = this.panes.get(name);
@@ -192,6 +216,7 @@ export class TerminalApp {
   }
   select(name) {
     this.tabs.select(name);
+    this.colour(parseTab(this.tabs.current)?.machine ?? this.machine);
     for (const [shell, { pane }] of this.panes) pane.setActive(shell === this.tabs.current);
     this.renderTabs();
   }
@@ -203,12 +228,13 @@ export class TerminalApp {
     this.persist();
   }
   persist() { this.saved = [...this.tabs.names]; saveTabs(this.storage, this.saved); }
-  tabLabel(name) { return `${this.machine} · ${name}`; }
+  tabLabel(key) { const t = parseTab(key); return t ? `${t.machine} · ${t.shell}` : key; }
   renderTabs() {
     this.$('tabs').replaceChildren();
     for (const name of this.tabs.names) {
-      const row = this.element('div', undefined, 'session-tab');
-      const button = this.button(shortTabLabel(this.machine, name), () => this.select(name), 'tab-name');
+      const { machine, shell } = parseTab(name);
+      const row = this.element('div', undefined, `session-tab machine-${machineColour(machine)}`);
+      const button = this.button(shortTabLabel(machine, shell), () => this.select(name), 'tab-name');
       button.title = this.tabLabel(name);
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', name === this.tabs.current);
@@ -245,26 +271,87 @@ export class TerminalApp {
     }
     if (!this.tabs.names.length) body.append(this.button('Choose a shell', () => this.picker()));
   }
+  // The panel opens at once; every machine is asked together and filled in as
+  // it answers, so a slow or stuck machine holds up only its own section.
   async picker() {
+    if (this.mode !== 'ready') return; // never over a locked or suspended page (review 153 F1)
     const epoch = this.epoch;
-    const { machine, shells, max } = await this.api.shells();
-    if (epoch !== this.epoch || this.mode !== 'ready') return;
-    const body = this.panel(`${machine} · shells`);
-    for (const shell of shells) {
-      const row = this.element('div', undefined, 'list-row');
-      row.append(this.button(shell.name, () => this.open(shell.name), 'row-main'),
-        this.element('span', shell.attached ? 'Attached' : 'Available', 'muted'),
-        this.button('End', () => this.endShell(shell.name), 'danger'));
-      body.append(row);
+    const body = this.panel('Shells');
+    const gen = this.panelGen;
+    const live = () => epoch === this.epoch && this.mode === 'ready' && gen === this.panelGen;
+    const waiting = this.element('p', 'Loading…', 'muted');
+    body.append(waiting);
+    let machines;
+    try { ({ machines } = await this.api.machines()); } catch (error) {
+      // An answer from before a lock or a newer picker is stale: no lock, no banner (review 153 F2).
+      if (epoch !== this.epoch) return;
+      if (live()) this.closePanel(); else if (!locks(error)) return;
+      throw error;
     }
-    const create = this.button('+ new', async () => { const shell = await this.api.createShell(); await this.open(shell.name); });
-    create.disabled = shells.length >= max || this.tabs.names.length >= 6;
-    body.append(create, this.element('p', 'Other machines · not connected yet', 'muted'));
+    if (!live()) return;
+    waiting.hidden = true;
+    await Promise.all(machines.map(m => {
+      const head = this.element('h3', m.online ? m.name : `${m.name} · offline`, `machine-head machine-${machineColour(m.name)}`);
+      const section = this.element('div', undefined, 'machine-section');
+      body.append(head, section);
+      if (!m.online) return undefined;
+      const note = this.element('p', 'Loading…', 'muted');
+      section.append(note);
+      return this.api.shells(this.remote(m.name)).then(result => {
+        if (!live()) return;
+        note.hidden = true;
+        this.machineShells(section, m, result);
+      }, error => {
+        if (epoch !== this.epoch) return;
+        if (locks(error)) throw error;
+        if (!live()) return;
+        note.hidden = true;
+        head.textContent = `${m.name} · offline`;
+      });
+    }));
   }
-  async endShell(name) {
-    if (!this.confirm(`End ${name}? Its running work will stop.`)) return;
-    await this.api.endShell(name);
-    this.detach(name);
+  machineShells(section, m, result) {
+    for (const shell of result.shells) {
+      const key = tabKey(m.name, shell.name);
+      const row = this.element('div', undefined, 'list-row');
+      row.append(this.button(shell.name, () => this.open(key), 'row-main'),
+        this.element('span', shell.attached ? 'Attached' : 'Available', 'muted'),
+        this.button('End', () => this.endShell(key), 'danger'));
+      section.append(row);
+    }
+    const label = `+ new on ${m.name}`;
+    const create = this.button(label, async () => {
+      // One shell at a time in this session: further taps wait for this one to
+      // open. A start from before a lock neither blocks nor opens later (review 153 F3).
+      const epoch = this.epoch;
+      if (this.starting === epoch) return;
+      this.starting = epoch;
+      create.disabled = true;
+      create.textContent = `Starting a shell on ${m.name}…`;
+      try {
+        const made = await this.api.createShell(this.remote(m.name));
+        if (epoch === this.epoch) await this.open(tabKey(m.name, made.name));
+      } catch (error) {
+        if (epoch === this.epoch) throw error;
+      } finally {
+        if (this.starting === epoch) this.starting = null;
+        create.disabled = false;
+        create.textContent = label;
+      }
+    });
+    create.disabled = result.shells.length >= result.max || this.tabs.names.length >= 6;
+    section.append(create);
+  }
+  async endShell(key) {
+    if (!parseTab(key)) key = tabKey(this.machine, key);
+    const { machine, shell } = parseTab(key);
+    if (!this.confirm(`End ${shell} on ${machine}? Its running work will stop.`)) return;
+    // An End that answers after a lock or a left page belongs to the old session:
+    // it must not detach (which would rewrite the saved tabs) or lock the new one (review 156 R1, R2).
+    const epoch = this.epoch;
+    try { await this.api.endShell(shell, this.remote(machine)); } catch (error) { if (epoch === this.epoch) throw error; return; }
+    if (epoch !== this.epoch) return;
+    this.detach(key);
     await this.picker();
   }
   async devices() {

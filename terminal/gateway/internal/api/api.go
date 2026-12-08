@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"agentdashboard/terminal/gateway/internal/agents"
 	"agentdashboard/terminal/gateway/internal/audit"
 	"agentdashboard/terminal/gateway/internal/device"
 	"agentdashboard/terminal/gateway/internal/gate"
@@ -37,10 +38,13 @@ type Config struct {
 	Now                func() time.Time
 	Start              func(context.Context, []string, term.Options) (wsterm.Terminal, error)
 	Audit              *audit.Log
+	// Agents are the other machines' terminal agents (T4). Nil means a registry
+	// with no saved file, for this hub's origin and machine name.
+	Agents *agents.Registry
 }
 type ticketBinding struct {
-	session, shell string
-	expires        time.Time
+	session, machine, shell string // machine "" is this hub
+	expires                 time.Time
 }
 type API struct {
 	config    Config
@@ -50,6 +54,8 @@ type API struct {
 	mu        sync.Mutex
 	tickets   map[[32]byte]ticketBinding
 	assets    map[string]asset
+	// One place per agent handshake in progress (maxAgentHandshakes).
+	handshakes chan struct{}
 }
 
 func New(c Config) (*API, error) {
@@ -63,15 +69,26 @@ func New(c Config) (*API, error) {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
+	if c.Agents == nil {
+		devices := c.Devices
+		if c.Agents, err = agents.New(agents.Config{Origin: "https://" + c.Host, Hub: c.Machine, Now: c.Now, Killed: func() bool { return devices.Counts().Killed }}); err != nil {
+			return nil, errors.New("invalid API agents")
+		}
+	}
+	// Agents sign over the hub's origin and may never take the hub's own name.
+	if c.Agents.Origin() != "https://"+c.Host || c.Agents.Hub() != c.Machine {
+		return nil, errors.New("agents registry is for another hub")
+	}
 	if c.Start == nil {
 		c.Start = func(ctx context.Context, args []string, o term.Options) (wsterm.Terminal, error) {
 			return term.Start(ctx, args, o)
 		}
 	}
-	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), routes: map[string][]string{
+	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), handshakes: make(chan struct{}, maxAgentHandshakes), routes: map[string][]string{
 		"/": {"GET"}, "/api/enroll/begin": {"POST"}, "/api/challenge": {"POST"}, "/api/enroll/finish": {"POST"}, "/api/stepup/finish": {"POST"}, "/api/passkeys/add": {"POST"}, "/api/me": {"GET"}, "/api/devices": {"GET"}, "/api/devices/revoke": {"POST"}, "/api/shells": {"GET", "POST"}, "/api/shells/end": {"POST"}, "/api/ticket": {"POST"}, "/ws": {"GET"}, "/api/pair/mint": {"POST"}, "/api/pair/redeem": {"POST"}, "/api/pair/finish": {"POST"},
 		"/api/pair/finish-key": {"POST"}, "/api/stepup/key": {"POST"},
 		"/api/signin/challenge": {"POST"}, "/api/signin/key": {"POST"}, "/api/signin/passkey": {"POST"},
+		"/api/machines": {"GET"}, "/agent/enroll": {"POST"}, "/agent/enroll/finish": {"POST"}, "/agent/connect": {"GET"}, "/agent/stream": {"GET"},
 	}}
 	if a.assets, err = loadAssets(c.Web); err != nil {
 		return nil, err
@@ -97,7 +114,13 @@ func New(c Config) (*API, error) {
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.handler.ServeHTTP(&jsonErrors{ResponseWriter: w}, r)
 }
-func (a *API) Close(ctx context.Context) error { return a.config.Bridge.Shutdown(ctx) }
+
+// Close shuts the gateway down: no agent connects from here on, handshakes in
+// progress end, and the bridge's sockets close.
+func (a *API) Close(ctx context.Context) error {
+	a.config.Agents.Shutdown()
+	return a.config.Bridge.Shutdown(ctx)
+}
 func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -136,6 +159,7 @@ type payload struct {
 	Target            string `json:"target"`
 	Name              string `json:"name"`
 	Shell             string `json:"shell"`
+	Machine           string `json:"machine"`
 }
 
 func bin(s string) ([]byte, error) {
@@ -164,8 +188,10 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 	public := path == "/" || strings.HasPrefix(path, "/assets/")
 	byGrant := path == "/api/enroll/begin" || path == "/api/enroll/finish" || path == "/api/pair/redeem" || path == "/api/pair/finish" || path == "/api/pair/finish-key" || path == "/api/challenge" && p.Grant != "" ||
 		strings.HasPrefix(path, "/api/signin/")
+	// The agents' own routes are authorized by their signatures (agents.go).
+	byAgent := strings.HasPrefix(path, "/agent/")
 	var item session.Session
-	if !public && !byGrant {
+	if !public && !byGrant && !byAgent {
 		id, _ := gate.SessionCookie(r)
 		if !a.config.Sessions.Touch(id) {
 			refuse(w, 401, "unauthorized")
@@ -229,6 +255,16 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 		a.stepup(w, p, item)
 	case "/api/passkeys/add":
 		a.addPasskey(w, p, item)
+	case "/agent/enroll":
+		a.agentEnroll(w, p)
+	case "/agent/enroll/finish":
+		a.agentEnrollFinish(w, p)
+	case "/agent/connect":
+		a.agentConnect(w, r)
+	case "/agent/stream":
+		a.agentStream(w, r)
+	case "/api/machines":
+		a.machines(w)
 	case "/api/me":
 		d, ok := a.config.Devices.DeviceInfo(item.DeviceID)
 		if !ok || d.Revoked {
@@ -489,6 +525,15 @@ func shellError(w http.ResponseWriter, e error) {
 	}
 }
 func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item session.Session) {
+	machine, ok := a.machineOf(r, p)
+	if !ok {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	if machine != "" {
+		a.agentShellRoute(w, r, p, item.ID, machine)
+		return
+	}
 	switch r.URL.Path {
 	case "/api/shells":
 		if r.Method == "GET" {
@@ -521,26 +566,36 @@ func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item
 			refuse(w, 404, "not_found")
 			return
 		}
-		value, e := a.config.Sessions.MintTicket(item.ID)
-		if e != nil {
-			refuse(w, 409, "limit")
-			return
-		}
-		expires := a.config.Now().Add(TicketTTL)
-		a.mu.Lock()
-		for k, t := range a.tickets {
-			if !a.config.Now().Before(t.expires) {
-				delete(a.tickets, k)
-			}
-		}
-		a.tickets[sha256.Sum256([]byte(value))] = ticketBinding{item.ID, p.Shell, expires}
-		a.mu.Unlock()
-		reply(w, 200, map[string]any{"ticket": value, "expiresAt": expires.UnixMilli()})
+		a.mintTicket(w, item.ID, "", p.Shell)
 	}
+}
+
+// mintTicket binds a single-use socket ticket to the session, machine and shell.
+func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell string) {
+	value, e := a.config.Sessions.MintTicket(sessionID)
+	if e != nil {
+		refuse(w, 409, "limit")
+		return
+	}
+	expires := a.config.Now().Add(TicketTTL)
+	a.mu.Lock()
+	for k, t := range a.tickets {
+		if !a.config.Now().Before(t.expires) {
+			delete(a.tickets, k)
+		}
+	}
+	a.tickets[sha256.Sum256([]byte(value))] = ticketBinding{sessionID, machine, shell, expires}
+	a.mu.Unlock()
+	reply(w, 200, map[string]any{"ticket": value, "expiresAt": expires.UnixMilli()})
 }
 func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Session) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(q["ticket"]) != 1 || len(q["shell"]) != 1 || len(q) != 2 {
+	if err != nil || len(q["ticket"]) != 1 || len(q["shell"]) != 1 || len(q["machine"]) > 1 || len(q) != 2+len(q["machine"]) {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	machine, ok := a.normalMachine(q.Get("machine"))
+	if !ok {
 		refuse(w, 400, "bad_request")
 		return
 	}
@@ -552,12 +607,16 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Sessio
 	binding, ok := a.tickets[key]
 	delete(a.tickets, key)
 	a.mu.Unlock()
-	if !used || !ok || binding.session != item.ID || binding.shell != name || !a.config.Now().Before(binding.expires) {
+	if !used || !ok || binding.session != item.ID || binding.machine != machine || binding.shell != name || !a.config.Now().Before(binding.expires) {
 		refuse(w, 403, "forbidden")
 		return
 	}
 	if !a.config.Devices.StepUpFresh(item.ID, StepWindow) {
 		refuse(w, 403, "stepup_required")
+		return
+	}
+	if machine != "" {
+		a.agentSocket(w, r, item.ID, machine, name)
 		return
 	}
 	if !a.config.Shells.Exists(r.Context(), name) {

@@ -1,0 +1,378 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/agents"
+	"agentdashboard/terminal/gateway/internal/shells"
+
+	"github.com/coder/websocket"
+)
+
+// The terminal agents' routes (docs/briefs/t4-agents.md, Lane HB). /agent/*
+// carry no session: enrollment is authorized by the one-time code and the
+// agent's signature, connections and streams by the signature alone. The gate's
+// Host check (and, for the enrollment POSTs, its Origin check) still applies.
+
+const (
+	agentHandshake = 10 * time.Second
+	killPoll       = 250 * time.Millisecond
+	// maxAgentHandshakes caps the agent sockets still unauthenticated (from
+	// the upgrade until the hub's ready, or the refusal's close); more are
+	// refused with 503 before the upgrade.
+	maxAgentHandshakes = 16
+)
+
+func agentError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, agents.ErrBadRequest):
+		refuse(w, 400, "bad_request")
+	case errors.Is(err, agents.ErrForbidden):
+		refuse(w, 403, "forbidden")
+	case errors.Is(err, agents.ErrNotFound):
+		refuse(w, 404, "not_found")
+	case errors.Is(err, agents.ErrLimit):
+		refuse(w, 409, "limit")
+	default:
+		refuse(w, 503, "unavailable")
+	}
+}
+
+// machineOf reads the optional machine of a shell route: the query for GET,
+// the body for POST. "" means this hub (omitted, empty or the hub's own name).
+func (a *API) machineOf(r *http.Request, p payload) (string, bool) {
+	name := p.Machine
+	if r.Method == "GET" {
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q["machine"]) > 1 {
+			return "", false
+		}
+		name = q.Get("machine")
+	}
+	return a.normalMachine(name)
+}
+
+func (a *API) normalMachine(name string) (string, bool) {
+	if name == "" || name == a.config.Machine {
+		return "", true
+	}
+	if !agentproto.ValidMachine(name) {
+		return "", false
+	}
+	return name, true
+}
+
+func (a *API) machines(w http.ResponseWriter) {
+	list := []any{map[string]any{"name": a.config.Machine, "online": true, "local": true}}
+	for _, m := range a.config.Agents.Machines() {
+		list = append(list, map[string]any{"name": m.Name, "online": m.Online, "local": false})
+	}
+	reply(w, 200, map[string]any{"machines": list})
+}
+
+// agentShellRoute forwards the shell routes for another machine to its agent.
+func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload, sessionID, machine string) {
+	switch r.URL.Path {
+	case "/api/shells":
+		if r.Method == "GET" {
+			list, err := a.config.Agents.List(r.Context(), machine)
+			if err != nil {
+				agentError(w, err)
+				return
+			}
+			reply(w, 200, map[string]any{"machine": machine, "max": shells.Max, "shells": list})
+			return
+		}
+		name, err := a.config.Agents.Create(r.Context(), machine, p.Name)
+		if err != nil {
+			agentError(w, err)
+			return
+		}
+		reply(w, 201, map[string]any{"name": name})
+	case "/api/shells/end":
+		if err := a.config.Agents.End(r.Context(), machine, p.Name); err != nil {
+			agentError(w, err)
+			return
+		}
+		reply(w, 204, nil)
+	case "/api/ticket":
+		if !shells.Valid(p.Shell) {
+			refuse(w, 400, "bad_request")
+			return
+		}
+		ok, err := a.config.Agents.Exists(r.Context(), machine, p.Shell)
+		if err != nil {
+			agentError(w, err)
+			return
+		}
+		if !ok {
+			refuse(w, 404, "not_found")
+			return
+		}
+		a.mintTicket(w, sessionID, machine, p.Shell)
+	}
+}
+
+func (a *API) agentEnroll(w http.ResponseWriter, p payload) {
+	pub, err := bin(p.PublicKey)
+	if err != nil {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	ch, err := a.config.Agents.BeginEnroll(p.Code, p.Machine, pub)
+	if err != nil {
+		agentError(w, err)
+		return
+	}
+	reply(w, 200, map[string]any{"challenge": encode(ch)})
+}
+
+func (a *API) agentEnrollFinish(w http.ResponseWriter, p payload) {
+	ch, err := bin(p.Challenge)
+	sig, err2 := bin(p.Signature)
+	if err != nil || err2 != nil {
+		refuse(w, 400, "bad_request")
+		return
+	}
+	if err := a.config.Agents.FinishEnroll(ch, sig); err != nil {
+		agentError(w, err)
+		return
+	}
+	reply(w, 204, nil)
+}
+
+// agentOrigin: an agent sends no Origin, or exactly the hub's.
+func (a *API) agentOrigin(r *http.Request) bool {
+	values := r.Header.Values("Origin")
+	return len(values) == 0 || len(values) == 1 && values[0] == "https://"+a.config.Host
+}
+
+// transportWriter keeps the connection the upgrade hijacks: the library's
+// CloseNow cannot interrupt a Close already in progress, closing this can.
+type transportWriter struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (w *transportWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.conn = conn
+	}
+	return conn, rw, err
+}
+
+// agentConn is an upgraded agent socket that holds one handshake place
+// until done is called.
+type agentConn struct {
+	*websocket.Conn
+	transport net.Conn
+	once      sync.Once
+	slots     chan struct{}
+	// ctx is the registry's handshake context, taken before the upgrade: the
+	// kill switch and shutdown cancel it.
+	ctx context.Context
+}
+
+func (c *agentConn) done() { c.once.Do(func() { <-c.slots }) }
+
+// fail refuses the agent: a close frame, and the connection dropped within
+// killPoll even if the agent never answers it. The place is freed after.
+func (c *agentConn) fail() {
+	timer := time.AfterFunc(killPoll, func() { _ = c.transport.Close() })
+	_ = c.Close(websocket.StatusPolicyViolation, "")
+	timer.Stop()
+	c.done()
+}
+
+func (a *API) acceptAgent(w http.ResponseWriter, r *http.Request) *agentConn {
+	if !a.agentOrigin(r) {
+		refuse(w, 403, "forbidden")
+		return nil
+	}
+	// Taken before the upgrade, so a kill or shutdown that lands now refuses here (review 148 B3).
+	ctx := a.config.Agents.Context()
+	if a.config.Agents.Closed() || ctx.Err() != nil {
+		refuse(w, 503, "unavailable")
+		return nil
+	}
+	select {
+	case a.handshakes <- struct{}{}:
+	default:
+		refuse(w, 503, "unavailable")
+		return nil
+	}
+	tw := &transportWriter{ResponseWriter: w}
+	c, err := websocket.Accept(tw, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	if err != nil || tw.conn == nil {
+		if c != nil {
+			_ = c.CloseNow()
+		}
+		<-a.handshakes
+		return nil
+	}
+	c.SetReadLimit(agentproto.MaxFrame)
+	return &agentConn{Conn: c, transport: tw.conn, slots: a.handshakes, ctx: ctx}
+}
+
+// handshake sends a fresh challenge and reads the agent's signed answer:
+// "hello" (purpose connect, checked by Agents.Connect as it connects) or
+// "stream" (purpose stream, with its stream id, checked here).
+func (a *API) handshake(ctx context.Context, c *agentConn, purpose agentproto.Purpose) (agentproto.Frame, []byte, []byte, bool) {
+	ch, err := agents.Challenge()
+	if err != nil {
+		return agentproto.Frame{}, nil, nil, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, agentHandshake)
+	defer cancel()
+	if c.Write(ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "challenge", Challenge: encode(ch)})) != nil {
+		return agentproto.Frame{}, nil, nil, false
+	}
+	kind, data, err := c.Read(ctx)
+	if err != nil || kind != websocket.MessageText {
+		return agentproto.Frame{}, nil, nil, false
+	}
+	f, err := agentproto.Decode(data)
+	if err != nil {
+		return agentproto.Frame{}, nil, nil, false
+	}
+	sig, err := bin(f.Signature)
+	if err != nil {
+		return agentproto.Frame{}, nil, nil, false
+	}
+	switch {
+	case purpose == agentproto.Connect && f.Type == "hello" && f.Stream == "":
+	case purpose == agentproto.Stream && f.Type == "stream" && a.config.Agents.Verify(purpose, f.Machine, ch, f.Stream, sig):
+	default:
+		return agentproto.Frame{}, nil, nil, false
+	}
+	return f, ch, sig, true
+}
+
+// untilKilled runs stop as soon as the kill switch is on, unless done first.
+// It looks at once, then every killPoll.
+func (a *API) untilKilled(done <-chan struct{}, stop func()) {
+	if a.config.Devices.Counts().Killed {
+		stop()
+		return
+	}
+	tick := time.NewTicker(killPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+			if a.config.Devices.Counts().Killed {
+				stop()
+				return
+			}
+		}
+	}
+}
+
+func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
+	c := a.acceptAgent(w, r)
+	if c == nil {
+		return
+	}
+	defer c.done()
+	// Requests wait for ready, which goes only to a registered link. On any
+	// exit, after the socket is closed, a waiting request goes on and fails.
+	ready := make(chan struct{})
+	var readyOnce sync.Once
+	openReady := func() { readyOnce.Do(func() { close(ready) }) }
+	defer openReady()
+	defer c.CloseNow()
+	// The kill switch and shutdown (Agents.CloseAll) cancel this context.
+	ctx, cancel := context.WithCancel(c.ctx)
+	defer cancel()
+	hello, ch, sig, ok := a.handshake(ctx, c, agentproto.Connect)
+	if !ok {
+		c.fail()
+		return
+	}
+	// Connect checks the signature against the key enrolled now and registers
+	// in one step, so a key removed meanwhile never connects or gets ready.
+	link, err := a.config.Agents.Connect(hello.Machine, ch, sig, func(ctx context.Context, b []byte) error {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return c.Write(ctx, websocket.MessageText, b)
+	}, func() { _ = c.CloseNow() })
+	if err != nil {
+		c.fail()
+		return
+	}
+	defer link.Close()
+	wctx, wcancel := context.WithTimeout(ctx, agentHandshake)
+	err = c.Write(wctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ready"}))
+	wcancel()
+	if err != nil {
+		return
+	}
+	openReady()
+	c.done()
+	go a.untilKilled(link.Done(), link.Close)
+	for {
+		kind, data, err := c.Read(ctx)
+		if err != nil || kind != websocket.MessageText {
+			return
+		}
+		f, err := agentproto.Decode(data)
+		if err != nil || !link.Deliver(f) {
+			return
+		}
+	}
+}
+
+func (a *API) agentStream(w http.ResponseWriter, r *http.Request) {
+	c := a.acceptAgent(w, r)
+	if c == nil {
+		return
+	}
+	defer c.done()
+	defer c.CloseNow()
+	f, _, _, ok := a.handshake(c.ctx, c, agentproto.Stream)
+	if !ok {
+		c.fail()
+		return
+	}
+	s, err := a.config.Agents.ClaimStream(f.Machine, f.Stream, c.Conn)
+	if err != nil {
+		c.fail()
+		return
+	}
+	c.done()
+	// The browser's socket owns the stream from here; this request only lasts
+	// as long as it does, and the kill switch ends it.
+	a.untilKilled(s.Done(), func() { s.Close() })
+	<-s.Done()
+}
+
+// agentSocket is /ws for another machine: the agent's stream is the terminal,
+// behind the same bridge and session checks as this hub's own shells.
+func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, machine, name string) {
+	if values := r.Header.Values("Origin"); len(values) != 1 || values[0] != "https://"+a.config.Host {
+		refuse(w, 403, "forbidden")
+		return
+	}
+	s, err := a.config.Agents.OpenStream(r.Context(), machine, name)
+	if err != nil {
+		agentError(w, err)
+		return
+	}
+	s.Touch = func() { a.config.Sessions.Touch(sessionID) }
+	defer s.Close()
+	a.config.Bridge.Handler(sessionID, s).ServeHTTP(w, r)
+}

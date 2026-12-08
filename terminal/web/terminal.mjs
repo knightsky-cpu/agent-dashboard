@@ -1,5 +1,5 @@
-import { KeyMap } from './keys.mjs';
-import { Tabs, scrollDecision } from './model.mjs';
+import { KeyMap, hardwareKey, touchKeyboard } from './keys.mjs';
+import { scrollDecision, parseTab } from './model.mjs';
 
 export const OPTIONS = {
   cursorBlink: true, customGlyphs: true,
@@ -17,7 +17,8 @@ export const OPTIONS = {
 };
 export class TerminalPane {
   constructor({ host, Terminal, FitAddon, WebglAddon, ResizeObserver = globalThis.ResizeObserver,
-    viewport = globalThis.visualViewport, connection, onLatest = () => {}, onKeys = () => {}, fontSize = OPTIONS.fontSize }) {
+    viewport = globalThis.visualViewport, connection, onLatest = () => {}, onKeys = () => {}, fontSize = OPTIONS.fontSize,
+    hardwareKeys = touchKeyboard() }) {
     Object.assign(this, { host, connection, viewport, onLatest, onKeys });
     this.keys = new KeyMap();
     this.scrollVersion = 0;
@@ -31,6 +32,16 @@ export class TerminalPane {
       this.term.loadAddon(this.gl);
     } catch { this.dropGL(); }
     this.term.onData(data => { this.latest(); this.connection.send(this.keys.input(data)); this.onKeys(); });
+    // iPhone and iPad hardware keyboards: Ctrl, Esc, Tab and the arrows by name (see keys.mjs).
+    if (hardwareKeys) {
+      this.term.attachCustomKeyEventHandler(event => {
+        const sequence = hardwareKey(event, this.term.modes?.applicationCursorKeysMode);
+        if (sequence === null) return true;
+        event.preventDefault?.();
+        this.term.input(sequence, true);
+        return false;
+      });
+    }
     this.term.onBinary(data => {
       this.latest(); this.connection.send(Uint8Array.from(data, char => char.charCodeAt(0)));
     });
@@ -96,10 +107,17 @@ export function viewportBox(viewport, height) {
   return { height: viewport?.height ?? height, top: viewport?.offsetTop ?? 0,
     left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? null };
 }
+// Saved tabs are "<machine>/<shell>" keys; plain shell names saved before T4 are
+// kept so the page can reopen them as the hub's own shells.
 function validTabs(names) {
-  const tabs = new Tabs();
-  if (Array.isArray(names)) for (const name of names) if (typeof name === 'string') tabs.open(name);
-  return tabs.names;
+  const out = [];
+  if (Array.isArray(names)) {
+    for (const name of names) {
+      if (typeof name !== 'string' || out.includes(name) || out.length === 6) continue;
+      if (parseTab(name) || /^lab-term-[a-z0-9-]{1,32}$/.test(name)) out.push(name);
+    }
+  }
+  return out;
 }
 export function readTabs(storage) {
   try { return validTabs(JSON.parse(storage.getItem('terminal-tabs'))); } catch { return []; }

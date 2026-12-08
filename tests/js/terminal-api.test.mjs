@@ -237,3 +237,23 @@ test('in a browser, signing in again asks for any passkey of this site and sends
   assert.deepEqual(calls, [['/api/signin/challenge', { ceremony: 'assert' }],
     ['/api/signin/passkey', { challenge: 'AP_-', credentialId: 'BQ', clientDataJSON: 'Bg', authenticatorData: 'Bw', signature: 'CA' }]]);
 });
+
+// T4: machines and the machine on shell, ticket and end requests (omitted means the hub).
+test('machine requests name the machine only when it is not the hub', async () => {
+  const { api, calls } = fixture([{ body: { machines: [] } }, { body: { shells: [] } }, { status: 201, body: { name: 'lab-term-1' } },
+    { status: 204 }, { body: { ticket: 't', expiresAt: 1 } }, { body: { shells: [] } }]);
+  await api.machines(); await api.shells('beta'); await api.createShell('beta'); await api.endShell('lab-term-1', 'beta');
+  await api.ticket('lab-term-1', 'beta'); await api.shells();
+  assert.deepEqual(calls.map(c => [c.path, c.method, c.body]), [
+    ['/api/machines', 'GET', undefined], ['/api/shells?machine=beta', 'GET', undefined],
+    ['/api/shells', 'POST', { machine: 'beta' }], ['/api/shells/end', 'POST', { machine: 'beta', name: 'lab-term-1' }],
+    ['/api/ticket', 'POST', { machine: 'beta', shell: 'lab-term-1' }], ['/api/shells', 'GET', undefined],
+  ]);
+});
+
+// Review 146 F2: an error with no JSON code is not reported as an offline machine.
+test('a response without an error code says could not connect, not machine offline', async () => {
+  const api = new Api(async () => ({ ok: false, status: 502, json: () => Promise.reject(new SyntaxError('x')) }));
+  await assert.rejects(api.me(), e => e.code !== 'unavailable' && friendlyError(e) === 'Could not connect. Please try again.');
+  assert.match(friendlyError({ code: 'unavailable' }), /offline/);
+});

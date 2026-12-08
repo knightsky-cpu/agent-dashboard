@@ -1,7 +1,8 @@
 // Command labterm is the lab terminal gateway.
 //
 //	labterm serve --listen 127.0.0.1:PORT --host NAME[:PORT] --state-dir DIR [--web DIR] [--machine NAME]
-//	labterm admin bootstrap|kill|clear-kill|reset|status [--state-dir DIR]
+//	labterm admin bootstrap|kill|clear-kill|reset|status|agent-code|agents [--state-dir DIR]
+//	labterm admin agent-remove NAME [--state-dir DIR]
 //
 // serve listens on loopback only; `tailscale serve` is the only way in.
 // admin talks to the running gateway through its private socket in the state
@@ -28,6 +29,8 @@ import (
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/admin"
+	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/agents"
 	"agentdashboard/terminal/gateway/internal/api"
 	"agentdashboard/terminal/gateway/internal/audit"
 	"agentdashboard/terminal/gateway/internal/device"
@@ -123,8 +126,16 @@ func parseAdmin(args []string) (command, dir string, err error) {
 		return "", "", errors.New("admin needs a command")
 	}
 	command = args[0]
+	rest := args[1:]
 	switch command {
-	case "bootstrap", "kill", "clear-kill", "reset", "status":
+	case "bootstrap", "kill", "clear-kill", "reset", "status", "agent-code", "agents":
+	case "agent-remove":
+		// The name comes first; one that looks like a flag is refused.
+		if len(rest) == 0 || !agentproto.ValidMachine(rest[0]) || strings.HasPrefix(rest[0], "-") {
+			return "", "", errors.New("agent-remove needs a machine name")
+		}
+		command += " " + rest[0]
+		rest = rest[1:]
 	default:
 		return "", "", errors.New("unknown admin command")
 	}
@@ -132,7 +143,7 @@ func parseAdmin(args []string) (command, dir string, err error) {
 	fs.SetOutput(io.Discard)
 	home, _ := os.UserHomeDir()
 	fs.StringVar(&dir, "state-dir", filepath.Join(home, ".local", "state", "labterm"), "private state folder")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(rest); err != nil {
 		return "", "", err
 	}
 	if fs.NArg() != 0 || !filepath.IsAbs(dir) {
@@ -163,8 +174,9 @@ func prepareStateDir(dir string) error {
 	return nil
 }
 
-// loadState reads the device state: nil when there is none, an error unless it
-// is a regular 0600 file owned by this user (a symlink is refused).
+// loadState reads a state file (devices.json, agents.json): nil when there is
+// none, an error unless it is a regular 0600 file owned by this user (a symlink
+// is refused).
 func loadState(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -175,20 +187,20 @@ func loadState(path string) ([]byte, error) {
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !info.Mode().IsRegular() || !ok || st.Uid != uint32(os.Getuid()) || info.Mode().Perm() != 0o600 {
-		return nil, errors.New("device state must be a 0600 file owned by this user")
+		return nil, errors.New(filepath.Base(path) + " must be a 0600 file owned by this user")
 	}
 	b, err := os.ReadFile(path)
 	if err == nil && len(b) == 0 {
 		// An empty file is damage (a crash mid-write cannot produce one: writes are atomic).
-		return nil, errors.New("device state file is empty")
+		return nil, errors.New(filepath.Base(path) + " is empty")
 	}
 	return b, err
 }
 
-// saveState writes the device state atomically: a 0600 temporary file in the
+// saveState writes a state file atomically: a 0600 temporary file in the
 // same folder, synced, then renamed over the old one.
 func saveState(path string, b []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".devices-*.tmp")
+	f, err := os.CreateTemp(filepath.Dir(path), "."+strings.TrimSuffix(filepath.Base(path), ".json")+"-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -217,6 +229,47 @@ func saveState(path string, b []byte) error {
 		d.Close()
 	}
 	return nil
+}
+
+// openAgents loads the enrolled terminal agents (T4) from agents.json in the
+// state folder, under the same rules as devices.json, and saves every change.
+// killed is the kill switch: while it is on no agent connects or enrolls and
+// no agent code is given out.
+func openAgents(dir, origin, hub string, killed func() bool, stderr io.Writer) (*agents.Registry, error) {
+	path := filepath.Join(dir, "agents.json")
+	saved, err := loadState(path)
+	if err != nil {
+		return nil, err
+	}
+	return agents.New(agents.Config{Origin: origin, Hub: hub, Saved: saved, Killed: killed, Save: func(b []byte) error {
+		err := saveState(path, b)
+		if err != nil {
+			fmt.Fprintln(stderr, "labterm: could not save agents:", err)
+		}
+		return err
+	}})
+}
+
+// agentCommands are the admin socket's agent commands, and its kill switch,
+// which also ends every agent connection, stream and handshake at once, and
+// the enrollment window.
+func agentCommands(reg *agents.Registry, kill func()) admin.Commands {
+	return admin.Commands{
+		Kill:      func() { kill(); reg.CloseAll() },
+		AgentCode: reg.NewCode,
+		Agents: func() []string {
+			var lines []string
+			for _, m := range reg.Machines() {
+				state := "offline"
+				if m.Online {
+					state = "online"
+				}
+				lines = append(lines, m.Name+" "+state)
+			}
+			return lines
+		},
+		AgentRemove: reg.Remove,
+	}
 }
 
 func serve(c serveConfig, stderr io.Writer) error {
@@ -279,20 +332,23 @@ func serve(c serveConfig, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	gateway, err := api.New(api.Config{Host: c.host, Machine: c.machine, Web: c.web, Sessions: table, Devices: registry, Bridge: bridge, Shells: manager, Audit: log})
+	hub, err := openAgents(c.stateDir, origin, c.machine, func() bool { return registry.Counts().Killed }, stderr)
 	if err != nil {
 		return err
 	}
-	control, err := admin.Serve(filepath.Join(c.stateDir, "admin.sock"), admin.Commands{
-		Bootstrap: table.NewBootstrap,
-		Kill:      registry.Kill,
-		ClearKill: registry.ClearKill,
-		Reset:     registry.Reset,
-		Status: func() string {
-			n := registry.Counts()
-			return fmt.Sprintf("devices=%d revoked=%d passkeys=%d killed=%t", n.Devices, n.Revoked, n.Passkeys, n.Killed)
-		},
-	})
+	gateway, err := api.New(api.Config{Host: c.host, Machine: c.machine, Web: c.web, Sessions: table, Devices: registry, Bridge: bridge, Shells: manager, Audit: log, Agents: hub})
+	if err != nil {
+		return err
+	}
+	commands := agentCommands(hub, registry.Kill)
+	commands.Bootstrap = table.NewBootstrap
+	commands.ClearKill = registry.ClearKill
+	commands.Reset = registry.Reset
+	commands.Status = func() string {
+		n := registry.Counts()
+		return fmt.Sprintf("devices=%d revoked=%d passkeys=%d killed=%t", n.Devices, n.Revoked, n.Passkeys, n.Killed)
+	}
+	control, err := admin.Serve(filepath.Join(c.stateDir, "admin.sock"), commands)
 	if err != nil {
 		return err
 	}

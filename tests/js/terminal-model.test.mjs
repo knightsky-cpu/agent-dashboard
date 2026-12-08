@@ -1,25 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Tabs, scrollDecision, shortTabLabel, defaultFontSize, clampFontSize } from '../../terminal/web/model.mjs';
+import { Tabs, scrollDecision, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, machineColour } from '../../terminal/web/model.mjs';
 
 test('tabs open, switch, detach, reuse and stop at six', () => {
   const tabs = new Tabs();
-  for (let i = 1; i <= 6; i++) assert.equal(tabs.open(`lab-term-${i}`), true);
-  assert.equal(tabs.current, 'lab-term-6');
-  assert.equal(tabs.open('lab-term-7'), false);
-  assert.equal(tabs.open('lab-term-1'), true);
-  assert.equal(tabs.current, 'lab-term-1');
+  for (let i = 1; i <= 6; i++) assert.equal(tabs.open(`alpha/lab-term-${i}`), true);
+  assert.equal(tabs.current, 'alpha/lab-term-6');
+  assert.equal(tabs.open('alpha/lab-term-7'), false);
+  assert.equal(tabs.open('alpha/lab-term-1'), true);
+  assert.equal(tabs.current, 'alpha/lab-term-1');
   assert.equal(tabs.names.length, 6);
-  tabs.select('lab-term-3');
-  assert.equal(tabs.current, 'lab-term-3');
+  tabs.select('alpha/lab-term-3');
+  assert.equal(tabs.current, 'alpha/lab-term-3');
   tabs.select('missing');
-  assert.equal(tabs.current, 'lab-term-3');
-  tabs.close('lab-term-3');
-  assert.equal(tabs.current, 'lab-term-4');
-  assert.equal(tabs.open('lab-term-7'), true);
+  assert.equal(tabs.current, 'alpha/lab-term-3');
+  tabs.close('alpha/lab-term-3');
+  assert.equal(tabs.current, 'alpha/lab-term-4');
+  assert.equal(tabs.open('alpha/lab-term-7'), true);
   for (const name of [...tabs.names]) tabs.close(name);
   assert.equal(tabs.current, null);
   assert.equal(tabs.open('not-a-shell'), false);
+  assert.equal(tabs.open('lab-term-1'), false);
 });
 
 test('tabs fold only below 600 CSS pixels', () => {
@@ -53,4 +54,22 @@ test('text size defaults by screen width and stays within bounds', () => {
   assert.equal(clampFontSize(40), 22);
   assert.equal(clampFontSize('12'), 12);
   assert.equal(clampFontSize('x'), null);
+});
+
+// T4: a tab is one machine's shell; its key is "<machine>/<shell>".
+test('tab keys carry the machine and the shell, and only valid ones parse', () => {
+  assert.equal(tabKey('alpha', 'lab-term-1'), 'alpha/lab-term-1');
+  assert.deepEqual(parseTab('beta-2/lab-term-3'), { machine: 'beta-2', shell: 'lab-term-3' });
+  for (const bad of ['lab-term-1', 'alpha/other', 'al pha/lab-term-1', 'a/b/lab-term-1', `${'a'.repeat(25)}/lab-term-1`, '/lab-term-1'])
+    assert.equal(parseTab(bad), null, bad);
+  const tabs = new Tabs();
+  assert.equal(tabs.open('alpha/lab-term-1'), true);
+  assert.equal(tabs.open('beta/lab-term-1'), true);
+  assert.equal(tabs.open('lab-term-2'), false);
+  assert.deepEqual(tabs.names, ['alpha/lab-term-1', 'beta/lab-term-1']);
+});
+
+test('each machine keeps one of six colours', () => {
+  assert.equal(machineColour('alpha'), machineColour('alpha'));
+  for (const name of ['alpha', 'beta', 'gamma', 'delta']) assert.ok(machineColour(name) >= 0 && machineColour(name) < 6);
 });

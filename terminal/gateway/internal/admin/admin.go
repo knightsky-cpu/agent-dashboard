@@ -6,6 +6,7 @@ package admin
 import (
 	"bufio"
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"agentdashboard/terminal/gateway/internal/agentproto"
 )
 
 // Commands are the only actions the socket can run.
@@ -22,6 +25,10 @@ type Commands struct {
 	ClearKill func()
 	Reset     func() error
 	Status    func() string
+	// Terminal agents (T4).
+	AgentCode   func() (string, error)
+	Agents      func() []string
+	AgentRemove func(string) error
 }
 
 type Server struct {
@@ -34,8 +41,13 @@ type Server struct {
 
 const (
 	maxLine     = 64
+	maxReply    = 64 << 10
 	connTimeout = 5 * time.Second
 )
+
+// errorReplies are the only replies the client reads as failures. A reply
+// line is never one of these otherwise: agent lines end in online or offline.
+var errorReplies = map[string]bool{"error forbidden": true, "error bad request": true, "error unavailable": true, "error unknown command": true, "error not found": true}
 
 var errNoPeerCredentials = errors.New("peer credentials unavailable")
 
@@ -144,11 +156,43 @@ func run(commands Commands, command string) string {
 			return "error unavailable"
 		}
 		return commands.Status()
+	case "agent-code":
+		if commands.AgentCode == nil {
+			return "error unavailable"
+		}
+		code, err := commands.AgentCode()
+		if err != nil {
+			return "error unavailable"
+		}
+		return code
+	case "agents":
+		if commands.Agents == nil {
+			return "error unavailable"
+		}
+		lines := commands.Agents()
+		if len(lines) == 0 {
+			return "none"
+		}
+		return strings.Join(lines, "\n")
+	}
+	// agent-remove NAME: exactly one space, then a valid machine name.
+	if name, ok := strings.CutPrefix(command, "agent-remove "); ok && !strings.Contains(name, " ") && name != "" {
+		if !agentproto.ValidMachine(name) {
+			return "error bad request"
+		}
+		if commands.AgentRemove == nil {
+			return "error unavailable"
+		}
+		if commands.AgentRemove(name) != nil {
+			return "error not found"
+		}
+		return "ok"
 	}
 	return "error unknown command"
 }
 
-// Client sends one command and returns the one-line reply.
+// Client sends one command and returns the reply: one line, or one line per
+// item for a listing.
 func Client(path, command string) (string, error) {
 	c, err := net.DialTimeout("unix", path, connTimeout)
 	if err != nil {
@@ -159,12 +203,16 @@ func Client(path, command string) (string, error) {
 	if _, err := c.Write([]byte(command + "\n")); err != nil {
 		return "", err
 	}
-	reply, err := bufio.NewReaderSize(c, 256).ReadString('\n')
+	// The server writes its reply and closes the connection.
+	data, err := io.ReadAll(io.LimitReader(c, maxReply+1))
 	if err != nil {
 		return "", err
 	}
-	reply = strings.TrimSpace(reply)
-	if strings.HasPrefix(reply, "error") {
+	if len(data) > maxReply || len(data) == 0 || data[len(data)-1] != '\n' {
+		return "", errors.New("admin: bad reply")
+	}
+	reply := strings.TrimSpace(string(data))
+	if errorReplies[reply] {
 		return "", errors.New(reply)
 	}
 	return reply, nil

@@ -1,10 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/agents"
 )
 
 func TestServeFlags(t *testing.T) {
@@ -159,5 +167,143 @@ func TestEmptyStateFileRefused(t *testing.T) {
 	}
 	if _, err := loadState(path); err == nil {
 		t.Fatal("empty state file accepted")
+	}
+}
+
+func TestAgentAdminArgs(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		cmd  string
+	}{
+		{[]string{"agent-code", "--state-dir", "/s"}, "agent-code"},
+		{[]string{"agents"}, "agents"},
+		{[]string{"agent-remove", "beta", "--state-dir", "/s"}, "agent-remove beta"},
+		{[]string{"agent-remove", "Beta-2"}, "agent-remove Beta-2"},
+	} {
+		cmd, _, err := parseAdmin(c.args)
+		if err != nil || cmd != c.cmd {
+			t.Fatal(c.args, cmd, err)
+		}
+	}
+	for _, bad := range [][]string{{"agent-remove"}, {"agent-remove", "a b"}, {"agent-remove", "a/b"}, {"agent-remove", "--state-dir", "/s"}, {"agent-remove", "beta", "gamma"}, {"agents", "beta"}} {
+		if _, _, err := parseAdmin(bad); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+}
+
+func agentKey(t *testing.T) *ecdsa.PrivateKey {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func enrollAgent(t *testing.T, reg *agents.Registry, machine string) {
+	t.Helper()
+	k := agentKey(t)
+	code, _ := reg.NewCode()
+	ch, err := reg.BeginEnroll(code, machine, agentproto.MarshalPublic(&k.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := agentproto.Message(agentproto.Enroll, "https://hub.invalid", machine, ch, "")
+	sig, _ := agentproto.Sign(k, m)
+	if err := reg.FinishEnroll(ch, sig); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// T4: the enrolled agents live in agents.json beside devices.json, under the same rules.
+func TestAgentsStateFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	reg, err := openAgents(dir, "https://hub.invalid", "hub", nil, &log)
+	if err != nil || len(reg.Machines()) != 0 {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "agents.json")); !os.IsNotExist(err) {
+		t.Fatal("an empty registry wrote a file")
+	}
+	enrollAgent(t, reg, "beta")
+	info, err := os.Lstat(filepath.Join(dir, "agents.json"))
+	if err != nil || info.Mode().Perm() != 0o600 || !info.Mode().IsRegular() {
+		t.Fatal("agents.json mode", err)
+	}
+	again, err := openAgents(dir, "https://hub.invalid", "hub", nil, &log)
+	if err != nil || len(again.Machines()) != 1 || again.Machines()[0].Name != "beta" {
+		t.Fatal("restore", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatal("temporary files left behind", entries)
+	}
+	// Damaged, empty, too open or symlinked: refused at start.
+	path := filepath.Join(dir, "agents.json")
+	good, _ := os.ReadFile(path)
+	for name, prepare := range map[string]func(){
+		"trailing": func() { os.WriteFile(path, append(bytes.Clone(good), '}'), 0o600) },
+		"empty":    func() { os.WriteFile(path, nil, 0o600) },
+		"wide":     func() { os.WriteFile(path, good, 0o600); os.Chmod(path, 0o644) },
+		"symlink": func() {
+			outside := filepath.Join(t.TempDir(), "x.json")
+			os.WriteFile(outside, good, 0o600)
+			os.Symlink(outside, path)
+		},
+	} {
+		os.Remove(path)
+		prepare()
+		if _, err := openAgents(dir, "https://hub.invalid", "hub", nil, &log); err == nil {
+			t.Fatal("refused file loaded:", name)
+		}
+	}
+}
+
+func TestAgentAdminCommands(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0o700)
+	killed := false
+	reg, err := openAgents(dir, "https://hub.invalid", "hub", func() bool { return killed }, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := agentCommands(reg, func() { killed = true })
+	code, err := c.AgentCode()
+	if err != nil || len(code) != 8 {
+		t.Fatal(code, err)
+	}
+	enrollAgent(t, reg, "gamma")
+	enrollAgent(t, reg, "beta")
+	if got := strings.Join(c.Agents(), "|"); got != "beta offline|gamma offline" {
+		t.Fatal(got)
+	}
+	if err := c.AgentRemove("beta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AgentRemove("beta"); err == nil {
+		t.Fatal("removed twice")
+	}
+	if got := strings.Join(c.Agents(), "|"); got != "gamma offline" {
+		t.Fatal(got)
+	}
+	// Review 145 F3: a code from before the kill switch dies with it, and none
+	// is given out while it is on.
+	code, _ = c.AgentCode()
+	c.Kill()
+	if !killed {
+		t.Fatal("kill not passed on")
+	}
+	if _, err := reg.BeginEnroll(code, "delta", agentproto.MarshalPublic(&agentKey(t).PublicKey)); err == nil {
+		t.Fatal("a code from before the kill switch was accepted")
+	}
+	if _, err := c.AgentCode(); err == nil {
+		t.Fatal("an agent code while killed")
+	}
+	killed = false
+	if _, err := c.AgentCode(); err != nil {
+		t.Fatal("no agent code after clear-kill", err)
 	}
 }
