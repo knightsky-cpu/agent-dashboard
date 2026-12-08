@@ -832,7 +832,8 @@ Base T2e-d as committed (`c8977b1`, rebased on main). Files: `terminal/gateway/i
    - Revoke (self and other) against StepUp, DeviceKeyStepUp, StepUpFresh, AddPasskey and AddDeviceKey: nothing allowed and no session minted or rotated for the device after Revoke returns.
    - Concurrent StepUps with the same passkey: the sign-count clone check holds (the stored count never goes backwards and a replayed count is refused), and the stored passkey state is never torn.
    - Concurrent AddDeviceKey and AddPasskey: device keys stay unique across active and revoked devices; the passkey cap of 4 is never exceeded.
-   - Audit and session calls happen outside the lock: a blocking audit writer and a re-entrant session `OnEnd` do not block other registry operations or deadlock (watchdog).
+   - Audit writes happen after `with` returns: a blocking audit writer does not block other registry operations (watchdog). This must fail on review 123's F4.
+   - Session calls stay inside the registry lock, in registry-then-session order, exactly as the T2e stop 1 resolution settles; `session.OnEnd` callbacks never call the Registry. Test that an `OnEnd` that does not call the Registry completes without deadlock (watchdog), and that a session call moved after `with` returns (review 123's F3) fails a Revoke- or Kill-race test.
    - All operations overlapping under `-race`.
 
    List every mutant you tried, the test that fails on it, and its failure rate over 10 runs for stress tests (8 CPU burners, started and stopped by exact pid). Name any mutant no behaviour test can catch, and say why it is harmless (shape only).
@@ -841,6 +842,8 @@ Base T2e-d as committed (`c8977b1`, rebased on main). Files: `terminal/gateway/i
 5. **Flakes:** run the device package `-count=200`.
 
 Report to `.tmp/lane-gd/report-t2e-e.md`.
+
+**T2e-e stop 1 resolution (lead, 2026-12-08).** The builder was right: the brief's line "audit and session calls happen outside the lock" contradicted the T2e stop 1 resolution. The stop 1 contract stands unchanged: session calls run inside the registry lock (registry then session), `OnEnd` never calls the Registry, and only audit writes happen after `with` returns. Item 2 is corrected above. Still tests only; no production change.
 
 ### Pass T2f · pairing codes (lane GD; full security bar; stacked on T2e)
 
