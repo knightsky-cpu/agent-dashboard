@@ -40,6 +40,17 @@ test('PW4b Circuit model: chips for main and linked worktrees, unlinked agents o
   assert.equal(new Set(c.entries.map(e => e.key)).size, c.entries.length);
 });
 
+// R164-C1: every chip (worktree chips, the loose chip) and idle worktree is drawn or counted in "+N more", and every
+// agent of a drawn chip is a row or in its "+N".
+function accounted(s) {
+  const x = s.machine;
+  assert.equal(s.chips.length + (s.loose ? 1 : 0) + s.idle.length + (s.idleMore ? s.idleMore.n : 0) + s.more,
+    x.chips.length + (x.loose.length ? 1 : 0) + x.idle.length, x.id + ': every chip and worktree drawn or counted');
+  for (const c of chipsOf(s)) assert.equal(c.rows.length + (c.rowsMore ? c.rowsMore.n : 0), c.kind === 'loose' ? x.loose.length : c.entry.linked.length,
+    x.id + ': every agent of a drawn chip is a row or counted');
+  if (s.more) assert.equal(s.moreText, '+' + s.more + ' more');
+}
+
 function checkCircuit(G, w, h) {
   assert.equal(G.width, w); assert.equal(G.height, h);
   for (const [i, s] of G.sections.entries()) {
@@ -140,7 +151,7 @@ for (const [W, H] of SIZES) test(`PW4b Circuit idle worktrees: three dashed rows
   const shown = alpha.idle.length;
   assert.ok(shown >= 0 && shown <= 3);
   assert.deepEqual(alpha.idle.map(r => r.entry.id), alpha.machine.idle.slice(0, shown).map(x => x.id), 'the newest first');
-  assert.equal(alpha.chips.length + shown + (alpha.idleMore?.n ?? 0) + alpha.more, 40, 'every worktree drawn or counted');
+  accounted(alpha);
   if (!alpha.more) {
     assert.ok(alpha.idleMore, 'the rest are one row');
     assert.equal(alpha.idleMore.text, '+' + (37 - shown) + ' idle worktrees');
@@ -193,8 +204,7 @@ for (const [W, H] of SIZES) test(`PW4 Circuit overflows to +N rather than shrink
   assert.equal(G.sections.length + G.moreMachines, 30);
   checkCircuit(G, w, h);
   for (const s of G.sections) {
-    const shown = s.chips.length + s.idle.length + (s.idleMore ? s.idleMore.n : 0);
-    assert.equal(shown + s.more, s.machine.worktrees.length, 'every worktree is drawn or counted');
+    accounted(s);
     assert.ok(s.h >= s.hdr, 'every shown board keeps its header');
   }
   const calls = draw(m, G), texts = calls.filter(c => c.op === 'text');
@@ -371,4 +381,25 @@ test('PW4b Circuit outer screen: a squeezed board shows its most active chip, no
   }
   const free = G.height - G.legend.h - Math.max(...G.sections.map(s => s.y + s.h));
   assert.ok(G.moreMachines || free < 60, 'no "+N machines" line is reserved when every machine is shown');
+});
+
+for (const [name, make] of [['crowded fixture', crowded], ['crowdState', () => model(crowdState())]]) for (const [W, H] of SIZES)
+  test(`R164-C1 Circuit draws or counts every chip and agent, the loose chip included, at ${W}x${H} (${name})`, () => {
+    const [w, h] = region(W, H), m = make(), G = layout(m, w, h);
+    for (const s of G.sections) accounted(s);
+  });
+
+test('R164-C1 on the outer screen a squeezed board never shows idle rows in place of its loose chip', () => {
+  const [w, h] = region(382, 562), G = layout(crowded(), w, h);
+  for (const s of G.sections) if (s.machine.loose.length && !s.loose) assert.equal(s.idle.length + (s.idleMore ? 1 : 0), 0, s.machine.id);
+});
+
+test('R164 n2: the Circuit keyboard list follows the boards as drawn, busiest first', () => {
+  const x = mounted(645, 815, crowdedState(), CROWDED_NOW);
+  try {
+    const G = x.handle.geometry(), m = x.handle.model(), keys = [...x.el.querySelectorAll('[data-board-key]')].map(b => b.dataset.boardKey);
+    const machineOf = new Map(m.entries.map(e => [e.key, e.machine]));
+    const seen = keys.map(k => machineOf.get(k)).filter((id, i, a) => a.indexOf(id) === i);
+    assert.deepEqual(seen, G.order);
+  } finally { x.handle.destroy(); }
 });

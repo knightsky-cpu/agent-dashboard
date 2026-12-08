@@ -424,3 +424,23 @@ test('PW4b Systems keyboard list on the crowded lab lists every agent and worktr
     assert.equal(x.el.querySelectorAll('[data-board-key]').length, n);
   } finally { handle.destroy(); }
 });
+
+// R164-S1: the star's name (and note) never meet the "+N idle worktrees" label, even on short, loose-heavy cells.
+const boxOverlap = (a, b) => a.x < b.x + b.w - .01 && b.x < a.x + a.w - .01 && a.y < b.y + b.h - .01 && b.y < a.y + a.h - .01;
+function noTextOverlap(G) {
+  for (const c of G.cells) {
+    const boxes = [c.name, c.note, c.idleMore, c.ringMore, ...c.planets.map(p => p.label)].filter(Boolean);
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++)
+      assert.ok(!boxOverlap(boxes[i], boxes[j]), c.machine.id + ': "' + (boxes[i].text || boxes[i].lines) + '" overlaps "' + (boxes[j].text || boxes[j].lines) + '"');
+  }
+}
+test('R164-S1 Systems: loose-heavy machines with grouped worktrees keep every label apart at 382x562', () => {
+  const [w, h] = region(382, 562), s = crowdedState();
+  for (const p of s.hosts.alpha.sample.procs) if (p.label !== 'coordinator') p.wt = null; // the real shape: most agents unlinked
+  const G = layout(model(s, CROWDED_NOW), w, h);
+  assert.ok(cellOf(G, 'alpha').idleMore && cellOf(G, 'alpha').machine.loose.length >= 5, 'precondition');
+  noTextOverlap(G); checkSystems(G, w, h);
+  for (const M of [2, 4, 6]) for (const A of [8, 12, 20]) for (const T of [12, 24, 40]) {
+    const G2 = layout(model(crowdState(M, A, T)), w, h); noTextOverlap(G2); checkSystems(G2, w, h);
+  }
+});

@@ -138,7 +138,7 @@ export function mountView(el, ctx, spec) {
     state = s; builtAt = now; resized = false;
     model = spec.build(s, now); geometry = spec.layout(model, w, h, geometry);
     const active = mirror.contains(doc.activeElement) ? doc.activeElement.dataset.boardKey : null;
-    const next = mirrorHTML(model);
+    const next = mirrorHTML(spec.order ? { entries: spec.order(model, geometry) } : model);
     if (html !== next) {
       html = next; mirror.innerHTML = next;
       if (active) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === active)?.focus({ preventScroll: true });
@@ -241,16 +241,26 @@ function layoutCell(m, rect, index, compact, reserveMore) {
   const noteText = !m.hasInventory ? 'branch data not available' : !m.worktrees.length ? 'no worktrees'
     : !m.linksReported ? 'links not reported' : null;
   const note = noteText ? wrapText(noteText, body.w - 8) : null;
-  const below = LINE_H + 1 + (note ? note.length * LINE_H : 0);
+  const grouped = (m.grouped || []).length, groupText = grouped ? fitText('+' + grouped + (m.linksReported ? ' idle worktrees' : ' worktrees'), body.w - 8) : '';
+  // R164-S1: the bottom "+N idle worktrees" row is kept free too, so the star's name never sits on it.
+  const below = LINE_H + 1 + (note ? note.length * LINE_H : 0) + (groupText ? LINE_H : 0);
   const cy = Math.max(body.y + core + 1, Math.min(body.y + body.h / 2 - below / 2, body.y + body.h - core - below - 1));
   const nameBox = { x: cx - textWidth(name) / 2 - 3, y: cy + core + 1, w: textWidth(name) + 6, h: LINE_H, text: name };
   const noteW = note ? Math.max(...note.map(textWidth)) : 0;
   const noteBox = note ? { x: cx - noteW / 2 - 3, y: nameBox.y + LINE_H, w: noteW + 6, h: note.length * LINE_H, text: noteText, lines: note } : null;
-  const grouped = (m.grouped || []).length, groupText = grouped ? fitText('+' + grouped + (m.linksReported ? ' idle worktrees' : ' worktrees'), body.w - 8) : '';
-  const idleMore = groupText ? { x: body.x + 2, y: body.y + body.h - LINE_H, w: textWidth(groupText) + 6, h: LINE_H, text: groupText, n: grouped } : null;
   // The ring's "+N" (M1): moons a full ring or an unplaced planet could not show. Its place beside the outer ring is
   // kept free before the planets are placed.
   const ringBox = reserveMore ? { x: cx + core + 2, y: cy - LINE_H / 2, w: textWidth('+' + reserveMore) + 6, h: LINE_H } : null;
+  // On a cell too short for that, the label takes the first body corner clear of the star, its name, note and "+N".
+  let idleMore = null;
+  for (const text of groupText ? [groupText, '+' + grouped] : []) {
+    const lw = textWidth(text) + 6, xs = [body.x + 2, body.x + body.w - 2 - lw], ys = [body.y + body.h - LINE_H, body.y];
+    for (const [bx, by] of [[xs[0], ys[0]], [xs[1], ys[0]], [xs[0], ys[1]], [xs[1], ys[1]]]) {
+      const b = { x: bx, y: by, w: lw, h: LINE_H, text, n: grouped };
+      if (!circleHitsBox(cx, cy, core, b) && ![nameBox, noteBox, ringBox].some(o => o && boxesOverlap(o, b))) { idleMore = b; break; }
+    }
+    if (idleMore) break;
+  }
   const boxes = [nameBox, noteBox, idleMore, ringBox].filter(Boolean);
   const moons = star.moons.map(o => ({ kind: 'moon', ...o, cx, cy, x: 0, y: 0, planet: null }));
   const cell = { machine: m, x, y, w, h, body, star: { x: cx, y: cy, r: sr }, core, name: nameBox, note: noteBox, idleMore, ringMore: null,

@@ -127,20 +127,23 @@ function placeBoard(x, colX, y, cw, lv, wide, budget) {
     if (!fits(c.h)) { s.more++; continue; }
     s.chips.push(c); yy += c.h + lv.gap;
   }
-  if (x.loose.length && (!chosen || chosen.has('loose'))) {
-    const c = chipGeom('loose', null, x.loose, colX, yy, cw, lv, wide);
-    if (fits(c.h)) { s.loose = c; yy += c.h + lv.gap; }
+  // R164-C1: the loose chip comes before the idle rows; when it is left out it is counted in "+N more", and the idle
+  // rows never take its place.
+  let looseLost = false;
+  if (x.loose.length) {
+    const c = !chosen || chosen.has('loose') ? chipGeom('loose', null, x.loose, colX, yy, cw, lv, wide) : null;
+    if (c && fits(c.h)) { s.loose = c; yy += c.h + lv.gap; } else { s.more++; looseLost = true; full = true; }
   }
   const known = x.linksReported, rowX = colX + 22, rowW = cw - 28;
   const shown = x.idle.length > lv.idle + 1 ? lv.idle : x.idle.length;
   for (const w of x.idle.slice(0, shown)) {
-    if (!fits(lv.pad)) { s.more++; continue; }
+    if (looseLost || !fits(lv.pad)) { s.more++; continue; }
     s.idle.push({ kind: 'pad', entry: w, x: rowX, y: yy, w: rowW, h: lv.pad, cy: yy + lv.pad / 2, orphan: w.orphan, text: idleText(w, rowW - 14) });
     yy += lv.pad + IDLE_GAP;
   }
   const rest = x.idle.length - shown;
   if (rest) {
-    if (fits(lv.pad)) {
+    if (!looseLost && fits(lv.pad)) {
       s.idleMore = { kind: 'padmore', x: rowX, y: yy, w: rowW, h: lv.pad, cy: yy + lv.pad / 2, n: rest,
         text: fitText('+' + rest + (known ? ' idle worktrees' : ' worktrees'), rowW - 14) };
       yy += lv.pad + IDLE_GAP;
@@ -478,7 +481,12 @@ export function drawCircuit(g, model, G, nowMs, reduced) {
 }
 // ---- end draw
 
+// R164 n2: the keyboard list follows the boards as drawn (busiest first); within a board, the model's order.
+export function mirrorOrder(model, G) {
+  const rank = new Map((G?.order || []).map((id, i) => [id, i]));
+  return model.entries.map((e, i) => [e, i]).sort((a, b) => (rank.get(a[0].machine) ?? 1e9) - (rank.get(b[0].machine) ?? 1e9) || a[1] - b[1]).map(([e]) => e);
+}
 export function mount(el, ctx) {
   return mountView(el, ctx, { id: 'circuit', name: 'Circuit', caption: 'main bus, worktree chips, agent rows',
-    build: buildCircuit, layout: layoutCircuit, draw: drawCircuit, hit: hitCircuit });
+    build: buildCircuit, layout: layoutCircuit, draw: drawCircuit, hit: hitCircuit, order: mirrorOrder });
 }
