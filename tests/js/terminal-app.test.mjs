@@ -18,7 +18,7 @@ class Element {
   click() { return this.onclick?.({ preventDefault() {}, stopPropagation() {} }); }
 }
 const ids = ['app', 'terminal-screen', 'signin-screen', 'signin-form', 'enroll-fields', 'code', 'label',
-  'code-label', 'kind-pair', 'kind-setup',
+  'code-label', 'kind-pair', 'kind-setup', 'kind-setup-option',
   'signin-title', 'signin-submit', 'tabs', 'current-tab', 'add-shell', 'devices-button', 'terminal-stack',
   'latest', 'keybar', 'key-cells', 'symbol-toggle', 'message', 'panel', 'panel-title', 'panel-body',
   'panel-close', 'empty', 'connection-state'];
@@ -27,7 +27,7 @@ function button(element, text) {
   const found = descendants(element).find(child => child.tagName === 'button' && child.textContent === text);
   assert.ok(found, `missing button ${text}`); return found;
 }
-function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false, hold = {} } = {}) {
+function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false, hold = {}, inApp = false } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const rules = {};
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }),
@@ -44,7 +44,7 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
   const storage = { getItem: () => stored, setItem: (key, value) => { assert.equal(key, 'terminal-tabs'); stored = value; } };
   const shellList = Array.from({ length: 7 }, (_, i) => ({ name: `lab-term-${i + 1}`, attached: false }));
   const api = {
-    platform: 'Browser',
+    platform: 'Browser', inApp,
     async me() { calls.push(['me']); if (error) throw { code: error }; return { device: { id: 'device-a' }, stepUpFresh: fresh, machine: 'alpha' }; },
     async shells() { return { machine: 'alpha', max: 8, shells: shellList }; },
     async createShell() { calls.push(['create']); return { name: 'lab-term-8' }; },
@@ -372,4 +372,16 @@ test('a reopened devices panel can show a code while an abandoned request is sti
   assert.equal(f.calls.filter(c => c[0] === 'mint').length, 2);
   assert.match(descendants(f.nodes['panel-body']).map(c => c.textContent).join(' '), /123 456/);
   assert.equal(f.timers.size, 1);
+});
+
+// Pass W6: inside the Lab Ops app there is no first-time setup (that needs a
+// browser passkey); a new phone pairs with a code from a trusted device.
+test('inside the app the sign-in offers pairing only, with Touch ID', async () => {
+  const f = fixture({ error: 'unauthorized', inApp: true }); await f.app.start();
+  assert.equal(f.nodes['kind-setup-option'].hidden, true);
+  assert.equal(f.nodes['kind-setup'].checked, false);
+  assert.equal(f.nodes['signin-submit'].textContent, 'Pair with Touch ID');
+  const browser = fixture({ error: 'unauthorized' }); await browser.app.start();
+  assert.equal(browser.nodes['kind-setup-option'].hidden, false);
+  assert.equal(browser.nodes['signin-submit'].textContent, 'Create passkey');
 });

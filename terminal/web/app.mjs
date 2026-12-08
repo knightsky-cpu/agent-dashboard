@@ -97,10 +97,13 @@ export class TerminalApp {
     this.$('code').required = mode === 'enroll';
     this.$('kind-pair').checked = true;
     this.$('kind-setup').checked = false;
+    // The first-time setup code needs a browser passkey; inside the app a new
+    // phone pairs with a code from a trusted device and its own Touch ID key.
+    this.$('kind-setup-option').hidden = Boolean(this.api.inApp);
     this.codeKind();
     this.$('signin-title').textContent = mode === 'enroll' ? 'Sign in this device'
       : mode === 'unlock' ? 'Unlock with Touch ID' : 'Terminal switched off';
-    this.$('signin-submit').textContent = mode === 'enroll' ? 'Create passkey' : 'Unlock with Touch ID';
+    this.$('signin-submit').textContent = mode === 'enroll' ? (this.api.inApp ? 'Pair with Touch ID' : 'Create passkey') : 'Unlock with Touch ID';
     this.$('signin-submit').hidden = mode === 'killed';
     this.$('add-shell').disabled = this.$('devices-button').disabled = true;
     this.closePanel();

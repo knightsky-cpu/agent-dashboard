@@ -151,3 +151,51 @@ test('a trusted device mints a pairing code with an empty JSON body', async () =
 test('signing in names both kinds of code', () => {
   assert.equal(friendlyError({ code: 'unauthorized' }), 'Sign in with a code from another device or a first-time setup code.');
 });
+
+// Pass W6 (D10): inside the Lab Ops app the page signs with the app's own Touch
+// ID key through its one message handler, never a web passkey.
+function appBridge(reply = { publicKey: 'BAE', signature: 'MEU' }) {
+  const posts = [];
+  return { posts, postMessage: async message => { posts.push(message); if (reply instanceof Error) throw reply; return reply; } };
+}
+
+test('inside the app, pairing signs a register challenge with the app key and finishes by key', async () => {
+  const bridge = appBridge();
+  const calls = [];
+  const replies = [{ body: { grant: 'fake-pair-grant' } }, { body: { challenge: 'AP_-', rpId: 'terminal.example', timeoutMs: 60000 } },
+    { body: { device: { id: 'device-b', label: 'Phone' } } }];
+  const api = new Api(async (path, options) => {
+    calls.push([path, JSON.parse(options.body)]);
+    const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body };
+  }, { create: async () => assert.fail('no web passkey inside the app') }, 'Browser', bridge);
+  assert.equal(api.inApp, true);
+  assert.deepEqual(await api.pair('123456', 'Phone'), { device: { id: 'device-b', label: 'Phone' } });
+  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'register', challenge: 'AP_-' }]);
+  assert.deepEqual(calls, [
+    ['/api/pair/redeem', { code: '123456' }],
+    ['/api/challenge', { ceremony: 'devicekey', grant: 'fake-pair-grant' }],
+    ['/api/pair/finish-key', { grant: 'fake-pair-grant', label: 'Phone', challenge: 'AP_-', publicKey: 'BAE', signature: 'MEU' }],
+  ]);
+});
+
+test('inside the app, unlock signs an assert challenge with the app key', async () => {
+  const bridge = appBridge();
+  const calls = [];
+  const replies = [{ body: { challenge: 'AP_-', rpId: 'terminal.example', timeoutMs: 60000 } }, { body: { stepUpUntil: 123000 } }];
+  const api = new Api(async (path, options) => {
+    calls.push([path, JSON.parse(options.body)]);
+    const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body };
+  }, { get: async () => assert.fail('no web passkey inside the app') }, 'Browser', bridge);
+  assert.deepEqual(await api.unlock(), { stepUpUntil: 123000 });
+  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'AP_-' }]);
+  assert.deepEqual(calls, [['/api/challenge', { ceremony: 'devicekey' }],
+    ['/api/stepup/key', { challenge: 'AP_-', publicKey: 'BAE', signature: 'MEU' }]]);
+});
+
+test('a cancelled Touch ID in the app reads as a cancelled request; outside the app nothing changes', async () => {
+  const replies = [{ body: { challenge: 'AP_-', rpId: 'terminal.example', timeoutMs: 60000 } }];
+  const api = new Api(async () => { const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; },
+    {}, 'Browser', appBridge(new Error('cancelled')));
+  await assert.rejects(api.unlock(), error => error.name === 'NotAllowedError');
+  assert.equal(new Api(async () => ({}), {}, 'Browser').inApp, false);
+});

@@ -28,10 +28,19 @@ export class ApiError extends Error {
 }
 export class Api {
   constructor(fetcher = globalThis.fetch.bind(globalThis), credentials = globalThis.navigator?.credentials,
-    platform = globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || 'Browser') {
+    platform = globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || 'Browser',
+    bridge = globalThis.webkit?.messageHandlers?.labDeviceKey) {
     this.fetcher = fetcher;
     this.credentials = credentials;
     this.platform = platform;
+    // Inside the Lab Ops app (D10): its one message handler signs with the app's
+    // own Touch ID key, held in the phone's secure chip.
+    this.bridge = bridge;
+  }
+  get inApp() { return Boolean(this.bridge); }
+  async appSign(ceremony, challenge) {
+    try { return await this.bridge.postMessage({ action: 'sign', ceremony, challenge }); }
+    catch { throw { name: 'NotAllowedError' }; }
   }
   async request(path, body) {
     const response = await this.fetcher(path, {
@@ -47,7 +56,16 @@ export class Api {
   }
   enroll(code, label = this.platform) { return this.register('/api/enroll/begin', '/api/enroll/finish', code, label); }
   // A new device redeems a code from a trusted device, then registers its own passkey.
-  pair(code, label = this.platform) { return this.register('/api/pair/redeem', '/api/pair/finish', code, label); }
+  pair(code, label = this.platform) {
+    if (this.inApp) return this.pairWithAppKey(code, label);
+    return this.register('/api/pair/redeem', '/api/pair/finish', code, label);
+  }
+  async pairWithAppKey(code, label) {
+    const { grant } = await this.request('/api/pair/redeem', { code });
+    const { challenge } = await this.request('/api/challenge', { ceremony: 'devicekey', grant });
+    const { publicKey, signature } = await this.appSign('register', challenge);
+    return this.request('/api/pair/finish-key', { grant, label, challenge, publicKey, signature });
+  }
   mintPairing() { return this.request('/api/pair/mint', {}); }
   async register(begin, finish, code, label) {
     const { grant } = await this.request(begin, { code });
@@ -65,6 +83,11 @@ export class Api {
       attestationObject: encode64(credential.response.attestationObject) });
   }
   async unlock() {
+    if (this.inApp) {
+      const { challenge } = await this.request('/api/challenge', { ceremony: 'devicekey' });
+      const { publicKey, signature } = await this.appSign('assert', challenge);
+      return this.request('/api/stepup/key', { challenge, publicKey, signature });
+    }
     const options = await this.request('/api/challenge', { ceremony: 'assert' });
     if (!this.credentials?.get) throw new ApiError('passkeys_unavailable');
     const credential = await this.credentials.get({ publicKey: {
