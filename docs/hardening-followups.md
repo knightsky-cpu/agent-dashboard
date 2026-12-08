@@ -47,3 +47,8 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - F4: an `endShell` that finishes after `pagehide` can overwrite the saved tabs with an empty list.
   - F5: test gaps: `cache: 'no-store'`, null credentials, missing `credentials.get`, malformed error JSON, server option overrides; key-bar scroll-to-bottom from scrolled up; writes after dispose; killed-mode UI; machine colour class; key-bar `preventDefault`.
   - F6 (nit): the symbol keys put backtick and backslash in the other order from the brief.
+- **Review 130** (lead fixes, FAIL: F1 was fixed by 7abeae2, which review 131 confirmed; F2 was real machine names in a test, fixed by rewriting that unpushed commit):
+  - F3: no test checks the short tab text and full title on the rendered tab buttons.
+  - F4: the layers test does not check that `#latest` is positioned, or its order against `#panel`.
+- **Review 131** (review 129 fixes, PASS):
+  - M1: a `z-index` above 5 on `.terminal-frame` would paint it over `#panel` and still pass the layers test.
