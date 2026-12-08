@@ -493,6 +493,18 @@ Branch `t3/t2b-n` from main. Files: `terminal/gateway/internal/session/*_test.go
 
 Report each mutant's failure rate over 10 plain runs, idle and under 8 CPU burners that you start and stop by exact pid. Run the session package with `-count=50`. Report to `.tmp/lane-g/report-t2b-n.md`.
 
+### Pass T2b-o · the bootstrap half of the Kill test proves something (lane G; full bar; tests only)
+
+Base T2b-n as committed (`5c2ce99`). Files: `terminal/gateway/internal/session/kill_issuance_test.go` only. Review 105 (FAIL, F1):
+- `TestKillStopsContinuousIssuance/Create` kills every split-Kill mutant, 10 of 10 in every mode.
+- The `NewBootstrap` subtest uses `issuers = 1` and catches 0 of 90: the mutants `XC64-1-drop-in-phase1`, `XC64-1-bootstrap-only` (phase 1 drops the bootstrap; phase 2 sets `killed` and ends sessions) and `Split-NewBootstrap-clean`. With a single issuer, no waiter is queued during Kill's first phase, so the mutex fast path hands phase 2 the lock.
+
+1. **Use 8 issuers for `NewBootstrap`,** as for `Create`. After Kill, check only each issuer's newest code (`chain[len(chain)-1]`): at most 8 calls, under `BootstrapAttempts: 10`, so the lockout cannot hide a surviving code.
+2. **Each of those three mutants must fail 10 of 10** plain runs: idle, under 8 CPU burners (started and stopped by exact pid), and at `GOMAXPROCS=1`. Every T2b-n mutant must still fail.
+3. **Keep every existing assertion,** and keep the package's time within 10 % of T2b-n.
+
+Report to `.tmp/lane-g/report-t2b-o.md`.
+
 ### Pass T2d · the passkey verifier (new lane GD; full security bar)
 
 Branch `t3/t2d-webauthn` from main, worktree `.worktrees/lane-gd`. Files: new only, `terminal/gateway/internal/webauthn/…` and its `_test.go` files. Standard library only. This package is pure: no state, no network, no files, no clock. It is used by the T2e pairing pass and by the wiring pass. Reference (read-only, never copy): `.tmp/lane-gd/reference/webauthn.mjs`, the E25 experiment verifier, whose rule set passed a 75-case matrix and an independent Python and Go cross-check. Design rules: D30, D34 and rule 2 in `terminal/docs/`.
