@@ -658,3 +658,32 @@ test('a stale restore failure opens nothing in the new session', async () => {
   failBeta({ code: 'unavailable' }); await first;
   assert.deepEqual(f.stored(), before, 'a stale restore reopened tabs');
 });
+
+// Review 157 V1/V3: any action's error that answers after the session changed is dropped, in one place (run).
+test('late errors from an older session never lock, sign out or banner the newer one', async () => {
+  // V1: the sign-in check of an older start() fails after a newer start() is ready.
+  const f = fixture({ saved: ['alpha/lab-term-1'], paired: '1' }); await f.app.start();
+  let failMe; const me = f.api.me;
+  f.api.me = () => new Promise((_, reject) => { failMe = reject; });
+  const old = f.app.start();
+  f.app.handleError({ code: 'stepup_required' });
+  f.api.me = me; await f.app.start();
+  assert.equal(f.app.mode, 'ready');
+  failMe({ code: 'stepup_required' }); await old;
+  assert.equal(f.app.mode, 'ready', 'a stale sign-in failure locked the new session');
+  assert.equal(f.nodes.message.hidden, true);
+  assert.equal(f.app.tabs.names.length, 1);
+  // V3: a Devices list that fails after a lock and unlock.
+  const g = fixture(); await g.app.start();
+  let failDevices;
+  g.api.devices = () => new Promise((_, reject) => { failDevices = reject; });
+  const stale = g.app.run(() => g.app.devices());
+  g.app.handleError({ code: 'stepup_required' });
+  await g.app.start();
+  failDevices({ code: 'stepup_required' }); await stale;
+  assert.equal(g.app.mode, 'ready', 'a stale Devices refusal locked the new session');
+  // A current error is still handled.
+  g.api.devices = async () => { throw { code: 'stepup_required' }; };
+  await g.app.run(() => g.app.devices());
+  assert.equal(g.app.mode, 'unlock');
+});

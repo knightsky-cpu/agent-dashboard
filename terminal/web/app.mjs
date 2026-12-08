@@ -92,7 +92,11 @@ export class TerminalApp {
   }
   async run(action) {
     this.message('');
-    try { return await action(); } catch (error) { this.handleError(error); }
+    // An error that answers after the session changed (a lock, an unlock, a left
+    // page) belongs to the old session: it never locks, signs out or banners the
+    // new one (reviews 153, 156, 157). start() bumps the epoch before calling run.
+    const epoch = this.epoch;
+    try { return await action(); } catch (error) { if (epoch === this.epoch) this.handleError(error); }
   }
   message(text) { this.$('message').textContent = text; this.$('message').hidden = !text; }
   handleError(error) {
