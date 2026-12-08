@@ -90,13 +90,15 @@ func decodeState(data []byte) (map[string]*Device, map[string]bool, bool, error)
 	credentials := make(map[string]bool)
 	keys := make(map[string]bool)
 	for _, sd := range in.Devices {
-		if sd.ID == "" || !used[sd.ID] || devices[sd.ID] != nil || !validLabel(sd.Label) {
+		// The live caps: AddPasskey stops at 4 passkeys, AddDeviceKey at 2 keys.
+		if sd.ID == "" || !used[sd.ID] || devices[sd.ID] != nil || !validLabel(sd.Label) || len(sd.Passkeys) > 4 || len(sd.DeviceKeys) > 2 {
 			return nil, nil, false, bad
 		}
 		dev := &Device{ID: sd.ID, Label: sd.Label, IssuerID: sd.IssuerID, Created: sd.Created, Revoked: sd.Revoked}
 		for _, p := range sd.Passkeys {
 			pub, e := devicePublic(p.PublicKey)
-			if e != nil || len(p.ID) == 0 || credentials[string(p.ID)] {
+			// The registration verifier's credential-ID bounds: 16 to 1023 bytes.
+			if e != nil || len(p.ID) < 16 || len(p.ID) > 1023 || credentials[string(p.ID)] {
 				return nil, nil, false, bad
 			}
 			credentials[string(p.ID)] = true
@@ -111,6 +113,14 @@ func decodeState(data []byte) (map[string]*Device, map[string]bool, bool, error)
 			dev.DeviceKeys = append(dev.DeviceKeys, pub)
 		}
 		devices[sd.ID] = dev
+	}
+	// A paired device names its issuer, which pairing required to be another
+	// device; devices are never removed except all at once by Reset, so the
+	// issuer (revoked or not) is always in the same file.
+	for _, dev := range devices {
+		if dev.IssuerID != "" && (dev.IssuerID == dev.ID || devices[dev.IssuerID] == nil) {
+			return nil, nil, false, bad
+		}
 	}
 	return devices, used, in.Killed, nil
 }

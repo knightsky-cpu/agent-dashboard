@@ -53,7 +53,8 @@ type Config struct {
 	Now      func() time.Time
 	Random   io.Reader
 	Audit    *audit.Log
-	// Saved is the durable state from an earlier run (empty for none). Save
+	// Saved is the durable state from an earlier run: nil for none (a fresh
+	// start); anything else, even empty, must decode in full or New fails. Save
 	// receives the new durable state whenever it changes; see state.go.
 	Saved []byte
 	Save  func([]byte) error
