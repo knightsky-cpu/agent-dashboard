@@ -733,6 +733,34 @@ Base: T2e rebased onto T2d-b (`t3/t2e-devices`). Files: `terminal/gateway/intern
 
 Re-apply every mutant review 109 names on scratch copies, and list each as killed. Run a sweep of your own on the changed code. Report to `.tmp/lane-gd/report-t2e-b.md`.
 
+### Pass T2e-c · the registry's state is reachable only under its lock (lane GD; full bar; same pattern as T2b-i)
+
+Base: T2e-b, rebased onto T2d-c (`t3/t2e-devices`). Files: `terminal/gateway/internal/device/…` only. Review 114 found no defect in behaviour, but two more lock-split test gaps (F1, F2) after three rounds. Instead of more interleaving tests, use the structure that closed the same loop in `internal/session` (T2b-i, owner-approved there): splitting becomes impossible by construction, and one small structural test enforces it. Review 114's scripts are in `.tmp/lane-gd/evidence/review-114/`; replay them.
+
+1. **One state type, reachable only through `with`.**
+   - All mutable registry state lives in one unexported struct, held behind the mutex. It is reachable only as the argument of `r.with(func(s *regState) …)`, mirroring `session.Table.with`.
+   - Nothing else holds a pointer to it, returns it, or stores it outside the call.
+2. **One `with` per operation.**
+   - Every exported Registry method (except `Kill` and `ClearKill`) calls `r.with` exactly once, not in a loop and not conditionally twice. The whole check-then-act, including the calls into `internal/session` that belong to it, happens inside that one call.
+   - `Kill` and `ClearKill` keep the two-step order from T2e stop 1 resolution, which is documented there as the one exception.
+   - Audit writes and callbacks happen after `with` returns, from values the closure returned.
+   - No closure passed to `with` calls `r.with` again, calls another exported Registry method, or starts a goroutine.
+3. **The structural test** (small; replaces `atomic_structure_test.go` and `seam_lock_test.go`) parses the package and fails if any of these hold:
+   - the state type is used outside a `with` closure, or outside a function that takes it as a parameter and is only called from inside one;
+   - an exported method has zero or more than one `with` call, apart from `Kill` and `ClearKill`;
+   - a `with` call sits inside a loop or a closure;
+   - the state escapes through a return or a store;
+   - a closure calls an exported method or `r.with`.
+
+   Guard the unnamed-receiver panic (F3), and do not hardcode helper names: classify helpers by whether they take the state type.
+4. **Behaviour stays exactly as T2e-b.** Every existing behaviour test passes unchanged.
+5. **Minor:**
+   - F4: an audit write on an early refusal is still outside the lock; covered by rule 2 and asserted once with a blocking writer.
+   - F5: a single-collision retry test for `Challenge()`.
+   - F6: grants already used, or expired and swept, are covered as well as unknown ones; a direct `Error{Code: …}` literal is also caught by the reason-code test.
+
+Every split-lock mutant in review 114's scripts must now fail the structural test, or be impossible to write. List each. Run your own sweep. Report to `.tmp/lane-gd/report-t2e-c.md`.
+
 ### Pass T2f · pairing codes (lane GD; full security bar; stacked on T2e)
 
 Branch `t3/t2f-pairing`, stacked on `t3/t2e-devices` (T2e and T2d in review). Files:
