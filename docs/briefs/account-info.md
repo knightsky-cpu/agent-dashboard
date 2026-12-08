@@ -258,3 +258,12 @@ Report to `.tmp/lane-ai/report-ai3d.md`.
 ## Later · email reveal (owner, 2026-12-08)
 
 Emails stay masked (D-A1). The owner confirmed that reveal comes later: one pass after the terminal wiring lands, showing the full address only to a passkey-authorized session. Not briefed yet.
+
+## Pass AI3e · the argv[0] test runs on macOS (lane AI; full bar; tests only)
+
+Base AI3d as committed (`0b1c9a9`). Files: `tests/test_account_resolution.py` only. On the lead's Mac (Homebrew Python 3.15 and the system 3.9), `test_multicall_symlinks_preserve_command_argv0_and_resolved_executable` fails in all four subtests. The fake multi-call program is a Python interpreter, and the macOS framework build re-executes itself through `Python.app`, so the child reports the interpreter path instead of `claude` or `agy`. The production change is correct. Tests must not depend on the OS (AGENTS.md §7).
+1. **Always (blocking):** assert what each runner hands the OS. Patch the spawn function (`subprocess.run` for the feed, `subprocess.Popen` for the reader, or whatever each actually calls) and assert, for every fixed command, that `executable` is the resolved absolute target and `args[0]` is exactly the command name, with the fixed trailing arguments unchanged. These run on every OS.
+2. **Native observation, where the platform allows it:** keep the real-child test, but first run a one-off feature probe (start the same interpreter with a known `argv[0]` through `executable=` and see whether it reports it). Skip with a clear reason only when the probe shows the interpreter rewrites `argv[0]`. Never skip by OS name.
+3. Mutants: `args[0]` set to the target path, `executable` dropped, and the name looked up again by PATH must each fail item 1's test on macOS and Linux.
+
+Report to `.tmp/lane-ai/report-ai3e.md`.
