@@ -1,5 +1,5 @@
 import { Api, friendlyError } from './api.mjs';
-import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, machineColour } from './model.mjs';
+import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, parseLink, machineColour } from './model.mjs';
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
@@ -26,6 +26,11 @@ export class TerminalApp {
     this.machine = '';
     this.epoch = 0;
     this.symbols = false;
+    // BT1: the Machines page's btop link, #open=<machine>&run=btop. It is read once and
+    // cleared at once, so a reload never runs it again; it acts after sign-in (start()).
+    const hash = window.location?.hash;
+    this.link = hash ? parseLink(hash) : null;
+    if (hash) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
     this.$ = id => document.getElementById(id);
     this.$('label').value = api.platform;
     this.$('signin-form').onsubmit = event => {
@@ -196,7 +201,24 @@ export class TerminalApp {
       this.offline = offline;
       for (const key of saved) if (restore.includes(key)) await this.open(key);
       this.renderTabs();
+      await this.openLink(epoch);
     });
+  }
+  // BT1: once signed in, a kept link opens a new shell on a machine the hub lists and
+  // types the allow-listed command once, when that shell first connects. It is kept
+  // until the machine list is read in a ready session, then used up whatever happens.
+  async openLink(epoch) {
+    const link = this.link;
+    if (!link) return;
+    const { machines } = await this.api.machines();
+    if (epoch !== this.epoch) return; // a lock keeps the link for the next session
+    this.link = null;
+    if (!machines.some(m => m.name === link.machine)) return;
+    // A full row would leave the new shell running with no tab.
+    if (this.tabs.names.length >= 6) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
+    const made = await this.api.createShell(this.remote(link.machine));
+    if (epoch !== this.epoch) return; // a start from before a lock opens nothing later (as review 153 F3)
+    await this.open(tabKey(link.machine, made.name), { onConnected: connection => connection.send(link.keys) });
   }
   // The machine to name in requests: none for the hub's own shells.
   remote(machine) { return machine === this.machine ? undefined : machine; }
@@ -204,7 +226,8 @@ export class TerminalApp {
     const hash = machineColour(machine);
     for (let i = 0; i < 6; i++) this.$('app').classList.toggle(`machine-${i}`, i === hash);
   }
-  async open(name) {
+  // onConnected runs once, the first time a connection this call starts is ready (BT1).
+  async open(name, { onConnected } = {}) {
     if (this.mode !== 'ready') return;
     if (!parseTab(name)) name = tabKey(this.machine, name);
     if (!parseTab(name)) return; // an invalid key opens nothing (review 146 F4)
@@ -219,10 +242,12 @@ export class TerminalApp {
       const host = this.element('div', undefined, 'terminal-pane');
       this.$('terminal-stack').append(host);
       const { machine, shell } = parseTab(name);
+      let ready = onConnected;
       const setState = state => {
         const entry = this.panes.get(name);
         if (entry) entry.state = state;
         if (this.tabs.current === name) this.$('connection-state').textContent = state;
+        if (state === 'Connected' && ready) { const run = ready; ready = null; run(connection); }
       };
       const connection = this.makeConnection({ api: this.api, shell, machine: this.remote(machine), host: this.window.location.host,
         onData: data => this.panes.get(name)?.pane.output(data),

@@ -5,6 +5,18 @@ export function parseTab(key) {
   const m = TAB.exec(String(key));
   return m ? { machine: m[1], shell: m[2] } : null;
 }
+// BT1: a link from the Machines page, "#open=<machine>&run=<command>". Exactly those two
+// keys, once each; the command must be on the allow-list, and what is typed is the
+// allow-list's own text, never the hash's. The caller still checks the hub lists the machine.
+const LINK_KEYS = Object.freeze({ btop: 'btop\r' });
+const LINK_MACHINE = /^[A-Za-z0-9-]{1,24}$/; // the machine part of a tab key
+export function parseLink(hash) {
+  const params = new URLSearchParams(String(hash).replace(/^#/, ''));
+  if ([...params.keys()].sort().join() !== 'open,run') return null;
+  const machine = params.get('open'), run = params.get('run');
+  if (!LINK_MACHINE.test(machine) || !Object.hasOwn(LINK_KEYS, run)) return null;
+  return { machine, keys: LINK_KEYS[run] };
+}
 // Each machine keeps one of six colours.
 export function machineColour(name) {
   let hash = 0;
