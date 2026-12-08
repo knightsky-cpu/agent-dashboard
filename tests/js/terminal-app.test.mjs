@@ -1,0 +1,202 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { TerminalApp } from '../../terminal/web/app.mjs';
+
+class Element {
+  children = []; hidden = false; textContent = ''; value = ''; disabled = false; attributes = {};
+  classList = { add: (...names) => names.forEach(n => this.classes.add(n)),
+    remove: (...names) => names.forEach(n => this.classes.delete(n)),
+    toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name) };
+  classes = new Set();
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  remove() { this.removed = true; }
+  focus() { this.focused = true; }
+  addEventListener(name, fn) { this['on' + name] = fn; }
+  click() { return this.onclick?.({ preventDefault() {}, stopPropagation() {} }); }
+}
+const ids = ['app', 'terminal-screen', 'signin-screen', 'signin-form', 'enroll-fields', 'code', 'label',
+  'signin-title', 'signin-submit', 'tabs', 'current-tab', 'add-shell', 'devices-button', 'terminal-stack',
+  'latest', 'keybar', 'key-cells', 'symbol-toggle', 'message', 'panel', 'panel-title', 'panel-body',
+  'panel-close', 'empty', 'connection-state'];
+function descendants(element) { return [element, ...element.children.flatMap(child => descendants(child))]; }
+function button(element, text) {
+  const found = descendants(element).find(child => child.tagName === 'button' && child.textContent === text);
+  assert.ok(found, `missing button ${text}`); return found;
+}
+function fixture({ error, fresh = true, saved = [], answer = true } = {}) {
+  const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
+  const rules = {};
+  const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }),
+    styleSheets: [{ href: 'https://terminal.example/assets/app.css', cssRules: [{ selectorText: ':root',
+      style: { setProperty: (key, value) => { rules[key] = value; } } }] }] };
+  const events = {}, viewportEvents = {}, calls = [], paneOptions = [], connections = [], confirms = [];
+  const window = { innerHeight: 562, location: { host: 'terminal.example', origin: 'https://terminal.example' },
+    visualViewport: { height: 310, width: 382, offsetTop: 12, offsetLeft: 0,
+      addEventListener: (name, fn) => { viewportEvents[name] = fn; } },
+    addEventListener: (name, fn) => { events[name] = fn; } };
+  let stored = JSON.stringify(saved);
+  const storage = { getItem: () => stored, setItem: (key, value) => { assert.equal(key, 'terminal-tabs'); stored = value; } };
+  const shellList = Array.from({ length: 7 }, (_, i) => ({ name: `lab-term-${i + 1}`, attached: false }));
+  const api = {
+    platform: 'Browser',
+    async me() { calls.push(['me']); if (error) throw { code: error }; return { device: { id: 'device-a' }, stepUpFresh: fresh, machine: 'alpha' }; },
+    async shells() { return { machine: 'alpha', max: 8, shells: shellList }; },
+    async createShell() { calls.push(['create']); return { name: 'lab-term-8' }; },
+    async endShell(name) { calls.push(['end', name]); },
+    async enroll(code, label) { calls.push(['enroll', code, label]); error = null; fresh = false; },
+    async unlock() { calls.push(['unlock']); fresh = true; },
+    async devices() { return { devices: [{ id: 'device-a', label: 'Browser', self: true, passkeys: 1 },
+      { id: 'device-b', label: '<fake label>', self: false, passkeys: 1 }] }; },
+    async revoke(target) { calls.push(['revoke', target]); },
+  };
+  const app = new TerminalApp({ document, window, api, storage, confirm: message => { confirms.push(message); return answer; },
+    createPane(options) {
+      paneOptions.push(options);
+      return { keys: {}, setActive(active) { this.active = active; }, dispose() { this.disposed = true; },
+        latest() { this.jumped = true; }, key(value) { calls.push(['key', value]); }, output(data) { calls.push(['output', data]); } };
+    },
+    makeConnection(options) {
+      const conn = { options, start() { this.started = true; }, stop() { this.stopped = true; } };
+      connections.push(conn); return conn;
+    },
+  });
+  return { app, nodes, api, calls, paneOptions, connections, confirms, events, viewportEvents, rules, stored: () => JSON.parse(stored) };
+}
+
+test('no session enrolls with platform label then requires explicit passkey unlock; no code persists', async () => {
+  const f = fixture({ error: 'unauthorized' }); await f.app.start();
+  assert.equal(f.nodes['signin-title'].textContent, 'Enter your one-time code');
+  assert.equal(f.nodes.label.value, 'Browser');
+  assert.equal(f.nodes['terminal-screen'].hidden, true);
+  f.nodes.code.value = 'fake-code';
+  await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
+  assert.ok(f.calls.some(c => c[0] === 'enroll' && c[1] === 'fake-code' && c[2] === 'Browser'));
+  assert.equal(f.nodes.code.value, '');
+  assert.equal(f.nodes['signin-title'].textContent, 'Unlock with Touch ID');
+  assert.equal(f.nodes['enroll-fields'].hidden, true);
+  await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
+  assert.ok(f.calls.some(c => c[0] === 'unlock'));
+  assert.equal(f.nodes['signin-screen'].hidden, true);
+  assert.deepEqual(f.stored(), []);
+});
+
+test('restores only available shells, switches tabs, caps six and detaches without ending a shell', async () => {
+  const f = fixture({ saved: ['lab-term-1', 'lab-term-gone'] }); await f.app.start();
+  assert.equal(f.connections.length, 1);
+  assert.equal(f.connections[0].options.host, 'terminal.example');
+  for (let i = 2; i <= 6; i++) await f.app.open(`lab-term-${i}`);
+  await f.app.open('lab-term-7');
+  assert.equal(f.connections.length, 6);
+  assert.match(f.nodes.message.textContent, /six/i);
+  f.app.select('lab-term-2');
+  assert.equal(f.nodes['current-tab'].textContent, 'alpha · lab-term-2');
+  assert.equal(f.nodes.tabs.children.length, 6);
+  f.app.showTabs();
+  await button(f.nodes['panel-body'], 'alpha · lab-term-1').click();
+  assert.equal(f.nodes['current-tab'].textContent, 'alpha · lab-term-1');
+  f.app.detach('lab-term-1');
+  assert.equal(f.stored().length, 5);
+  assert.equal(f.calls.some(c => c[0] === 'end'), false);
+  assert.ok(f.connections.every(c => c.started));
+});
+
+test('picker lists machine shells, disconnected machines, creates a shell and confirms shell ending', async () => {
+  const f = fixture(); await f.app.start(); await f.app.picker();
+  assert.match(f.nodes['panel-title'].textContent, /alpha/);
+  assert.ok(descendants(f.nodes['panel-body']).some(c => /not connected yet/i.test(c.textContent)));
+  assert.equal(button(f.nodes['panel-body'], '+ new').disabled, false);
+  await button(f.nodes['panel-body'], '+ new').click();
+  assert.ok(f.calls.some(c => c[0] === 'create'));
+  assert.deepEqual(f.stored(), ['lab-term-8']);
+  await f.app.endShell('lab-term-8');
+  assert.equal(f.confirms.length, 1);
+  assert.ok(f.calls.some(c => c[0] === 'end' && c[1] === 'lab-term-8'));
+  assert.deepEqual(f.stored(), []);
+  const refused = fixture({ answer: false }); await refused.app.endShell('lab-term-1');
+  assert.equal(refused.calls.some(c => c[0] === 'end'), false);
+});
+
+test('device screen marks self, renders labels as text, pairs by placeholder and confirms revocation', async () => {
+  const f = fixture(); await f.app.start(); await f.app.devices();
+  const text = descendants(f.nodes['panel-body']).map(c => c.textContent).join(' ');
+  assert.match(text, /this device/i); assert.match(text, /<fake label>/); assert.match(text, /Pair a device/);
+  await f.app.revoke({ id: 'device-b', label: 'Other', self: false });
+  assert.ok(f.calls.some(c => c[0] === 'revoke' && c[1] === 'device-b'));
+  await f.app.revoke({ id: 'device-a', label: 'Browser', self: true });
+  assert.equal(f.nodes['signin-title'].textContent, 'Enter your one-time code');
+  const refused = fixture({ answer: false }); await refused.app.revoke({ id: 'device-b' });
+  assert.equal(refused.calls.some(c => c[0] === 'revoke'), false);
+});
+
+test('key bar has eight normal or symbol cells plus toggle; input and latest reach current pane', async () => {
+  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  assert.equal(f.nodes['key-cells'].children.length, 8);
+  await button(f.nodes['key-cells'], 'ctrl').click();
+  assert.deepEqual(f.calls.at(-1), ['key', 'ctrl']);
+  f.nodes['symbol-toggle'].click();
+  assert.deepEqual(f.nodes['key-cells'].children.map(c => c.textContent), ['|', '~', '/', '-', '_', '\\', '`', '$']);
+  f.paneOptions[0].onLatest(true); assert.equal(f.nodes.latest.hidden, false);
+  f.nodes.latest.click();
+  f.connections[0].options.onState('Reconnecting…');
+  assert.equal(f.nodes['connection-state'].textContent, 'Reconnecting…');
+  f.connections[0].options.onError({ code: 'stepup_required' });
+  assert.equal(f.nodes['signin-title'].textContent, 'Unlock with Touch ID');
+  assert.equal(f.nodes['terminal-screen'].hidden, true);
+});
+
+test('visual viewport changes external CSS rules; page hides secrets and has no inline code/style', async () => {
+  const f = fixture(); await f.app.start();
+  assert.equal(f.rules['--viewport-height'], '310px');
+  assert.equal(f.rules['--viewport-top'], '12px');
+  assert.equal(f.rules['--viewport-width'], '382px');
+  assert.equal(typeof f.viewportEvents.resize, 'function');
+  assert.equal(typeof f.viewportEvents.scroll, 'function');
+  assert.equal(typeof f.events.resize, 'function');
+  const html = readFileSync(new URL('../../terminal/web/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /<style|\sstyle=|\son\w+=|<script(?![^>]*\bsrc=)/i);
+  for (const id of ids) assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
+  const css = readFileSync(new URL('../../terminal/web/app.css', import.meta.url), 'utf8');
+  assert.match(css, /100dvh/); assert.match(css, /safe-area-inset-bottom/);
+  assert.match(css, /@media\s*\(max-width:\s*599px\)/);
+  assert.match(css, /@media\s*\(pointer:\s*coarse\)/);
+  for (const file of ['app.mjs', 'api.mjs', 'socket.mjs', 'terminal.mjs', 'boot.mjs']) {
+    const source = readFileSync(new URL(`../../terminal/web/${file}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /console\.|innerHTML|sessionStorage/);
+  }
+});
+
+test('pending panels cannot reappear after the session is locked', async () => {
+  for (const method of ['picker', 'devices']) {
+    const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+    let finish;
+    const reply = method === 'picker' ? { machine: 'alpha', max: 8, shells: [] } : { devices: [] };
+    f.api[method === 'picker' ? 'shells' : 'devices'] = () => new Promise(resolve => { finish = resolve; });
+    const pending = f.app[method]();
+    f.connections[0].options.onError({ code: 'stepup_required' });
+    finish(reply); await pending;
+    assert.equal(f.nodes.panel.hidden, true);
+    assert.equal(f.nodes['terminal-screen'].hidden, true);
+  }
+});
+
+test('returning from the browser back-forward cache rechecks the session and restores attachments', async () => {
+  const f = fixture({ saved: ['lab-term-1'] }); await f.app.start();
+  f.events.pagehide();
+  assert.equal(typeof f.events.pageshow, 'function');
+  await f.events.pageshow({ persisted: true });
+  assert.equal(f.connections.length, 2);
+  assert.equal(f.nodes.tabs.children.length, 1);
+});
+
+test('a shell created after leaving the page does not open a new attachment', async () => {
+  const f = fixture(); await f.app.start(); await f.app.picker();
+  let finish;
+  f.api.createShell = () => new Promise(resolve => { finish = resolve; });
+  const pending = button(f.nodes['panel-body'], '+ new').click();
+  f.events.pagehide();
+  finish({ name: 'lab-term-8' }); await pending;
+  assert.equal(f.connections.length, 0);
+});

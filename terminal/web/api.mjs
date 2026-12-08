@@ -1,0 +1,83 @@
+export function encode64(value) {
+  const bytes = ArrayBuffer.isView(value)
+    ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+export function decode64(value) {
+  const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'));
+  return Uint8Array.from(binary, char => char.charCodeAt(0));
+}
+const messages = {
+  bad_request: 'Please check what you entered and try again.',
+  unauthorized: 'Please sign in with a one-time code.',
+  stepup_required: 'Unlock with Touch ID to continue.',
+  forbidden: 'That request could not be allowed. Please try again.',
+  not_found: 'That shell or device is no longer available.',
+  limit: 'The limit has been reached. Close a shell or remove a device first.',
+  killed: 'The terminal is switched off. Contact the owner.',
+  passkeys_unavailable: 'This browser cannot use passkeys. Open this page in a browser that supports them.',
+};
+export function friendlyError(error) {
+  if (error?.name === 'NotAllowedError') return 'Passkey request cancelled. Please try again.';
+  return Object.hasOwn(messages, error?.code) ? messages[error.code] : 'Could not connect. Please try again.';
+}
+export class ApiError extends Error {
+  constructor(code) { super(friendlyError({ code })); this.code = code; }
+}
+export class Api {
+  constructor(fetcher = globalThis.fetch.bind(globalThis), credentials = globalThis.navigator?.credentials,
+    platform = globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || 'Browser') {
+    this.fetcher = fetcher;
+    this.credentials = credentials;
+    this.platform = platform;
+  }
+  async request(path, body) {
+    const response = await this.fetcher(path, {
+      method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new ApiError(data.error || 'unavailable');
+    }
+    return response.status === 204 ? undefined : response.json();
+  }
+  async enroll(code, label = this.platform) {
+    const { grant } = await this.request('/api/enroll/begin', { code });
+    const options = await this.request('/api/challenge', { ceremony: 'register', grant });
+    if (!this.credentials?.create) throw new ApiError('passkeys_unavailable');
+    const credential = await this.credentials.create({ publicKey: {
+      challenge: decode64(options.challenge), rp: options.rp,
+      user: { ...options.user, id: decode64(options.user.id) },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: options.timeoutMs,
+      userVerification: 'required', attestation: 'none',
+    } });
+    if (!credential) throw { name: 'NotAllowedError' };
+    return this.request('/api/enroll/finish', { grant, label, challenge: options.challenge,
+      clientDataJSON: encode64(credential.response.clientDataJSON),
+      attestationObject: encode64(credential.response.attestationObject) });
+  }
+  async unlock() {
+    const options = await this.request('/api/challenge', { ceremony: 'assert' });
+    if (!this.credentials?.get) throw new ApiError('passkeys_unavailable');
+    const credential = await this.credentials.get({ publicKey: {
+      challenge: decode64(options.challenge), rpId: options.rpId, timeout: options.timeoutMs,
+      userVerification: 'required',
+      allowCredentials: options.allowCredentials.map(item => ({ ...item, id: decode64(item.id) })),
+    } });
+    if (!credential) throw { name: 'NotAllowedError' };
+    return this.request('/api/stepup/finish', { challenge: options.challenge, credentialId: encode64(credential.rawId),
+      clientDataJSON: encode64(credential.response.clientDataJSON),
+      authenticatorData: encode64(credential.response.authenticatorData), signature: encode64(credential.response.signature) });
+  }
+  me() { return this.request('/api/me'); }
+  devices() { return this.request('/api/devices'); }
+  revoke(target) { return this.request('/api/devices/revoke', { target }); }
+  shells() { return this.request('/api/shells'); }
+  createShell() { return this.request('/api/shells', {}); }
+  endShell(name) { return this.request('/api/shells/end', { name }); }
+  ticket(shell) { return this.request('/api/ticket', { shell }); }
+}

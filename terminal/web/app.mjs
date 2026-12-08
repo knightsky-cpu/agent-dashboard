@@ -1,0 +1,264 @@
+import { Api, friendlyError } from './api.mjs';
+import { Tabs } from './model.mjs';
+import { SYMBOLS } from './keys.mjs';
+import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
+import { Connection } from './socket.mjs';
+
+export class TerminalApp {
+  constructor({ document, window, api = new Api(), storage, confirm = message => window.confirm(message),
+    createPane, makeConnection = options => new Connection(options) }) {
+    Object.assign(this, { document, window, api, storage, confirm, createPane, makeConnection });
+    this.tabs = new Tabs();
+    this.panes = new Map();
+    this.saved = readTabs(storage);
+    this.machine = '';
+    this.epoch = 0;
+    this.symbols = false;
+    this.$ = id => document.getElementById(id);
+    this.$('label').value = api.platform;
+    this.$('signin-form').onsubmit = event => {
+      event.preventDefault();
+      return this.run(async () => {
+        this.$('signin-submit').disabled = true;
+        try {
+          if (this.mode === 'unlock') await api.unlock();
+          else {
+            const code = this.$('code').value.trim();
+            this.$('code').value = '';
+            await api.enroll(code, this.$('label').value.trim() || api.platform);
+          }
+          await this.start();
+        } finally { this.$('signin-submit').disabled = false; }
+      });
+    };
+    this.$('add-shell').onclick = () => this.run(() => this.picker());
+    this.$('devices-button').onclick = () => this.run(() => this.devices());
+    this.$('current-tab').onclick = () => this.showTabs();
+    this.$('panel-close').onclick = () => this.closePanel();
+    this.$('latest').onclick = () => this.panes.get(this.tabs.current)?.pane.latest();
+    this.$('symbol-toggle').onclick = () => { this.symbols = !this.symbols; this.renderKeys(); };
+    // Prevent touch controls from dismissing the terminal's on-screen keyboard.
+    this.$('keybar').onpointerdown = event => event.preventDefault();
+    this.renderKeys();
+    const resize = () => this.resize();
+    window.addEventListener('resize', resize);
+    window.visualViewport?.addEventListener('resize', resize);
+    window.visualViewport?.addEventListener('scroll', resize);
+    window.addEventListener('pagehide', () => this.stopPanes());
+    window.addEventListener('pageshow', event => event.persisted ? this.start() : undefined);
+    this.resize();
+  }
+  element(tag, text, className) {
+    const element = this.document.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  }
+  button(text, action, className) {
+    const button = this.element('button', text, className);
+    button.type = 'button';
+    button.onclick = () => this.run(action);
+    return button;
+  }
+  async run(action) {
+    this.message('');
+    try { return await action(); } catch (error) { this.handleError(error); }
+  }
+  message(text) { this.$('message').textContent = text; this.$('message').hidden = !text; }
+  handleError(error) {
+    if (error?.code === 'unauthorized') this.signin('enroll');
+    if (error?.code === 'stepup_required') this.signin('unlock');
+    if (error?.code === 'killed') this.signin('killed');
+    this.message(friendlyError(error));
+  }
+  stopPanes() {
+    this.epoch++;
+    this.mode = 'suspended';
+    for (const { pane, host } of this.panes.values()) { pane.dispose(); host.remove(); }
+    this.panes.clear();
+    this.tabs = new Tabs();
+  }
+  signin(mode) {
+    this.stopPanes();
+    this.mode = mode;
+    this.$('terminal-screen').hidden = true;
+    this.$('signin-screen').hidden = false;
+    this.$('enroll-fields').hidden = mode !== 'enroll';
+    this.$('code').required = mode === 'enroll';
+    this.$('signin-title').textContent = mode === 'enroll' ? 'Enter your one-time code'
+      : mode === 'unlock' ? 'Unlock with Touch ID' : 'Terminal switched off';
+    this.$('signin-submit').textContent = mode === 'enroll' ? 'Create passkey' : 'Unlock with Touch ID';
+    this.$('signin-submit').hidden = mode === 'killed';
+    this.$('add-shell').disabled = this.$('devices-button').disabled = true;
+    this.closePanel();
+    this.renderTabs();
+  }
+  async start() {
+    const epoch = ++this.epoch;
+    return this.run(async () => {
+      const me = await this.api.me();
+      if (epoch !== this.epoch) return;
+      if (!me.stepUpFresh) { this.signin('unlock'); return; }
+      this.machine = me.machine;
+      this.mode = 'ready';
+      this.$('signin-screen').hidden = true;
+      this.$('terminal-screen').hidden = false;
+      this.$('add-shell').disabled = this.$('devices-button').disabled = false;
+      let hash = 0;
+      for (const char of this.machine) hash = (hash + char.charCodeAt(0)) % 6;
+      for (let i = 0; i < 6; i++) this.$('app').classList.toggle(`machine-${i}`, i === hash);
+      const { shells } = await this.api.shells();
+      if (epoch !== this.epoch) return;
+      const restore = this.saved.filter(name => shells.some(shell => shell.name === name));
+      for (const name of restore) await this.open(name);
+      this.renderTabs();
+    });
+  }
+  async open(name) {
+    if (this.mode !== 'ready') return;
+    if (!this.tabs.open(name)) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
+    if (!this.panes.has(name)) {
+      const host = this.element('div', undefined, 'terminal-pane');
+      this.$('terminal-stack').append(host);
+      const connection = this.makeConnection({ api: this.api, shell: name, host: this.window.location.host,
+        onData: data => this.panes.get(name)?.pane.output(data),
+        onState: state => {
+          const entry = this.panes.get(name);
+          if (entry) entry.state = state;
+          if (this.tabs.current === name) this.$('connection-state').textContent = state;
+        },
+        onError: error => this.handleError(error),
+      });
+      const pane = this.createPane({ host, connection,
+        onLatest: show => { if (this.tabs.current === name) this.$('latest').hidden = !show; },
+        onKeys: () => { if (this.tabs.current === name) this.renderKeys(); },
+      });
+      this.panes.set(name, { host, pane, state: 'Connecting…' });
+      void connection.start();
+    }
+    this.select(name);
+    this.persist();
+    this.closePanel();
+  }
+  select(name) {
+    this.tabs.select(name);
+    for (const [shell, { pane }] of this.panes) pane.setActive(shell === this.tabs.current);
+    this.renderTabs();
+  }
+  detach(name) {
+    const entry = this.panes.get(name);
+    if (entry) { entry.pane.dispose(); entry.host.remove(); this.panes.delete(name); }
+    this.tabs.close(name);
+    this.select(this.tabs.current);
+    this.persist();
+  }
+  persist() { this.saved = [...this.tabs.names]; saveTabs(this.storage, this.saved); }
+  tabLabel(name) { return `${this.machine} · ${name}`; }
+  renderTabs() {
+    this.$('tabs').replaceChildren();
+    for (const name of this.tabs.names) {
+      const row = this.element('div', undefined, 'session-tab');
+      const button = this.button(this.tabLabel(name), () => this.select(name), 'tab-name');
+      button.title = this.tabLabel(name);
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', name === this.tabs.current);
+      const close = this.button('×', () => this.detach(name), 'detach');
+      close.setAttribute('aria-label', `Detach ${name}`);
+      row.append(button, close);
+      this.$('tabs').append(row);
+    }
+    this.$('current-tab').textContent = this.tabs.current ? this.tabLabel(this.tabs.current) : 'Choose a shell';
+    this.$('current-tab').title = this.$('current-tab').textContent;
+    this.$('current-tab').disabled = this.mode !== 'ready';
+    this.$('empty').hidden = this.tabs.names.length > 0;
+    this.$('connection-state').textContent = this.panes.get(this.tabs.current)?.state ?? 'Choose a shell with +';
+    if (!this.tabs.current) this.$('latest').hidden = true;
+    this.renderKeys();
+  }
+  panel(title) {
+    this.$('panel-title').textContent = title;
+    this.$('panel-body').replaceChildren();
+    this.$('panel').hidden = false;
+    return this.$('panel-body');
+  }
+  closePanel() { this.$('panel').hidden = true; }
+  showTabs() {
+    if (this.mode !== 'ready') return;
+    const body = this.panel('Open shells');
+    for (const name of this.tabs.names) {
+      const row = this.element('div', undefined, 'list-row');
+      row.append(this.button(this.tabLabel(name), () => { this.select(name); this.closePanel(); }, 'row-main'),
+        this.button('Detach', () => { this.detach(name); this.showTabs(); }));
+      body.append(row);
+    }
+    if (!this.tabs.names.length) body.append(this.button('Choose a shell', () => this.picker()));
+  }
+  async picker() {
+    const epoch = this.epoch;
+    const { machine, shells, max } = await this.api.shells();
+    if (epoch !== this.epoch || this.mode !== 'ready') return;
+    const body = this.panel(`${machine} · shells`);
+    for (const shell of shells) {
+      const row = this.element('div', undefined, 'list-row');
+      row.append(this.button(shell.name, () => this.open(shell.name), 'row-main'),
+        this.element('span', shell.attached ? 'Attached' : 'Available', 'muted'),
+        this.button('End', () => this.endShell(shell.name), 'danger'));
+      body.append(row);
+    }
+    const create = this.button('+ new', async () => { const shell = await this.api.createShell(); await this.open(shell.name); });
+    create.disabled = shells.length >= max || this.tabs.names.length >= 6;
+    body.append(create, this.element('p', 'Other machines · not connected yet', 'muted'));
+  }
+  async endShell(name) {
+    if (!this.confirm(`End ${name}? Its running work will stop.`)) return;
+    await this.api.endShell(name);
+    this.detach(name);
+    await this.picker();
+  }
+  async devices() {
+    const epoch = this.epoch;
+    const { devices } = await this.api.devices();
+    if (epoch !== this.epoch || this.mode !== 'ready') return;
+    const body = this.panel('Devices');
+    for (const device of devices) {
+      const row = this.element('div', undefined, 'list-row');
+      row.append(this.element('span', `${device.label}${device.self ? ' · this device' : ''}`, 'row-main'),
+        this.button('Revoke', () => this.revoke(device), 'danger'));
+      body.append(row);
+    }
+    body.append(this.element('h3', 'Pair a device'), this.element('p', 'Device pairing is not connected yet.', 'muted'));
+  }
+  async revoke(device) {
+    if (!this.confirm(`Revoke ${device.label}? Its terminal connections will close.`)) return;
+    await this.api.revoke(device.id);
+    if (device.self) this.signin('enroll'); else await this.devices();
+  }
+  renderKeys() {
+    this.$('key-cells').replaceChildren();
+    const pane = this.panes.get(this.tabs.current)?.pane;
+    const keys = this.symbols ? SYMBOLS : ['esc', 'tab', 'ctrl', 'alt', 'left', 'down', 'up', 'right'];
+    const arrows = { left: '←', down: '↓', up: '↑', right: '→' };
+    for (const key of keys) {
+      const button = this.button(arrows[key] ?? key, () => this.panes.get(this.tabs.current)?.pane.key(key));
+      button.disabled = !pane;
+      if (key === 'ctrl' || key === 'alt') button.setAttribute('aria-pressed', Boolean(pane?.keys[key]));
+      if (arrows[key]) button.setAttribute('aria-label', key);
+      this.$('key-cells').append(button);
+    }
+    this.$('symbol-toggle').setAttribute('aria-pressed', this.symbols);
+    this.$('symbol-toggle').setAttribute('aria-label', this.symbols ? 'Show terminal keys' : 'Show symbols');
+  }
+  resize() {
+    const box = viewportBox(this.window.visualViewport, this.window.innerHeight);
+    // Update the same-origin stylesheet, keeping style attributes out of the page.
+    for (const sheet of this.document.styleSheets) {
+      if (!sheet.href || new URL(sheet.href).origin !== this.window.location.origin || !sheet.href.endsWith('/app.css')) continue;
+      const root = [...sheet.cssRules].find(rule => rule.selectorText === ':root');
+      if (!root) continue;
+      root.style.setProperty('--viewport-height', `${box.height}px`);
+      root.style.setProperty('--viewport-top', `${box.top}px`);
+      root.style.setProperty('--viewport-left', `${box.left}px`);
+      root.style.setProperty('--viewport-width', box.width === null ? '100%' : `${box.width}px`);
+    }
+  }
+}

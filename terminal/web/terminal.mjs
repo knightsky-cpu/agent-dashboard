@@ -1,0 +1,105 @@
+import { KeyMap } from './keys.mjs';
+import { Tabs, scrollDecision } from './model.mjs';
+
+export const OPTIONS = {
+  cursorBlink: true, customGlyphs: true,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  fontSize: 14, fontWeight: 'normal', fontWeightBold: 'bold', lineHeight: 1, letterSpacing: 0,
+  drawBoldTextInBrightColors: true, scrollOnUserInput: true, convertEol: false,
+  theme: {
+    background: '#101713', foreground: '#edf4eb', cursor: '#edf4eb', cursorAccent: '#101713',
+    selectionBackground: '#3b5949', selectionInactiveBackground: '#293d32',
+    black: '#17191c', red: '#ff5f57', green: '#5af78e', yellow: '#f3f99d', blue: '#57c7ff',
+    magenta: '#ff6ac1', cyan: '#9aedfe', white: '#f1f1f0', brightBlack: '#686868',
+    brightRed: '#ff5f57', brightGreen: '#5af78e', brightYellow: '#f3f99d', brightBlue: '#57c7ff',
+    brightMagenta: '#ff6ac1', brightCyan: '#9aedfe', brightWhite: '#ffffff',
+  },
+};
+export class TerminalPane {
+  constructor({ host, Terminal, FitAddon, WebglAddon, ResizeObserver = globalThis.ResizeObserver,
+    viewport = globalThis.visualViewport, connection, onLatest = () => {}, onKeys = () => {} }) {
+    Object.assign(this, { host, connection, viewport, onLatest, onKeys });
+    this.keys = new KeyMap();
+    this.scrollVersion = 0;
+    this.term = new Terminal({ ...OPTIONS, theme: { ...OPTIONS.theme } });
+    this.addon = new FitAddon();
+    this.term.loadAddon(this.addon);
+    this.term.open(host);
+    try {
+      this.gl = new WebglAddon();
+      this.gl.onContextLoss(() => this.dropGL());
+      this.term.loadAddon(this.gl);
+    } catch { this.dropGL(); }
+    this.term.onData(data => { this.latest(); this.connection.send(this.keys.input(data)); this.onKeys(); });
+    this.term.onBinary(data => {
+      this.latest(); this.connection.send(Uint8Array.from(data, char => char.charCodeAt(0)));
+    });
+    this.term.onScroll(() => {
+      if (!this.atBottom()) this.scrollVersion++;
+      this.onLatest(!this.atBottom());
+    });
+    this.resize = () => this.fit();
+    this.observer = new ResizeObserver(this.resize);
+    this.observer.observe(host);
+    viewport?.addEventListener('resize', this.resize);
+    this.fit();
+  }
+  dropGL() {
+    const gl = this.gl;
+    this.gl = null;
+    try { gl?.dispose(); } catch { /* The default renderer remains usable. */ }
+  }
+  atBottom() {
+    const buffer = this.term.buffer.active;
+    return buffer.viewportY >= buffer.baseY;
+  }
+  output(data) {
+    const decision = scrollDecision(this.atBottom(), 'output');
+    const version = this.scrollVersion;
+    this.term.write(data, () => {
+      if (this.disposed) return;
+      if (decision.scroll && version === this.scrollVersion) this.term.scrollToBottom();
+      this.onLatest(!this.atBottom());
+    });
+  }
+  key(value) {
+    this.latest();
+    if (value === 'ctrl' || value === 'alt') this.keys.toggle(value);
+    else this.connection.send(this.keys.encode(value, this.term.modes.applicationCursorKeysMode));
+    this.onKeys();
+    this.term.focus();
+  }
+  latest() { this.term.scrollToBottom(); this.onLatest(false); }
+  setActive(active) {
+    this.host.hidden = !active;
+    if (active) { this.fit(); this.onLatest(!this.atBottom()); this.onKeys(); this.term.focus(); }
+  }
+  fit() {
+    if (this.host.hidden || this.disposed) return;
+    this.addon.fit();
+    this.connection.resize(this.term.rows, this.term.cols);
+  }
+  dispose() {
+    this.disposed = true;
+    this.connection.stop();
+    this.observer.disconnect();
+    this.viewport?.removeEventListener('resize', this.resize);
+    this.dropGL();
+    this.term.dispose();
+  }
+}
+export function viewportBox(viewport, height) {
+  return { height: viewport?.height ?? height, top: viewport?.offsetTop ?? 0,
+    left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? null };
+}
+function validTabs(names) {
+  const tabs = new Tabs();
+  if (Array.isArray(names)) for (const name of names) if (typeof name === 'string') tabs.open(name);
+  return tabs.names;
+}
+export function readTabs(storage) {
+  try { return validTabs(JSON.parse(storage.getItem('terminal-tabs'))); } catch { return []; }
+}
+export function saveTabs(storage, names) {
+  try { storage.setItem('terminal-tabs', JSON.stringify(validTabs(names))); } catch { /* Storage may be disabled. */ }
+}

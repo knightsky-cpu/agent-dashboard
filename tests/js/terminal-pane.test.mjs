@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { OPTIONS, TerminalPane, viewportBox, readTabs, saveTabs } from '../../terminal/web/terminal.mjs';
+
+export function paneFixture({ glFails = false } = {}) {
+  const events = {}, sent = [], sizes = [], latest = [], disposals = [];
+  const term = {
+    buffer: { active: { viewportY: 0, baseY: 0 } }, rows: 24, cols: 80,
+    modes: { applicationCursorKeysMode: false },
+    loadAddon(addon) { if (addon.isGL && glFails) throw new Error('no renderer'); },
+    open(host) { this.host = host; },
+    onData(fn) { events.data = fn; }, onBinary(fn) { events.binary = fn; }, onScroll(fn) { events.scroll = fn; },
+    write(data, done) { this.written = data; this.buffer.active.baseY++; done(); },
+    scrollToBottom() { this.buffer.active.viewportY = this.buffer.active.baseY; this.scrolled = (this.scrolled ?? 0) + 1; },
+    focus() { this.focused = true; }, dispose() { disposals.push('terminal'); },
+  };
+  let options, glArgs, fitted = 0, observer, resize;
+  class Terminal { constructor(value) { options = value; return term; } }
+  class Fit { fit() { fitted++; } }
+  class GL {
+    isGL = true;
+    constructor(...args) { glArgs = args; }
+    onContextLoss(fn) { events.contextLoss = fn; }
+    dispose() { disposals.push('webgl'); }
+  }
+  class Observer {
+    constructor(fn) { observer = fn; }
+    observe(host) { events.observed = host; }
+    disconnect() { disposals.push('observer'); }
+  }
+  const viewport = {
+    addEventListener(type, fn) { resize = fn; },
+    removeEventListener(type, fn) { assert.equal(fn, resize); disposals.push('viewport'); },
+  };
+  const host = { hidden: false };
+  const pane = new TerminalPane({ host, Terminal, FitAddon: Fit, WebglAddon: GL, ResizeObserver: Observer,
+    viewport, connection: { send: v => sent.push(v), resize: (...v) => sizes.push(v), stop: () => disposals.push('socket') },
+    onLatest: v => latest.push(v) });
+  return { pane, term, events, sent, sizes, latest, disposals, host,
+    options: () => options, glArgs: () => glArgs, fitted: () => fitted,
+    observer: () => observer(), resize: () => resize() };
+}
+
+test('terminal has every Continuity setting and colour, WebGL takes no arguments and falls back silently', () => {
+  const f = paneFixture();
+  assert.deepEqual(f.options(), {
+    cursorBlink: true, customGlyphs: true,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    fontSize: 14, fontWeight: 'normal', fontWeightBold: 'bold', lineHeight: 1, letterSpacing: 0,
+    drawBoldTextInBrightColors: true, scrollOnUserInput: true, convertEol: false,
+    theme: { background: '#101713', foreground: '#edf4eb', cursor: '#edf4eb', cursorAccent: '#101713',
+      selectionBackground: '#3b5949', selectionInactiveBackground: '#293d32', black: '#17191c', red: '#ff5f57',
+      green: '#5af78e', yellow: '#f3f99d', blue: '#57c7ff', magenta: '#ff6ac1', cyan: '#9aedfe', white: '#f1f1f0',
+      brightBlack: '#686868', brightRed: '#ff5f57', brightGreen: '#5af78e', brightYellow: '#f3f99d',
+      brightBlue: '#57c7ff', brightMagenta: '#ff6ac1', brightCyan: '#9aedfe', brightWhite: '#ffffff' },
+  });
+  assert.deepEqual(f.glArgs(), []);
+  f.events.contextLoss();
+  assert.deepEqual(f.disposals, ['webgl']);
+  assert.doesNotThrow(() => paneFixture({ glFails: true }));
+  assert.equal(OPTIONS.theme.background, '#101713');
+});
+
+test('visible pane fits initially, on observer, viewport and activation then sends PTY size; dispose cleans up', () => {
+  const f = paneFixture();
+  assert.equal(f.fitted(), 1);
+  assert.deepEqual(f.sizes, [[24, 80]]);
+  assert.equal(f.events.observed, f.host);
+  f.observer(); f.resize();
+  assert.equal(f.fitted(), 3);
+  f.pane.setActive(false); f.observer();
+  assert.equal(f.fitted(), 3);
+  f.pane.setActive(true);
+  assert.equal(f.fitted(), 4);
+  assert.equal(f.term.focused, true);
+  f.pane.dispose();
+  assert.deepEqual(new Set(f.disposals), new Set(['socket', 'observer', 'viewport', 'webgl', 'terminal']));
+});
+
+test('output follows newest line, keeps scrollback, latest resets and typing/keybar consume sticky modifiers', () => {
+  const f = paneFixture();
+  const bytes = new Uint8Array([1, 2]);
+  f.pane.output(bytes);
+  assert.equal(f.term.written, bytes);
+  assert.equal(f.term.scrolled, 1);
+  assert.equal(f.latest.at(-1), false);
+  f.term.buffer.active.viewportY = 0;
+  f.events.scroll(); f.pane.output(bytes);
+  assert.equal(f.term.scrolled, 1);
+  assert.equal(f.latest.at(-1), true);
+  f.pane.latest();
+  assert.equal(f.term.scrolled, 2);
+  assert.equal(f.latest.at(-1), false);
+  f.pane.key('ctrl'); f.events.data('c');
+  assert.equal(f.sent.at(-1), '\x03');
+  f.events.data('c'); assert.equal(f.sent.at(-1), 'c');
+  f.pane.key('alt'); f.pane.key('up'); assert.equal(f.sent.at(-1), '\x1b\x1b[A');
+  f.term.modes.applicationCursorKeysMode = true;
+  f.pane.key('down'); assert.equal(f.sent.at(-1), '\x1bOB');
+  f.events.data('up'); assert.equal(f.sent.at(-1), 'up');
+  f.events.binary('\xff'); assert.deepEqual(f.sent.at(-1), new Uint8Array([255]));
+  f.term.buffer.active.viewportY = 0;
+  f.events.data('x');
+  assert.equal(f.term.buffer.active.viewportY, f.term.buffer.active.baseY);
+});
+
+test('viewport uses visual height and offsets for keyboard; storage contains validated shell names only', () => {
+  assert.deepEqual(viewportBox({ height: 310, offsetTop: 17, offsetLeft: 0, width: 382 }, 562),
+    { height: 310, top: 17, left: 0, width: 382 });
+  assert.deepEqual(viewportBox(null, 562), { height: 562, top: 0, left: 0, width: null });
+  let saved;
+  const storage = { getItem: () => saved, setItem: (key, value) => { assert.equal(key, 'terminal-tabs'); saved = value; } };
+  saveTabs(storage, ['lab-term-1', 'invalid', 'lab-term-2']);
+  assert.deepEqual(JSON.parse(saved), ['lab-term-1', 'lab-term-2']);
+  assert.deepEqual(readTabs(storage), ['lab-term-1', 'lab-term-2']);
+  saved = '{'; assert.deepEqual(readTabs(storage), []);
+  saved = 'null'; assert.deepEqual(readTabs(storage), []);
+  saved = '["lab-term-1","lab-term-1","bad"]'; assert.deepEqual(readTabs(storage), ['lab-term-1']);
+  const unavailable = { getItem() { throw new Error(); }, setItem() { throw new Error(); } };
+  assert.deepEqual(readTabs(unavailable), []);
+  assert.doesNotThrow(() => saveTabs(unavailable, []));
+});
+
+test('scrolling up while output is pending prevents its completion from pulling the view down', () => {
+  const f = paneFixture();
+  f.term.buffer.active.baseY = f.term.buffer.active.viewportY = 10;
+  let finish;
+  f.term.write = (data, done) => { finish = done; };
+  f.pane.output(new Uint8Array([1]));
+  f.term.buffer.active.viewportY = 4;
+  f.events.scroll();
+  finish();
+  assert.equal(f.term.buffer.active.viewportY, 4);
+  assert.equal(f.latest.at(-1), true);
+});

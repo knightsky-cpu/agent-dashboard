@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Tabs, scrollDecision } from '../../terminal/web/model.mjs';
+
+test('tabs open, switch, detach, reuse and stop at six', () => {
+  const tabs = new Tabs();
+  for (let i = 1; i <= 6; i++) assert.equal(tabs.open(`lab-term-${i}`), true);
+  assert.equal(tabs.current, 'lab-term-6');
+  assert.equal(tabs.open('lab-term-7'), false);
+  assert.equal(tabs.open('lab-term-1'), true);
+  assert.equal(tabs.current, 'lab-term-1');
+  assert.equal(tabs.names.length, 6);
+  tabs.select('lab-term-3');
+  assert.equal(tabs.current, 'lab-term-3');
+  tabs.select('missing');
+  assert.equal(tabs.current, 'lab-term-3');
+  tabs.close('lab-term-3');
+  assert.equal(tabs.current, 'lab-term-4');
+  assert.equal(tabs.open('lab-term-7'), true);
+  for (const name of [...tabs.names]) tabs.close(name);
+  assert.equal(tabs.current, null);
+  assert.equal(tabs.open('not-a-shell'), false);
+});
+
+test('tabs fold only below 600 CSS pixels', () => {
+  const tabs = new Tabs();
+  assert.equal(tabs.folded(599), true);
+  assert.equal(tabs.folded(600), false);
+});
+
+test('output follows the bottom, preserves scrollback and exposes latest until returning', () => {
+  assert.deepEqual(scrollDecision(true, 'output'), { scroll: true, latest: false });
+  assert.deepEqual(scrollDecision(false, 'output'), { scroll: false, latest: true });
+  assert.deepEqual(scrollDecision(false, 'input'), { scroll: true, latest: false });
+  assert.deepEqual(scrollDecision(false, 'latest'), { scroll: true, latest: false });
+  assert.deepEqual(scrollDecision(false, 'scroll'), { scroll: false, latest: true });
+  assert.deepEqual(scrollDecision(true, 'scroll'), { scroll: false, latest: false });
+});

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Lab terminal</title>
+  <link rel="stylesheet" href="/assets/vendor/xterm/xterm.css">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script type="module" src="/assets/boot.mjs"></script>
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <nav id="tabs" aria-label="Session tabs" role="tablist"></nav>
+      <button id="current-tab" type="button" aria-haspopup="dialog" disabled>Choose a shell</button>
+      <button id="add-shell" type="button" aria-label="Open shell picker" disabled>+</button>
+      <button id="devices-button" type="button" disabled>Devices</button>
+    </header>
+    <p id="message" role="alert" hidden></p>
+    <main id="signin-screen">
+      <form id="signin-form">
+        <p class="eyebrow">Lab terminal</p>
+        <h1 id="signin-title">Connecting…</h1>
+        <div id="enroll-fields" hidden>
+          <label for="code">One-time code</label>
+          <input id="code" type="password" autocomplete="off" spellcheck="false" autocapitalize="none">
+          <label for="label">Device label</label>
+          <input id="label" type="text" autocomplete="off" maxlength="80">
+        </div>
+        <button id="signin-submit" type="submit">Continue</button>
+      </form>
+    </main>
+    <main id="terminal-screen" hidden>
+      <div class="terminal-frame">
+        <div id="terminal-stack" aria-label="Terminal sessions"></div>
+        <p id="empty">Open a shell with + to get started.</p>
+        <button id="latest" type="button" hidden>↓ latest</button>
+      </div>
+      <div class="terminal-status"><span class="machine-dot" aria-hidden="true"></span><span id="connection-state" role="status">Connecting…</span></div>
+      <div id="keybar" aria-label="Terminal keys">
+        <div id="key-cells"></div>
+        <button id="symbol-toggle" type="button" aria-label="Show symbols">⋯</button>
+      </div>
+    </main>
+    <section id="panel" role="dialog" aria-modal="false" aria-labelledby="panel-title" hidden>
+      <header class="panel-header"><h2 id="panel-title">Shells</h2><button id="panel-close" type="button" aria-label="Close panel">×</button></header>
+      <div id="panel-body"></div>
+    </section>
+  </div>
+</body>
+</html>
