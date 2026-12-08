@@ -592,6 +592,37 @@ Base T2d (`t3/t2d-webauthn`, rebased on main). Files: `terminal/gateway/internal
 
 Re-apply every mutant review 106 names (CB16_key, CB17, A09, A10, R41b, A11b, CL21, CL21b, R50, CL08b) on scratch copies, and list each as killed. Report to `.tmp/lane-gd2/report-t2d-b.md`.
 
+### Pass T2d-c · one RP ID rule and a recording seam for the challenge compare (lane GD2; full bar)
+
+Base T2d-b as committed (`95860ec`). Files: `terminal/gateway/internal/webauthn/…` only. Review 111 failed T2d-b on two classes of finding. Rather than patching case by case, replace both mechanisms. Review 111's scripts are in `.tmp/lane-gd2/evidence/review-111/`; replay every mutant in them.
+
+1. **The RP ID rule (F2, F3, F4, F7; production, RED first).** `NewVerifier` accepts an RP ID only if it is a DNS name of this exact form, and refuses everything else:
+   - total length at most 253, and at least two labels;
+   - every label matches `[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?`;
+   - the last label starts with a letter: `[a-z]([a-z0-9-]{0,61}[a-z0-9])?`.
+
+   This one rule refuses every IPv4 form browsers accept: all-numeric labels, `0x`, `0x7f`, `127.0x.1`, octal and short forms, and numeric or hex final labels. It still accepts real names such as `alpha.example.test`. Delete the old numeric and hex filter.
+
+   Tests:
+   - review 111's examples;
+   - `0x` in every label position;
+   - a single label (refused);
+   - a final label that is numeric, or `0x`-prefixed;
+   - a 63-character label (accepted) and a 64-character one (refused);
+   - 253 characters (accepted) and 254 (refused);
+   - leading and trailing hyphens;
+   - a non-hex `0x` label such as `0xgoal` in a middle position (accepted).
+2. **The challenge compare goes through a seam (F1, F8).**
+   - The decoded challenge is compared through one package-level function variable, `challengeEqual = func(a, b []byte) bool { return subtle.ConstantTimeCompare(a, b) == 1 }`.
+   - `clientData` must use the expected challenge only in that call. Test this with a recording replacement: it is called exactly once with (decoded, expected), and its result alone decides acceptance.
+   - Keep a small structural test asserting that `challengeEqual`'s default body calls `crypto/subtle.ConstantTimeCompare`, with the import path resolved.
+   - Delete the old whole-file AST test.
+   - Review 111's bypasses must fail: comparing `encoded`, `challenge` or `EncodeToString(decoded)` by any other means.
+3. **tokenBinding keys (F5).** Only `status` and an optional string `id` are allowed. An extra key, or an `id` that is not a string, is refused.
+4. **F6.** Test that the challenge-length guard fails first, before the size and UTF-8 checks, using an oversized body and an invalid-UTF-8 body with a short challenge.
+
+Report to `.tmp/lane-gd2/report-t2d-c.md`.
+
 ### Pass T2e · devices, challenges, enrollment, step-up and revocation (lane GD; full security bar; stacked on T2d)
 
 Branch `t3/t2e-devices`, stacked on `t3/t2d-webauthn` (T2d at `4cc49a3`, in review). Files: new only, `terminal/gateway/internal/device/…` and its `_test.go` files. It may import `internal/session`, `internal/audit` and `internal/webauthn`; it changes none of them. If it needs a change there, stop and report. Standard library only. No files, no network: state lives in memory, and a later wiring pass persists it. Design rules: D7r, D30, D34, D59 and rule 2 in `terminal/docs/`; §7.6 of the private design is summarised here.
