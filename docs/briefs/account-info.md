@@ -214,3 +214,41 @@ Base AI3b as committed (`ca3bcaf`). Files: `tests/test_account_resolution.py` on
 4. **F4** is equivalent: no work.
 
 Report to `.tmp/lane-ai/report-ai3c.md`.
+
+## Pass AI3d · Claude and agy readings on every machine (lane AI; full bar)
+
+Base main at the commit named in your start message (AI3 to AI3c merged as `b825b09`). Files: `skill/scripts/accounts_feed.py`, `skill/scripts/account_reader.py`, their tests under `tests/` and invented fixtures under `tests/fixtures/`. Production fixes need RED first and the six questions.
+
+After AI3c was installed on all five machines, agy reads ok on three and Claude on none. The lead's live check (shapes and exit codes only, no values recorded) found four causes:
+
+1. **The Mac LaunchAgent has no `USER` or `LOGNAME` (blocking).** launchd starts the collector with only PATH and a few XPC variables. Without `USER`, `claude auth status --json` cannot find its Keychain login and reports signed out (exit 1, `loggedIn: false`), and `/usage` carries no usage report, so the reading is "unsupported". With `USER` and `LOGNAME` set to the account name, the same commands report signed in and return the report.
+   - **Fix, in code, with no LaunchAgent change:** both runners (`accounts_feed.subprocess_runner` and `account_reader.CommandRunner`) start the child with the inherited environment plus `USER` and `LOGNAME` set to `pwd.getpwuid(os.getuid()).pw_name`. If that lookup fails, the environment is passed unchanged. No other variable is added, removed or changed.
+2. **The scoped weekly meter is labelled "Fable" (blocking).** Claude Code now reports `weekly_scoped` with `scope.model.display_name` "Fable", and `clean_account_reading` refuses the whole reading because "Fable" is not in `METER_LABELS`. Add "Fable" and "Claude Fable". Every other unknown label is still refused.
+3. **Ubuntu user private groups (blocking).** On the Delta and the Bravo, `~/.local/share/claude`, its `versions` folder and on one machine `~/.local/bin` are `drwxrwxr-x`, owned by the user, with the user's own private group (same name as the user, no other members). The AI3b rule refuses any group-writable directory, so nothing is found and the reading is "missing".
+   - **Rule:** a directory or final file with the group-write bit set is trusted only when all of these hold; otherwise the AI3b rule applies unchanged:
+     - its group id equals the current user's primary group id (`pw_gid` of the pwd entry for `os.getuid()`);
+     - `grp.getgrgid` of that id has the same name as the user;
+     - the group's member list is empty or holds only the user;
+     - no other passwd entry (`pwd.getpwall()`) has that id as its primary group.
+   - World-write is never accepted. The owner rule (root or the user) is unchanged. Symlinks stay owner-only (AI3b stop 1). Any lookup error means not trusted.
+   - On macOS the primary group is shared (`staff`), so nothing changes there; test that.
+   - Work the group facts out once per `resolve_command` call, not per path component.
+4. **mise shims (blocking).** On the Charlie, `claude` and `agy` are mise shims: symlinks to the root-owned `/usr/bin/mise`, which chooses the tool from its `argv[0]`. The runner executes the resolved target with `argv[0]` set to the full target path, so mise runs as itself and exits 2. With `argv[0]` set to the command name, the same file runs the tool correctly.
+   - **Fix:** both runners execute the resolved absolute path (`executable=`) with `argv[0]` set to the fixed command name (`claude` or `agy`). There is still no second lookup by name: the file executed is exactly the one the chain check trusted.
+   - The collector's own-pid ignore must still cover the child it started; test that.
+
+**Tests (RED first):**
+- Item 1: a fake program that records its `USER` and `LOGNAME`, run through each runner with both variables removed from the parent: it sees the pwd name. A failing pwd lookup passes the environment through unchanged. No other variable changes (compare the rest of the environment).
+- Item 2: an invented fixture in the current shape (`weekly_all` with no scope, `weekly_scoped` with display name "Fable" and `surface: null`, `extra_usage` present) parses to two 7d meters; an unknown label is still refused.
+- Item 3, with patched `lstat`, `os.getuid`, `pwd` and `grp`:
+  - a private-group `0775` chain is accepted;
+  - refused when the group has another member, when another passwd entry shares that primary group, when the group name differs from the user name, when the gid is not the user's primary gid, when world-writable, when the group lookup raises;
+  - a shared primary group (the macOS `staff` case) still refuses group-write;
+  - the real Ubuntu layout: `~/.local/bin/claude` as a symlink into a `0775` versions folder, all user-owned with the private group.
+- Item 4: a fake multi-call program reached through a symlink named `agy` (and `claude`) sees its `argv[0]` basename as the command name; the executed file is the resolved path; nothing outside `FIXED_COMMANDS` runs.
+- Replay review 122's scripts (`.tmp/lane-ai/evidence/review-122/`): every earlier security probe and mutant must still pass or be killed.
+- Your own condition sweep on all four changes. Python 3.9 syntax.
+
+Report to `.tmp/lane-ai/report-ai3d.md`.
+
+**After merge (lead):** install both files on every machine, restart the collectors, and check that Claude and agy readings are ok on all five.
