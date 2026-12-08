@@ -2,7 +2,7 @@
 # agent-dash: start or stop an agent dashboard's live server from a terminal.
 #
 #   agent-dash --up [name]       stop any dashboard server already on the port, start a fresh one,
-#                                and open the dashboard in the default browser with the QR code showing
+#                                and open the dashboard in the default browser
 #   agent-dash --down [name]     stop the dashboard server on the port, whoever started it, and clean
 #                                up its run files
 #   agent-dash --status [name]   say whether the server is up
@@ -111,7 +111,7 @@ open_page() {
   key=$(cat "$DIR/.live-key")
   [[ "$key" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
   # Pass only a private local redirect file to the browser, never the key in argv.
-  (umask 077; printf '<meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=http://127.0.0.1:%s/?k=%s#phone">\n' "$PORT" "$key" >"$RUN/open.html") || return 1
+  (umask 077; printf '<meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=http://127.0.0.1:%s/?k=%s">\n' "$PORT" "$key" >"$RUN/open.html") || return 1
   chmod 600 "$RUN/open.html" || return 1
   open "$RUN/open.html"
 }

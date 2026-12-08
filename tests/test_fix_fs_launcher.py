@@ -69,6 +69,14 @@ dash_pids
         self.assertIn('invented-private-key', handoffs[0][0])
         self.assertEqual(handoffs[0][1], 0o600)
 
+    def test_macos_handoff_opens_dashboard_without_phone_fragment(self):
+        body = 'uname() { printf Darwin; }; open() { return 0; }; open_page'
+        result, files = self.run_functions(body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('url=http://127.0.0.1:8790/?k=invented-private-key">',
+                      files['open.html'][0])
+        self.assertNotIn('#phone', files['open.html'][0])
+
     def test_ss_with_any_unidentified_listener_refuses_startup(self):
         body = '''
 command() { if [ "$1" = -v ] && [ "$2" = lsof ]; then return 1; else builtin command "$@"; fi; }
