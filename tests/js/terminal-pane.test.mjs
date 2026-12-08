@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OPTIONS, TerminalPane, viewportBox, readTabs, saveTabs } from '../../terminal/web/terminal.mjs';
 
-export function paneFixture({ glFails = false, fontSize } = {}) {
+export function paneFixture({ glFails = false, fontSize, hardwareKeys } = {}) {
   const events = {}, sent = [], sizes = [], latest = [], disposals = [];
   const term = {
     buffer: { active: { viewportY: 0, baseY: 0 } }, rows: 24, cols: 80,
@@ -13,6 +13,7 @@ export function paneFixture({ glFails = false, fontSize } = {}) {
     write(data, done) { this.written = data; this.buffer.active.baseY++; done(); },
     scrollToBottom() { this.buffer.active.viewportY = this.buffer.active.baseY; this.scrolled = (this.scrolled ?? 0) + 1; },
     focus() { this.focused = true; }, dispose() { disposals.push('terminal'); },
+    attachCustomKeyEventHandler(fn) { events.customKey = fn; }, input(data) { events.data(data); },
   };
   let options, glArgs, fitted = 0, observer, resize;
   class Terminal { constructor(value) { options = value; return term; } }
@@ -33,7 +34,7 @@ export function paneFixture({ glFails = false, fontSize } = {}) {
     removeEventListener(type, fn) { assert.equal(fn, resize); disposals.push('viewport'); },
   };
   const host = { hidden: false };
-  const pane = new TerminalPane({ host, Terminal, FitAddon: Fit, WebglAddon: GL, ResizeObserver: Observer, ...(fontSize ? { fontSize } : {}),
+  const pane = new TerminalPane({ host, Terminal, FitAddon: Fit, WebglAddon: GL, ResizeObserver: Observer, ...(fontSize ? { fontSize } : {}), ...(hardwareKeys === undefined ? {} : { hardwareKeys }),
     viewport, connection: { send: v => sent.push(v), resize: (...v) => sizes.push(v), stop: () => disposals.push('socket') },
     onLatest: v => latest.push(v) });
   return { pane, term, events, sent, sizes, latest, disposals, host,
@@ -143,4 +144,23 @@ test('the pane starts at the chosen text size and changes it in place, then refi
   f.pane.setFontSize(13);
   assert.equal(f.term.options.fontSize, 13);
   assert.ok(f.fitted() > before);
+});
+
+test('on a touch device a hardware Ctrl-C reaches the shell and stops the letter', () => {
+  const f = paneFixture({ hardwareKeys: true });
+  assert.equal(typeof f.events.customKey, 'function');
+  let prevented = 0;
+  const event = { type: 'keydown', key: 'c', keyCode: 229, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, isComposing: false, preventDefault() { prevented++; } };
+  assert.equal(f.events.customKey(event), false);
+  assert.equal(prevented, 1);
+  assert.deepEqual(f.sent, ['\x03']);
+  f.term.modes.applicationCursorKeysMode = true;
+  f.events.customKey({ ...event, key: 'ArrowUp', ctrlKey: false });
+  assert.deepEqual(f.sent, ['\x03', '\x1bOA']);
+  assert.equal(f.events.customKey({ ...event, key: 'a', ctrlKey: false }), true, 'plain typing goes to xterm');
+  assert.equal(f.sent.length, 2);
+});
+test('on a desktop xterm keeps its own key handling', () => {
+  const f = paneFixture({ hardwareKeys: false });
+  assert.equal(f.events.customKey, undefined);
 });
