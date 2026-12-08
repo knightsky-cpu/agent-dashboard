@@ -864,7 +864,7 @@ List every mutant above with the test that kills it and its failure rate. Run th
 
 ### Pass T2f · pairing codes (lane GD; full security bar; stacked on T2e)
 
-Branch `t3/t2f-pairing`, stacked on `t3/t2e-devices` (T2e and T2d in review). Files:
+Branch `t3/t2f-pairing` from main, where T2d and T2e to T2e-f are now merged (2026-12-08). Review rule: AGENTS.md §9 "use first, harden later" (owner, 2026-12-08). Only code defects block the merge; test gaps go on `docs/hardening-followups.md`. Build it properly anyway: RED first, with a condition sweep. Files:
 - `terminal/gateway/internal/device/…` and its tests;
 - additive Kinds and Reasons in `internal/audit`, as in T2e stop 1.
 
