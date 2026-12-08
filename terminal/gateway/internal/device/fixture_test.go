@@ -74,10 +74,13 @@ type fixture struct {
 
 func setup(t testing.TB) *fixture { return setupAudited(t, nil) }
 func setupAudited(t testing.TB, log *audit.Log) *fixture {
+	return setupWithTimers(t, log, func(time.Duration, func()) session.Timer { return inertTimer{} })
+}
+func setupWithTimers(t testing.TB, log *audit.Log, after func(time.Duration, func()) session.Timer) *fixture {
 	t.Helper()
 	c := &testClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	random := &seededReader{n: 1000}
-	s, e := session.New(session.Config{AbsoluteTTL: time.Hour, IdleTTL: time.Hour, TicketTTL: time.Second, BootstrapTTL: 10 * time.Minute, BootstrapAttempts: 3, Now: c.Now, AfterFunc: func(time.Duration, func()) session.Timer { return inertTimer{} }, Random: random, Audit: log})
+	s, e := session.New(session.Config{AbsoluteTTL: time.Hour, IdleTTL: time.Hour, TicketTTL: time.Second, BootstrapTTL: 10 * time.Minute, BootstrapAttempts: 3, Now: c.Now, AfterFunc: after, Random: random, Audit: log})
 	if e != nil {
 		t.Fatal(e)
 	}

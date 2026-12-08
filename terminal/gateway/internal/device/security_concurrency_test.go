@@ -221,18 +221,26 @@ func TestRevokeRacesEveryDeviceOperation(t *testing.T) {
 // checks. A malformed challenge needs no session call once pending challenges
 // have been consumed. Its completion before release exposes a split commit.
 func TestKillWaitsForSessionCommit(t *testing.T) {
-	for _, name := range []string{"enroll", "step", "key step", "self revoke", "reset"} {
+	for _, name := range []string{"bootstrap", "enroll", "step", "key step", "self revoke", "other revoke", "reset"} {
 		t.Run(name, func(t *testing.T) {
-			f := setup(t)
-			operation := killOperation(t, f, name)
-			// killOperation also prepares an unused grant but no unrelated session
-			// challenges. Discarding the grant is part of the subsequent Kill.
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once, unblockOnce sync.Once
 			unblock := func() { unblockOnce.Do(func() { close(release) }) }
 			defer unblock()
 			pause := func() { once.Do(func() { close(entered); <-release }) }
-			if name == "self revoke" || name == "reset" {
+			armed := false
+			f := setupWithTimers(t, nil, func(time.Duration, func()) session.Timer {
+				return observedStop{func() {
+					if armed {
+						pause()
+					}
+				}}
+			})
+			operation := killOperation(t, f, name)
+			// Arm only after setup: consuming the bootstrap must pause at the
+			// timer Stop inside UseBootstrap, rather than at registry entropy.
+			armed = name == "bootstrap"
+			if name == "self revoke" || name == "other revoke" || name == "reset" {
 				f.sessions.OnEnd(func(string) { pause() })
 			} else {
 				f.sessionRandom.observe = pause
@@ -248,7 +256,7 @@ func TestKillWaitsForSessionCommit(t *testing.T) {
 			select {
 			case <-probe:
 				split = true
-			case <-time.After(5 * time.Millisecond):
+			case <-time.After(25 * time.Millisecond):
 			}
 			unblock()
 			wait(t, done)
@@ -266,6 +274,11 @@ func TestKillWaitsForSessionCommit(t *testing.T) {
 			if _, e := f.r.Challenge(Binding{}, Assert); auditReason(e) != audit.Killed {
 				t.Fatal("kill did not remain authoritative", e)
 			}
+			f.r.with(func(st *registryState) {
+				if len(st.grants) != 0 || len(st.challenges) != 0 {
+					t.Error("session commit left capabilities after Kill")
+				}
+			})
 		})
 	}
 }
