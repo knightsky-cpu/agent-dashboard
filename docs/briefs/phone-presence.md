@@ -124,3 +124,19 @@ Base PH1c as committed (`29b1f24`). Files: `tests/test_presence.py`, `tests/js/o
    - F7 (J12a, J12b, F7b): `liveAt` and `checked` differ in the test, and a phone listed before an uncoloured lab machine does not shift the lab machine's colour.
 
 Report to `.tmp/lane-ph/report-ph1d.md`.
+
+## Pass PH2 · the phone card is as wide as a lab card (lane PH; page bar)
+
+Owner, 2026-12-08, with a screenshot of the Machines page at 1024 px wide: "why is the phone card so much wider than the other cards?"
+- **Cause:** `machines.css` gives `.mc-column.presence-column` `grid-column:1/-1; width:100%; max-width:24rem`. The phone column spans the whole grid row and grows to 24rem, while each lab column is one grid track (about 20.5rem at that width).
+- **Fix:** the phone column is one ordinary grid track, exactly like a lab column. Drop the full-row span and the width cap. It stays last in DOM and keyboard order, after the lab machines, as `stackColumns` already places it. On the single-column stack layouts (the Duo outer screen and portrait), it is full width like every other card, as today.
+- Nothing else about the card changes: content, colour, no tap action, no metrics.
+
+Base main at the commit named in your start message. Files: `skill/assets/ops/machines.css`, `skill/assets/ops/js/machines.js` only if needed, and `tests/js/ops-presence.test.mjs`.
+
+**Tests (RED first):**
+- The presence column rule in `machines.css` sets no `grid-column` span, `width` or `max-width` that differs from `.mc-column`. Read the stylesheet text in the test.
+- In each of the four geometry cases (382 × 562, 669 × 951, 786 × 669, 1440 × 900), the phone column is a direct child of the grid and comes after every lab column.
+- The existing PH1 card tests still pass unchanged.
+
+The lead checks the real widths in the browser at 1024, 1440 and the Duo sizes before review. Report to `.tmp/lane-ph/report-ph2.md`.
