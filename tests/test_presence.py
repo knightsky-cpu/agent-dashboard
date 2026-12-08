@@ -1,4 +1,4 @@
-"""PH1: invented peer data only; every external runner is replaced."""
+"""Invented peer data only; real children are isolated synthetic Python scripts."""
 import ast
 import contextlib
 import copy
@@ -6,11 +6,13 @@ from datetime import datetime
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -93,6 +95,8 @@ class PresenceTests(unittest.TestCase):
 
     def test_fractional_last_seen_matches_python39_to_the_microsecond(self):
         def python39(value):
+            if value.endswith(('Z', 'z')):
+                raise ValueError('timezone unsupported by Python 3.9')
             fraction = re.search(r"\.([0-9]+)", value)
             if fraction and len(fraction[1]) not in (3, 6):
                 raise ValueError("fraction unsupported by Python 3.9")
@@ -118,7 +122,9 @@ class PresenceTests(unittest.TestCase):
             for value in ["2020-01-01T00:00:00+00:60", "2020-01-01T00:00:00-24:00",
                           "2020-01-01T00:00:00.5+24:00", "2020-01-01T00:00:00.5junkZ",
                           "2020-01-01T00:00:00.5 Z", "2020-01-01T00:00:00.Z",
-                          "2020-01-01T00:00:00.5z", "2020-01-01T00:00:00,5Z"]:
+                          "2020-01-01T00:00:00.5z", "2020-01-01T00:00:00,5Z",
+                          "2020-01-01t00:00:00Z", "2020-01-01T00:00:00+00:00:30",
+                          "2020-01-01T00:00:00+00:00trailing", "2020-01-01T00:00:00Z\n"]:
                 self.assertIsNone(self.p.last_seen(value, NOW))
             parser.fromisoformat.assert_not_called()
 
@@ -242,7 +248,7 @@ class PresenceTests(unittest.TestCase):
                     self.assertNotIn(canary, text)
 
     def test_python39_syntax(self):
-        for name in ["presence.py", "live.py"]:
+        for name in ["presence.py", "live.py", "build.py"]:
             ast.parse((ROOT / "skill" / "scripts" / name).read_text(), feature_version=(3, 9))
 
     def test_bounded_runner_closes_stdin_discards_stderr_and_reaps(self):
@@ -309,6 +315,122 @@ class PresenceTests(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 self.p.run_status(["fake"], timeout=5, max_bytes=4)
             selector.select.assert_not_called()
+
+    def test_pipe_closed_even_if_kill_or_reap_raises(self):
+        for step in ['kill', 'wait']:
+            with self.subTest(step=step):
+                process = mock.Mock(stdout=mock.Mock(), **{'poll.return_value': None})
+                getattr(process, step).side_effect = OSError('invented cleanup error')
+                with mock.patch.object(self.p.subprocess, 'Popen', return_value=process), \
+                        mock.patch.object(self.p.selectors, 'DefaultSelector'), \
+                        mock.patch.object(self.p.time, 'monotonic', side_effect=[0, 5]):
+                    with self.assertRaises(OSError):
+                        self.p.run_status(['fake'], timeout=5, max_bytes=4)
+                process.stdout.close.assert_called_once()
+
+    def test_default_log_lines_flush_without_disclosing_configuration(self):
+        for startup, expected in [(True, 'presence ignored: "alpha": host must be none\n'),
+                                  (False, 'presence failed: json\n')]:
+            with self.subTest(startup=startup):
+                stream = io.StringIO()
+                output = mock.Mock(wraps=stream)
+                with mock.patch.object(sys, 'stdout', output):
+                    if startup:
+                        self.p.warn_ignored([dict(PHONE, id='alpha', host='alpha')])
+                    else:
+                        self.p.payload([PHONE], NOW, runner=mock.Mock(return_value=b'not json'))
+                self.assertEqual(stream.getvalue(), expected)
+                output.flush.assert_called_once()
+
+    def test_total_deadline_includes_wait_and_accepts_exact_budget(self):
+        for end, expected in [(5, 0), (5.1, 0)]:
+            with self.subTest(end=end):
+                process = mock.Mock(stdout=mock.Mock(), **{'poll.return_value': 0, 'wait.return_value': 0})
+                selector = mock.MagicMock()
+                selector.__enter__.return_value = selector
+                selector.select.return_value = [(mock.Mock(), 1)]
+                with mock.patch.object(self.p.subprocess, 'Popen', return_value=process), \
+                        mock.patch.object(self.p.selectors, 'DefaultSelector', return_value=selector), \
+                        mock.patch.object(self.p.os, 'read', return_value=b''), \
+                        mock.patch.object(self.p.time, 'monotonic', side_effect=[0, 4.9, end]):
+                    self.assertEqual(self.p.run_status(['fake'], timeout=5, max_bytes=4), b'')
+                self.assertAlmostEqual(selector.select.call_args.args[0], .1)
+                process.wait.assert_called_once_with(timeout=expected)
+
+    def test_deep_json_keeps_refresh_and_other_machines_intact(self):
+        raw = b'[' * 200000 + b']' * 200000
+        self.assertLess(len(raw), LIMIT)
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            ordinary = {'id': 'alpha', 'name': 'Alpha', 'host': 'alpha', 'agents': []}
+            data = {'machines': [PHONE, ordinary]}
+            metrics = {'taken': '2027-01-15T08:00:00Z', 'alpha': {'ok': False}}
+            with mock.patch.dict(live.STATE, hub=None), \
+                    mock.patch.object(live, 'collect', return_value=(data, metrics)), \
+                    mock.patch.object(self.p, 'run_status', return_value=raw), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                live.refresh(folder)
+                body = json.loads(live.STATE['payload'])
+            self.assertEqual(body['machines'][0]['presence']['state'], 'unknown')
+            self.assertEqual(body['machines'][1], ordinary)
+            self.assertEqual(body['metrics']['alpha'], {'ok': False})
+            self.assertEqual(output.getvalue(), 'presence failed: json\n')
+
+
+class PresenceRunnerTests(unittest.TestCase):
+    """Only invented Python children run here, never a probe or Tailscale binary."""
+
+    def setUp(self):
+        self.p = __import__('presence')
+
+    def child(self, code, timeout=5, cap=100):
+        return self.p.run_status([sys.executable, '-I', '-c', code], timeout=timeout, max_bytes=cap)
+
+    def test_real_selector_and_exact_output_boundaries(self):
+        started = time.monotonic()
+        self.assertEqual(self.child("import sys; assert sys.stdin.read() == ''; print('{}', end='')"), b'{}')
+        self.assertLess(time.monotonic() - started, 1)
+        for cap in [100, LIMIT]:
+            with self.subTest(cap=cap):
+                self.assertEqual(len(self.child('import os; os.write(1, b"x" * ' + str(cap) + ')', cap=cap)), cap)
+                with self.assertRaises(self.p.OutputLimit):
+                    self.child('import os; os.write(1, b"x" * ' + str(cap + 1) + ')', cap=cap)
+
+    def test_real_read_and_exit_wait_share_one_total_deadline(self):
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.child('import os, time; time.sleep(.55); os.write(1, b"{}"); os.close(1); time.sleep(.7)', timeout=.8)
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, .7)
+        self.assertLess(elapsed, 1.05)
+
+    def test_timeout_and_output_limit_kill_and_reap_the_real_child(self):
+        real_popen = subprocess.Popen
+        for code, error in [('import time; time.sleep(30)', subprocess.TimeoutExpired),
+                            ('import os, time; os.write(1, b"x" * 101); time.sleep(30)', self.p.OutputLimit)]:
+            with self.subTest(error=error.__name__):
+                children = []
+                def start(*args, **kwargs):
+                    child = real_popen(*args, **kwargs)
+                    children.append(child)
+                    return child
+                try:
+                    with mock.patch.object(self.p.subprocess, 'Popen', side_effect=start):
+                        with self.assertRaises(error):
+                            self.child(code, timeout=.3)
+                    self.assertEqual(len(children), 1)
+                    child = children[0]
+                    with self.assertRaises(ChildProcessError):
+                        os.waitpid(child.pid, os.WNOHANG)
+                    self.assertIsNotNone(child.returncode)
+                    self.assertNotEqual(child.returncode, 0)
+                    self.assertTrue(child.stdout.closed)
+                finally:
+                    for child in children:
+                        if child.poll() is None:
+                            child.kill()
+                        child.wait(timeout=5)
+                        child.stdout.close()
 
 
 if __name__ == "__main__":

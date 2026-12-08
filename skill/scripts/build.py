@@ -16,6 +16,9 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from presence import eligible
+
 TEMPLATE = Path(__file__).resolve().parent.parent / "assets" / "template.html"
 
 
@@ -44,8 +47,11 @@ def main():
     metrics_file = folder / "metrics.json"
     data["metrics"] = json.loads(metrics_file.read_text()) if metrics_file.exists() else {}
     data.pop("chat", None)  # the conversation feed is live-only; its file path never goes in a published page
+    # Presence has no static reading or agent card; keep it entirely live-only.
+    data["machines"] = [machine for machine in data["machines"] if not eligible(machine)]
     for machine in data["machines"]:
         machine.pop("collector", None)  # collector SSH aliases never go in a published page
+        machine.pop("presence", None)  # private names stay out even when presence was ignored
     first, last = data.get("window") or [7, 21]
     now = datetime.now().astimezone()
     data["updated"] = now.isoformat(timespec="minutes")

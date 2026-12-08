@@ -281,7 +281,7 @@ export function mount(el, ctx) {
   function paint(only) {
     if (!state) return;
     const vs = models(state);
-    const key = vs.map(v => v.id).join('\n');
+    const key = JSON.stringify(vs.map(v => [v.id, !!v.presence]));
     if (key !== order || !vs.length) {
       order = key;
       cache.clear();

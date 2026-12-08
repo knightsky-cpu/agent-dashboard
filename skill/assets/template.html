@@ -360,8 +360,9 @@ const unrecCard = (m, rest) => {
 
 const render = () => { try { renderAll(); } catch (e) { if (window.console) console.error('dashboard render failed', e); } };
 const renderAll = () => {
-  D.machines.forEach((m, i) => { if (!/^#[0-9a-fA-F]{3,8}$/.test(m.color || '')) m.color = PAL[i % PAL.length]; });
-  MC = Object.fromEntries(D.machines.map(m => [m.id, m.color]));
+  const machines = D.machines.filter(m => !m.presence);
+  machines.forEach((m, i) => { if (!/^#[0-9a-fA-F]{3,8}$/.test(m.color || '')) m.color = PAL[i % PAL.length]; });
+  MC = Object.fromEntries(machines.map(m => [m.id, m.color]));
   const NET = D.network || {};
   document.getElementById('swn').textContent = NET.name || 'Network switch';
   document.getElementById('sws').textContent = NET.sub || '';
@@ -369,7 +370,7 @@ const renderAll = () => {
     ? 'Badges, metrics and processes are live from each machine; titles and descriptions come from the records.'
     : (D.source || "Agents from the conversation's records, not a live read.") + ' Metrics and processes are one snapshot.';
   const MATCH = {};
-  D.machines.forEach(m => {
+  machines.forEach(m => {
     const x = (D.metrics || {})[m.id] || {};
     const hasProcs = Array.isArray(x.procs);
     const r = matchProcs(m, hasProcs ? x.procs : []);
@@ -380,7 +381,7 @@ const renderAll = () => {
       a._b = liveBasis(a, ps, hasProcs);
     });
   });
-  const all = D.machines.flatMap(m => m.agents);
+  const all = machines.flatMap(m => m.agents);
   const count = s => all.filter(a => a._s === s).length;
   document.getElementById('h1').textContent = all.length + ' agents on ' + (NET.phrase || 'the network');
   const upd = D.updated, nx = D.next;
@@ -397,8 +398,8 @@ const renderAll = () => {
     .concat(count('off') ? [[count('off'), 'not running']] : [])
     .map(([n, l]) => '<div><b>' + n + '</b><span>' + l + '</span></div>').join('');
 
-  cols.dataset.n = D.machines.length;
-  cols.innerHTML = D.machines.map(m => {
+  cols.dataset.n = machines.length;
+  cols.innerHTML = machines.map(m => {
     const x = (D.metrics || {})[m.id] || {};
     let g = '<div class="down">No metrics ' + (LIVE ? 'right now' : 'in this snapshot') + ' (machine did not answer)</div>';
     if (x.ok) {

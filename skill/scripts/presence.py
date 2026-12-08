@@ -43,17 +43,23 @@ def run_status(argv, timeout, max_bytes):
             raise subprocess.CalledProcessError(code, argv)
         return bytes(output)
     finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=timeout)
-        process.stdout.close()
+        try:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=timeout)
+        finally:
+            process.stdout.close()
 
 
 def eligible(machine):
     return "presence" in machine and machine.get("host") == "none" and "collector" not in machine
 
 
-def warn_ignored(machines, log=print):
+def _log(message):
+    print(message, flush=True)
+
+
+def warn_ignored(machines, log=_log):
     """Called once at startup; never include configuration or peer data."""
     for machine in machines:
         if "presence" not in machine:
@@ -114,7 +120,7 @@ def read_peers(runner, log):
     return None
 
 
-def payload(machines, now, runner=None, log=print):
+def payload(machines, now, runner=None, log=_log):
     phones = [m for m in machines if eligible(m)]
     peers = read_peers(run_status if runner is None else runner, log) if any(config_name(m) for m in phones) else None
     result = []

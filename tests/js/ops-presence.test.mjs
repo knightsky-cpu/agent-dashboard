@@ -24,6 +24,8 @@ const phoneHTML = s => listHTML(s, { expanded: ['phone'], pulsing: ['phone'] }).
 for (const [presence, expected] of [[{}, 'Online'], [{ state: 'offline', last_seen: NOW / 1000 - 720 }, 'Offline · last seen 12 min ago'],
   [{ state: 'offline' }, 'Offline'], [{ state: 'unknown' }, 'Status unknown'],
   [{ state: 'offline', last_seen: NOW / 1000 - 3600 }, 'Offline · last seen 1 h ago'],
+  [{ state: 'offline', last_seen: NOW / 1000 + 60 }, 'Offline · last seen 0 min ago'],
+  [{ state: 'offline', last_seen: NOW / 1000 - 86400 }, 'Offline · last seen 1 d ago'],
   [{ state: 'offline', last_seen: NOW / 1000 - 172800 }, 'Offline · last seen 2 d ago']]) {
   test('PH1 phone status: ' + expected, () => {
     const html = phoneHTML(live(presence));
@@ -42,6 +44,17 @@ test('PH1 phone text escaped and cards sort after lab machines', () => {
   assert.match(phoneHTML(s), /&lt;img&gt;/);
   assert.doesNotMatch(phoneHTML(s), /<script>|<img>/);
   assert.deepEqual(models(s).map(m => m.id), ['alpha', 'phone']);
+});
+test('PH1c phone id and accessible label escape HTML-special characters', () => {
+  const id = 'phone"\'><&', name = 'Pocket"\'><&';
+  const s = live({}, { machines: [{ ...phone(), id, name }] });
+  const html = listHTML(s);
+  assert.ok(html.includes('data-m="' + esc(id) + '"'));
+  assert.ok(html.includes('aria-label="' + esc(name + ', Online') + '"'));
+  assert.doesNotMatch(html, /data-m="phone"|aria-label="Pocket"/);
+});
+test('PH1c null phone OS displays OS unknown', () => {
+  assert.match(phoneHTML(live({ os: null })), /<span class="os">OS unknown<\/span>/);
 });
 test('PH1 presence has no agents, host, metrics or stale counts; Graph, Board and Dispatch omit it', () => {
   let s = live({}, { machines: [{ ...phone(), agents: [{ name: 'fake', status: 'busy' }], host: 'private-host' }, lab],
@@ -107,6 +120,33 @@ test('PH1 phone taps and keyboard do nothing and refresh updates the same compac
   api.render(live({ state: 'offline', last_seen: NOW / 1000 - 720 }), new Set(['machines']));
   assert.match(el.querySelector('[data-m="phone"]').innerHTML, /Offline · last seen 12 min ago/);
   assert.equal(node.getAttribute('aria-expanded'), null);
+  api.destroy();
+});
+test('PH1c same id repaints both ways between lab and presence, including accessibility and columns', () => {
+  const { el, doc } = dom();
+  doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: '300px' });
+  let changes = 0;
+  const api = mount(el, { view: 'machines', now: () => NOW, setUi: () => changes++ });
+  const regular = live({}, { machines: [{ id: 'phone', name: 'Pocket', agents: [] }] });
+  const presence = live({}, { machines: [phone()] });
+  const node = () => el.querySelector('[data-m="phone"]');
+  api.render(regular);
+  assert.equal(node().getAttribute('role'), 'button');
+  fire(node(), 'keydown', { key: 'Enter' });
+  assert.equal(node().getAttribute('aria-expanded'), 'true');
+  api.render(presence, new Set(['machines']));
+  for (const attr of ['role', 'tabindex', 'aria-expanded']) assert.equal(node().getAttribute(attr), null, attr);
+  assert.equal(node().parentElement.classList.contains('presence-column'), true);
+  fire(node(), 'keydown', { key: 'Enter' });
+  assert.equal(changes, 1);
+  api.render(regular, new Set(['machines']));
+  assert.equal(node().getAttribute('role'), 'button');
+  assert.equal(node().getAttribute('tabindex'), '0');
+  assert.equal(node().getAttribute('aria-expanded'), 'true');
+  assert.equal(node().parentElement.classList.contains('presence-column'), false);
+  fire(node(), 'keydown', { key: 'Enter' });
+  assert.equal(changes, 2);
+  assert.equal(node().getAttribute('aria-expanded'), 'false');
   api.destroy();
 });
 test('PH1 multi-column stacking places phones after lab machines including later arrivals', () => {
