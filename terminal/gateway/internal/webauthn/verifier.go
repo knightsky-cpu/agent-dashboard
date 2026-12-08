@@ -1,7 +1,6 @@
 package webauthn
 
 import (
-	"net"
 	"strconv"
 	"strings"
 )
@@ -17,11 +16,14 @@ type Config struct{ RPID, Origin string }
 type Verifier struct{ config Config }
 
 func NewVerifier(c Config) (*Verifier, error) {
-	if len(c.RPID) == 0 || len(c.RPID) > 253 || net.ParseIP(c.RPID) != nil {
+	if len(c.RPID) > 253 {
 		return nil, fail("config_rpid")
 	}
-	numericHost := true
-	for _, label := range strings.Split(c.RPID, ".") {
+	labels := strings.Split(c.RPID, ".")
+	if len(labels) < 2 {
+		return nil, fail("config_rpid")
+	}
+	for _, label := range labels {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return nil, fail("config_rpid")
 		}
@@ -30,17 +32,9 @@ func NewVerifier(c Config) (*Verifier, error) {
 				return nil, fail("config_rpid")
 			}
 		}
-		// Reject historical IPv4 spellings too: decimal/octal components and
-		// 0x-prefixed hexadecimal components, including a single integer host.
-		digits, alphabet := label, "0123456789"
-		if strings.HasPrefix(label, "0x") {
-			digits, alphabet = label[2:], "0123456789abcdef"
-		}
-		if digits == "" || strings.Trim(digits, alphabet) != "" {
-			numericHost = false
-		}
 	}
-	if numericHost {
+	last := labels[len(labels)-1]
+	if last[0] < 'a' || last[0] > 'z' {
 		return nil, fail("config_rpid")
 	}
 	prefix := "https://" + c.RPID

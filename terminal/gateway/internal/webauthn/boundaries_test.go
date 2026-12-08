@@ -8,7 +8,7 @@ import (
 // These supplemental cases were added during the condition sweep; they extend
 // coverage without changing production behaviour.
 func TestAdditionalBoundaries(t *testing.T) {
-	for _, host := range []string{"a", "a-z09.invalid", strings.Repeat("a", 63) + ".invalid", strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)} {
+	for _, host := range []string{"a.b", "a-z09.invalid", strings.Repeat("a", 63) + ".invalid", strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)} {
 		if _, e := NewVerifier(Config{host, "https://" + host}); e != nil {
 			t.Fatal(e)
 		}

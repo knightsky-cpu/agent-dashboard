@@ -1,6 +1,9 @@
 package webauthn
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestConfig(t *testing.T) {
 	for _, c := range []Config{{"alpha.invalid", "https://alpha.invalid"}, {"alpha.invalid", "https://alpha.invalid:8843"}, {"alpha.invalid", "https://alpha.invalid:443"}} {
@@ -36,9 +39,33 @@ func TestConfigDNSAndPortTightening(t *testing.T) {
 			requireCode(t, err, "config_origin")
 		})
 	}
-	for _, host := range []string{"123.invalid", "alpha.123", "0x7f.invalid"} {
+	for _, host := range []string{"123.invalid", "0x7f.invalid"} {
 		if _, err := NewVerifier(Config{host, "https://" + host + ":1"}); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestConfigDNSRule(t *testing.T) {
+	maxName := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)
+	for _, host := range []string{"a.a", "a.z", "a.b", "alpha.example.test", "123.invalid", "0x.invalid", "alpha.0x.invalid", "alpha.0xgoal.test", "a-z09.invalid", "a.b0", "a.b-0", strings.Repeat("a", 63) + ".test", "a." + strings.Repeat("b", 63), maxName} {
+		t.Run("accept/"+host, func(t *testing.T) {
+			if _, err := NewVerifier(Config{host, "https://" + host}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, host := range []string{
+		"alpha", "0x", "0xgoal", "127.0x", "127.0x.1", "127.0x.0x.1", "0x7f.0x.0x.1", "127.0.0.0x", "0x.0x.0x.0x", "0x.1", "0177.0x",
+		"0x0a.0.0.1", "0xc0.0xa8.0x01.0x01", "127.0.0.0x1", "127.0x1", "1.2.3.4.5",
+		"alpha.123", "alpha.0x1", "alpha.0x", "alpha.0177", "a.b.123", "a.b.0x7f", "foo.0",
+		"0x.127.0.1", "127.0x.0.1", "127.0.0x.1", "127.0.0.0x",
+		"a.0test", "a.-test", "a.test-", "-a.test", "a-.test", "a.-b.test", "a.b-.test",
+		strings.Repeat("a", 64) + ".test", "a." + strings.Repeat("b", 64), maxName + "d",
+	} {
+		t.Run("refuse/"+host, func(t *testing.T) {
+			_, err := NewVerifier(Config{host, "https://" + host})
+			requireCode(t, err, "config_rpid")
+		})
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 )
 
+var challengeEqual = func(a, b []byte) bool { return subtle.ConstantTimeCompare(a, b) == 1 }
+
 // jsonValue walks all objects, including ignored fields, before interpreting
 // ceremony fields. encoding/json alone silently accepts duplicate object keys.
 func jsonValue(d *json.Decoder) (any, error) {
@@ -89,7 +91,7 @@ func (v *Verifier) clientData(challenge, b []byte, kind string) error {
 	if err != nil || base64.RawURLEncoding.EncodeToString(decoded) != encoded {
 		return fail("client_challenge")
 	}
-	if subtle.ConstantTimeCompare(decoded, challenge) != 1 {
+	if !challengeEqual(decoded, challenge) {
 		return fail("client_challenge")
 	}
 	if obj["origin"] != v.config.Origin {
@@ -105,6 +107,17 @@ func (v *Verifier) clientData(challenge, b []byte, kind string) error {
 		value, ok := binding.(map[string]any)
 		if !ok || (value["status"] != "supported" && value["status"] != "not-supported") {
 			return fail("client_token_binding")
+		}
+		for key, field := range value {
+			switch key {
+			case "status":
+			case "id":
+				if _, ok := field.(string); !ok {
+					return fail("client_token_binding")
+				}
+			default:
+				return fail("client_token_binding")
+			}
 		}
 	}
 	return nil
