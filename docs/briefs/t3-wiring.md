@@ -99,6 +99,13 @@ Report to `.tmp/lane-gw/report-w1.md`.
 - List every test you could not run under "Not run". The lead runs them on the Mac.
 - A sandbox denial of anything else is still a stop.
 
+**W1 stop 4 resolution (lead, 2026-12-08).** Stop 3 now covers every listener a test creates for itself: loopback TCP, and Unix sockets in the test's own temporary directory (the admin socket included).
+- When the sandbox denies the bind, the test skips with a clear message, and the work goes on.
+- Implement peer-credential checking for real: `SO_PEERCRED` on Linux, `LOCAL_PEERCRED` / `getpeereid` on macOS, through `golang.org/x/sys`-free standard-library syscalls. If the standard library cannot do it on one of the two systems, stop and say which.
+- Keep its tests listener-based (they skip in the sandbox), and add a unit test of the uid decision itself that needs no listener.
+- Your partial work from the last run is still in the worktree. Keep it and finish the pass: the program, the admin server and client, the page and assets, the JSON errors (wrap the gate's refusals so the page always gets the contract's error JSON), the shells' `attached` flag, and full verification.
+- A sandbox denial of anything that is not a test's own listener is still a stop.
+
 ## Later passes (proposal; briefed when W1 lands)
 
 - **W1b:** a registry state file in the state dir (devices and passkeys survive a restart; sessions do not).
