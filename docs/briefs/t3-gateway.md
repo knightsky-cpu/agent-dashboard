@@ -793,6 +793,26 @@ Base: T2e-b, rebased onto T2d-c (`t3/t2e-devices`). Files: `terminal/gateway/int
 
 Every split-lock mutant in review 114's scripts must now fail the structural test, or be impossible to write. List each. Run your own sweep. Report to `.tmp/lane-gd/report-t2e-c.md`.
 
+### Pass T2e-d · review 120: ruling on obfuscation, and the plausible structural gaps (lane GD; full bar; tests only)
+
+Base T2e-c as committed (`c5e5bd0`). Files: `terminal/gateway/internal/device/*_test.go` only. Review 120 found the registry's behaviour correct. Every blocking finding is a way to defeat the structural test with contorted Go. Its scripts are in `.tmp/lane-gd/evidence/review-120/`.
+
+**Lead ruling (AGENTS.md §9: a survivor reached only by deliberate obfuscation is a minor note).** These constructs count as deliberate obfuscation for this package. Survivors reached only through them are minor notes and do not block:
+- a method value or function variable bound to `r.with`, an exported method or an audit writer, then called;
+- `goto`-based loops;
+- channels, or closures created inside `with` and called after it returns, used to carry a session call or a state reference out of the borrow;
+- taking the address of a state field to keep it after the borrow.
+
+Ordinary code stays blocking. That means a second direct `r.with` call, a `with` in a `for` loop or an `if`/`else`, a direct exported-method call or audit write inside the closure, a returned or stored state pointer, a goroutine, and the items below.
+
+1. **F4.** An embedded field on `Registry`, or a second mutex or any new mutable field outside `registryState`, fails the structural test. Check the field list exactly, embedded fields included.
+2. **F7.** The lock helper must lock and unlock `r.mu` itself and call `fn(r.state)`. A different mutex, a value receiver on `registryState`, or a missing call fails.
+3. **F5.** `DeviceKeyStepUp` with an unregistered key that shares only X with a registered one (the negated point) is refused.
+4. **F6.** Value types such as `time.Time` and `session.Session` returned by copy are accepted, not flagged as references.
+5. **F8.** Positional `Error{"…"}` literals are also collected by the reason-code test.
+
+Report to `.tmp/lane-gd/report-t2e-d.md`.
+
 ### Pass T2f · pairing codes (lane GD; full security bar; stacked on T2e)
 
 Branch `t3/t2f-pairing`, stacked on `t3/t2e-devices` (T2e and T2d in review). Files:
