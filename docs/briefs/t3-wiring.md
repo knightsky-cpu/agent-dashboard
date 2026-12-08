@@ -83,3 +83,65 @@ Report to `.tmp/lane-gw/report-w1.md`.
   - `labterm` as a systemd user service on the Delta;
   - `tailscale serve` HTTPS on its own port, pointing at the loopback listener;
   - the first bootstrap code read on the Delta, then the owner's first Touch ID enrollment in Safari.
+
+## Pass W2 · the terminal page (lane GT; Bravo; page bar plus the security rules below)
+
+Branch `t3/w2-page` from main. Files: new `terminal/web/` files (`index.html`, `app.css`, JavaScript modules) and their tests under `tests/js/terminal-*.test.mjs`. Never change `terminal/web/vendor/` (the lead vendored xterm 6.0.0, fit 0.11.0 and webgl 0.19.0 there, pinned in `SHA256SUMS`). Plain ES modules, no build step, no npm. W1 is building the server in parallel. Its routes and payloads are in Pass W1 item 3, and the page is built against that contract with a fake fetch and a fake WebSocket in the tests.
+
+1. **The terminal itself (owner: "i just want a real terminal experience").**
+   - Use Continuity's settings exactly:
+     - `cursorBlink: true`, `customGlyphs: true`;
+     - `fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'`, `fontSize: 14`, `fontWeight: 'normal'`, `fontWeightBold: 'bold'`;
+     - `lineHeight: 1`, `letterSpacing: 0`;
+     - `drawBoldTextInBrightColors: true`, `scrollOnUserInput: true`, `convertEol: false`.
+   - Theme:
+     - background `#101713`, foreground `#edf4eb`;
+     - cursor `#edf4eb`, cursorAccent `#101713`;
+     - selection `#3b5949`, inactive selection `#293d32`;
+     - black `#17191c`, red `#ff5f57`, green `#5af78e`, yellow `#f3f99d`, blue `#57c7ff`, magenta `#ff6ac1`, cyan `#9aedfe`, white `#f1f1f0`;
+     - brightBlack `#686868`; every other bright colour is the same as its normal one, except brightWhite `#ffffff`.
+   - `FitAddon` on every size change (a `ResizeObserver` plus `visualViewport` resize), then send `{"type":"resize","rows":R,"cols":C}` as a text frame. The PTY's bytes arrive as binary frames; keystrokes are sent as binary frames.
+   - `new WebglAddon()` with no argument (rule 9); on failure or context loss, fall back to the DOM renderer silently.
+   - **Auto-scroll (D61, blocking):**
+     - new output keeps the view on the newest line;
+     - typing or a key-bar press jumps to the bottom;
+     - when the owner has scrolled up, the view stays and a "↓ latest" button appears until they are back at the bottom.
+2. **Layout (D61, blocking).**
+   - Session Tabs: one row of tabs, one per open shell (machine colour dot, machine name, shell name, shortening with ellipsis), plus a + that opens the shell picker. At most 6 open.
+   - Below 600 CSS px wide, the tabs fold into one button for the current shell, with a list, plus +.
+   - The page fills the screen:
+     - use `100dvh` and the safe-area insets;
+     - when the on-screen keyboard opens, the terminal and key bar shrink to the visual viewport, so the key bar sits just above the keyboard;
+     - nothing is ever past any edge, in any Duo position or orientation, or on the desktop.
+   - **Touch screens** (`pointer: coarse`) get a key bar:
+     - 8 equal keys: esc, tab, ctrl, alt and the four arrows, plus ⋯, which switches to the symbols `| ~ / - _ \` \ $`;
+     - ctrl and alt are sticky for the next key: ctrl turns a letter into its control byte, and alt prefixes ESC;
+     - the arrows send the cursor sequences, which respect the terminal's application cursor mode.
+   - The machine colour sits on the terminal frame (D54). The terminal's own colours are the theme above.
+3. **Shells.**
+   - The picker lists this host's shells (`GET /api/shells`) under the host's machine name, and offers "+ new" (`POST /api/shells`).
+   - Other machines appear as "not connected yet" until terminal agents exist.
+   - Opening a shell gets a ticket (`POST /api/ticket`), then opens `wss://<host>/ws?ticket=…&shell=…`.
+   - Reconnect on a dropped socket with backoff, getting a fresh ticket each time. tmux keeps the shell.
+   - Closing a tab only detaches; ending a shell is an explicit confirm.
+4. **Sign-in screens.**
+   - **No session:** "Enter your one-time code", which calls `/api/enroll/begin`. On success, create the passkey with `navigator.credentials.create` (RP ID = this host, ES256 only, user verification required, attestation none) and finish with `/api/enroll/finish`. The label defaults to the browser's platform name.
+   - **Session without a fresh step-up:** "Unlock with Touch ID", which calls `navigator.credentials.get`, then `/api/stepup/finish`.
+   - **A device list:** this device marked, revoke with a confirm. Pairing comes in W1b, so put a placeholder "Pair a device" section there.
+   - **Errors:** plain words, never a raw code.
+5. **Security on the page.**
+   - No inline scripts or styles. Everything is served from the same origin.
+   - Nothing is stored in `localStorage` except the last open tabs (shell names only).
+   - No secrets, tickets or terminal content are ever logged to the console.
+
+**Tests (RED first):** node tests for:
+- the key mapping (ctrl and alt sticky, arrows in both cursor modes, symbols);
+- base64url conversion;
+- the tab model (open, switch, max 6, fold below 600);
+- the auto-scroll decision (at bottom, scrolled up, typing);
+- the request payloads against the W1 contract with a fake fetch;
+- reconnect with backoff on a fake socket.
+
+The lead checks the real page in the browser at 382×562, 562×382, 669×951, 786×669, 951×669 and 1440×900 before review, and on the Duo simulator.
+
+Report to `.tmp/lane-gt/report-w2.md`.
