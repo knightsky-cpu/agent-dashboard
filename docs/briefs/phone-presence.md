@@ -61,3 +61,14 @@ Report to `.tmp/lane-ph/report-ph1.md`.
 - `presence` is honoured only on an entry that has both. On any other entry it is ignored, and one startup log line names the entry's id and the reason, nothing else.
 - Test it: a presence entry with `"host": "none"` is never probed, which you assert with a recording probe. An entry with `presence` but a real host is probed as before and gets no presence status.
 - The non-interactive card (no tap action) is accepted.
+
+## Pass PH1b · last-seen times parse on Python 3.9 (lane PH; full bar)
+
+Base PH1 as committed (`f7598da`). Files: `skill/scripts/presence.py` and `tests/test_presence.py`. The lead's run on `/usr/bin/python3` 3.9.6 fails `test_last_seen_strict_rfc3339_and_boundaries` (`2027-01-15T10:39:59.5Z` gives None).
+- **Cause:** `datetime.fromisoformat` before 3.11 accepts only 3 or 6 fraction digits. Tailscale writes Go's RFC 3339 nano time, which has 1 to 9 fraction digits with trailing zeros trimmed, so on 3.9 and 3.10 a real "last seen" becomes null.
+- **Fix:**
+  - Normalise the fraction to exactly 6 digits (truncate past 6, pad below) before parsing, as `accounts_feed.py` already does for its timestamps. Reuse that helper if it fits.
+  - The strict RFC 3339 shape check stays first.
+- **Tests:** RED on 3.9 first. Cover fractions of 1, 3, 6, 7 and 9 digits with `Z` and with an offset. Both interpreters must give the same epoch (to the microsecond) for each. Run the Python suite on `python3` and on a 3.9 interpreter if your machine has one; otherwise say so.
+
+Report to `.tmp/lane-ph/report-ph1b.md`.
