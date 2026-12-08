@@ -31,6 +31,11 @@ const (
 	DeviceRevokedOther
 	RegistryReset
 	PasskeyAdded
+	PairingCodeMinted
+	PairingCodeRedeemed
+	PairingRedemptionFailed
+	PairingLockout
+	DevicePaired
 )
 
 type Route uint8
@@ -123,6 +128,13 @@ const (
 	DeviceRefused
 	WebauthnClientUtf8
 	WebauthnCborUtf8
+	PairingFailure1
+	PairingFailure2
+	PairingFailure3
+	PairingFailure4
+	PairingFailure5
+	PairingLocked
+	PairingLimit
 )
 
 // Log writes JSON lines. Identifiers are HMAC tags with a fresh per-log key;
@@ -183,10 +195,10 @@ func (l *Log) Record(kind Kind, sessionID, deviceID string, route Route, reason 
 		Reason  string    `json:"reason,omitempty"`
 	}{
 		Time:    l.now().UTC(),
-		Kind:    vocabulary(kind, []string{"session_created", "session_rotated", "session_ended", "ticket_minted", "ticket_used", "gate_rejected", "kill_switch", "device_enrolled", "step_up_ok", "step_up_refused", "device_key_added", "device_revoked_self", "device_revoked_other", "registry_reset", "passkey_added"}),
+		Kind:    vocabulary(kind, []string{"session_created", "session_rotated", "session_ended", "ticket_minted", "ticket_used", "gate_rejected", "kill_switch", "device_enrolled", "step_up_ok", "step_up_refused", "device_key_added", "device_revoked_self", "device_revoked_other", "registry_reset", "passkey_added", "pairing_code_minted", "pairing_code_redeemed", "pairing_redemption_failed", "pairing_lockout", "device_paired"}),
 		Session: l.tag("session", sessionID), Device: l.tag("device", deviceID),
 		Route:  vocabulary(route, []string{"/", "/session", "/ticket", "/bootstrap", "/revoke", "/kill"}),
-		Reason: vocabulary(reason, []string{"", "host", "origin", "fetch_site", "method", "body", "body_size", "cookie", "expired", "revoked", "rotated", "killed", "cleared", "webauthn_attestation_authdata", "webauthn_attestation_format", "webauthn_attestation_shape", "webauthn_attestation_size", "webauthn_attestation_statement", "webauthn_auth_at", "webauthn_auth_attested_short", "webauthn_auth_backup", "webauthn_auth_extensions", "webauthn_auth_rpid", "webauthn_auth_short", "webauthn_auth_trailing", "webauthn_auth_up", "webauthn_auth_uv", "webauthn_cbor_depth", "webauthn_cbor_items", "webauthn_cbor_key_order", "webauthn_cbor_length", "webauthn_cbor_noncanonical", "webauthn_cbor_trailing", "webauthn_cbor_truncated", "webauthn_cbor_type", "webauthn_client_challenge", "webauthn_client_cross_origin", "webauthn_client_json", "webauthn_client_origin", "webauthn_client_size", "webauthn_client_token_binding", "webauthn_client_top_origin", "webauthn_client_type", "webauthn_config_origin", "webauthn_config_rpid", "webauthn_cose_alg", "webauthn_cose_coordinate", "webauthn_cose_curve", "webauthn_cose_kty", "webauthn_cose_point", "webauthn_cose_shape", "webauthn_credential_id", "webauthn_sign_count", "webauthn_signature", "webauthn_stored_key", "device_bootstrap", "device_grant", "device_binding", "device_ceremony", "device_challenge", "device_challenge_limit", "device_label", "device_session", "device_credential", "device_duplicate_credential", "device_stale_step_up", "device_passkey_limit", "device_key", "device_key_limit", "device_duplicate_key", "device_entropy", "device_entropy_collision", "device_signature", "device_refused", "webauthn_client_utf8", "webauthn_cbor_utf8"}),
+		Reason: vocabulary(reason, []string{"", "host", "origin", "fetch_site", "method", "body", "body_size", "cookie", "expired", "revoked", "rotated", "killed", "cleared", "webauthn_attestation_authdata", "webauthn_attestation_format", "webauthn_attestation_shape", "webauthn_attestation_size", "webauthn_attestation_statement", "webauthn_auth_at", "webauthn_auth_attested_short", "webauthn_auth_backup", "webauthn_auth_extensions", "webauthn_auth_rpid", "webauthn_auth_short", "webauthn_auth_trailing", "webauthn_auth_up", "webauthn_auth_uv", "webauthn_cbor_depth", "webauthn_cbor_items", "webauthn_cbor_key_order", "webauthn_cbor_length", "webauthn_cbor_noncanonical", "webauthn_cbor_trailing", "webauthn_cbor_truncated", "webauthn_cbor_type", "webauthn_client_challenge", "webauthn_client_cross_origin", "webauthn_client_json", "webauthn_client_origin", "webauthn_client_size", "webauthn_client_token_binding", "webauthn_client_top_origin", "webauthn_client_type", "webauthn_config_origin", "webauthn_config_rpid", "webauthn_cose_alg", "webauthn_cose_coordinate", "webauthn_cose_curve", "webauthn_cose_kty", "webauthn_cose_point", "webauthn_cose_shape", "webauthn_credential_id", "webauthn_sign_count", "webauthn_signature", "webauthn_stored_key", "device_bootstrap", "device_grant", "device_binding", "device_ceremony", "device_challenge", "device_challenge_limit", "device_label", "device_session", "device_credential", "device_duplicate_credential", "device_stale_step_up", "device_passkey_limit", "device_key", "device_key_limit", "device_duplicate_key", "device_entropy", "device_entropy_collision", "device_signature", "device_refused", "webauthn_client_utf8", "webauthn_cbor_utf8", "pairing_failure_1", "pairing_failure_2", "pairing_failure_3", "pairing_failure_4", "pairing_failure_5", "pairing_locked", "pairing_limit"}),
 	}
 	return json.NewEncoder(l.writer).Encode(event)
 }

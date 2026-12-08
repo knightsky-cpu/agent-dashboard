@@ -104,6 +104,10 @@ func auditReason(err error) audit.Reason {
 		}
 	}
 	switch err.Error() {
+	case "device: pairing limit":
+		return audit.PairingLimit
+	case "device: pairing refused":
+		return audit.DeviceRefused
 	case "device: bootstrap":
 		return audit.DeviceBootstrap
 	case "device: grant":

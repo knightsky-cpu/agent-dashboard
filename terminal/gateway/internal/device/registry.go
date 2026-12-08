@@ -36,6 +36,7 @@ const (
 type Binding struct{ SessionID, GrantID string }
 type Device struct {
 	ID, Label  string
+	IssuerID   string // Empty for local bootstrap enrollment.
 	Created    time.Time
 	Passkeys   []webauthn.Credential
 	DeviceKeys []*ecdsa.PublicKey
@@ -54,7 +55,10 @@ type Registry struct {
 	verifier *webauthn.Verifier
 	state    *registryState
 }
-type grant struct{ expires time.Time }
+type grant struct {
+	expires time.Time
+	issuer  string
+}
 type pending struct {
 	binding  Binding
 	ceremony Ceremony
@@ -62,11 +66,14 @@ type pending struct {
 	expires  time.Time
 }
 type registryState struct {
-	killed     bool
-	devices    map[string]*Device
-	usedIDs    map[string]bool // Tombstones survive Reset: a device ID is never reused.
-	grants     map[[32]byte]grant
-	challenges map[[32]byte]pending
+	codes       map[string]pairingCode
+	failures    int
+	lockedUntil time.Time
+	killed      bool
+	devices     map[string]*Device
+	usedIDs     map[string]bool // Tombstones survive Reset: a device ID is never reused.
+	grants      map[[32]byte]grant
+	challenges  map[[32]byte]pending
 }
 
 func New(c Config) (*Registry, error) {
@@ -83,7 +90,7 @@ func New(c Config) (*Registry, error) {
 	if c.Random == nil {
 		c.Random = rand.Reader
 	}
-	return &Registry{config: c, verifier: v, state: &registryState{devices: make(map[string]*Device), usedIDs: make(map[string]bool), grants: make(map[[32]byte]grant), challenges: make(map[[32]byte]pending)}}, nil
+	return &Registry{config: c, verifier: v, state: &registryState{codes: make(map[string]pairingCode), devices: make(map[string]*Device), usedIDs: make(map[string]bool), grants: make(map[[32]byte]grant), challenges: make(map[[32]byte]pending)}}, nil
 }
 
 // with is the sole mutex/state owner. Each exported operation borrows exactly
@@ -100,6 +107,11 @@ func (s *registryState) prepare(r *Registry) error {
 }
 func (s *registryState) sweep(r *Registry) {
 	now := r.config.Now()
+	for id, code := range s.codes {
+		if !now.Before(code.expires) {
+			delete(s.codes, id)
+		}
+	}
 	for id, g := range s.grants {
 		if !now.Before(g.expires) {
 			delete(s.grants, id)
@@ -179,11 +191,12 @@ func (r *Registry) Challenge(b Binding, c Ceremony) (value []byte, err error) {
 		}
 		deviceID := ""
 		if b.GrantID != "" {
-			if gr, ok := s.grants[sha256.Sum256([]byte(b.GrantID))]; !ok || !r.config.Now().Before(gr.expires) {
+			gr, ok := s.validGrant(r, b.GrantID)
+			if !ok {
 				err = errors.New("device: grant")
 				return
 			}
-			if c != Register {
+			if c != Register && !(gr.issuer != "" && c == DeviceKey) {
 				err = errors.New("device: ceremony")
 				return
 			}
@@ -258,10 +271,10 @@ func (r *Registry) FinishEnrollment(g, label string, ch, cd, ao []byte) (device 
 			return
 		}
 		id := sha256.Sum256([]byte(g))
-		gr, ok := s.grants[id]
+		gr, ok := s.validGrant(r, g)
 		// An invalid grant has no authority to consume any challenge, including
 		// the session-bound challenges whose GrantID is empty.
-		if !ok || !r.config.Now().Before(gr.expires) {
+		if !ok || gr.issuer != "" {
 			err = errors.New("device: grant")
 			return
 		}
@@ -453,15 +466,14 @@ func (r *Registry) Revoke(actor, target string) (err error) {
 				delete(s.challenges, id)
 			}
 		}
-		// T2e has only local bootstrap grants, with no device issuer. T2f pairing
-		// grants will need their issuer recorded and invalidated here as well.
+		s.cancelIssuer(target)
 		r.config.Sessions.RevokeDevice(target)
 		return
 	})
 	return
 }
 func (r *Registry) Kill() {
-	r.with(func(s *registryState) { s.killed = true; clear(s.grants); clear(s.challenges) })
+	r.with(func(s *registryState) { s.killed = true; clear(s.grants); clear(s.challenges); s.clearPairing() })
 	r.config.Sessions.Kill()
 }
 func (r *Registry) ClearKill() {
@@ -484,6 +496,7 @@ func (r *Registry) Reset() (err error) {
 		clear(s.devices)
 		clear(s.grants)
 		clear(s.challenges)
+		s.clearPairing()
 		return
 	})
 	return
