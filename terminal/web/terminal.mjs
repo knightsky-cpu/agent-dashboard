@@ -1,4 +1,4 @@
-import { KeyMap, hardwareKey, touchKeyboard } from './keys.mjs';
+import { KeyMap, hardwareKey, scrollKey, touchKeyboard } from './keys.mjs';
 import { scrollDecision, parseTab } from './model.mjs';
 
 export const OPTIONS = {
@@ -35,6 +35,9 @@ export class TerminalPane {
     // iPhone and iPad hardware keyboards: Ctrl, Esc, Tab and the arrows by name (see keys.mjs).
     if (hardwareKeys) {
       this.term.attachCustomKeyEventHandler(event => {
+        // Shift+Page Up/Down scroll the scrollback, as in a desktop terminal (review 157 K2).
+        const pages = scrollKey(event);
+        if (pages !== null) { event.preventDefault?.(); this.term.scrollPages(pages); return false; }
         const sequence = hardwareKey(event, this.term.modes?.applicationCursorKeysMode);
         if (sequence === null) return true;
         event.preventDefault?.();

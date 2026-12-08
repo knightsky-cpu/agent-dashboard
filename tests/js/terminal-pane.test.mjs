@@ -14,6 +14,7 @@ export function paneFixture({ glFails = false, fontSize, hardwareKeys } = {}) {
     scrollToBottom() { this.buffer.active.viewportY = this.buffer.active.baseY; this.scrolled = (this.scrolled ?? 0) + 1; },
     focus() { this.focused = true; }, dispose() { disposals.push('terminal'); },
     attachCustomKeyEventHandler(fn) { events.customKey = fn; }, input(data) { events.data(data); },
+    scrollPages(n) { (this.paged ??= []).push(n); },
   };
   let options, glArgs, fitted = 0, observer, resize;
   class Terminal { constructor(value) { options = value; return term; } }
@@ -163,4 +164,61 @@ test('on a touch device a hardware Ctrl-C reaches the shell and stops the letter
 test('on a desktop xterm keeps its own key handling', () => {
   const f = paneFixture({ hardwareKeys: false });
   assert.equal(f.events.customKey, undefined);
+});
+
+// H5 hardening. Review 157 K2: on an iPhone or iPad keyboard, Shift+Page Up and
+// Shift+Page Down scroll the scrollback; they never reach the shell.
+test('a hardware Shift+Page Up or Page Down scrolls the scrollback instead of reaching the shell', () => {
+  const f = paneFixture({ hardwareKeys: true });
+  let prevented = 0;
+  const event = { type: 'keydown', key: 'PageUp', keyCode: 229, ctrlKey: false, altKey: false, shiftKey: true, metaKey: false,
+    isComposing: false, preventDefault() { prevented++; } };
+  assert.equal(f.events.customKey(event), false);
+  assert.equal(f.events.customKey({ ...event, key: 'PageDown' }), false);
+  assert.deepEqual(f.term.paged, [-1, 1]);
+  assert.equal(prevented, 2);
+  assert.deepEqual(f.sent, []);
+  // Without Shift, Page Up still goes to the shell.
+  f.events.customKey({ ...event, shiftKey: false });
+  assert.deepEqual(f.sent, ['\x1b[5~']);
+  assert.deepEqual(f.term.paged, [-1, 1]);
+});
+
+// Review 129 F5: a key-bar press jumps to the bottom from scrolled-up scrollback.
+test('a key-bar press from scrolled-up scrollback jumps to the newest line', () => {
+  const f = paneFixture();
+  f.term.buffer.active.baseY = 40; f.term.buffer.active.viewportY = 3;
+  f.pane.key('esc');
+  assert.equal(f.term.buffer.active.viewportY, 40);
+  assert.equal(f.latest.at(-1), false);
+  assert.deepEqual(f.sent, ['\x1b']);
+  f.term.buffer.active.viewportY = 3;
+  f.pane.key('ctrl');
+  assert.equal(f.term.buffer.active.viewportY, 40, 'a modifier press also jumps');
+});
+
+// Review 129 F5: output that completes after the pane is disposed touches nothing.
+test('output that finishes after dispose neither scrolls nor reports the latest button', () => {
+  const f = paneFixture();
+  let finish;
+  f.term.write = (data, done) => { finish = done; };
+  f.pane.output(new Uint8Array([1]));
+  const scrolled = f.term.scrolled, latest = f.latest.length;
+  f.pane.dispose();
+  finish();
+  assert.equal(f.term.scrolled, scrolled);
+  assert.equal(f.latest.length, latest);
+});
+
+// Reviews 146 F3 and 153 F4: saved tabs are machine/shell keys, validated, deduplicated and capped at six.
+test('saved tabs keep machine/shell keys and plain old names, and drop anything else', () => {
+  let saved;
+  const storage = { getItem: () => saved, setItem: (key, value) => { assert.equal(key, 'terminal-tabs'); saved = value; } };
+  saveTabs(storage, ['alpha/lab-term-1', 'beta-2/lab-term-3', 'lab-term-4', 'al pha/lab-term-1', 'alpha/other', 'alpha/lab-term-1',
+    'a/b/lab-term-1', 7, null]);
+  assert.deepEqual(JSON.parse(saved), ['alpha/lab-term-1', 'beta-2/lab-term-3', 'lab-term-4']);
+  saved = JSON.stringify(['gamma/lab-term-1', 'alpha/lab-term-1', 'alpha/lab-term-2', 'beta/lab-term-1', 'beta/lab-term-2',
+    'lab-term-9', 'delta/lab-term-1', '/lab-term-1']);
+  assert.deepEqual(readTabs(storage), ['gamma/lab-term-1', 'alpha/lab-term-1', 'alpha/lab-term-2', 'beta/lab-term-1',
+    'beta/lab-term-2', 'lab-term-9']);
 });
