@@ -1,0 +1,28 @@
+# Hardening follow-ups
+
+Test gaps that reviews found in code they judged correct. Under the owner's "use first, harden later" rule (AGENTS.md §9, 2026-12-08), these no longer block a merge. One consolidated hardening pass, on the full bar, works through this list before the terminal is opened beyond the owner's own devices. Each entry names the review and where its reproduction is kept.
+
+## Device registry (`terminal/gateway/internal/device`)
+
+- **Review 124** (T2e-e, merged): F1–F9. Behaviour tests do not yet catch these ordinary-Go splits:
+  - BeginEnrollment's session call moved outside the lock, and a grant inserted after Kill (M01, M02);
+  - a split Kill (M27);
+  - AddDeviceKey challenge reuse (M19);
+  - FinishEnrollment committing after Kill without a recheck (M06);
+  - AddPasskey and AddDeviceKey committing after Revoke or Kill, and the device-key cap under contention (M14, M17);
+  - uniqueness split across two borrows (M07, M15, M18);
+  - the StepUp sign-count split caught only 2 runs in 10 (M69);
+  - Revoke writing its flag through an escaped pointer (M34, M40);
+  - the challenge cap, Reset and other-revoke session placement (M03, M25, M43).
+  
+  Pass T2e-f (brief in `docs/briefs/t3-gateway.md`) addresses these. If it merges, mark the closed items here.
+
+## Account readers (`skill/scripts/accounts_feed.py`)
+
+- **Review 126** (AI3d and AI3e, merged): F1–F7.
+  - F1: a resolution test fails under umask 0000.
+  - The private-group rule's fallbacks are not pinned by tests: a rejected group or a lookup error falling back to gid 0, the uid or `os.getgid()` (M39, M100, M38, M68, M69), and gid 0 trusted alongside a private group (M51).
+  - F6 (minor): `_private_group` should require a non-empty name and a self-match in `getpwall()`, and should treat a same-name entry with another uid as another user.
+  - F7: exact matching for group names and members.
+  
+  The brief for pass AI3f in `docs/briefs/account-info.md` lists the fixes.

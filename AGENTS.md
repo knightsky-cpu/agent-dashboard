@@ -144,6 +144,11 @@ Never base a fixture on a real reading. Invent everything: machine names like `a
 - **Surviving mutants: two bars (owner, 2026-12-07).**
   - **Security, privacy and server code** (collectors, adapters, the hub, account readers, `live.py` and its routes, Host and key checks, the terminal gateway): any surviving mutant of a named control blocks the merge, unless only deliberate obfuscation reaches it; that one is a minor note.
   - **Page-only work** (files under `skill/assets/ops/` and their tests, with no server change): a surviving mutant blocks only if it breaks a behaviour the brief names in a way a user would notice in normal use. Any other survivor is a minor note, collected for a later pass. The lead still checks every page pass visually before the merge.
+- **Use first, harden later (owner, 2026-12-08).** The owner's words: "i want to use the terminal before the giant security test. we wire everything in and continually make changes as we find breakage".
+  - A review FAIL blocks the merge only for a **code defect**: wrong behaviour that a test or reproduction shows in the code as it is.
+  - When the reviewer finds the code correct and every blocking finding is a test gap (a mutant no test kills, a missing or weak test), the lead may merge after rerunning the tests. Each such finding goes on `docs/hardening-followups.md`, with its review number and its reproduction.
+  - One consolidated hardening pass works through that list later, on the full bar, before the terminal is opened beyond the owner's own devices.
+  - Never relaxed: the terminal stays reachable only over the tailnet (no Funnel, nothing public) and behind the passkey sign-in, and the kill switch must work.
 - **The merge:**
   - The lead merges by fast-forward only, after rerunning the tests on the merge result, in base order for stacked passes.
   - Before any push, the lead scans the diff and commit messages for personal details. The local pre-push hook also blocks them.
