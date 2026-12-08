@@ -42,6 +42,15 @@ function assertLabOnly({ doc, errors }) {
 test('PH1c classic initial render skips presence entries without agents', () => {
   assertLabOnly(classic([phone, lab], true));
 });
+test('PH1d a preceding phone does not shift an uncoloured lab machine palette slot', () => {
+  const alone = classic([structuredClone(lab)], true);
+  const mixed = classic([structuredClone(phone), structuredClone(lab)], true);
+  assertLabOnly(alone);
+  assertLabOnly(mixed);
+  const colour = app => app.doc.querySelector('[data-c="alpha"]').getAttribute('style');
+  assert.equal(colour(alone), '--c:#00e5ff');
+  assert.equal(colour(mixed), colour(alone));
+});
 test('PH1c classic live refresh also skips presence entries', async () => {
   const app = classic([lab], true);
   assertLabOnly(app);

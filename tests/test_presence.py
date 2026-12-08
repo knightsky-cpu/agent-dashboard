@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ import snapshot
 
 NOW = 1800009600
 LIMIT = 4 * 1024 * 1024
+EXPECTED_BINARIES = ("/Applications/Tailscale.app/Contents/MacOS/Tailscale", "tailscale")
 PHONE = {"id": "phone", "name": "Pocket", "host": "none",
          "presence": {"tailscale": "pocket-device"}}
 PEER = {"DNSName": "pocket-device.example.test.", "HostName": "different",
@@ -56,7 +58,7 @@ class PresenceTests(unittest.TestCase):
         status = result[0]["presence"]
         self.assertEqual(set(status), {"state", "last_seen", "os", "checked"})
         self.assertEqual(status["checked"], NOW)
-        runner.assert_called_once_with([self.p.BINARIES[0], "status", "--json"], timeout=5, max_bytes=LIMIT)
+        runner.assert_called_once_with([EXPECTED_BINARIES[0], "status", "--json"], timeout=5, max_bytes=LIMIT)
         self.assertEqual(logs, [])
         return status
 
@@ -92,6 +94,22 @@ class PresenceTests(unittest.TestCase):
             self.assertEqual(self.status(Online=value)["state"], "unknown")
         r, _, _ = self.read(peers=[{"HostName": "POCKET-DEVICE"}])
         self.assertEqual(r[0]["presence"], {"state": "unknown", "last_seen": None, "os": None, "checked": NOW})
+
+    def test_last_seen_accepts_offset_hours_09_and_19(self):
+        for zone, epoch in [("+09:00", 1577804400), ("-09:00", 1577869200),
+                            ("+19:00", 1577768400), ("-19:00", 1577905200)]:
+            with self.subTest(zone=zone):
+                self.assertEqual(self.status(LastSeen="2020-01-01T00:00:00" + zone)["last_seen"], epoch)
+
+    def test_binary_order_uses_literal_app_path_then_command_fallback(self):
+        runner = mock.Mock(side_effect=[FileNotFoundError("invented"),
+                                       json.dumps({"Peer": {"x": PEER}}).encode()])
+        result, _, logs = self.read(runner=runner)
+        self.assertEqual(result[0]["presence"]["state"], "online")
+        self.assertEqual(logs, [])
+        self.assertEqual(runner.call_args_list, [
+            mock.call([binary, "status", "--json"], timeout=5, max_bytes=LIMIT)
+            for binary in EXPECTED_BINARIES])
 
     def test_fractional_last_seen_matches_python39_to_the_microsecond(self):
         def python39(value):
@@ -275,6 +293,20 @@ class PresenceTests(unittest.TestCase):
                 self.assertTrue(selector.select.called)
                 self.assertTrue(all(0 < call.args[0] <= 5 for call in selector.select.call_args_list))
 
+    def test_bounded_runner_never_requests_more_than_65536_bytes_per_read(self):
+        process = mock.Mock(stdout=mock.Mock(), **{"poll.return_value": 0, "wait.return_value": 0})
+        selector = mock.MagicMock()
+        selector.__enter__.return_value = selector
+        selector.select.return_value = [(mock.Mock(), 1)]
+        chunks = [b"x" * 65536, b"y" * 65536, b"z", b""]
+        with mock.patch.object(self.p.subprocess, "Popen", return_value=process), \
+                mock.patch.object(self.p.selectors, "DefaultSelector", return_value=selector), \
+                mock.patch.object(self.p.os, "read", side_effect=chunks) as read:
+            self.assertEqual(self.p.run_status(["fake"], timeout=5, max_bytes=LIMIT), b"".join(chunks))
+        self.assertEqual(read.call_count, len(chunks))
+        self.assertTrue(all(0 < call.args[1] <= 65536 for call in read.call_args_list), read.call_args_list)
+        process.stdout.close.assert_called_once()
+
     def test_bounded_runner_timeout_while_reading_or_waiting(self):
         for waiting in [False, True]:
             process = mock.Mock(stdout=mock.Mock(), **{"poll.return_value": None})
@@ -385,6 +417,34 @@ class PresenceRunnerTests(unittest.TestCase):
 
     def child(self, code, timeout=5, cap=100):
         return self.p.run_status([sys.executable, '-I', '-c', code], timeout=timeout, max_bytes=cap)
+
+    def test_signal_terminated_real_child_gives_unknown_even_after_valid_json(self):
+        raw = json.dumps({"Peer": {"x": PEER}}).encode()
+        code = "import os, signal; os.write(1, " + repr(raw) + "); os.kill(os.getpid(), signal.SIGTERM)"
+        real_popen = subprocess.Popen
+        children, logs = [], []
+
+        def start(argv, **kwargs):
+            self.assertEqual(argv, [EXPECTED_BINARIES[0], "status", "--json"])
+            child = real_popen([sys.executable, "-I", "-c", code], **kwargs)
+            children.append(child)
+            return child
+
+        try:
+            with mock.patch.object(self.p.subprocess, "Popen", side_effect=start):
+                result = self.p.payload([copy.deepcopy(PHONE)], NOW, log=logs.append)
+            self.assertEqual(len(children), 1)
+            self.assertEqual(children[0].returncode, -signal.SIGTERM)
+            self.assertTrue(children[0].stdout.closed)
+            self.assertEqual(result[0]["presence"],
+                             {"state": "unknown", "last_seen": None, "os": None, "checked": NOW})
+            self.assertEqual(logs, ["presence failed: run"])
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
+                child.stdout.close()
 
     def test_real_selector_and_exact_output_boundaries(self):
         started = time.monotonic()

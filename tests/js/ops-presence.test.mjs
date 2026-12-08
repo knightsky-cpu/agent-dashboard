@@ -30,12 +30,23 @@ for (const [presence, expected] of [[{}, 'Online'], [{ state: 'offline', last_se
   test('PH1 phone status: ' + expected, () => {
     const html = phoneHTML(live(presence));
     assert.ok(html, 'phone card present');
-    assert.ok(html.includes(expected), html);
+    assert.equal(html.match(/<p class="presence-status">([^<]*)<\/p>/)?.[1], expected);
     assert.match(html, /iOS/);
     assert.match(html, /📱/);
     assert.doesNotMatch(html, /class="kv"|agents|stale|pulse|class="hd"|aria-expanded|role="button"|tabindex|metrics/);
   });
 }
+test('PH1d relative age uses liveAt first and checked when liveAt is absent', () => {
+  const checked = NOW / 1000 - 3600;
+  const current = live({ state: 'offline', last_seen: NOW / 1000 - 720, checked });
+  assert.equal(current.liveAt, NOW);
+  assert.notEqual(current.liveAt / 1000, checked);
+  assert.equal(phoneHTML(current).match(/<p class="presence-status">([^<]*)<\/p>/)?.[1],
+    'Offline · last seen 12 min ago');
+  const fallback = { ...live({ state: 'offline', last_seen: checked - 720, checked }), liveAt: undefined };
+  assert.equal(phoneHTML(fallback).match(/<p class="presence-status">([^<]*)<\/p>/)?.[1],
+    'Offline · last seen 12 min ago');
+});
 test('PH1 phone text escaped and cards sort after lab machines', () => {
   const s = live({}, { machines: [{ ...phone({ os: '<img>' }), name: '<script>"&' }, lab] });
   const html = listHTML(s);
@@ -106,6 +117,26 @@ test('PH1 changing a lab record into presence clears its previous host flags and
   assert.deepEqual(s.hookAgents, {});
   assert.deepEqual(s.awaiting, []);
   assert.doesNotMatch(headerHTML(s, NOW, { esc }), /host stale/);
+});
+test('PH1d presence switch clears an actually queued pulse, gap and unknown entry', () => {
+  let s = reduce(initial(), { type: 'live', body: { machines: [{ id: 'phone', name: 'Pocket', agents: [] }, lab] }, now: NOW }, deps);
+  s = reduce(s, { type: 'snapshot', body: { hosts: {
+    'old-wire': { machine_id: 'phone', stale: false },
+    phone: { machine_id: null, stale: false },
+  }, last_id: 0 } });
+  s = reduce(s, { type: 'event', id: 1, env: { host_id: 'old-wire', kind: 'gap', provenance: 'observed',
+    ts: NOW / 1000, data: { from_seq: 1, to_seq: 2 } }, now: NOW });
+  assert.equal(s.hosts.phone.stale, false);
+  assert.equal(s.pulses.length, 1);
+  assert.equal(s.pulses[0].host, 'phone');
+  assert.equal(s.pulses[0].at, NOW);
+  assert.equal(s.breaks.length, 1);
+  assert.equal(s.breaks[0].hostId, 'old-wire');
+  assert.deepEqual(Object.keys(s.unknown), ['phone']);
+  s = reduce(s, { type: 'live', body: { machines: [phone(), lab] }, now: NOW }, deps);
+  assert.deepEqual(s.pulses, []);
+  assert.deepEqual(s.breaks, []);
+  assert.deepEqual(s.unknown, {});
 });
 test('PH1 phone taps and keyboard do nothing and refresh updates the same compact card', () => {
   const { el, doc } = dom();
