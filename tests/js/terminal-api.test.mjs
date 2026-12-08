@@ -199,3 +199,11 @@ test('a cancelled Touch ID in the app reads as a cancelled request; outside the 
   await assert.rejects(api.unlock(), error => error.name === 'NotAllowedError');
   assert.equal(new Api(async () => ({}), {}, 'Browser').inApp, false);
 });
+
+test('a reset app key asks the owner to pair this phone again', async () => {
+  const replies = [{ body: { challenge: 'AP_-', rpId: 'terminal.example', timeoutMs: 60000 } }];
+  const api = new Api(async () => { const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; },
+    {}, 'Browser', appBridge(new Error('reset')));
+  await assert.rejects(api.unlock(), error => error.code === 'key_reset');
+  assert.equal(friendlyError({ code: 'key_reset' }), "This phone's Touch ID key was reset. Pair it again with a code from another device.");
+});

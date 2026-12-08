@@ -73,7 +73,7 @@ export class TerminalApp {
   }
   message(text) { this.$('message').textContent = text; this.$('message').hidden = !text; }
   handleError(error) {
-    if (error?.code === 'unauthorized') this.signin('enroll');
+    if (error?.code === 'unauthorized' || error?.code === 'key_reset') this.signin('enroll');
     if (error?.code === 'stepup_required') this.signin('unlock');
     if (error?.code === 'killed') this.signin('killed');
     this.message(friendlyError(error));

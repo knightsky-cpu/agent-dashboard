@@ -17,6 +17,7 @@ const messages = {
   not_found: 'That shell or device is no longer available.',
   limit: 'The limit has been reached. Close a shell or remove a device first.',
   killed: 'The terminal is switched off. Contact the owner.',
+  key_reset: "This phone's Touch ID key was reset. Pair it again with a code from another device.",
   passkeys_unavailable: 'This browser cannot use passkeys. Open this page in a browser that supports them.',
 };
 export function friendlyError(error) {
@@ -40,7 +41,11 @@ export class Api {
   get inApp() { return Boolean(this.bridge); }
   async appSign(ceremony, challenge) {
     try { return await this.bridge.postMessage({ action: 'sign', ceremony, challenge }); }
-    catch { throw { name: 'NotAllowedError' }; }
+    catch (error) {
+      // The app deleted a key that stopped working (fingerprints changed): pair again.
+      if (error?.message === 'reset') throw new ApiError('key_reset');
+      throw { name: 'NotAllowedError' };
+    }
   }
   async request(path, body) {
     const response = await this.fetcher(path, {

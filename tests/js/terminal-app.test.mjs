@@ -27,7 +27,7 @@ function button(element, text) {
   const found = descendants(element).find(child => child.tagName === 'button' && child.textContent === text);
   assert.ok(found, `missing button ${text}`); return found;
 }
-function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false, hold = {}, inApp = false } = {}) {
+function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false, hold = {}, inApp = false, unlockError = null } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const rules = {};
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }),
@@ -50,7 +50,7 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
     async createShell() { calls.push(['create']); return { name: 'lab-term-8' }; },
     async endShell(name) { calls.push(['end', name]); },
     async enroll(code, label) { calls.push(['enroll', code, label]); error = null; fresh = false; },
-    async unlock() { calls.push(['unlock']); if (hold.unlock) await hold.unlock; fresh = true; },
+    async unlock() { calls.push(['unlock']); if (hold.unlock) await hold.unlock; if (unlockError) throw { code: unlockError }; fresh = true; },
     async devices() { return { devices: [{ id: 'device-a', label: 'Browser', self: true, passkeys: 1 },
       { id: 'device-b', label: '<fake label>', self: false, passkeys: 1 }] }; },
     async revoke(target) { calls.push(['revoke', target]); },
@@ -384,4 +384,13 @@ test('inside the app the sign-in offers pairing only, with Touch ID', async () =
   const browser = fixture({ error: 'unauthorized' }); await browser.app.start();
   assert.equal(browser.nodes['kind-setup-option'].hidden, false);
   assert.equal(browser.nodes['signin-submit'].textContent, 'Create passkey');
+});
+
+test('a reset app key goes back to pairing instead of looping on unlock', async () => {
+  const f = fixture({ fresh: false, inApp: true, unlockError: 'key_reset' }); await f.app.start();
+  assert.equal(f.nodes['signin-title'].textContent, 'Unlock with Touch ID');
+  await f.nodes['signin-form'].onsubmit({ preventDefault() {} });
+  assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
+  assert.equal(f.nodes['signin-submit'].textContent, 'Pair with Touch ID');
+  assert.match(f.nodes.message.textContent, /Pair it again/);
 });
