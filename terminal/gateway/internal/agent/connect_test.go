@@ -42,10 +42,10 @@ func (f *fakeTmux) run(_ context.Context, argv []string, dir string) ([]byte, er
 			if attached {
 				n = "1"
 			}
-			lines = append(lines, name+"\t"+n)
+			lines = append(lines, format(argv, name, n))
 		}
 		sort.Strings(lines)
-		return []byte(strings.Join(append(lines, "unrelated\t1"), "\n")), nil
+		return []byte(strings.Join(append(lines, format(argv, "unrelated", "1")), "\n")), nil
 	case "new-session":
 		f.sessions[argv[4]] = false
 	case "kill-session":
@@ -504,4 +504,9 @@ func TestNotReadyRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// format fills tmux's -F format for one session, as tmux does.
+func format(argv []string, name, attached string) string {
+	return strings.NewReplacer("#{session_name}", name, "#{session_attached}", attached).Replace(argv[len(argv)-1])
 }
