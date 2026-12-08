@@ -12,6 +12,9 @@ ts, ts_ingest and host_seq moved forward). /history and SSE data carry the same 
 envelope + id + ts_ingest). /snapshot is snapshot-basic.json with last_id = the current max id.
 --retain N models pruning: only the newest N ids are kept (min_id); 0 keeps everything.
 With --key every request needs ?k=K, as in live.py. Prints only the URL.
+--live may also name a bundle, {"live": <body>, "snapshot": <body>, "events": [<items>]} (PW4b: live-crowded.json),
+whose snapshot and events replace snapshot-basic.json and events-basic.jsonl; its times move forward together so
+its newest event lands at server start.
 """
 import argparse
 import copy
@@ -43,7 +46,7 @@ def merge_headers(base, extra):
             merged[k.lower()] = (k, v)
     return list(merged.values())
 
-CFG = {"live": None, "every": 2.0, "collector": True, "key": None, "seed": 1, "hosts": set(), "t0": 0.0, "retain": 0}
+CFG = {"live": None, "live_body": None, "every": 2.0, "collector": True, "key": None, "seed": 1, "hosts": set(), "t0": 0.0, "retain": 0}
 STATE = {"requests": 0, "clients": 0}
 LOCK = threading.Lock()
 
@@ -112,8 +115,31 @@ def snapshot_body(top):
     return body
 
 
+def select_fixture(path, now):
+    """Fixture selection for --live: a plain /live.json body keeps the basic snapshot and events; a bundle
+    {"live", "snapshot", "events"} replaces all three, every time in it moved by one shift so its newest event is `now`
+    (worktree ages, the stale stamp and a recent tool failure stay as the fixture built them)."""
+    global EVENTS, SNAPSHOT, SPAN
+    body = json.loads(Path(path).read_text())
+    if not (isinstance(body, dict) and set(body) == {"live", "snapshot", "events"}):
+        CFG["live_body"] = None
+        return
+    shift = now - max(e["ts_ingest"] for e in body["events"])
+    move = lambda t: float(round(t + shift, 3)) if isinstance(t, (int, float)) and not isinstance(t, bool) else t  # noqa: E731
+    for e in body["events"]:
+        e["ts"], e["ts_ingest"] = move(e["ts"]), move(e["ts_ingest"])
+    for host in body["snapshot"]["hosts"].values():
+        host["stale_since"] = move(host.get("stale_since"))
+        for repo in ((host.get("worktrees") or {}).get("repos") or []):
+            for w in repo.get("worktrees") or []:
+                w["head_mtime"] = move(w.get("head_mtime"))
+    CFG["live_body"] = body["live"]
+    EVENTS, SNAPSHOT = body["events"], body["snapshot"]
+    SPAN = EVENTS[-1]["ts_ingest"] - EVENTS[0]["ts_ingest"] + 5.0
+
+
 def jittered_live():
-    body = json.loads(Path(CFG["live"]).read_text())
+    body = copy.deepcopy(CFG["live_body"]) if CFG.get("live_body") is not None else json.loads(Path(CFG["live"]).read_text())
     with LOCK:
         STATE["requests"] += 1
         n = STATE["requests"]
@@ -291,6 +317,7 @@ def main(argv=None):
         return 2
     CFG.update(live=args.live, every=args.every, collector=not args.no_collector, key=args.key, seed=args.seed,
                retain=args.retain, t0=time.time(), hosts={"127.0.0.1:%d" % args.port, "localhost:%d" % args.port})
+    select_fixture(args.live, CFG["t0"])
     server = QuietServer(("127.0.0.1", args.port), Handler)
     print("http://127.0.0.1:%d/ops%s" % (args.port, "?k=" + args.key if args.key else ""), flush=True)
     try:

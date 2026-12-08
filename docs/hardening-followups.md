@@ -157,3 +157,6 @@ Reports are kept in the lead's private review folder as `agy-<n>.md` (agy review
   - M3: `failAt` uses the hub's event time without the Board's clamp to zero, so the Systems and Circuit failure flash starts late when the hub clock runs ahead.
   - N1 (nit): the new `flareAt` loop doubles the per-frame events-by-pulses cost in `buildBoard`.
   - N2 (nit): on a narrow, crowded Circuit board header, the loose-LED "+N" and the hidden-worktree "+N" sit side by side without a label.
+- **Reviews 164 and 166** (PW4b; 164 FAIL on C1 and S1, both fixed in 49d6741; 166 PASS):
+  - R166-n1 (nit): on the outer screen a crowded board can show only its header, with its loose agents counted in "+N more" but not drawn.
+  - R166-n2 (nit): if no corner of a Systems cell is clear, the grouped "+N idle worktrees" label is not drawn. No case was found in 7518 scanned cells.

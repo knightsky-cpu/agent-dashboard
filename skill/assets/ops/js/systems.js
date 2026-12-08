@@ -41,8 +41,11 @@ export function viewModel(state, nowMs) {
   const counts = { machines: board.rows.length, agents: 0, busy: 0, wait: 0, idle: 0, off: 0, worktrees: 0, orphans: 0 };
   const machines = board.rows.map(r => {
     const c = { busy: 0, wait: 0, idle: 0, off: 0 };
-    const agents = r.all.map(p => ({ ...p, mood: moodOf(p.status), wtLabel: null,
-      failing: finite(p.failAt) && nowMs - p.failAt >= 0 && nowMs - p.failAt < FAIL_MS }));
+    // A failure stamped ahead of the page clock (hub clock ahead) counts from now, as the Board's age clamp does (M3).
+    const agents = r.all.map(p => {
+      const failAt = finite(p.failAt) ? Math.min(p.failAt, nowMs) : null;
+      return { ...p, failAt, mood: moodOf(p.status), wtLabel: null, failing: failAt !== null && nowMs - failAt < FAIL_MS };
+    });
     const worktrees = r.bays.map((b, i) => ({ ...b, rank: rankOf(b.worktreeKind), order: i, linked: [] }))
       .sort((a, b) => a.rank - b.rank || a.order - b.order);
     const byId = new Map(worktrees.map(w => [w.id, w])), loose = [];
@@ -75,10 +78,21 @@ export function mirrorHTML(model) {
     + '" aria-haspopup="dialog">' + esc(entryText(e)) + '</button></li>').join('');
 }
 
-// Systems order: the star's own moons, then each planet from the inside out followed by its moons, then off agents.
+// PW4b: planets are the main checkouts, every worktree with an agent and the three newest with none; the rest are
+// grouped into one "+N idle worktrees" label, so a machine with forty folders never becomes a cloud of circles.
+export const IDLE_PLANETS = 3;
+const newest = (a, b) => (a.ageS ?? Infinity) - (b.ageS ?? Infinity) || a.order - b.order;
+// Systems order: the star's own moons, then each planet from the inside out followed by its moons, the grouped
+// worktrees (newest first), then off agents.
 export function buildSystems(state, nowMs) {
   const m = viewModel(state, nowMs);
-  m.entries = m.machines.flatMap(x => [...x.loose, ...x.worktrees.flatMap(w => [w, ...w.linked]), ...x.agents.filter(a => a.mood === 'off')]);
+  for (const x of m.machines) {
+    const idle = x.worktrees.filter(w => !w.linked.length && w.rank !== 0).sort(newest), shown = new Set(idle.slice(0, IDLE_PLANETS));
+    x.planetWts = x.worktrees.filter(w => w.linked.length || w.rank === 0 || shown.has(w));
+    x.grouped = idle.slice(IDLE_PLANETS);
+  }
+  m.entries = m.machines.flatMap(x => [...x.loose, ...x.planetWts.flatMap(w => [w, ...w.linked]), ...x.grouped,
+    ...x.agents.filter(a => a.mood === 'off')]);
   return m;
 }
 
@@ -124,7 +138,7 @@ export function mountView(el, ctx, spec) {
     state = s; builtAt = now; resized = false;
     model = spec.build(s, now); geometry = spec.layout(model, w, h, geometry);
     const active = mirror.contains(doc.activeElement) ? doc.activeElement.dataset.boardKey : null;
-    const next = mirrorHTML(model);
+    const next = mirrorHTML(spec.order ? { entries: spec.order(model, geometry) } : model);
     if (html !== next) {
       html = next; mirror.innerHTML = next;
       if (active) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === active)?.focus({ preventScroll: true });
@@ -172,7 +186,7 @@ const boxesOverlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y +
 const TAU = Math.PI * 2, GOLD = 2.39996, PLANET_R = [5.6, 5, 4.4, 4], RING_ORDER = ['wait', 'idle', 'busy'];
 const SYS_LEGEND = [['busy', 'busy'], ['wait', 'waiting'], ['idle', 'idle'], ['fail', 'tool fail'], ['orphan', 'orphan'],
   ['missing', 'missing'], ['off', 'off']];
-const SPEED = { wait: 0, idle: 0.16, busy: 1.7 };
+const SPEED = { wait: 0, idle: 0.16, busy: 1.7 }, STAR_GAP = 6;
 const LINE_H = 14;
 
 // Moons in rings around a body: waiting innermost, then idle, busy outermost. A full ring keeps its last slots for nobody: +N.
@@ -215,28 +229,44 @@ function arrange(sq, counts, area, gap, minW) {
   return rects;
 }
 
-function layoutCell(m, rect, index, compact) {
+function layoutCell(m, rect, index, compact, reserveMore) {
   const { x, y, w, h } = rect, HDR = 18;
   const body = { x: x + 3, y: y + HDR + 1, w: w - 6, h: h - HDR - 4 };
-  const s = Math.max(0.8, Math.min(1.6, Math.min(w, h * 1.3) / 230)), mr = Math.max(3, 3 * s), gap = 2 * mr + 2;
+  const s = Math.max(0.8, Math.min(1.8, Math.min(w, h * 1.3) / 230)), mr = Math.max(3, 3 * s), gap = 2 * mr + 2;
   const c = m.counts, live = c.busy + c.wait + c.idle, act = live ? (c.busy + c.wait) / live : 0;
   const sr = m.stale ? 5 * s : (5 + 4 * act) * s, cx = x + w / 2;
-  const star = rings(m.loose, sr, mr, gap, index * 0.9), core = star.ext + 1;
-  const name = fitText(m.name.toUpperCase() + (star.hidden ? ' +' + star.hidden : ''), Math.min(body.w - 8, 180));
+  // Unlinked agents orbit the star on visible rings, clear of its disc and glow core (never specks on the star).
+  const star = rings(m.loose, sr + STAR_GAP, mr, gap, index * 0.9), core = star.ext + 1;
+  const name = fitText(m.name.toUpperCase(), Math.min(body.w - 8, 180));
   const noteText = !m.hasInventory ? 'branch data not available' : !m.worktrees.length ? 'no worktrees'
     : !m.linksReported ? 'links not reported' : null;
   const note = noteText ? wrapText(noteText, body.w - 8) : null;
-  const below = LINE_H + 1 + (note ? note.length * LINE_H : 0);
+  const grouped = (m.grouped || []).length, groupText = grouped ? fitText('+' + grouped + (m.linksReported ? ' idle worktrees' : ' worktrees'), body.w - 8) : '';
+  // R164-S1: the bottom "+N idle worktrees" row is kept free too, so the star's name never sits on it.
+  const below = LINE_H + 1 + (note ? note.length * LINE_H : 0) + (groupText ? LINE_H : 0);
   const cy = Math.max(body.y + core + 1, Math.min(body.y + body.h / 2 - below / 2, body.y + body.h - core - below - 1));
   const nameBox = { x: cx - textWidth(name) / 2 - 3, y: cy + core + 1, w: textWidth(name) + 6, h: LINE_H, text: name };
   const noteW = note ? Math.max(...note.map(textWidth)) : 0;
   const noteBox = note ? { x: cx - noteW / 2 - 3, y: nameBox.y + LINE_H, w: noteW + 6, h: note.length * LINE_H, text: noteText, lines: note } : null;
-  const boxes = noteBox ? [nameBox, noteBox] : [nameBox];
+  // The ring's "+N" (M1): moons a full ring or an unplaced planet could not show. Its place beside the outer ring is
+  // kept free before the planets are placed.
+  const ringBox = reserveMore ? { x: cx + core + 2, y: cy - LINE_H / 2, w: textWidth('+' + reserveMore) + 6, h: LINE_H } : null;
+  // On a cell too short for that, the label takes the first body corner clear of the star, its name, note and "+N".
+  let idleMore = null;
+  for (const text of groupText ? [groupText, '+' + grouped] : []) {
+    const lw = textWidth(text) + 6, xs = [body.x + 2, body.x + body.w - 2 - lw], ys = [body.y + body.h - LINE_H, body.y];
+    for (const [bx, by] of [[xs[0], ys[0]], [xs[1], ys[0]], [xs[0], ys[1]], [xs[1], ys[1]]]) {
+      const b = { x: bx, y: by, w: lw, h: LINE_H, text, n: grouped };
+      if (!circleHitsBox(cx, cy, core, b) && ![nameBox, noteBox, ringBox].some(o => o && boxesOverlap(o, b))) { idleMore = b; break; }
+    }
+    if (idleMore) break;
+  }
+  const boxes = [nameBox, noteBox, idleMore, ringBox].filter(Boolean);
   const moons = star.moons.map(o => ({ kind: 'moon', ...o, cx, cy, x: 0, y: 0, planet: null }));
-  const cell = { machine: m, x, y, w, h, body, star: { x: cx, y: cy, r: sr }, core, name: nameBox, note: noteBox,
-    planets: [], moons, more: 0, moonsMore: star.hidden, header: [], stamp: null, moreText: '', moreX: 0, mr };
+  const cell = { machine: m, x, y, w, h, body, star: { x: cx, y: cy, r: sr }, core, name: nameBox, note: noteBox, idleMore, ringMore: null,
+    starRings: [...new Set(star.moons.map(o => o.rr))], planets: [], moons, more: 0, moonsMore: star.hidden, header: [], stamp: null, moreText: '', moreX: 0, mr };
   // Planets: orbit radii spaced by each planet's extent; each takes the golden-angle slot nearest it that is clear.
-  const list = m.worktrees.map(wt => {
+  const list = (m.planetWts || m.worktrees).map(wt => {
     const r = PLANET_R[wt.rank] * s, ring = rings(wt.linked, r, mr, gap, wt.order + index);
     return { wt, r, ring, ext: ring.ext };
   });
@@ -262,12 +292,12 @@ function layoutCell(m, rect, index, compact) {
           busy: p.wt.linked.some(a => a.mood === 'busy'), failing: p.wt.linked.some(a => a.failing) };
         cell.planets.push(planet);
         for (const o of p.ring.moons) moons.push({ kind: 'moon', ...o, cx: px, cy: py, x: 0, y: 0, planet });
-        cell.moonsMore += p.ring.hidden;
         return;
       }
       cell.more++; cell.moonsMore += p.wt.linked.length;
     });
   }
+  if (cell.moonsMore && ringBox) cell.ringMore = { ...ringBox, w: textWidth('+' + cell.moonsMore) + 6, n: cell.moonsMore, text: '+' + cell.moonsMore };
   for (const o of moons) { o.x = o.cx + o.rr * Math.cos(o.a0); o.y = o.cy + o.rr * Math.sin(o.a0); }
   placeLabels(cell, boxes, compact);
   // Header: counts on the left; the hidden-planet count and the stale stamp on the right.
@@ -282,6 +312,11 @@ function layoutCell(m, rect, index, compact) {
     cell.header.push({ mood, text, x: hx }); hx += iw + 8;
   }
   return cell;
+}
+// Lays a cell out; when moons are left over (a full ring, an unplaced planet), again with room kept for their "+N".
+function layoutCellWithMore(m, rect, index, compact) {
+  const first = layoutCell(m, rect, index, compact, 0);
+  return first.moonsMore ? layoutCell(m, rect, index, compact, Math.max(first.moonsMore, 99)) : first;
 }
 
 function placeLabels(cell, fixed, compact) {
@@ -335,7 +370,7 @@ export function layoutSystems(model, width, height, prev) {
   if (n > maxCols * maxRows) { area.h = Math.max(0, area.h - 16); maxRows = Math.max(1, Math.floor((area.h + GAP) / (minH + GAP))); visible = maxCols * maxRows; }
   if (area.h < 60 || area.w < 60) visible = 0;
   const shown = model.machines.slice(0, visible);
-  const weight = m => m.stale ? 1 : 1.2 + 0.25 * m.worktrees.length + m.counts.busy + 1.2 * m.counts.wait + 0.35 * m.counts.idle;
+  const weight = m => m.stale ? 1 : 1.2 + 0.25 * (m.planetWts || m.worktrees).length + m.counts.busy + 1.2 * m.counts.wait + 0.35 * m.counts.idle;
   let sq = shown.map(m => Math.sqrt(weight(m)));
   const top = Math.max(0, ...sq); sq = sq.map(v => Math.max(v, top * 0.5));
   const candidates = [];
@@ -351,7 +386,7 @@ export function layoutSystems(model, width, height, prev) {
   const kept = prev && prev.width === w && prev.height === h && prev.visible === visible && prev.pick
     ? candidates.find(c => c.rows === prev.pick.rows) : null;
   if (kept && pick && pick.score <= kept.score * 1.12 + 1) pick = kept;
-  const cells = pick ? shown.map((m, i) => layoutCell(m, pick.rects[i], i, compact)) : [];
+  const cells = pick ? shown.map((m, i) => layoutCellWithMore(m, pick.rects[i], i, compact)) : [];
   const waiting = model.counts.wait;
   const you = waiting ? waiting + (compact ? ' waiting on you' : waiting === 1 ? ' approval waiting on you' : ' approvals waiting on you')
     : 'no approvals waiting';
@@ -467,6 +502,9 @@ export function drawSystems(g, model, G, nowMs, reduced) {
       g.beginPath(); g.ellipse(c.star.x, c.star.y, p.rx, p.ry, 0, 0, TAU); g.stroke();
     }
     g.setLineDash(NO_DASH);
+    // the star's own moon rings: thin and visible, like the planets' orbits
+    g.lineWidth = 1; g.strokeStyle = C.orbit; g.globalAlpha = stale ? 0.5 : 1;
+    for (let k = 0; k < c.starRings.length; k++) { disc(g, c.star.x, c.star.y, c.starRings[k]); g.stroke(); }
     // star
     if (!stale) { g.globalAlpha = 0.12; g.fillStyle = color; disc(g, c.star.x, c.star.y, c.star.r * 3); g.fill(); }
     g.globalAlpha = stale ? 0.55 : 1; g.fillStyle = color; disc(g, c.star.x, c.star.y, c.star.r); g.fill();
@@ -493,6 +531,9 @@ export function drawSystems(g, model, G, nowMs, reduced) {
       for (let j = 0; j < c.note.lines.length; j++) g.fillText(c.note.lines[j], c.star.x, c.note.y + LINE_H / 2 + j * LINE_H);
     }
     g.textAlign = 'left'; g.font = FONT;
+    if (c.idleMore) { g.globalAlpha = stale ? 0.65 : 1; g.fillStyle = C.dim; g.fillText(c.idleMore.text, c.idleMore.x + 3, c.idleMore.y + LINE_H / 2); }
+    if (c.ringMore) { g.globalAlpha = 1; g.fillStyle = C.back; g.fillRect(c.ringMore.x, c.ringMore.y, c.ringMore.w, c.ringMore.h);
+      g.fillStyle = C.dim; g.fillText(c.ringMore.text, c.ringMore.x + 3, c.ringMore.y + LINE_H / 2); }
     // planet labels
     for (let k = 0; k < c.planets.length; k++) {
       const p = c.planets[k], l = p.label, e = p.entry;
