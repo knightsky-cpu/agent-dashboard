@@ -9,21 +9,17 @@ import (
 // Keep issuing until Kill refuses the caller, rather than letting one-shot
 // contenders finish before Kill's final locked phase. A slow injected clock
 // keeps the mutex contended even on one CPU; it does not advance session time.
-// Every returned credential is retained and checked after all calls finish.
+// Every returned session and each issuer's newest bootstrap code are checked
+// after all calls finish. Eight newest codes fit within the ten-attempt budget.
 func TestKillStopsContinuousIssuance(t *testing.T) {
 	for _, operation := range []string{"Create", "NewBootstrap"} {
 		t.Run(operation, func(t *testing.T) {
 			issuers := 8
-			if operation == "NewBootstrap" {
-				// One issuer gives a known newest code: trying stale codes first
-				// could exhaust the attempt budget and mask a surviving code.
-				issuers = 1
-			}
 			for round := 0; round < 8; round++ {
 				table := contentionTable(t)
 				now := table.config.Now
 				table.config.Now = func() time.Time {
-					time.Sleep(2 * time.Millisecond)
+					time.Sleep(time.Millisecond)
 					return now()
 				}
 				start := make(chan struct{})
@@ -74,6 +70,9 @@ func TestKillStopsContinuousIssuance(t *testing.T) {
 					if len(chain) == 0 {
 						t.Fatal("issuer did not establish authority before Kill")
 					}
+					if operation == "NewBootstrap" {
+						chain = chain[len(chain)-1:]
+					}
 					for i := len(chain) - 1; i >= 0; i-- {
 						value := chain[i]
 						if operation == "Create" && table.Allowed(value) {
@@ -92,6 +91,9 @@ func TestKillStopsContinuousIssuance(t *testing.T) {
 				}
 				table.ClearKill()
 				for _, chain := range values {
+					if operation == "NewBootstrap" {
+						chain = chain[len(chain)-1:]
+					}
 					for i := len(chain) - 1; i >= 0; i-- {
 						value := chain[i]
 						if operation == "Create" && table.Allowed(value) || operation == "NewBootstrap" && table.UseBootstrap(value) {
