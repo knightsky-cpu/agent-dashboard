@@ -2,6 +2,7 @@ package device
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/json"
@@ -21,10 +22,32 @@ import (
 )
 
 func TestInvalidGrantLeavesEveryChallengeUntouched(t *testing.T) {
-	for _, invalid := range []string{"", "unknown"} {
+	for _, invalid := range []string{"", "unknown", "used success", "used failure", "expired swept"} {
 		for _, supplied := range []string{"none", "session", "grant"} {
 			t.Run(invalid+"/"+supplied, func(t *testing.T) {
 				f := setup(t)
+				grantID := invalid
+				switch invalid {
+				case "used success":
+					grantID = f.grant(t)
+					ch := challenge(t, f.r, Binding{GrantID: grantID}, Register)
+					cd, ao := registration(9, ch)
+					if _, _, err := f.r.FinishEnrollment(grantID, "lane-9", ch, cd, ao); err != nil {
+						t.Fatal(err)
+					}
+				case "used failure":
+					grantID = f.grant(t)
+					ch := challenge(t, f.r, Binding{GrantID: grantID}, Register)
+					if _, _, err := f.r.FinishEnrollment(grantID, "lane-9", ch, nil, nil); err == nil {
+						t.Fatal("fixture accepted invalid registration")
+					}
+				case "expired swept":
+					grantID = f.grant(t)
+					f.clock.Advance(10 * time.Minute)
+					if _, err := f.r.Challenge(Binding{GrantID: grantID}, Register); err == nil {
+						t.Fatal("fixture did not expire and sweep grant")
+					}
+				}
 				_, s := enroll(t, f, 1)
 				s = step(t, f, s, 1, 1)
 				_, other := enroll(t, f, 2)
@@ -45,7 +68,7 @@ func TestInvalidGrantLeavesEveryChallengeUntouched(t *testing.T) {
 				var before map[[32]byte]pending
 				var grants map[[32]byte]grant
 				f.r.with(func(st *registryState) { before = maps.Clone(st.challenges); grants = maps.Clone(st.grants) })
-				if _, _, err := f.r.FinishEnrollment(invalid, "lane-3", presented, nil, nil); auditReason(err) != audit.DeviceGrant {
+				if _, _, err := f.r.FinishEnrollment(grantID, "lane-3", presented, nil, nil); auditReason(err) != audit.DeviceGrant {
 					t.Fatalf("invalid grant reason: %v", err)
 				}
 				f.r.with(func(st *registryState) {
@@ -211,29 +234,7 @@ func TestVerifierFailLiteralsHaveDistinctAuditReasons(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			name, ok := call.Fun.(*ast.Ident)
-			if !ok || name.Name != "fail" {
-				return true
-			}
-			if len(call.Args) != 1 {
-				t.Fatal("unexpected fail arity")
-			}
-			literal, ok := call.Args[0].(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING {
-				t.Fatal("fail code is not a string literal")
-			}
-			code, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			codes[code] = true
-			return true
-		})
+		collectVerifierCodes(t, file, codes)
 	}
 	if len(codes) == 0 {
 		t.Fatal("no verifier refusal codes collected")
@@ -277,5 +278,88 @@ func TestNeverSteppedUpEvenWithHugeWindowOrZeroClock(t *testing.T) {
 				t.Fatal("never-stepped-up session reported fresh", now, within)
 			}
 		}
+	}
+}
+
+// fail(code) contains a variable in Error{Code: code}; collect literal uses of
+// both construction forms so either spelling extends the checked vocabulary.
+func collectVerifierCodes(t testing.TB, file *ast.File, codes map[string]bool) {
+	t.Helper()
+	ast.Inspect(file, func(n ast.Node) bool {
+		var expression ast.Expr
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			name, ok := x.Fun.(*ast.Ident)
+			if !ok || name.Name != "fail" {
+				return true
+			}
+			if len(x.Args) != 1 {
+				t.Fatal("unexpected fail arity")
+			}
+			literal, ok := x.Args[0].(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				t.Fatal("fail code is not a string literal")
+			}
+			expression = x.Args[0]
+		case *ast.CompositeLit:
+			name, ok := x.Type.(*ast.Ident)
+			if !ok || name.Name != "Error" {
+				return true
+			}
+			for _, element := range x.Elts {
+				if kv, ok := element.(*ast.KeyValueExpr); ok {
+					if field, ok := kv.Key.(*ast.Ident); ok && field.Name == "Code" {
+						expression = kv.Value
+					}
+				}
+			}
+		}
+		if literal, ok := expression.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+			code, err := strconv.Unquote(literal.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			codes[code] = true
+		}
+		return true
+	})
+}
+
+func TestVerifierCodeCollectorIncludesDirectErrorLiterals(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", `package webauthn
+ func sample(code string) { fail("call"); _ = Error{Code: "direct"}; _ = &Error{Code: "pointer"}; _ = Error{Code: code} }
+ `, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := map[string]bool{}
+	collectVerifierCodes(t, file, codes)
+	if !reflect.DeepEqual(codes, map[string]bool{"call": true, "direct": true, "pointer": true}) {
+		t.Fatal("code vocabulary omitted construction forms", codes)
+	}
+}
+
+func TestDistinctDeviceKeysWithSameXCoordinate(t *testing.T) {
+	f := setup(t)
+	_, s := enroll(t, f, 1)
+	s = step(t, f, s, 1, 1)
+	positive, negative := key(8), key(8)
+	negative.D.Sub(negative.Curve.Params().N, negative.D)
+	negative.Y.Sub(negative.Curve.Params().P, negative.Y)
+	for _, k := range []*ecdsa.PrivateKey{positive, negative} {
+		ch := challenge(t, f.r, Binding{SessionID: s.ID}, DeviceKey)
+		pub := elliptic.Marshal(k.Curve, k.X, k.Y)
+		if err := f.r.AddDeviceKey(s.ID, ch, pub, sign(k, keyMessage("register", ch))); err != nil {
+			t.Fatal("distinct key was refused", err)
+		}
+	}
+	for _, k := range []*ecdsa.PrivateKey{positive, negative} {
+		ch := challenge(t, f.r, Binding{SessionID: s.ID}, DeviceKey)
+		pub := elliptic.Marshal(k.Curve, k.X, k.Y)
+		next, err := f.r.DeviceKeyStepUp(s.ID, ch, pub, sign(k, keyMessage("assert", ch)))
+		if err != nil {
+			t.Fatal("distinct key cannot step up", err)
+		}
+		s = next
 	}
 }

@@ -22,7 +22,7 @@ type auditCase struct {
 	resultIDs func() (string, string)
 }
 
-var auditedOperations = []string{"enroll", "step ok", "step refused", "step utf8", "key step ok", "key step refused", "add passkey", "add key", "revoke self", "revoke other", "reset"}
+var auditedOperations = []string{"enroll", "step ok", "step refused", "step utf8", "step early refusal", "key step ok", "key step refused", "add passkey", "add key", "revoke self", "revoke other", "reset"}
 
 func prepareAuditCase(t testing.TB, name string) auditCase {
 	t.Helper()
@@ -45,7 +45,7 @@ func prepareAuditCase(t testing.TB, name string) auditCase {
 	s = step(t, f, s, 1, 1)
 	c := auditCase{f: f, sid: s.ID, did: d.ID}
 	switch name {
-	case "step ok", "step refused", "step utf8":
+	case "step ok", "step refused", "step utf8", "step early refusal":
 		ch := challenge(t, f.r, Binding{SessionID: s.ID}, Assert)
 		id, cd, ad, sig := assertion(1, ch, 2)
 		c.kind = audit.StepUpOk
@@ -58,6 +58,12 @@ func prepareAuditCase(t testing.TB, name string) auditCase {
 			cd = []byte{0xff, 0xfe}
 			c.kind = audit.StepUpRefused
 			c.reason = audit.WebauthnClientUtf8
+		}
+		if name == "step early refusal" {
+			ch = nil
+			c.kind = audit.StepUpRefused
+			c.reason = audit.DeviceChallenge
+			c.did = ""
 		}
 		c.call = func() error { _, err := f.r.StepUp(s.ID, ch, id, cd, ad, sig); return err }
 	case "key step ok", "key step refused":
@@ -140,9 +146,9 @@ func TestEveryAuditedOperationHasExactTagsAndReason(t *testing.T) {
 				t.Errorf("event = %v, want %v", got, want)
 			}
 			for _, field := range []string{"session", "device"} {
-				if name == "reset" {
+				if name == "reset" || name == "step early refusal" && field == "device" {
 					if _, exists := got[field]; exists {
-						t.Error("reset invented identity")
+						t.Error("event invented identity")
 					}
 					continue
 				}

@@ -67,3 +67,22 @@ func TestCloneDeviceCopiesEveryDeviceKey(t *testing.T) {
 		t.Fatal("snapshot mutation changed registry keys")
 	}
 }
+
+func TestChallengeRetriesOneCollisionThenSucceeds(t *testing.T) {
+	f := setup(t)
+	g := f.grant(t)
+	first := challenge(t, f.r, Binding{GrantID: g}, Register)
+	fresh := bytes.Repeat([]byte{99}, 32)
+	originalRandom := f.r.config.Random
+	f.r.config.Random = bytes.NewReader(append(bytes.Clone(first), fresh...))
+	got, err := f.r.Challenge(Binding{GrantID: g}, Register)
+	if err != nil || !bytes.Equal(got, fresh) {
+		t.Fatalf("collision did not retry to fresh challenge: %x, %v", got, err)
+	}
+	f.r.config.Random = originalRandom
+	// The collided entry remains usable; retry must not replace it.
+	cd, ao := registration(1, first)
+	if _, _, err := f.r.FinishEnrollment(g, "lane-1", first, cd, ao); err != nil {
+		t.Fatal("retry overwrote original challenge", err)
+	}
+}

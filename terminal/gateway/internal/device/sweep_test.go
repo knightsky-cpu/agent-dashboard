@@ -300,3 +300,51 @@ func TestEntropyShortReadsAreFullyAssembled(t *testing.T) {
 		}
 	}
 }
+
+// These refusals must come from the registry's kill guard, before malformed
+// input can select a different reason or consume/sweep any capability.
+func registryRefusalCalls() map[string]func(*Registry) error {
+	return map[string]func(*Registry) error{
+		"bootstrap":   func(r *Registry) error { _, e := r.BeginEnrollment("unknown"); return e },
+		"challenge":   func(r *Registry) error { _, e := r.Challenge(Binding{}, Assert); return e },
+		"enroll":      func(r *Registry) error { _, _, e := r.FinishEnrollment("unknown", "lane-1", nil, nil, nil); return e },
+		"step":        func(r *Registry) error { _, e := r.StepUp("unknown", nil, nil, nil, nil, nil); return e },
+		"add passkey": func(r *Registry) error { return r.AddPasskey("unknown", nil, nil, nil) },
+		"add key":     func(r *Registry) error { return r.AddDeviceKey("unknown", nil, nil, nil) },
+		"key step":    func(r *Registry) error { _, e := r.DeviceKeyStepUp("unknown", nil, nil, nil); return e },
+		"revoke":      func(r *Registry) error { return r.Revoke("unknown", "unknown") },
+		"reset":       func(r *Registry) error { return r.Reset() },
+	}
+}
+
+func TestKilledGuardPrecedesEveryOtherRefusal(t *testing.T) {
+	for name, call := range registryRefusalCalls() {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.r.Kill()
+			f.r.config.Now = func() time.Time { t.Error("killed operation reached clock"); return f.clock.Now() }
+			if err := call(f.r); auditReason(err) != audit.Killed {
+				t.Fatal("operation did not refuse at kill guard", err)
+			}
+		})
+	}
+}
+
+func TestEveryOperationSweepsExpiredCapabilities(t *testing.T) {
+	calls := registryRefusalCalls()
+	calls["fresh"] = func(r *Registry) error { _ = r.StepUpFresh("unknown", time.Minute); return nil }
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			g := f.grant(t)
+			challenge(t, f.r, Binding{GrantID: g}, Register)
+			f.clock.Advance(10 * time.Minute)
+			_ = call(f.r)
+			f.r.with(func(s *registryState) {
+				if len(s.grants) != 0 || len(s.challenges) != 0 {
+					t.Error("operation did not sweep expired capabilities")
+				}
+			})
+		})
+	}
+}
