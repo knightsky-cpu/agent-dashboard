@@ -52,3 +52,15 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - F4: the layers test does not check that `#latest` is positioned, or its order against `#panel`.
 - **Review 131** (review 129 fixes, PASS):
   - M1: a `z-index` above 5 on `.terminal-frame` would paint it over `#panel` and still pass the layers test.
+
+## Gateway wiring (`terminal/gateway/cmd/labterm`, `internal/api`, `internal/admin`, `internal/shells`)
+
+- **Review 128** (W1, FAIL on F1–F6; the lead fixed all six in 8671d05, re-reviewed as review 133):
+  - F7: `/ws` rechecks (fresh step-up, shell exists, extra query parameters), the challenge grant restriction, `addPasskey` freshness, ticket cleanup on session end, canonical base64url, revoked devices in `GET /api/devices`, unknown JSON fields and `Touch` on HTTP routes all survive mutation; a cross-session ticket on `/ws` has no test.
+  - F8: no tests for skipping hidden files and folders, the asset size and count caps, or symlinked subfolders.
+  - F9: the admin owner check on the folder has no test.
+  - F10: `Attach`, `End` on a missing shell and duplicate `Create` have no unit tests.
+  - F11: `Counts()` after revocation and the state folder's owner check have no tests.
+  - F12 (nits): a 204 reply carries a JSON content type; any `MintTicket` error maps to 409; admin replies are matched by the prefix "error" rather than "error "; assets could be read through `os.OpenRoot`.
+  - The lead's fix adds: `main.go` passing the audit log to the API has no test of its own.
+
