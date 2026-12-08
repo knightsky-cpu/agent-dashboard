@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { KeyMap, SYMBOLS, hardwareKey, touchKeyboard } from '../../terminal/web/keys.mjs';
+import { KeyMap, SYMBOLS, hardwareKey, touchKeyboard, scrollKey } from '../../terminal/web/keys.mjs';
 
 test('ctrl and alt latch for one key, including terminal input', () => {
   const keys = new KeyMap();
@@ -25,7 +25,7 @@ test('key bar sends escape, tab, all arrows in both modes and all eight symbols'
     assert.equal(keys.encode(key), `\x1b[${code}`);
     assert.equal(keys.encode(key, true), `\x1bO${code}`);
   }
-  assert.deepEqual(SYMBOLS, ['|', '~', '/', '-', '_', '\\', '`', '$']);
+  assert.deepEqual(SYMBOLS, ['|', '~', '/', '-', '_', '`', '\\', '$']);
   for (const symbol of SYMBOLS) assert.equal(keys.encode(symbol), symbol);
 });
 
@@ -70,4 +70,37 @@ test('only iPhone and iPad take the hardware key path', () => {
   assert.equal(touchKeyboard({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 0 }), false);
   assert.equal(touchKeyboard({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux x86_64', maxTouchPoints: 0 }), false);
   assert.equal(touchKeyboard(undefined), false);
+});
+
+// H5 hardening. Review 157 K3: hardware keys send the usual xterm sequences.
+test('hardware Option, Ctrl and Alt combinations send the usual xterm sequences', () => {
+  const table = [
+    [key('Backspace', { altKey: true }), '\x1b\x7f'],
+    [key('Backspace', { ctrlKey: true }), '\x08'],
+    [key('Enter', { altKey: true }), '\x1b\r'],
+    [key('Escape', { altKey: true }), '\x1b\x1b'],
+    [key('/', { ctrlKey: true }), '\x1f'],
+    [key('2', { ctrlKey: true }), '\x00'],
+    [key('3', { ctrlKey: true }), '\x1b'],
+    [key('4', { ctrlKey: true }), '\x1c'],
+    [key('5', { ctrlKey: true }), '\x1d'],
+    [key('6', { ctrlKey: true }), '\x1e'],
+    [key('7', { ctrlKey: true }), '\x1f'],
+    [key('8', { ctrlKey: true }), '\x7f'],
+  ];
+  for (const [event, sequence] of table) assert.equal(hardwareKey(event), sequence, JSON.stringify(event));
+  // Unlisted digits and Option characters stay with xterm.
+  for (const event of [key('1', { ctrlKey: true }), key('9', { ctrlKey: true }), key('0', { ctrlKey: true }),
+    key('a', { altKey: true }), key('2', { altKey: true }), key('Backspace', { altKey: true, isComposing: true })])
+    assert.equal(hardwareKey(event), null, JSON.stringify(event));
+});
+
+// Review 157 K2: Shift+Page Up and Shift+Page Down scroll the scrollback; plain ones go to the shell.
+test('only Shift+Page Up and Shift+Page Down are scrollback keys', () => {
+  assert.equal(scrollKey(key('PageUp', { shiftKey: true })), -1);
+  assert.equal(scrollKey(key('PageDown', { shiftKey: true })), 1);
+  for (const event of [key('PageUp'), key('PageDown'), key('PageUp', { shiftKey: true, ctrlKey: true }),
+    key('PageDown', { shiftKey: true, altKey: true }), key('PageUp', { shiftKey: true, metaKey: true }),
+    { ...key('PageUp', { shiftKey: true }), type: 'keyup' }, key('ArrowUp', { shiftKey: true }), null])
+    assert.equal(scrollKey(event), null, JSON.stringify(event));
 });

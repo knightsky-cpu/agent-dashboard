@@ -5,6 +5,8 @@ import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
 // Session refusals lock the page; only other failures mark a machine offline.
 const locks = error => ['unauthorized', 'stepup_required', 'killed', 'key_reset'].includes(error?.code);
+// "+ new" gave up waiting for the shell (review 156 R4).
+const START_TIMEOUT = Symbol('start timeout');
 
 export class TerminalApp {
   constructor({ document, window, api = new Api(), storage, confirm = message => window.confirm(message),
@@ -16,6 +18,7 @@ export class TerminalApp {
     this.tabs = new Tabs();
     this.panes = new Map();
     this.saved = readTabs(storage);
+    this.offline = [];
     this.fontSize = clampFontSize(this.read('terminal-font'))
       ?? defaultFontSize(window.visualViewport?.width ?? window.innerWidth ?? 1440);
     this.machine = '';
@@ -38,8 +41,9 @@ export class TerminalApp {
               this.message('This device is not paired any more. Pair it with a code from another device.');
               return;
             }
-          } else {
-            const setup = this.$('kind-setup').checked;
+          } else if (this.mode === 'enroll') {
+            // The first-time setup code needs a browser passkey: never inside the app (review 139 F3).
+            const setup = !api.inApp && this.$('kind-setup').checked;
             const typed = this.$('code').value;
             this.$('code').value = '';
             const label = this.$('label').value.trim() || api.platform;
@@ -47,6 +51,7 @@ export class TerminalApp {
             else await api.pair(typed.replace(/\s+/g, ''), label);
             this.remember();
           }
+          // On any other screen (the first check could not connect) Continue checks again (review 129 F3).
           await this.start();
         } finally { this.$('signin-submit').disabled = false; }
       });
@@ -96,7 +101,14 @@ export class TerminalApp {
     // page) belongs to the old session: it never locks, signs out or banners the
     // new one (reviews 153, 156, 157). start() bumps the epoch before calling run.
     const epoch = this.epoch;
-    try { return await action(); } catch (error) { if (epoch === this.epoch) this.handleError(error); }
+    try { return await action(); } catch (error) { if (!this.stale(epoch, error)) this.handleError(error); }
+  }
+  // Whether an error from the session at `epoch` is dropped: it is when the session
+  // has changed since, except "killed" while the page is locked, which shows the
+  // switched-off screen rather than an unlock that cannot work (review 158 M2).
+  stale(epoch, error) {
+    if (epoch === this.epoch) return false;
+    return !(error?.code === 'killed' && ['unlock', 'signin', 'enroll'].includes(this.mode));
   }
   message(text) { this.$('message').textContent = text; this.$('message').hidden = !text; }
   handleError(error) {
@@ -163,19 +175,23 @@ export class TerminalApp {
       this.$('add-shell').disabled = this.$('devices-button').disabled = false;
       this.colour(this.machine);
       // Reopen saved tabs whose shells still exist; plain names saved before T4 are the hub's.
-      const saved = this.saved.map(key => parseTab(key) ? key : tabKey(this.machine, key));
-      const restore = [];
+      // A key that does not parse (say, a hub name that does not fit one) is skipped (review 146 F4).
+      const saved = this.saved.map(key => parseTab(key) ? key : tabKey(this.machine, key)).filter(key => parseTab(key));
+      const restore = [], offline = [];
       for (const machine of [...new Set(saved.map(key => parseTab(key).machine))]) {
         let shells;
         try { ({ shells } = await this.api.shells(this.remote(machine))); } catch (error) {
-          if (epoch !== this.epoch) return; // stale: nothing opens in the new session (review 156 R3)
+          if (this.stale(epoch, error)) return; // stale: nothing opens in the new session (review 156 R3)
           if (locks(error)) throw error;
+          // An offline machine's tabs stay saved for a later restore (review 156 R7).
+          offline.push(...saved.filter(key => parseTab(key).machine === machine));
           continue;
         }
         if (epoch !== this.epoch) return;
         restore.push(...saved.filter(key => parseTab(key).machine === machine && shells.some(s => s.name === parseTab(key).shell)));
       }
       if (epoch !== this.epoch) return;
+      this.offline = offline;
       for (const key of saved) if (restore.includes(key)) await this.open(key);
       this.renderTabs();
     });
@@ -189,6 +205,9 @@ export class TerminalApp {
   async open(name) {
     if (this.mode !== 'ready') return;
     if (!parseTab(name)) name = tabKey(this.machine, name);
+    if (!parseTab(name)) return; // an invalid key opens nothing (review 146 F4)
+    // An open tab is saved as open, so a later detach forgets it (review 156 R7).
+    this.offline = this.offline.filter(key => key !== name);
     if (!this.tabs.open(name)) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
     if (!this.panes.has(name)) {
       const host = this.element('div', undefined, 'terminal-pane');
@@ -227,7 +246,8 @@ export class TerminalApp {
     this.select(this.tabs.current);
     this.persist();
   }
-  persist() { this.saved = [...this.tabs.names]; saveTabs(this.storage, this.saved); }
+  // Open tabs first, then saved tabs whose machine was offline at the last restore (review 156 R7).
+  persist() { this.saved = [...this.tabs.names, ...this.offline]; saveTabs(this.storage, this.saved); }
   tabLabel(key) { const t = parseTab(key); return t ? `${t.machine} · ${t.shell}` : key; }
   renderTabs() {
     this.$('tabs').replaceChildren();
@@ -284,7 +304,7 @@ export class TerminalApp {
     let machines;
     try { ({ machines } = await this.api.machines()); } catch (error) {
       // An answer from before a lock or a newer picker is stale: no lock, no banner (review 153 F2).
-      if (epoch !== this.epoch) return;
+      if (this.stale(epoch, error)) return;
       if (live()) this.closePanel(); else if (!locks(error)) return;
       throw error;
     }
@@ -302,7 +322,7 @@ export class TerminalApp {
         note.hidden = true;
         this.machineShells(section, m, result);
       }, error => {
-        if (epoch !== this.epoch) return;
+        if (this.stale(epoch, error)) return;
         if (locks(error)) throw error;
         if (!live()) return;
         note.hidden = true;
@@ -323,18 +343,24 @@ export class TerminalApp {
     const create = this.button(label, async () => {
       // One shell at a time in this session: further taps wait for this one to
       // open. A start from before a lock neither blocks nor opens later (review 153 F3).
+      // One that never answers gives up after 20 seconds; its late answer opens nothing (review 156 R4).
       const epoch = this.epoch;
-      if (this.starting === epoch) return;
-      this.starting = epoch;
+      if (this.starting?.epoch === epoch) return;
+      const start = this.starting = { epoch };
       create.disabled = true;
       create.textContent = `Starting a shell on ${m.name}…`;
+      let timer;
+      const late = new Promise((_, reject) => { timer = this.window.setTimeout(() => reject(START_TIMEOUT), 20000); });
       try {
-        const made = await this.api.createShell(this.remote(m.name));
+        const made = await Promise.race([this.api.createShell(this.remote(m.name)), late]);
         if (epoch === this.epoch) await this.open(tabKey(m.name, made.name));
       } catch (error) {
-        if (epoch === this.epoch) throw error;
+        if (this.stale(epoch, error)) return;
+        if (error !== START_TIMEOUT) throw error;
+        this.message(`The shell on ${m.name} did not start in time. Try again.`);
       } finally {
-        if (this.starting === epoch) this.starting = null;
+        this.window.clearTimeout(timer);
+        if (this.starting === start) this.starting = null;
         create.disabled = false;
         create.textContent = label;
       }
@@ -344,12 +370,13 @@ export class TerminalApp {
   }
   async endShell(key) {
     if (!parseTab(key)) key = tabKey(this.machine, key);
+    if (!parseTab(key)) return; // an invalid key ends nothing (review 146 F4)
     const { machine, shell } = parseTab(key);
     if (!this.confirm(`End ${shell} on ${machine}? Its running work will stop.`)) return;
     // An End that answers after a lock or a left page belongs to the old session:
     // it must not detach (which would rewrite the saved tabs) or lock the new one (review 156 R1, R2).
     const epoch = this.epoch;
-    try { await this.api.endShell(shell, this.remote(machine)); } catch (error) { if (epoch === this.epoch) throw error; return; }
+    try { await this.api.endShell(shell, this.remote(machine)); } catch (error) { if (!this.stale(epoch, error)) throw error; return; }
     if (epoch !== this.epoch) return;
     this.detach(key);
     await this.picker();
@@ -382,13 +409,19 @@ export class TerminalApp {
     // The panel this code belongs to is still the one on screen.
     const current = () => epoch === this.epoch && gen === this.panelGen && this.mode === 'ready';
     let minted;
-    try { minted = await this.api.mintPairing(); } catch (error) {
-      if (error?.code !== 'stepup_required') throw error;
-      if (!current()) return;
-      // Unlock in place so the open terminals stay attached.
-      await this.api.unlock();
-      if (!current()) return;
-      minted = await this.api.mintPairing();
+    try {
+      try { minted = await this.api.mintPairing(); } catch (error) {
+        if (error?.code !== 'stepup_required' || !current()) throw error;
+        // Unlock in place so the open terminals stay attached.
+        await this.api.unlock();
+        if (!current()) return;
+        minted = await this.api.mintPairing();
+      }
+    } catch (error) {
+      // An abandoned request's error never banners a newer panel (review 137 F137-1);
+      // only "killed" still shows, because the switch is off for every panel.
+      if (current() || error?.code === 'killed') throw error;
+      return;
     }
     if (!current()) return;
     this.stopPairTimer();
@@ -411,14 +444,15 @@ export class TerminalApp {
   }
   async revoke(device) {
     if (!this.confirm(`Revoke ${device.label}? Its terminal connections will close.`)) return;
+    const epoch = this.epoch;
     await this.api.revoke(device.id);
-    if (device.self) { this.forget(); this.signin('enroll'); } else await this.devices();
+    if (device.self) { this.forget(); this.signin('enroll'); } else if (epoch === this.epoch) await this.devices(); // review 158 M1
   }
   fontPanel() {
     const body = this.panel('Text size');
     const row = this.element('div', undefined, 'font-row');
     row.append(this.button('A−', () => this.setFont(this.fontSize - 1)),
-      this.element('span', `${this.fontSize} pt`, 'font-size'),
+      this.element('span', `${this.fontSize} px`, 'font-size'),
       this.button('A+', () => this.setFont(this.fontSize + 1)));
     body.append(row, this.button('Default for this screen', () => this.setFont(null)));
   }

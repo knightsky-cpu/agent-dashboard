@@ -39,7 +39,8 @@ export class Api {
     // own Touch ID key, held in the phone's secure chip.
     this.bridge = bridge;
   }
-  get inApp() { return Boolean(this.bridge); }
+  // Only a handler that can post is the app (review 139 F4).
+  get inApp() { return typeof this.bridge?.postMessage === 'function'; }
   async appSign(ceremony, challenge) {
     try { return await this.bridge.postMessage({ action: 'sign', ceremony, challenge }); }
     catch (error) {
@@ -55,8 +56,9 @@ export class Api {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     if (!response.ok) {
+      // A body that is not JSON, or is JSON null, still gives a plain error (review 129 F5).
       const data = await response.json().catch(() => ({}));
-      throw new ApiError(data.error || 'http_error');
+      throw new ApiError(data?.error || 'http_error');
     }
     return response.status === 204 ? undefined : response.json();
   }

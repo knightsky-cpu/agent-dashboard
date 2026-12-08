@@ -257,3 +257,158 @@ test('a response without an error code says could not connect, not machine offli
   await assert.rejects(api.me(), e => e.code !== 'unavailable' && friendlyError(e) === 'Could not connect. Please try again.');
   assert.match(friendlyError({ code: 'unavailable' }), /offline/);
 });
+
+// H5 hardening. Review 129 F5: every request skips the HTTP cache and sends only same-origin cookies.
+test('every request, GET or POST, skips the cache and keeps credentials same-origin', async () => {
+  const { api, calls } = fixture([{ body: {} }, { body: {} }, { status: 204 }]);
+  await api.me(); await api.mintPairing(); await api.endShell('lab-term-1');
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    assert.equal(call.cache, 'no-store', call.path);
+    assert.equal(call.credentials, 'same-origin', call.path);
+    assert.equal(call.headers['Content-Type'], 'application/json', call.path);
+  }
+});
+
+// Review 129 F5: a passkey prompt that returns nothing is a cancelled request, and nothing is sent on.
+test('a passkey prompt that returns nothing reads as cancelled and finishes nothing', async () => {
+  for (const method of ['enroll', 'pair']) {
+    const { api, calls } = fixture([{ body: { grant: 'fake-grant' } }, { body: registration }], { create: async () => null });
+    await assert.rejects(api[method]('123456', 'Phone'), e => e.name === 'NotAllowedError', method);
+    assert.equal(calls.length, 2, method);
+  }
+  for (const method of ['unlock', 'signIn']) {
+    const { api, calls } = fixture([{ body: { ...registration, allowCredentials: [] } }], { get: async () => null });
+    await assert.rejects(api[method](), e => e.name === 'NotAllowedError', method);
+    assert.equal(calls.length, 1, method);
+  }
+});
+
+// Review 129 F5: a browser without credentials.get cannot unlock or sign in with a passkey.
+test('a browser without credentials.get says passkeys are unavailable', async () => {
+  for (const credentials of [{}, { create: async () => null }, null]) {
+    for (const method of ['unlock', 'signIn']) {
+      const { calls } = { calls: [] };
+      const replies = [{ body: { ...registration, allowCredentials: [] } }];
+      const api = new Api(async (path) => { calls.push(path); const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; },
+        credentials, 'Browser', null);
+      await assert.rejects(api[method](), e => e.code === 'passkeys_unavailable', method);
+      assert.equal(calls.length, 1, method);
+    }
+  }
+});
+
+// Review 129 F5: an error reply whose body is not a JSON object still gives a plain error.
+test('an error reply with a malformed body is a plain http error', async () => {
+  for (const json of [() => Promise.reject(new SyntaxError('x')), async () => null, async () => 'text', async () => ({}),
+    async () => [], async () => 42]) {
+    const api = new Api(async () => ({ ok: false, status: 500, json }), {}, 'Browser', null);
+    await assert.rejects(api.me(), e => e instanceof ApiError && e.code === 'http_error');
+  }
+});
+
+// Review 129 F5: the page fixes the passkey's security options whatever the server sends.
+test('the page fixes ES256, user verification and no attestation whatever the server options say', async () => {
+  const hostile = { ...registration, pubKeyCredParams: [{ type: 'public-key', alg: -257 }], attestation: 'direct',
+    userVerification: 'discouraged', authenticatorSelection: { userVerification: 'discouraged', authenticatorAttachment: 'cross-platform' },
+    excludeCredentials: [{ type: 'public-key', id: 'AQ' }], extensions: { fake: true } };
+  let created;
+  const reg = fixture([{ body: { grant: 'fake-grant' } }, { body: hostile }, { body: {} }], {
+    create: async value => { created = value.publicKey; return { response: { clientDataJSON: bytes(3).buffer, attestationObject: bytes(4).buffer } }; } });
+  await reg.api.pair('123456', 'Phone');
+  assert.deepEqual(created, { challenge: bytes(0, 255, 254), rp: registration.rp, user: { ...registration.user, id: bytes(1, 2) },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 60000,
+    authenticatorSelection: { userVerification: 'required' }, attestation: 'none' });
+  const got = [];
+  for (const method of ['unlock', 'signIn']) {
+    const { api } = fixture([{ body: { ...hostile, allowCredentials: [{ type: 'public-key', id: 'BQ' }] } }, { body: {} }], {
+      get: async value => { got.push(value.publicKey); return { rawId: bytes(5).buffer,
+        response: { clientDataJSON: bytes(6), authenticatorData: bytes(7), signature: bytes(8) } }; } });
+    await api[method]();
+  }
+  assert.deepEqual(got[0], { challenge: bytes(0, 255, 254), rpId: 'terminal.example', timeout: 60000, userVerification: 'required',
+    allowCredentials: [{ type: 'public-key', id: bytes(5) }] });
+  assert.deepEqual(got[1], { challenge: bytes(0, 255, 254), rpId: 'terminal.example', timeout: 60000, userVerification: 'required',
+    allowCredentials: [] });
+});
+
+// Review 139 F1: without an injected bridge the page finds the app's one message handler itself.
+test('the default bridge is the app\'s labDeviceKey message handler', async () => {
+  const bridge = appBridge();
+  const had = Object.hasOwn(globalThis, 'webkit'), old = globalThis.webkit;
+  try {
+    globalThis.webkit = { messageHandlers: { labDeviceKey: bridge, otherHandler: appBridge() } };
+    const replies = [{ body: { challenge: 'AP_-' } }, { body: { stepUpUntil: 1 } }];
+    const api = new Api(async () => { const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; }, {}, 'Browser');
+    assert.equal(api.inApp, true);
+    await api.unlock();
+    assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'AP_-' }]);
+    globalThis.webkit = { messageHandlers: { otherHandler: appBridge() } };
+    assert.equal(new Api(async () => ({}), {}, 'Browser').inApp, false);
+    delete globalThis.webkit;
+    assert.equal(new Api(async () => ({}), {}, 'Browser').inApp, false);
+  } finally { if (had) globalThis.webkit = old; else delete globalThis.webkit; }
+});
+
+// Review 139 F4: the app is only detected by a handler that can actually post.
+test('only a handler with a postMessage function counts as the app', () => {
+  for (const bridge of [{}, { postMessage: 'yes' }, { postMessage: null }, 1, 'bridge', true])
+    assert.equal(new Api(async () => ({}), {}, 'Browser', bridge).inApp, false, JSON.stringify(bridge));
+  assert.equal(new Api(async () => ({}), {}, 'Browser', { postMessage() {} }).inApp, true);
+});
+
+// Review 139 F2: a cancelled in-app pairing finishes nothing; labels default to the platform.
+test('a cancelled in-app pairing reads as cancelled and never finishes', async () => {
+  const calls = [];
+  const replies = [{ body: { grant: 'fake-pair-grant' } }, { body: { challenge: 'AP_-' } }];
+  const api = new Api(async path => { calls.push(path); const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; },
+    {}, 'Browser', appBridge(new Error('cancelled')));
+  await assert.rejects(api.pair('123456', 'Phone'), e => e.name === 'NotAllowedError');
+  assert.deepEqual(calls, ['/api/pair/redeem', '/api/challenge']);
+});
+test('pairing and enrollment label the device with its platform by default', async () => {
+  const finishes = [];
+  for (const [method, inApp] of [['pair', false], ['enroll', false], ['pair', true]]) {
+    const replies = [{ body: { grant: 'g' } }, { body: inApp ? { challenge: 'AP_-' } : registration }, { body: {} }];
+    const api = new Api(async (path, init) => {
+      if (/finish/.test(path)) finishes.push([method, inApp, JSON.parse(init.body).label]);
+      const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body };
+    }, { create: async () => ({ response: { clientDataJSON: bytes(3).buffer, attestationObject: bytes(4).buffer } }) },
+    'FakeOS', inApp ? appBridge() : null);
+    await api[method]('123456');
+  }
+  assert.deepEqual(finishes, [['pair', false, 'FakeOS'], ['enroll', false, 'FakeOS'], ['pair', true, 'FakeOS']]);
+});
+test('in-app requests use the same fetch options as the browser', async () => {
+  const seen = [];
+  const replies = [{ body: { grant: 'g' } }, { body: { challenge: 'AP_-' } }, { body: {} }, { body: { challenge: 'AP_-' } }, { body: {} },
+    { body: { challenge: 'AP_-' } }, { body: {} }];
+  const api = new Api(async (path, init) => { seen.push([path, init]); const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; },
+    {}, 'Browser', appBridge());
+  await api.pair('123456', 'Phone'); await api.unlock(); await api.signIn();
+  assert.deepEqual(seen.map(s => s[0]), ['/api/pair/redeem', '/api/challenge', '/api/pair/finish-key', '/api/challenge', '/api/stepup/key',
+    '/api/signin/challenge', '/api/signin/key']);
+  for (const [path, init] of seen) {
+    assert.equal(init.method, 'POST', path);
+    assert.equal(init.credentials, 'same-origin', path);
+    assert.equal(init.cache, 'no-store', path);
+    assert.deepEqual(init.headers, { 'Content-Type': 'application/json' }, path);
+  }
+});
+
+// Review 141 F1: a rejection that is not an Error never breaks the key-reset check.
+test('non-Error rejections from the app read as a cancelled request', async () => {
+  for (const reason of [null, undefined, 'reset', 'cancelled', 7, {}]) {
+    const replies = [{ body: { challenge: 'AP_-' } }];
+    const bridge = { postMessage: () => Promise.reject(reason) };
+    const api = new Api(async () => { const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; }, {}, 'Browser', bridge);
+    await assert.rejects(api.unlock(), e => e.name === 'NotAllowedError' && e.code === undefined, String(reason));
+  }
+});
+
+// Reviews 146 F3 and 153 F4: the machine name is URL-encoded in the shells query.
+test('a machine name is URL-encoded in the shell list query', async () => {
+  const { api, calls } = fixture([{ body: { shells: [] } }]);
+  await api.shells('a b&c=d/é');
+  assert.equal(calls[0].path, '/api/shells?machine=a%20b%26c%3Dd%2F%C3%A9');
+});

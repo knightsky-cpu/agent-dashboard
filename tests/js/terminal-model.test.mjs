@@ -73,3 +73,23 @@ test('each machine keeps one of six colours', () => {
   assert.equal(machineColour('alpha'), machineColour('alpha'));
   for (const name of ['alpha', 'beta', 'gamma', 'delta']) assert.ok(machineColour(name) >= 0 && machineColour(name) < 6);
 });
+
+// H5 hardening. Reviews 129 F5 and 153 F4: the colour is a fixed function of the name.
+test('a machine colour is the sum of its character codes modulo six', () => {
+  assert.equal(machineColour('alpha'), 2);
+  assert.equal(machineColour('beta'), 4);
+  assert.equal(machineColour('gamma'), 5);
+  assert.equal(machineColour('a'), 1);
+  assert.equal(machineColour(''), 0);
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(machineColour), [1, 2, 3, 4, 5, 0, 1]);
+});
+
+// Review 143 F3: a blank stored size means the default, not the smallest size.
+test('a blank or whitespace text size means the default', () => {
+  for (const blank of ['', ' ', '   ', '\t', '\n']) assert.equal(clampFontSize(blank), null, JSON.stringify(blank));
+  assert.equal(clampFontSize(' 13 '), 13);
+  assert.equal(clampFontSize(null), null);
+  assert.equal(clampFontSize(8), 8);
+  assert.equal(clampFontSize(22), 22);
+  assert.equal(clampFontSize(12.4), 12);
+});
