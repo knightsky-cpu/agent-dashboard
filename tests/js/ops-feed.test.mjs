@@ -245,10 +245,11 @@ const streaming = async (extra) => {
 };
 const es = h => h.sources[h.sources.length - 1];
 
-test('F15 SSE_KINDS includes all P1 and P2 kinds exactly once', () => {
+test('F15 SSE_KINDS includes all P1, P2 and vitals kinds exactly once', () => {
   assert.equal(P1_KINDS.length, 15);
-  assert.equal(SSE_KINDS.length, 24);
-  assert.equal(new Set(SSE_KINDS).size, 24);
+  assert.equal(SSE_KINDS.length, 25);
+  assert.equal(new Set(SSE_KINDS).size, 25);
+  assert.ok(SSE_KINDS.includes('host.vitals'));
   assert.deepEqual(SSE_KINDS.filter(k => P1_KINDS.includes(k)).sort(), [...P1_KINDS].sort());
 });
 
