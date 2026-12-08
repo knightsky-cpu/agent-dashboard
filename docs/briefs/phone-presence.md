@@ -140,3 +140,5 @@ Base main at the commit named in your start message. Files: `skill/assets/ops/ma
 - The existing PH1 card tests still pass unchanged.
 
 The lead checks the real widths in the browser at the four Duo and desktop sizes before review, the 669 × 951 unfolded portrait first. Report to `.tmp/lane-ph/report-ph2.md`.
+
+**PH2 stop 1 resolution (lead, 2026-12-08).** The builder was right: `tests/js/ops-card-geometry.test.mjs` asserts PH1's old full-row rule (`grid-column:1/-1` and explicit width limits) in its four "PH1 presence row and wrapping text fit the Machines grid" cases. Add that file to PH2's allow-list. Change only those four cases so they assert the new rule: the phone column is one grid track with no span or width cap, it comes after every lab column, and its text still wraps inside the card. Every other test in the file stays unchanged, and the whole JS suite must pass.
