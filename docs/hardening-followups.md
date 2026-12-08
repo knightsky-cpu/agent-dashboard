@@ -15,7 +15,7 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - Revoke writing its flag through an escaped pointer (M34, M40);
   - the challenge cap, Reset and other-revoke session placement (M03, M25, M43).
   
-  Pass T2e-f (brief in `docs/briefs/t3-gateway.md`) addresses these. If it merges, mark the closed items here.
+  **Closed by T2e-f** (merged 2026-12-08): every listed mutant is killed 10 of 10, plain and loaded, except two M17 invalidation subcases at 9 of 10 (open). T2e-f itself was not reviewed; the hardening pass reviews it.
 
 ## Account readers (`skill/scripts/accounts_feed.py`)
 
