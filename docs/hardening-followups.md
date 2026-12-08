@@ -63,4 +63,11 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - F11: `Counts()` after revocation and the state folder's owner check have no tests.
   - F12 (nits): a 204 reply carries a JSON content type; any `MintTicket` error maps to 409; admin replies are matched by the prefix "error" rather than "error "; assets could be read through `os.OpenRoot`.
   - The lead's fix adds: `main.go` passing the audit log to the API has no test of its own.
+- **Review 133** (review 128's fixes, PASS):
+  - R133-1: the terminal's input path ignores `Touch`'s result; a session ending in the narrow window before `Close` lets one write through. Make `touch` return a bool and refuse when it is false.
+  - R133-2: the JSON refusal test does not cover the bridge's refusals or the gate's 400, 413 and 415.
+  - R133-3: no test that output alone does not refresh idle, or that a resize does.
+  - R133-4: no test of a mismatched peer uid through `handle()`.
+  - R133-5: the gate audit test checks only that something was logged, not the event's kind and reason.
+  - R133-6 (nit): `jsonErrors` has no guard against a second `WriteHeader`.
 
