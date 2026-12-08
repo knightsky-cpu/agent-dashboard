@@ -1,8 +1,21 @@
+// A tab is one machine's shell (T4); its key is "<machine>/<shell>".
+const TAB = /^([A-Za-z0-9-]{1,24})\/(lab-term-[a-z0-9-]{1,32})$/;
+export function tabKey(machine, shell) { return `${machine}/${shell}`; }
+export function parseTab(key) {
+  const m = TAB.exec(String(key));
+  return m ? { machine: m[1], shell: m[2] } : null;
+}
+// Each machine keeps one of six colours.
+export function machineColour(name) {
+  let hash = 0;
+  for (const char of String(name)) hash = (hash + char.charCodeAt(0)) % 6;
+  return hash;
+}
 export class Tabs {
   names = [];
   current = null;
   open(name) {
-    if (!/^lab-term-[a-z0-9-]{1,32}$/.test(name)) return false;
+    if (!parseTab(name)) return false;
     if (!this.names.includes(name)) {
       if (this.names.length === 6) return false;
       this.names.push(name);

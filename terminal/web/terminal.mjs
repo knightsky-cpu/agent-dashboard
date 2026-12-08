@@ -1,5 +1,5 @@
 import { KeyMap } from './keys.mjs';
-import { Tabs, scrollDecision } from './model.mjs';
+import { scrollDecision, parseTab } from './model.mjs';
 
 export const OPTIONS = {
   cursorBlink: true, customGlyphs: true,
@@ -96,10 +96,17 @@ export function viewportBox(viewport, height) {
   return { height: viewport?.height ?? height, top: viewport?.offsetTop ?? 0,
     left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? null };
 }
+// Saved tabs are "<machine>/<shell>" keys; plain shell names saved before T4 are
+// kept so the page can reopen them as the hub's own shells.
 function validTabs(names) {
-  const tabs = new Tabs();
-  if (Array.isArray(names)) for (const name of names) if (typeof name === 'string') tabs.open(name);
-  return tabs.names;
+  const out = [];
+  if (Array.isArray(names)) {
+    for (const name of names) {
+      if (typeof name !== 'string' || out.includes(name) || out.length === 6) continue;
+      if (parseTab(name) || /^lab-term-[a-z0-9-]{1,32}$/.test(name)) out.push(name);
+    }
+  }
+  return out;
 }
 export function readTabs(storage) {
   try { return validTabs(JSON.parse(storage.getItem('terminal-tabs'))); } catch { return []; }
