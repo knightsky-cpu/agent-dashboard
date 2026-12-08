@@ -1,0 +1,296 @@
+// SA1: header controls stay clear of the phone's floating status pill.
+// With safe areas on, the pill covers the corner zone: the top 64 px of the layout viewport, on its right-hand 40%.
+// No interactive control may sit there. Node has no layout engine, so this file reads the shipped sheets through
+// a small cascade (exact selectors, ordered by specificity, media queries evaluated per size) and lays out
+// the two headers from those values. Estimates are lower bounds, so a pass here is conservative.
+// The lead checks the rendered pages in the Duo simulator.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { mount as mountDockModule } from '../../skill/assets/ops/js/dock.js';
+
+const sheet = name => readFileSync(new URL('../../skill/assets/ops/' + name + '.css', import.meta.url), 'utf8');
+const REM = 16;
+const ZONE = Object.freeze({ top: 64, right: 0.4 });
+// Inner portrait, outer, inner landscape (the iPhone Duo) and a desktop window.
+const SIZES = Object.freeze([
+  { w: 382, h: 562, coarse: true }, { w: 669, h: 951, coarse: true },
+  { w: 786, h: 669, coarse: true }, { w: 1440, h: 900, coarse: false },
+]);
+
+// ---------- a small cascade over the shipped sheets ----------
+function splitTop(text, ch) {
+  const out = []; let depth = 0, from = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(' || text[i] === '[') depth++;
+    else if (text[i] === ')' || text[i] === ']') depth--;
+    else if (text[i] === ch && !depth) { out.push(text.slice(from, i)); from = i + 1; }
+  }
+  out.push(text.slice(from));
+  return out.map(s => s.trim()).filter(Boolean);
+}
+function parse(css) {
+  const rules = [];
+  const walk = (text, media) => {
+    let i = 0;
+    while (i < text.length) {
+      const open = text.indexOf('{', i);
+      if (open < 0) break;
+      const head = text.slice(i, open).trim();
+      let depth = 1, j = open + 1;
+      for (; j < text.length && depth; j++) { if (text[j] === '{') depth++; else if (text[j] === '}') depth--; }
+      const body = text.slice(open + 1, j - 1);
+      if (head.startsWith('@media')) walk(body, head.slice(6).trim());
+      else if (!head.startsWith('@')) {
+        const decls = [];
+        for (const d of splitTop(body, ';')) {
+          const c = d.indexOf(':');
+          if (c > 0) decls.push([d.slice(0, c).trim(), d.slice(c + 1).replace(/!important/, '').trim()]);
+        }
+        rules.push({ media, selectors: splitTop(head, ','), decls });
+      }
+      i = j;
+    }
+  };
+  walk(css.replace(/\/\*[\s\S]*?\*\//g, ''), null);
+  return rules;
+}
+function applies(media, size) {
+  if (!media) return true;
+  return splitTop(media, ',').some(part => part.split(/\s+and\s+/).every(f => {
+    const m = /^\(([a-z-]+):([^)]+)\)$/.exec(f.trim());
+    assert.ok(m, 'media feature understood: ' + f);
+    const [, k, v] = m, n = parseFloat(v);
+    if (k === 'max-width') return size.w <= n;
+    if (k === 'min-width') return size.w >= n;
+    if (k === 'max-height') return size.h <= n;
+    if (k === 'min-height') return size.h >= n;
+    if (k === 'pointer') return v === 'coarse' ? size.coarse : !size.coarse;
+    if (k === 'prefers-reduced-motion') return false;
+    assert.fail('media feature understood: ' + f);
+  }));
+}
+// Longhand reads also see their shorthand, in source order.
+const SHORT = {
+  'padding-top': ['padding', v => v[0]],
+  'padding-bottom': ['padding', v => (v.length > 2 ? v[2] : v[0])],
+  'padding-left': ['padding', v => (v.length > 3 ? v[3] : v.length > 1 ? v[1] : v[0])],
+  'row-gap': ['gap', v => v[0]],
+  'flex-basis': ['flex', v => v[2] ?? (v.length === 1 && /^[\d.]+$/.test(v[0]) ? '0%' : 'auto')],
+  'flex-grow': ['flex', v => (/^[\d.]+$/.test(v[0]) ? v[0] : v[0] === 'none' ? '0' : '1')],
+};
+const RULES = parse(['theme', 'chrome', 'dock', 'panels', 'pipeline', 'holo'].map(sheet).join('\n'));
+// selectors: least specific first; the most specific one with a value wins, and within it the last in source.
+function value(selectors, prop, size, fallback) {
+  const short = SHORT[prop];
+  for (const sel of [...selectors].reverse()) {
+    let out;
+    for (const r of RULES) {
+      if (!r.selectors.includes(sel) || !applies(r.media, size)) continue;
+      for (const [p, v] of r.decls) {
+        if (p === prop) out = v;
+        else if (short && p === short[0]) out = short[1](splitTop(v, ' ').flatMap(x => x.split(/\s+/)));
+      }
+    }
+    if (out !== undefined) return out;
+  }
+  return fallback;
+}
+// px for the forms these sheets use: px, rem, env() (no inset, as in a desktop browser), max(), min() and calc().
+function px(v) {
+  let s = String(v).replace(/env\([^,()]+(?:,([^()]+))?\)/g, (_, fb) => fb ? fb.trim() : '0px');
+  s = s.replace(/(-?[\d.]+)rem\b/g, (_, n) => String(n * REM)).replace(/(-?[\d.]+)px\b/g, '$1');
+  s = s.replace(/\bcalc\(/g, '(').replace(/\bmax\(/g, 'Math.max(').replace(/\bmin\(/g, 'Math.min(');
+  assert.match(s, /^(?:[\d.\s+\-*/(),]|Math\.max|Math\.min)*$/, 'a length this test can read: ' + v);
+  return Function('return (' + s + ')')();
+}
+const zoneHit = (r, w) => r.top < ZONE.top && r.bottom > 0 && r.right > w * (1 - ZONE.right) && r.left < w;
+
+// ---------- the Pipeline header (/view/pipeline) ----------
+const P = '.app.view[data-fit="pipeline"]';
+const NAV = ['.pw-views', P + ' .pw-views'];
+const LINK_MIN = 44; // a lower bound for each of the four links' widths
+function pipelineHeader(size) {
+  const padTop = px(value(['.app.view', P], 'padding-top', size));
+  const padSide = px(value(['.app.view', P], 'padding-left', size, '12px'));
+  const hdr = ['.hdr-strip', '.app[data-area="pipeline"] .hdr-strip', P + ' #hdr'];
+  const wrap = value(hdr, 'flex-wrap', size, 'nowrap') === 'wrap';
+  const own = wrap && value(NAV, 'flex-basis', size, 'auto') === '100%';
+  const gap = px(value(NAV, 'gap', size, '0px'));
+  const width = 4 * LINK_MIN + 3 * gap;
+  let top = padTop, left, right;
+  if (own) top += px(value(['.hdr-strip .strip-t', P + ' #hdr .strip-t'], 'min-height', size, '0px')) + px(value(hdr, 'row-gap', size, '0px'));
+  if (value(NAV, 'margin-left', size, '0px') === 'auto') { right = size.w - padSide; left = right - width; }
+  else if (value(NAV, 'justify-content', size, 'normal') === 'center' && own) { left = size.w / 2 - width / 2; right = left + width; }
+  else { left = padSide; right = left + width; }
+  return { top, bottom: top + 36, left, right, own, centred: own && value(NAV, 'justify-content', size) === 'center' };
+}
+
+test('SA1 Pipeline: the view switch and Run Log sit centred on their own line in the header', () => {
+  for (const size of SIZES) {
+    const g = pipelineHeader(size);
+    assert.ok(g.own, size.w + 'x' + size.h + ': the switch takes its own header line');
+    assert.ok(g.centred, size.w + 'x' + size.h + ': the switch is centred');
+    assert.notEqual(value(NAV, 'margin-left', size, '0px'), 'auto', 'nothing pushes the switch right');
+    assert.equal(Math.round((g.left + g.right) / 2), Math.round(size.w / 2));
+  }
+});
+
+test('SA1 Pipeline: no header control lies in the corner zone at the four sizes', () => {
+  for (const size of SIZES) {
+    const g = pipelineHeader(size);
+    assert.ok(!zoneHit(g, size.w), size.w + 'x' + size.h + ': switch at ' + JSON.stringify(g));
+    assert.ok(g.top >= ZONE.top, size.w + 'x' + size.h + ': the switch starts below the zone (' + g.top + ')');
+  }
+});
+
+test('SA1 Pipeline: the header keeps a fixed track that holds both lines, so feed updates never move the board', () => {
+  for (const size of SIZES) {
+    const rows = value(['.app.view', P], 'grid-template-rows', size);
+    const track = /^(\d+)px minmax\(0,1fr\)$/.exec(rows);
+    assert.ok(track, 'a fixed header track: ' + rows);
+    const hdr = ['.hdr-strip', '.app[data-area="pipeline"] .hdr-strip', P + ' #hdr'];
+    assert.equal(px(value(hdr, 'height', size)), +track[1], 'the header fills its track');
+    const line = px(value(['.hdr-strip .strip-t', P + ' #hdr .strip-t'], 'min-height', size, '0px'));
+    assert.equal(line + px(value(hdr, 'row-gap', size)) + 44, +track[1], 'status line, gap and a 44px control line');
+    assert.equal(value(hdr, 'overflow', size), 'hidden');
+  }
+});
+
+// ---------- the Graph header (/view/graph, normal and expanded; /ops expanded) ----------
+const D = '.dock.fill:not([data-state="max"])', X = '.dock[data-state="max"]';
+const CTS_LINE = 15; // the counts' line: their numbers are .9375rem at line-height 1, a lower bound
+const BTN_MIN = 44, SW_MIN = 88; // lower bounds: the expand button and the two-button switch
+// `dock`: the dock's top edge in the viewport. `state`: the selector prefix of that state's rules.
+function graphHeader(size, dockTop, state) {
+  const hd = ['.dk-hd', state + ' .dk-hd'];
+  const padTop = px(value(hd, 'padding-top', size));
+  const gap = px(value(hd, 'row-gap', size));
+  const centred = value(hd, 'justify-content', size, 'normal') === 'center'
+    && value(['.dk-bts', state + ' .dk-bts'], 'margin-left', size, '0px') !== 'auto'
+    && value(['.dk-last', state + ' .dk-last'], 'flex-grow', size, '0') === '0';
+  const order = name => +value(['.dk-' + name, state + ' .dk-' + name], 'order', size, '0');
+  const ctsFirst = value(['.dk-cts', state + ' .dk-cts'], 'width', size, 'auto') === '100%' && order('cts') < order('sw') && order('cts') < order('bts');
+  const brk = value([state + ' .dk-hd::before'], 'flex-basis', size, 'auto') === '100%'
+    && order('cts') < +value([state + ' .dk-hd::before'], 'order', size, '0') && +value([state + ' .dk-hd::before'], 'order', size, '0') < Math.min(order('sw'), order('bts'));
+  let top = dockTop + padTop;
+  if (brk) top += Math.max(CTS_LINE, px(value(['.dk-cts', state + ' .dk-cts'], 'min-height', size, '0px'))) + 2 * gap;
+  else if (ctsFirst) top += CTS_LINE + gap;
+  const width = SW_MIN + BTN_MIN + gap;
+  const left = centred ? size.w / 2 - width / 2 : size.w - width, right = left + width;
+  return { top, bottom: top + BTN_MIN, left, right, centred, twoLines: brk || ctsFirst };
+}
+// The focused graph's page: the app's top padding, the status strip, the grid gap, then the dock's 1px border.
+function graphPageDockTop(size) {
+  const app = ['.app.view', '.app.view.scroll-view'];
+  return px(value(app, 'padding-top', size)) + px(value(['.hdr-strip'], 'height', size)) + px(value(app, 'row-gap', size)) + 1;
+}
+
+test('SA1 Graph: the mode switch, counts and expand button are centred in the header, normal and expanded', () => {
+  for (const size of SIZES) {
+    for (const [state, top] of [[D, graphPageDockTop(size)], [X, 0]]) {
+      const g = graphHeader(size, top, state);
+      assert.ok(g.centred, size.w + 'x' + size.h + ' ' + state + ': centred');
+      assert.equal(Math.round((g.left + g.right) / 2), Math.round(size.w / 2));
+      assert.equal(value(['.dk-cts', state + ' .dk-cts'], 'justify-content', size, 'normal'), 'center', 'the counts are centred');
+    }
+  }
+});
+
+test('SA1 Graph: no header control lies in the corner zone at the four sizes, normal and expanded', () => {
+  for (const size of SIZES) {
+    const normal = graphHeader(size, graphPageDockTop(size), D);
+    assert.ok(!zoneHit(normal, size.w), size.w + 'x' + size.h + ' normal: ' + JSON.stringify(normal));
+    assert.ok(normal.top >= ZONE.top, size.w + 'x' + size.h + ' normal starts below the zone (' + normal.top + ')');
+    const max = graphHeader(size, 0, X);
+    assert.ok(max.twoLines, size.w + 'x' + size.h + ' expanded: the counts line sits above the controls');
+    assert.ok(!zoneHit(max, size.w), size.w + 'x' + size.h + ' expanded: ' + JSON.stringify(max));
+    assert.ok(max.top >= ZONE.top, size.w + 'x' + size.h + ' expanded starts below the zone (' + max.top + ')');
+  }
+});
+
+test('SA1 Graph: Holo and Ring share the header layout, so the expanded view holds in both modes', () => {
+  const layout = /^(?:display|order|flex(?:-[a-z]+)?|width|min-height|height|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?|gap|row-gap|justify-[a-z]+|align-[a-z]+|position|inset|top|left|right)$/;
+  const header = /\.dk-(?:hd|live|tt|sw|cts|last|bts|btn|max|col)\b/;
+  for (const r of RULES) {
+    for (const sel of r.selectors) {
+      if (!/data-mode|data-v=|hv-|rg-/.test(sel) || !header.test(sel)) continue;
+      // The switch's thumb slides by mode; that is drawing, not layout.
+      if (/\.thumb$/.test(sel)) continue;
+      for (const [p] of r.decls) assert.doesNotMatch(p, layout, 'a mode-only header layout rule: ' + sel + ' { ' + p + ' }');
+    }
+  }
+  // The header is built once; switching Holo and Ring changes only data-mode on the dock, so the expanded
+  // header is the same set of rules in both modes. The rules above need its parts to be the header's own flex items.
+  const kids = headerMarkup();
+  for (const part of ['dk-live', 'dk-tt', 'dk-sw', 'dk-cts', 'dk-last', 'dk-bts']) assert.ok(kids.includes(part), part + ' is a direct child of .dk-hd');
+  for (const view of ['graph', 'ops']) {
+    for (const mode of ['holo', 'ring']) {
+      const el = mountDock(view, { state: 'max', mode });
+      assert.equal(el.dataset.state, 'max', view + ' ' + mode);
+      assert.equal(el.dataset.mode, mode, view + ' ' + mode);
+      for (const size of SIZES) {
+        const g = graphHeader(size, 0, '.dock[data-state="' + el.dataset.state + '"]');
+        assert.ok(g.top >= ZONE.top && g.centred && !zoneHit(g, size.w), view + ' ' + mode + ' ' + size.w + 'x' + size.h);
+      }
+    }
+  }
+});
+
+// The classes of .dk-hd's direct children, read from the markup dock.mount() writes.
+function headerMarkup() {
+  let html = '';
+  const el = mountDock('graph', { state: 'expanded', mode: 'holo' }, h => { if (!html) html = h; });
+  assert.ok(el && html.includes('dk-hd'));
+  const kids = [];
+  let depth = 0, at = -1;
+  for (const m of html.matchAll(/<(\/?)([a-z0-9]+)([^>]*?)(\/?)>/gi)) {
+    const [, close, , attrs, self] = m;
+    if (close) { depth--; if (depth === at) at = -1; continue; }
+    const cls = /class="([^"]*)"/.exec(attrs)?.[1] || '';
+    if (at < 0 && /(^|\s)dk-hd(\s|$)/.test(cls)) at = depth;
+    else if (at >= 0 && depth === at + 1) kids.push(...cls.split(/\s+/));
+    if (!self) depth++;
+  }
+  return kids;
+}
+// A minimal stand-in document, as in ops-dom-dock.test.mjs; onHTML sees the markup the dock writes.
+function mountDock(view, ui, onHTML) {
+  const doc = { hidden: true, addEventListener() {}, removeEventListener() {} };
+  const node = () => {
+    const children = new Map();
+    let inner = '';
+    return { ownerDocument: doc, dataset: {}, hidden: false, inert: false, style: { setProperty() {} },
+      getContext() { return null; }, getBoundingClientRect() { return { width: 0, height: 0 }; },
+      get innerHTML() { return inner; }, set innerHTML(v) { inner = v; if (onHTML) onHTML(v); },
+      textContent: '', clientWidth: 0, clientHeight: 0, offsetHeight: 0,
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {}, remove() {},
+      contains(other) { return other === this || [...children.values()].some(n => n.contains(other)); },
+      querySelector(s) { if (!children.has(s)) children.set(s, node()); return children.get(s); },
+      querySelectorAll: () => [], focus() { doc.activeElement = this; } };
+  };
+  const el = node(), header = node(), insp = node();
+  insp.id = 'insp';
+  el.parentElement = { children: [header, el, insp] };
+  doc.body = { append() {} };
+  doc.documentElement = node(); doc.activeElement = header;
+  doc.documentElement.style.removeProperty = () => {};
+  doc.defaultView = { innerWidth: 669, innerHeight: 786, setTimeout: () => 1, clearTimeout() {},
+    scrollTo() {}, addEventListener() {}, removeEventListener() {}, getComputedStyle: () => ({ fontSize: '16px' }) };
+  const handle = mountDockModule(el, { view, ui });
+  handle.render({}, new Set(['ui']));
+  handle.destroy();
+  return el;
+}
+
+test('SA1: tap targets stay at least 44px and the focused graph keeps its header height in normal view', () => {
+  for (const size of SIZES.filter(s => s.coarse)) {
+    // The expand button on the focused graph keeps its 44px box.
+    assert.equal(px(value(['.dk-btn', '.dock.fill .dk-max'], 'min-height', size)), 44);
+    // The normal view moves nothing taller: the header's vertical padding is unchanged in total.
+    const base = ['.dk-hd'], fill = ['.dk-hd', D + ' .dk-hd'];
+    const sum = sel => px(value(sel, 'padding-top', size)) + px(value(sel, 'padding-bottom', size));
+    assert.equal(sum(fill), sum(base), size.w + 'x' + size.h + ': header padding total unchanged');
+  }
+});

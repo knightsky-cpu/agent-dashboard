@@ -164,7 +164,8 @@ test('PW3 busy pods fill in machine colour, waiting pods breathe amber, idle pod
 test('PW3 fixed frame rules exclude feed-dependent sizes, reserve tabs/safe area and reveal focused keyboard entries', () => {
   const css = read('pipeline.css'), main = read('js/main.js');
   const rule = selector => { const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); return new RegExp(escaped + '\\s*\\{([^}]*)\\}').exec(css)?.[1] || ''; };
-  assert.match(rule('.app.view[data-fit="pipeline"]'), /grid-template-rows:44px minmax\(0,1fr\)/);
+  // SA1: a fixed two-line header track (status line, then the view switch clear of the phone's status pill).
+  assert.match(rule('.app.view[data-fit="pipeline"]'), /grid-template-rows:100px minmax\(0,1fr\)/);
   assert.match(rule('.app.view[data-fit="pipeline"]'), /4\.5rem.*safe-area-inset-bottom/);
   assert.match(rule('.app.view[data-fit="pipeline"] .board'), /grid-template-columns:minmax\(0,1fr\)/);
   assert.match(rule('.app.view[data-fit="pipeline"] #pipeline'), /overflow:hidden/);

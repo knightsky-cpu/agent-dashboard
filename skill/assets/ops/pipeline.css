@@ -182,10 +182,15 @@
 
 /* PW3: the focused Pipeline has two viewport tracks. Feed updates only repaint
    the drawing; /ops continues to use the existing natural-height role cards. */
-.app.view[data-fit="pipeline"]{grid-template-columns:minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);padding-top:max(8px,env(safe-area-inset-top,0px));padding-bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}
+.app.view[data-fit="pipeline"]{grid-template-columns:minmax(0,1fr);grid-template-rows:100px minmax(0,1fr);padding-top:max(8px,env(safe-area-inset-top,0px));padding-bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}
 .app.view[data-fit="pipeline"] .board{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100%;min-height:0;overflow:hidden}
 .app.view[data-fit="pipeline"] #pipeline{height:100%;min-height:0;overflow:hidden}
-.app.view[data-fit="pipeline"] #hdr{display:flex;flex-wrap:nowrap;gap:8px;height:44px;min-height:44px;box-sizing:border-box;padding:0;overflow:hidden}
+.app.view[data-fit="pipeline"] #hdr{display:flex;flex-wrap:wrap;justify-content:center;align-content:flex-start;gap:8px;height:100px;min-height:100px;box-sizing:border-box;padding:0;overflow:hidden}
+/* SA1: with safe areas on, the phone's status pill covers the top 64px on the right 40%. The status line fills
+   the top 56px; the view switch and Run Log sit centred on their own line below it, clear of the pill. */
+.app.view[data-fit="pipeline"] #hdr .strip-t{display:inline-flex;align-items:center;min-height:48px}
+.app.view[data-fit="pipeline"] #hdr .clock{margin-left:0}
+.app.view[data-fit="pipeline"] .pw-views{flex:0 0 100%;justify-content:center;margin-left:0}
 .pw-views{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 .pw-views .view-peer{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 8px;border:1px solid var(--edge);border-radius:5px;text-decoration:none;font:600 12px var(--disp);color:var(--ink)}
 .pw-views [aria-current="page"]{color:#050608;background:var(--n1);border-color:var(--n1)}

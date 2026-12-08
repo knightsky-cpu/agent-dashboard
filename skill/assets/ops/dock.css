@@ -26,7 +26,6 @@ html.dk-max .insp{max-height:calc(100vh - 8rem)}
 /* header card: drag handle, live dot, title, Holo | Ring switch, counters, last event, maximise and collapse */
 .dk-hd{flex:none;position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:.4rem .85rem;padding:.72rem .7rem .5rem .85rem;border-bottom:1px solid #1f2850;background:#0b0f26e8}
 .dock[data-state="collapsed"] .dk-hd{border-bottom-color:#1a2147}
-.dock[data-state="max"] .dk-hd{padding-top:.6rem}
 .dk-edge{position:absolute;left:0;right:0;top:0;height:7px;cursor:ns-resize;touch-action:none}
 .dk-grip{position:absolute;z-index:2;left:50%;top:0;transform:translateX(-50%);width:5.5rem;height:.8rem;display:grid;place-items:center;cursor:ns-resize;touch-action:none;border-radius:0 0 6px 6px}
 .dk-grip i{display:block;width:2.8rem;height:5px;border-top:1px solid #4a57a0;border-bottom:1px solid #4a57a0;pointer-events:none}
@@ -221,3 +220,22 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live{transition:none}
 .app.scroll-view>#dock.dock.fill[data-state="max"] .dk-body{flex:1 1 auto;min-height:0;overflow:hidden}
 .app.scroll-view>#dock.dock.fill[data-state="max"] .dk-view{height:100%;min-height:0;overflow:hidden}
 .app.scroll-view>#dock.dock.fill[data-state="max"] .dk-view[data-v="ring"]{height:100%;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}
+
+/* SA1: with safe areas on, the phone's status pill covers the top 64px of the viewport on its right 40%.
+   The focused graph centres its header; its top edge already sits below 64px, and the outer screen puts the counts
+   line above the controls (the same two lines, so the page height is unchanged). The expanded overlay starts at the
+   top edge, so its counts line fills the top and the Holo | Ring switch and buttons sit centred on a second line.
+   Only the visual order changes: the keyboard order follows the markup, as before. */
+.dock.fill:not([data-state="max"]) .dk-hd{justify-content:center}
+.dock.fill:not([data-state="max"]) .dk-cts{justify-content:center}
+.dock.fill:not([data-state="max"]) .dk-last{flex:0 1 auto;max-width:18rem}
+.dock.fill:not([data-state="max"]) .dk-bts{margin-left:0}
+@media (max-width:520px){.dock.fill:not([data-state="max"]) .dk-cts{order:-1}}
+@media (max-width:1180px) and (max-height:700px){.dock.fill:not([data-state="max"]) .dk-hd{padding-top:.72rem;padding-bottom:.25rem}}
+.dock[data-state="max"] .dk-hd{justify-content:center;row-gap:6px;padding-top:10px}
+.dock[data-state="max"] .dk-hd::before{content:"";order:5;flex:0 0 100%;height:0}
+.dock[data-state="max"] .dk-live,.dock[data-state="max"] .dk-tt{order:1}
+.dock[data-state="max"] .dk-cts{order:2;width:auto;min-height:44px;align-items:center;justify-content:center}
+.dock[data-state="max"] .dk-last{order:3;flex:0 1 auto;max-width:18rem}
+.dock[data-state="max"] .dk-sw{order:6}
+.dock[data-state="max"] .dk-bts{order:7;margin-left:0}
