@@ -69,9 +69,12 @@ func TestH5ServeRefusesFolderOwnedByAnother(t *testing.T) {
 	saved := adminOwner
 	t.Cleanup(func() { adminOwner = saved })
 	adminOwner = func() int { return os.Getuid() + 1 }
-	if s, err := Serve("safe/admin.sock", Commands{}); err == nil {
-		s.Close()
-		t.Fatal("a folder owned by another user was accepted")
+	// The refusal must be the owner check's own, not a sandbox's EPERM.
+	if s, err := Serve("safe/admin.sock", Commands{}); err == nil || !strings.Contains(err.Error(), "owned by this user") {
+		if s != nil {
+			s.Close()
+		}
+		t.Fatal("a folder owned by another user was not refused by the owner check", err)
 	}
 	if _, err := os.Lstat("safe/admin.sock"); err == nil {
 		t.Fatal("a socket was made in a refused folder")
