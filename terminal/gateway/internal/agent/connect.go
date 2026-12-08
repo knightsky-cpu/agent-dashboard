@@ -1,0 +1,266 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/shells"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	handshakeTimeout = 10 * time.Second
+	writeTimeout     = 10 * time.Second
+	maxID            = 128
+	// closeWindow bounds a close handshake with a peer that stops answering.
+	closeWindow = time.Second
+)
+
+var errRefused = errors.New("the hub sent a frame the protocol refuses")
+
+// Run keeps one control connection to the hub until ctx ends, dialling again
+// with backoff (1 s doubling to 60 s, jittered) whenever it drops. It returns
+// nil once ctx ends and every stream it opened has closed.
+func (a *Agent) Run(ctx context.Context) error {
+	if a.config.Shells == nil {
+		return errors.New("agent: shells are required to run")
+	}
+	defer a.streams.Wait()
+	for attempt := 0; ; {
+		ready, err := a.session(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if ready {
+			attempt = 0
+		}
+		delay := a.backoff(attempt)
+		if attempt < 64 {
+			attempt++
+		}
+		a.config.Log(fmt.Sprintf("hub connection ended (%v); retrying in %s", err, delay.Round(time.Millisecond)))
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}
+
+// backoff is MinBackoff doubled per attempt, capped at MaxBackoff, less a
+// random share of up to half of it.
+func (a *Agent) backoff(attempt int) time.Duration {
+	d := a.config.MaxBackoff
+	if attempt < 32 {
+		if x := a.config.MinBackoff << attempt; x > 0 && x < d {
+			d = x
+		}
+	}
+	if half := int64(d / 2); half > 0 {
+		d -= time.Duration(a.config.Jitter(half))
+	}
+	return d
+}
+
+func (a *Agent) dial(ctx context.Context, path string) (*websocket.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, "wss://"+a.host+path, &websocket.DialOptions{
+		HTTPClient: a.config.Client, HTTPHeader: http.Header{"Origin": {a.origin}}, CompressionMode: websocket.CompressionDisabled})
+	if err != nil {
+		return nil, errors.New("cannot reach the hub")
+	}
+	c.SetReadLimit(agentproto.MaxFrame)
+	return c, nil
+}
+
+// same reports whether f carries exactly the fields of want: anything extra is refused.
+func same(f, want agentproto.Frame) bool {
+	return bytes.Equal(agentproto.Encode(f), agentproto.Encode(want))
+}
+
+// readFrame reads one strict JSON text frame within the handshake time.
+func readFrame(ctx context.Context, c *websocket.Conn) (agentproto.Frame, error) {
+	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	kind, b, err := c.Read(ctx)
+	if err != nil {
+		return agentproto.Frame{}, err
+	}
+	if kind != websocket.MessageText {
+		return agentproto.Frame{}, errRefused
+	}
+	f, err := agentproto.Decode(b)
+	if err != nil {
+		return agentproto.Frame{}, errRefused
+	}
+	return f, nil
+}
+
+// answer reads the hub's challenge and sends this agent's signed answer: a
+// hello for the control connection, a stream frame for a stream.
+func (a *Agent) answer(ctx context.Context, c *websocket.Conn, p agentproto.Purpose, stream string) error {
+	f, err := readFrame(ctx, c)
+	if err != nil {
+		return err
+	}
+	ch, ok := decode(f.Challenge)
+	if !same(f, agentproto.Frame{Type: "challenge", Challenge: f.Challenge}) || !ok || len(ch) != 32 {
+		return errRefused
+	}
+	sig, err := a.sign(p, ch, stream)
+	if err != nil {
+		return errRefused
+	}
+	reply := agentproto.Frame{Type: "hello", Machine: a.config.Machine, Signature: sig}
+	if p == agentproto.Stream {
+		reply = agentproto.Frame{Type: "stream", Machine: a.config.Machine, Stream: stream, Signature: sig}
+	}
+	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	return c.Write(wctx, websocket.MessageText, agentproto.Encode(reply))
+}
+
+// session is one control connection: handshake, then requests until either
+// side ends it. ready reports whether the hub accepted this agent.
+func (a *Agent) session(ctx context.Context) (ready bool, err error) {
+	c, err := a.dial(ctx, "/agent/connect")
+	if err != nil {
+		return false, err
+	}
+	defer c.CloseNow()
+	if err := a.answer(ctx, c, agentproto.Connect, ""); err != nil {
+		if errors.Is(err, errRefused) {
+			c.Close(websocket.StatusPolicyViolation, "")
+		}
+		return false, err
+	}
+	f, err := readFrame(ctx, c)
+	if err == nil && !same(f, agentproto.Frame{Type: "ready"}) {
+		err = errRefused
+	}
+	if err != nil {
+		if errors.Is(err, errRefused) {
+			c.Close(websocket.StatusPolicyViolation, "")
+		}
+		return false, err
+	}
+	a.config.Log("connected to the hub")
+
+	// The read loop's context is not ctx: cancelling a Read drops the
+	// connection without a close frame, and stopping should say going-away.
+	conn, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan struct{})
+	defer close(stopped)
+	go func() {
+		select {
+		case <-ctx.Done():
+			closeWithin(c, websocket.StatusGoingAway, cancel)
+		case <-stopped:
+		}
+	}()
+	var handlers sync.WaitGroup
+	defer handlers.Wait()
+	defer cancel()
+	for {
+		kind, b, err := c.Read(conn)
+		if err != nil {
+			return true, err
+		}
+		f, derr := agentproto.Decode(b)
+		if kind != websocket.MessageText || derr != nil {
+			c.Close(websocket.StatusPolicyViolation, "")
+			return true, errRefused
+		}
+		switch f.Type {
+		case "list", "create", "end", "attach":
+		default:
+			continue // not a request: nothing to do
+		}
+		if f.ID == "" || len(f.ID) > maxID {
+			continue // nothing to answer to
+		}
+		handlers.Add(1)
+		go func() {
+			defer handlers.Done()
+			res := a.handle(conn, ctx, f)
+			wctx, wcancel := context.WithTimeout(conn, writeTimeout)
+			defer wcancel()
+			_ = c.Write(wctx, websocket.MessageText, agentproto.Encode(res))
+		}()
+	}
+}
+
+// handle answers one request. conn ends with the control connection; run is
+// the agent's lifetime, which a stream outlives the connection under.
+func (a *Agent) handle(conn, run context.Context, f agentproto.Frame) agentproto.Frame {
+	res := agentproto.Frame{Type: "result", ID: f.ID}
+	fail := func(code string) agentproto.Frame { res.Error = code; return res }
+	m := a.config.Shells
+	switch f.Type {
+	case "list":
+		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID}) {
+			return fail("bad_request")
+		}
+		list, err := m.List(conn)
+		if err != nil {
+			return fail(code(err))
+		}
+		for _, s := range list {
+			res.Shells = append(res.Shells, agentproto.Shell{Name: s.Name, Attached: s.Attached})
+		}
+		return res
+	case "create":
+		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name}) || (f.Name != "" && !shells.Valid(f.Name)) {
+			return fail("bad_request")
+		}
+		name, err := m.Create(conn, f.Name)
+		if err != nil {
+			return fail(code(err))
+		}
+		res.Name = name
+		return res
+	case "end":
+		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name}) || !shells.Valid(f.Name) {
+			return fail("bad_request")
+		}
+		if err := m.End(conn, f.Name); err != nil {
+			return fail(code(err))
+		}
+		return res
+	case "attach":
+		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, Stream: f.Stream}) || !shells.Valid(f.Name) || !agentproto.ValidStream(f.Stream) {
+			return fail("bad_request")
+		}
+		if !m.Exists(conn, f.Name) {
+			return fail("not_found")
+		}
+		if err := a.attach(conn, run, f.Name, f.Stream); err != nil {
+			return fail("unavailable")
+		}
+		return res
+	}
+	return fail("bad_request")
+}
+
+func code(err error) string {
+	switch {
+	case errors.Is(err, shells.ErrName):
+		return "bad_request"
+	case errors.Is(err, shells.ErrLimit):
+		return "limit"
+	case errors.Is(err, shells.ErrNotFound):
+		return "not_found"
+	}
+	return "unavailable"
+}

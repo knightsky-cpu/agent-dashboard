@@ -1,0 +1,314 @@
+package agent
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/agentproto"
+
+	"github.com/coder/websocket"
+)
+
+// fakeHub is an in-process stand-in for the hub's /agent/* routes. It plays
+// the hub's side of the protocol exactly and checks every agent message.
+type fakeHub struct {
+	t      *testing.T
+	server *httptest.Server
+	origin string
+
+	mu        sync.Mutex
+	code      string
+	machine   string
+	pending   map[string]*ecdsa.PublicKey // enroll challenge -> key
+	enrolled  *ecdsa.PublicKey
+	requests  []*http.Request
+	enrollBad string // non-empty: /agent/enroll answers this raw body
+
+	// connect: each verified control connection, after "ready" was sent.
+	controls chan *hubConn
+	// every hello frame as received, valid or not.
+	hellos chan agentproto.Frame
+	// stream: each verified stream connection.
+	streams chan *hubStream
+	// connectHook, when set, replaces the challenge/hello exchange.
+	connectHook func(c *websocket.Conn, r *http.Request)
+	// refuseStreams makes /agent/stream answer 503.
+	refuseStreams atomic.Bool
+	// done ends every handler still holding a connection, at cleanup.
+	done chan struct{}
+}
+
+type hubConn struct {
+	c   *websocket.Conn
+	ctx context.Context
+}
+
+type hubStream struct {
+	c     *websocket.Conn
+	ctx   context.Context
+	frame agentproto.Frame
+}
+
+func newKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+		t.Skip("sandbox denies loopback listener; the lead must run the fake-hub tests")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func startHub(t *testing.T) *fakeHub {
+	t.Helper()
+	h := &fakeHub{t: t, code: "12345678", machine: "alpha", pending: map[string]*ecdsa.PublicKey{},
+		controls: make(chan *hubConn, 8), hellos: make(chan agentproto.Frame, 8), streams: make(chan *hubStream, 8), done: make(chan struct{})}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /agent/enroll", h.enroll)
+	mux.HandleFunc("POST /agent/enroll/finish", h.finish)
+	mux.HandleFunc("GET /agent/connect", h.connect)
+	mux.HandleFunc("GET /agent/stream", h.stream)
+	h.server = &httptest.Server{Listener: listen(t), Config: &http.Server{Handler: mux}}
+	h.server.StartTLS()
+	h.origin = h.server.URL
+	t.Cleanup(h.server.Close)
+	t.Cleanup(func() { close(h.done) }) // runs first: handlers return, then the server closes
+	return h
+}
+
+func (h *fakeHub) config(k *ecdsa.PrivateKey) Config {
+	return Config{Hub: h.origin, Machine: "alpha", Key: k, Client: h.server.Client()}
+}
+
+func (h *fakeHub) checkHeaders(w http.ResponseWriter, r *http.Request) bool {
+	h.mu.Lock()
+	h.requests = append(h.requests, r)
+	h.mu.Unlock()
+	if o := r.Header.Values("Origin"); len(o) != 1 || o[0] != h.origin {
+		h.t.Errorf("%s: Origin %q, want exactly %q", r.URL.Path, o, h.origin)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+	if r.Method == http.MethodPost && r.Header.Get("Content-Type") != "application/json" {
+		h.t.Errorf("%s: Content-Type %q", r.URL.Path, r.Header.Get("Content-Type"))
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func decodeStrict(r *http.Request, v any) error {
+	d := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4096))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil || d.More() {
+		return errors.New("bad body")
+	}
+	return nil
+}
+
+func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
+func unb64(s string) []byte {
+	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	if err != nil || b64(b) != s {
+		return nil
+	}
+	return b
+}
+
+func (h *fakeHub) enroll(w http.ResponseWriter, r *http.Request) {
+	if !h.checkHeaders(w, r) {
+		return
+	}
+	var body struct {
+		Code      string `json:"code"`
+		Machine   string `json:"machine"`
+		PublicKey string `json:"publicKey"`
+	}
+	if err := decodeStrict(r, &body); err != nil {
+		h.t.Error("enroll body", err)
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if body.Code != h.code || body.Machine != h.machine {
+		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+		return
+	}
+	pub, err := agentproto.PublicKey(unb64(body.PublicKey))
+	if err != nil {
+		h.t.Error("enroll public key", err)
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if h.enrollBad != "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(h.enrollBad))
+		return
+	}
+	ch := make([]byte, 32)
+	rand.Read(ch)
+	h.pending[b64(ch)] = pub
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"challenge": b64(ch)})
+}
+
+func (h *fakeHub) finish(w http.ResponseWriter, r *http.Request) {
+	if !h.checkHeaders(w, r) {
+		return
+	}
+	var body struct {
+		Challenge string `json:"challenge"`
+		Signature string `json:"signature"`
+	}
+	if err := decodeStrict(r, &body); err != nil {
+		h.t.Error("finish body", err)
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	pub := h.pending[body.Challenge]
+	delete(h.pending, body.Challenge)
+	msg, err := agentproto.Message(agentproto.Enroll, h.origin, h.machine, unb64(body.Challenge), "")
+	if pub == nil || err != nil || !agentproto.Verify(pub, msg, unb64(body.Signature)) {
+		h.t.Error("enroll signature does not verify")
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	h.enrolled = pub
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *fakeHub) accept(w http.ResponseWriter, r *http.Request) *websocket.Conn {
+	if !h.checkHeaders(w, r) {
+		return nil
+	}
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		h.t.Error("accept", err)
+		return nil
+	}
+	return c
+}
+
+// challenge sends a fresh challenge and reads the agent's one answer frame.
+func challenge(ctx context.Context, c *websocket.Conn) ([]byte, agentproto.Frame, error) {
+	ch := make([]byte, 32)
+	rand.Read(ch)
+	if err := c.Write(ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "challenge", Challenge: b64(ch)})); err != nil {
+		return nil, agentproto.Frame{}, err
+	}
+	kind, b, err := c.Read(ctx)
+	if err != nil || kind != websocket.MessageText {
+		return nil, agentproto.Frame{}, errors.New("no text answer")
+	}
+	f, err := agentproto.Decode(b)
+	return ch, f, err
+}
+
+func (h *fakeHub) connect(w http.ResponseWriter, r *http.Request) {
+	c := h.accept(w, r)
+	if c == nil {
+		return
+	}
+	defer c.CloseNow()
+	if h.connectHook != nil {
+		h.connectHook(c, r)
+		<-h.done
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	ch, f, err := challenge(ctx, c)
+	if err != nil {
+		h.t.Error("hello", err)
+		return
+	}
+	h.hellos <- f
+	h.mu.Lock()
+	pub := h.enrolled
+	h.mu.Unlock()
+	msg, err := agentproto.Message(agentproto.Connect, h.origin, h.machine, ch, "")
+	if f.Type != "hello" || f.Machine != h.machine || pub == nil || err != nil || !agentproto.Verify(pub, msg, unb64(f.Signature)) {
+		c.Close(websocket.StatusPolicyViolation, "")
+		return
+	}
+	if err := c.Write(ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ready"})); err != nil {
+		return
+	}
+	h.controls <- &hubConn{c: c, ctx: ctx}
+	<-h.done // the test owns the connection until cleanup
+}
+
+func (h *fakeHub) stream(w http.ResponseWriter, r *http.Request) {
+	if h.refuseStreams.Load() {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	c := h.accept(w, r)
+	if c == nil {
+		return
+	}
+	defer c.CloseNow()
+	ctx := r.Context()
+	ch, f, err := challenge(ctx, c)
+	if err != nil {
+		h.t.Error("stream answer", err)
+		return
+	}
+	h.mu.Lock()
+	pub := h.enrolled
+	h.mu.Unlock()
+	msg, err := agentproto.Message(agentproto.Stream, h.origin, h.machine, ch, f.Stream)
+	if f.Type != "stream" || f.Machine != h.machine || pub == nil || err != nil || !agentproto.Verify(pub, msg, unb64(f.Signature)) {
+		h.t.Error("stream signature does not verify")
+		c.Close(websocket.StatusPolicyViolation, "")
+		return
+	}
+	h.streams <- &hubStream{c: c, ctx: ctx, frame: f}
+	<-h.done // the test owns the connection until cleanup
+}
+
+// enrollKey marks k as enrolled for this hub, as a finished enrollment would.
+func (h *fakeHub) enrollKey(k *ecdsa.PrivateKey) {
+	h.mu.Lock()
+	h.enrolled = &k.PublicKey
+	h.mu.Unlock()
+}
+
+func waitFor[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
