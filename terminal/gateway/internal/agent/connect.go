@@ -246,6 +246,11 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 	var handlers sync.WaitGroup
 	defer handlers.Wait()
 	defer cancel()
+	handlers.Add(1)
+	go func() {
+		defer handlers.Done()
+		a.heartbeat(conn, c, raw)
+	}()
 	slots := make(chan struct{}, maxHandlers)
 	for {
 		kind, b, err := c.Read(conn)
@@ -283,6 +288,34 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 			defer wcancel()
 			_ = c.Write(wctx, websocket.MessageText, agentproto.Encode(res))
 		}()
+	}
+}
+
+// heartbeat pings the hub every PingInterval until conn ends. A pong later
+// than PingTimeout means the link is gone even if the transport looks open
+// (a hub restarted behind a relayed path): the connection is dropped at
+// once, which ends the read loop, and Run dials again. The pong is read by
+// the session's read loop, which is always running while conn lasts.
+func (a *Agent) heartbeat(conn context.Context, c *websocket.Conn, raw *rawConns) {
+	tick := time.NewTicker(a.config.PingInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-conn.Done():
+			return
+		case <-tick.C:
+		}
+		ctx, cancel := context.WithTimeout(conn, a.config.PingTimeout)
+		err := c.Ping(ctx)
+		cancel()
+		if conn.Err() != nil {
+			return // the session is already ending
+		}
+		if err != nil {
+			a.config.Log("the hub did not answer a ping")
+			drop(c, raw)
+			return
+		}
 	}
 }
 

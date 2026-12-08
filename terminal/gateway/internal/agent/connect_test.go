@@ -519,3 +519,60 @@ func TestNotReadyRefused(t *testing.T) {
 		})
 	}
 }
+
+// A hub that took the agent ("ready") but no longer answers on the link, as
+// after a restart behind a relayed path, is noticed by the heartbeat: the
+// agent drops the connection and dials again within one interval and timeout.
+func TestSilentHubIsDropped(t *testing.T) {
+	h := startHub(t)
+	const interval, timeout = 200 * time.Millisecond, 200 * time.Millisecond
+	runAgent(t, h, func(c *Config) { c.PingInterval, c.PingTimeout = interval, timeout })
+	waitFor(t, h.controls, "control connection") // the hub never reads it: no pong comes back
+	started := time.Now()
+	waitFor(t, h.controls, "control connection after the silent one")
+	// One interval and one timeout, plus the test agent's backoff and slack.
+	if d := time.Since(started); d > interval+timeout+500*time.Millisecond {
+		t.Fatalf("reconnected only after %v", d)
+	}
+}
+
+// A hub that answers pings keeps the connection: no reconnect, requests work.
+func TestAnsweringHubIsKept(t *testing.T) {
+	h := startHub(t)
+	runAgent(t, h, func(c *Config) { c.PingInterval, c.PingTimeout = 50*time.Millisecond, 100*time.Millisecond })
+	hc := waitFor(t, h.controls, "control connection")
+	frames := make(chan agentproto.Frame, 8)
+	go func() {
+		// Reading answers the agent's pings.
+		for {
+			_, b, err := hc.c.Read(hc.ctx)
+			if err != nil {
+				close(frames)
+				return
+			}
+			if f, err := agentproto.Decode(b); err == nil {
+				frames <- f
+			}
+		}
+	}()
+	select {
+	case <-h.controls:
+		t.Fatal("the agent dropped a hub that answers its pings")
+	case <-time.After(time.Second):
+	}
+	send(t, hc, agentproto.Frame{Type: "list", ID: "after-pings"})
+	if f := waitFor(t, frames, "list result"); f.ID != "after-pings" || f.Error != "" {
+		t.Fatalf("after pings: %+v", f)
+	}
+}
+
+// The heartbeat defaults: a ping every 15 s, answered within 10 s.
+func TestHeartbeatDefaults(t *testing.T) {
+	a, err := New(Config{Hub: "https://hub.example", Machine: "alpha", Key: newKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.config.PingInterval != 15*time.Second || a.config.PingTimeout != 10*time.Second {
+		t.Fatal("heartbeat", a.config.PingInterval, a.config.PingTimeout)
+	}
+}
