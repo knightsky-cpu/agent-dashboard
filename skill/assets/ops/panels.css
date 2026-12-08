@@ -155,6 +155,13 @@ html .side.compact{display:flex}
 .app[data-area="pipeline"] .hdr-strip,.app[data-area="runlog"] .hdr-strip{height:auto;min-height:44px}
 .hdr-strip .view-peer{display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;min-height:44px;padding:.35rem .5rem;border:1px solid var(--edge);border-radius:4px;background:var(--panel);color:var(--ink);font:600 .75rem var(--disp);text-decoration:none}
 .hdr-strip .view-peer:focus-visible,.side [data-log-new]:focus-visible{outline:2px solid var(--n1);outline-offset:-2px}
+/* SA1 item 5: with safe areas on, the phone's status pill covers the top 64px on the right 40%. The Run Log strip's
+   status line fills the top 56px; the Pipeline link sits centred on a line of its own below it (visual order only). */
+.app[data-area="runlog"] .hdr-strip{flex-wrap:wrap;justify-content:center;align-content:flex-start;row-gap:4px}
+.app[data-area="runlog"] .hdr-strip .strip-t{display:inline-flex;align-items:center;min-height:48px}
+.app[data-area="runlog"] .hdr-strip .clock{margin-left:0}
+.app[data-area="runlog"] .hdr-strip::after{content:"";order:1;flex:0 0 100%;height:0}
+.app[data-area="runlog"] .hdr-strip .view-peer{order:2}
 @media (max-width:519.98px){
   .app[data-area="runlog"] .hdr-strip .strip-n,.app[data-area="pipeline"] .hdr-strip .strip-n{display:none}
 }

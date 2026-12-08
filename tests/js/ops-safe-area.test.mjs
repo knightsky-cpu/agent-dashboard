@@ -75,6 +75,7 @@ const SHORT = {
   'padding-top': ['padding', v => v[0]],
   'padding-bottom': ['padding', v => (v.length > 2 ? v[2] : v[0])],
   'padding-left': ['padding', v => (v.length > 3 ? v[3] : v.length > 1 ? v[1] : v[0])],
+  'padding-right': ['padding', v => (v.length > 1 ? v[1] : v[0])],
   'row-gap': ['gap', v => v[0]],
   'flex-basis': ['flex', v => v[2] ?? (v.length === 1 && /^[\d.]+$/.test(v[0]) ? '0%' : 'auto')],
   'flex-grow': ['flex', v => (/^[\d.]+$/.test(v[0]) ? v[0] : v[0] === 'none' ? '0' : '1')],
@@ -154,6 +155,43 @@ test('SA1 Pipeline: the header keeps a fixed track that holds both lines, so fee
     const line = px(value(['.hdr-strip .strip-t', P + ' #hdr .strip-t'], 'min-height', size, '0px'));
     assert.equal(line + px(value(hdr, 'row-gap', size)) + 44, +track[1], 'status line, gap and a 44px control line');
     assert.equal(value(hdr, 'overflow', size), 'hidden');
+  }
+});
+
+// ---------- the Run Log strip (/view/runlog): its one "Pipeline" link (brief item 5) ----------
+const RL = '.app.view[data-fit="runlog"]', RS = '.app[data-area="runlog"] .hdr-strip';
+const RL_STRIP = ['.hdr-strip', RS], RL_LINK = ['.hdr-strip .view-peer', RS + ' .view-peer'], RL_BREAK = [RS + '::after'];
+function runlogHeader(size) {
+  const padTop = px(value(['.app.view', RL], 'padding-top', size));
+  const padRight = px(value(['.app.view', RL], 'padding-right', size));
+  const wrap = value(RL_STRIP, 'flex-wrap', size, 'nowrap') === 'wrap';
+  const brkOrder = +value(RL_BREAK, 'order', size, '0'), linkOrder = +value(RL_LINK, 'order', size, '0');
+  const own = wrap && value(RL_BREAK, 'flex-basis', size, 'auto') === '100%' && brkOrder > 0 && linkOrder > brkOrder;
+  const centred = own && value(RL_STRIP, 'justify-content', size, 'normal') === 'center'
+    && value(RL_LINK, 'margin-left', size, '0px') !== 'auto';
+  const width = LINK_MIN, gap = px(value(RL_STRIP, 'row-gap', size, '0px'));
+  // On one line the link is the strip's last item, pushed right by the clock's auto margin.
+  const top = own ? padTop + px(value(['.hdr-strip .strip-t', RS + ' .strip-t'], 'min-height', size, '0px')) + 2 * gap : padTop;
+  const left = centred ? size.w / 2 - width / 2 : size.w - padRight - width;
+  return { top, bottom: top + 44, left, right: left + width, own, centred };
+}
+
+test('SA1 Run Log: the Pipeline link sits centred on its own line in the strip', () => {
+  for (const size of SIZES) {
+    const g = runlogHeader(size);
+    assert.ok(g.own, size.w + 'x' + size.h + ': the link takes its own strip line');
+    assert.ok(g.centred, size.w + 'x' + size.h + ': the link is centred');
+    assert.notEqual(value(['.hdr-strip .clock', RS + ' .clock'], 'margin-left', size, '0px'), 'auto', 'the clock no longer pushes the line right');
+    assert.equal(Math.round((g.left + g.right) / 2), Math.round(size.w / 2));
+  }
+});
+
+test('SA1 Run Log: no strip control lies in the corner zone at the four sizes; the link keeps 44px', () => {
+  for (const size of SIZES) {
+    const g = runlogHeader(size);
+    assert.ok(!zoneHit(g, size.w), size.w + 'x' + size.h + ': link at ' + JSON.stringify(g));
+    assert.ok(g.top >= ZONE.top, size.w + 'x' + size.h + ': the link starts below the zone (' + g.top + ')');
+    assert.equal(px(value(RL_LINK, 'min-height', size)), 44, 'tap target');
   }
 });
 
