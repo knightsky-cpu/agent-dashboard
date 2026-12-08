@@ -190,3 +190,12 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
   - `agentproto.go:128` uses `d.More()`, which accepts a trailing `}` or `]` after a valid frame;
   - `cmd/labterm --machine` defaults to `os.Hostname()`, which may not fit the page's tab-key pattern (the live hub passes `--machine`);
   - review 127 F9: audits still run after a seam panics inside the borrow.
+
+## Header controls clear of the status pill, SA1 (`skill/assets/ops/{pipeline,dock,panels}.css`; page-only bar)
+
+- **Reviews 172 and 173** (172 FAIL on B1, the Run Log strip wrapping, fixed in 1cf4fef; 173 PASS):
+  - M3: some layout-model mutants survive: `.strip-t` given `flex:1 0 100%`, `#hdr` set to row-reverse, `.dk-tt` on its own line in the expanded view, `.stl` given `flex:1 1 auto`, and `white-space:normal` on status items.
+  - M2 (older than SA1): the Pipeline view links are 36 px tall; the /ops expanded Restore and Collapse buttons are 30×27; Holo and Ring are 26 px.
+  - N1: the Graph maximise button clears the corner zone by about 1 px at the short sizes.
+  - N2: the /ops main header's Accounts chip and links sit in the corner zone at 1440 wide; the brief did not cover it.
+  - M4 (owner's call): the Run Log page now hides "updated … ago" at 700 px and below, as the Pipeline page does.
