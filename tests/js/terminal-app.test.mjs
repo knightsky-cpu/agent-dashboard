@@ -340,3 +340,36 @@ test('a double tap requests one pairing code', async () => {
   mint.resolve(); await first; await second;
   assert.equal(f.calls.filter(c => c[0] === 'mint').length, 1);
 });
+
+// Review 136 fixes.
+test('an unlock is never asked for once the panel or the page is gone', async () => {
+  for (const leave of ['close', 'switch', 'pagehide']) {
+    const mint = later();
+    const f = fixture({ mintNeedsUnlock: true, hold: { mint: mint.promise } }); await f.app.start(); await f.app.devices();
+    const pending = button(f.nodes['panel-body'], 'Show pairing code').click();
+    await settle();
+    if (leave === 'close') f.app.closePanel(); else if (leave === 'switch') await f.app.picker(); else f.events.pagehide();
+    mint.resolve(); await pending;
+    assert.equal(f.calls.filter(c => c[0] === 'unlock').length, 0, leave);
+  }
+});
+
+test('leaving the page closes the panel so no stale code is shown on return', async () => {
+  const f = fixture(); await f.app.start(); await f.app.devices();
+  await button(f.nodes['panel-body'], 'Show pairing code').click();
+  f.events.pagehide();
+  assert.equal(f.nodes.panel.hidden, true);
+});
+
+test('a reopened devices panel can show a code while an abandoned request is still out', async () => {
+  const mint = later();
+  const f = fixture({ hold: { mint: mint.promise } }); await f.app.start(); await f.app.devices();
+  const first = button(f.nodes['panel-body'], 'Show pairing code').click();
+  await settle();
+  f.app.closePanel(); await f.app.devices();
+  const second = button(f.nodes['panel-body'], 'Show pairing code').click();
+  mint.resolve(); await first; await second;
+  assert.equal(f.calls.filter(c => c[0] === 'mint').length, 2);
+  assert.match(descendants(f.nodes['panel-body']).map(c => c.textContent).join(' '), /123 456/);
+  assert.equal(f.timers.size, 1);
+});

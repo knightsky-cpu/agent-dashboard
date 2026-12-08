@@ -10,7 +10,7 @@ export class TerminalApp {
     Object.assign(this, { document, window, api, storage, confirm, createPane, makeConnection, now });
     this.pairTimer = null;
     this.panelGen = 0;
-    this.minting = false;
+    this.mintingGen = null;
     this.tabs = new Tabs();
     this.panes = new Map();
     this.saved = readTabs(storage);
@@ -82,6 +82,7 @@ export class TerminalApp {
     this.epoch++;
     this.panelGen++;
     this.stopPairTimer();
+    this.$('panel').hidden = true;
     this.mode = 'suspended';
     for (const { pane, host } of this.panes.values()) { pane.dispose(); host.remove(); }
     this.panes.clear();
@@ -256,10 +257,12 @@ export class TerminalApp {
       this.button('Show pairing code', () => this.pairCode(pairing)));
     body.append(this.element('h3', 'Pair a device'), pairing);
   }
+  // One request per panel: a double tap is dropped, but a reopened panel is not.
   async pairCode(pairing) {
-    if (this.minting) return;
-    this.minting = true;
-    try { await this.showPairCode(pairing); } finally { this.minting = false; }
+    const gen = this.panelGen;
+    if (this.mintingGen === gen) return;
+    this.mintingGen = gen;
+    try { await this.showPairCode(pairing); } finally { if (this.mintingGen === gen) this.mintingGen = null; }
   }
   async showPairCode(pairing) {
     const epoch = this.epoch, gen = this.panelGen;
@@ -268,6 +271,7 @@ export class TerminalApp {
     let minted;
     try { minted = await this.api.mintPairing(); } catch (error) {
       if (error?.code !== 'stepup_required') throw error;
+      if (!current()) return;
       // Unlock in place so the open terminals stay attached.
       await this.api.unlock();
       if (!current()) return;
