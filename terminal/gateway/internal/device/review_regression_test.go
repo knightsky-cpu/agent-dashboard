@@ -306,6 +306,11 @@ func collectVerifierCodes(t testing.TB, file *ast.File, codes map[string]bool) {
 			if !ok || name.Name != "Error" {
 				return true
 			}
+			if len(x.Elts) == 1 {
+				if _, keyed := x.Elts[0].(*ast.KeyValueExpr); !keyed {
+					expression = x.Elts[0]
+				}
+			}
 			for _, element := range x.Elts {
 				if kv, ok := element.(*ast.KeyValueExpr); ok {
 					if field, ok := kv.Key.(*ast.Ident); ok && field.Name == "Code" {
@@ -327,14 +332,14 @@ func collectVerifierCodes(t testing.TB, file *ast.File, codes map[string]bool) {
 
 func TestVerifierCodeCollectorIncludesDirectErrorLiterals(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", `package webauthn
- func sample(code string) { fail("call"); _ = Error{Code: "direct"}; _ = &Error{Code: "pointer"}; _ = Error{Code: code} }
+ func sample(code string) { fail("call"); _ = Error{Code: "direct"}; _ = &Error{Code: "pointer"}; _ = Error{Code: code}; _ = Error{"positional"}; _ = &Error{"positional-pointer"}; _ = Error{code} }
  `, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	codes := map[string]bool{}
 	collectVerifierCodes(t, file, codes)
-	if !reflect.DeepEqual(codes, map[string]bool{"call": true, "direct": true, "pointer": true}) {
+	if !reflect.DeepEqual(codes, map[string]bool{"call": true, "direct": true, "pointer": true, "positional": true, "positional-pointer": true}) {
 		t.Fatal("code vocabulary omitted construction forms", codes)
 	}
 }
@@ -361,5 +366,38 @@ func TestDistinctDeviceKeysWithSameXCoordinate(t *testing.T) {
 			t.Fatal("distinct key cannot step up", err)
 		}
 		s = next
+	}
+}
+
+// Register only one point: accepting its unregistered negation would let a
+// different private key authenticate merely because the X coordinates match.
+func TestDeviceKeyStepUpRefusesUnregisteredNegatedPoint(t *testing.T) {
+	f := setup(t)
+	_, s := enroll(t, f, 1)
+	s = step(t, f, s, 1, 1)
+	addKey(t, f, s.ID, 8)
+	negative := key(8)
+	negative.D.Sub(negative.Curve.Params().N, negative.D)
+	negative.Y.Sub(negative.Curve.Params().P, negative.Y)
+	ch := challenge(t, f.r, Binding{SessionID: s.ID}, DeviceKey)
+	pub := elliptic.Marshal(negative.Curve, negative.X, negative.Y)
+	proof := sign(negative, keyMessage("assert", ch))
+	hash := sha256.Sum256(keyMessage("assert", ch))
+	if !ecdsa.VerifyASN1(&negative.PublicKey, hash[:], proof) {
+		t.Fatal("fixture must prove possession of the negated key")
+	}
+	next, err := f.r.DeviceKeyStepUp(s.ID, ch, pub, proof)
+	if auditReason(err) != audit.DeviceKey || next.ID != "" {
+		t.Fatalf("unregistered negated key accepted: next=%q err=%v", next.ID, err)
+	}
+	if !f.sessions.Allowed(s.ID) {
+		t.Fatal("refused key rotated the original session")
+	}
+	// The registered point still succeeds with a fresh challenge.
+	positive := key(8)
+	ch = challenge(t, f.r, Binding{SessionID: s.ID}, DeviceKey)
+	next, err = f.r.DeviceKeyStepUp(s.ID, ch, elliptic.Marshal(positive.Curve, positive.X, positive.Y), sign(positive, keyMessage("assert", ch)))
+	if err != nil || next.ID == s.ID || next.ID == "" || f.sessions.Allowed(s.ID) || !f.r.StepUpFresh(next.ID, 5*time.Minute) {
+		t.Fatalf("registered point did not rotate and step up: %v", err)
 	}
 }

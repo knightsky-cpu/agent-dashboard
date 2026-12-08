@@ -12,10 +12,10 @@ import (
 // alias forms that bypassed the previous syntactic lock counter.
 func TestRegistryBorrowRule(t *testing.T) {
 	const shape = `package device
- import ("sync"; "io"; "time"; "agentdashboard/terminal/gateway/internal/session"; "agentdashboard/terminal/gateway/internal/audit")
+ import ("sync"; "io"; "time"; "agentdashboard/terminal/gateway/internal/session"; "agentdashboard/terminal/gateway/internal/audit"; "agentdashboard/terminal/gateway/internal/webauthn")
  type Config struct { Sessions *session.Table; Audit *audit.Log; Random io.Reader; Now func()time.Time }
- type Registry struct { mu sync.Mutex; state *registryState; config Config }
- type entry struct { data []byte }
+ type Registry struct { mu sync.Mutex; state *registryState; config Config; verifier *webauthn.Verifier }
+ type entry struct { data []byte; created time.Time; session session.Session }
  type registryState struct { killed bool; devices map[string]*entry }
  func (r *Registry) with(fn func(*registryState)){r.mu.Lock();defer r.mu.Unlock();fn(r.state)}
  func (r *Registry) Clear(){r.with(func(s *registryState){s.killed=false})}
@@ -33,6 +33,9 @@ func TestRegistryBorrowRule(t *testing.T) {
 		{"local-borrowed-device", `func(r *Registry) Inspect(){r.with(func(s *registryState){d:=s.devices["x"];_=d.data})}`, true},
 		{"session-under-borrow", `func(r *Registry) Revoke(){r.with(func(s *registryState){sessions:=r.config.Sessions;sessions.RevokeDevice("x")})}`, true},
 		{"scalar-output", `func(r *Registry) IsKilled()(out bool){r.with(func(s *registryState){out=s.killed});return}`, true},
+		{"time-value-output", `func(r *Registry) Created()(out time.Time){r.with(func(s *registryState){out=s.devices["x"].created});return}`, true},
+		{"session-value-output", `func(r *Registry) Current()(out session.Session){r.with(func(s *registryState){out=s.devices["x"].session});return}`, true},
+		{"state-value-receiver", `func(s registryState) peek()bool{return s.killed}`, false},
 		{"constructor", `func New()*Registry{return &Registry{state:&registryState{devices:make(map[string]*entry)}}}`, true},
 		{"entropy-outside", `func(r *Registry) Broken(){b:=make([]byte,32);_,_=r.config.Random.Read(b);r.with(func(s *registryState){})}`, false},
 		{"clock-outside", `func(r *Registry) Broken(){_=r.config.Now();r.with(func(s *registryState){})}`, false},
@@ -65,6 +68,10 @@ func TestRegistryBorrowRule(t *testing.T) {
 		{"escaped-device", `func(r *Registry) Broken(){var d *entry;r.with(func(s *registryState){d=s.devices["x"]});_=d}`, false},
 		{"escaped-device-alias", `func(r *Registry) Broken(){var d *entry;r.with(func(s *registryState){local:=s.devices["x"];d=local});_=d}`, false},
 		{"escaped-range-value", `func(r *Registry) Broken(){var d *entry;r.with(func(s *registryState){for _,v:=range s.devices{d=v}});_=d}`, false},
+		{"escaped-append", `func(r *Registry) Broken()(out []*entry){r.with(func(s *registryState){for _,d:=range s.devices{out=append(out,d)}});return}`, false},
+		{"escaped-composite", `type box struct{m map[string]*entry};func(r *Registry) Broken()(out box){r.with(func(s *registryState){out=box{m:s.devices}});return}`, false},
+		{"escaped-storage-helper", `func stash(dst *map[string]*entry,src map[string]*entry){*dst=src};func(r *Registry) Broken()(out map[string]*entry){r.with(func(s *registryState){stash(&out,s.devices)});return}`, false},
+		{"local-storage-helper", `func stash(dst *map[string]*entry,src map[string]*entry){*dst=src};func(r *Registry) Inspect(){r.with(func(s *registryState){var local map[string]*entry;stash(&local,s.devices);_=len(local)})}`, true},
 		{"escaped-callback", `func(r *Registry) Broken(){var f func();r.with(func(s *registryState){f=func(){s.killed=false}});f()}`, false},
 		{"goroutine", `func(r *Registry) Broken(){r.with(func(s *registryState){go func(){s.killed=false}()})}`, false},
 		{"helper-goroutine", `func(s *registryState) bad(){go func(){s.killed=false}()}`, false},
@@ -78,11 +85,14 @@ func TestRegistryBorrowRule(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			imports := ""
-			if strings.Contains(tc.extra, "session.Table") {
+			if strings.Contains(tc.extra, "session.") {
 				imports += `import "agentdashboard/terminal/gateway/internal/session";`
 			}
 			if strings.Contains(tc.extra, "audit.") {
 				imports += `import "agentdashboard/terminal/gateway/internal/audit";`
+			}
+			if strings.Contains(tc.extra, "time.") {
+				imports += `import "time";`
 			}
 			checkRegistryRule(t, []string{shape, "package device\n" + imports + tc.extra}, tc.valid)
 		})

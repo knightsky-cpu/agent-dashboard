@@ -79,6 +79,14 @@ func registryReference(t types.Type) bool {
 	if t == nil || types.Identical(t, types.Universe.Lookup("error").Type()) {
 		return false
 	}
+	// These APIs expose immutable values. Inspecting time.Time's private
+	// location pointer would mistake an ordinary value copy for a state leak.
+	if n, ok := types.Unalias(t).(*types.Named); ok && n.Obj().Pkg() != nil {
+		pkg, name := n.Obj().Pkg().Path(), n.Obj().Name()
+		if pkg == "time" && name == "Time" || pkg == "agentdashboard/terminal/gateway/internal/session" && name == "Session" {
+			return false
+		}
+	}
 	switch t.Underlying().(type) {
 	case *types.Pointer, *types.Map, *types.Slice, *types.Signature, *types.Interface, *types.Chan:
 		return true
@@ -154,6 +162,9 @@ func registryStructureProblems(fset *token.FileSet, files []*ast.File) (problems
 			}
 			if sig.Recv() != nil && isState(sig.Recv().Type()) {
 				helpers[obj] = true
+				if _, pointer := types.Unalias(sig.Recv().Type()).(*types.Pointer); !pointer {
+					reject(fn, "state helpers must borrow through a pointer receiver")
+				}
 			}
 			for j := 0; j < sig.Params().Len(); j++ {
 				if isState(sig.Params().At(j).Type()) {
@@ -189,7 +200,9 @@ func registryStructureProblems(fset *token.FileSet, files []*ast.File) (problems
 		problems = append(problems, "missing Registry.with")
 		return
 	}
-	// The existing owner-shape test also checks Lock/deferred Unlock/borrow.
+	if !registryLockOwnerValid(owner, info) {
+		reject(owner, "with must lock r.mu, defer r.mu.Unlock, and invoke fn(r.state)")
+	}
 	withObj := info.Defs[owner.Name]
 	for _, file := range files {
 		parents := registryParents(file)
@@ -234,12 +247,20 @@ func registryStructureProblems(fset *token.FileSet, files []*ast.File) (problems
 						reject(x, "Registry must own its storage")
 						break
 					}
+					want := map[string]string{"mu": "sync.Mutex", "state": "*device.registryState", "config": "device.Config", "verifier": "*agentdashboard/terminal/gateway/internal/webauthn.Verifier"}
 					for _, field := range st.Fields.List {
-						for _, name := range field.Names {
-							if name.Name != "mu" && name.Name != "state" && name.Name != "config" && name.Name != "verifier" {
-								reject(field, "mutable registry fields belong in state")
-							}
+						if len(field.Names) != 1 {
+							reject(field, "Registry fields must be explicit and individually declared")
+							continue
 						}
+						name := field.Names[0].Name
+						if expected, ok := want[name]; !ok || types.TypeString(info.TypeOf(field.Type), nil) != expected {
+							reject(field, "Registry storage must contain only its mutex, config, verifier and state")
+						}
+						delete(want, name)
+					}
+					if len(want) != 0 {
+						reject(x, "Registry storage is missing required fields")
 					}
 				}
 			case *ast.FuncDecl:
@@ -420,7 +441,23 @@ func registryStructureProblems(fset *token.FileSet, files []*ast.File) (problems
 				return derived(x.X)
 			case *ast.ParenExpr:
 				return derived(x.X)
+			case *ast.CompositeLit:
+				for _, element := range x.Elts {
+					if kv, ok := element.(*ast.KeyValueExpr); ok {
+						element = kv.Value
+					}
+					if derived(element) {
+						return true
+					}
+				}
 			case *ast.CallExpr:
+				if builtin, ok := target(x).(*types.Builtin); ok && builtin.Name() == "append" {
+					for _, arg := range x.Args {
+						if derived(arg) {
+							return true
+						}
+					}
+				}
 				return helpers[target(x)]
 			case *ast.FuncLit:
 				found := false
@@ -490,6 +527,34 @@ func registryStructureProblems(fset *token.FileSet, files []*ast.File) (problems
 				reject(lhs, "borrowed reference stored outside borrow")
 			}
 			switch x := n.(type) {
+			case *ast.CallExpr:
+				// A non-state helper must not bridge a borrowed reference to an
+				// external output slot. Local scratch slots remain under borrow.
+				if funcs[target(x)] == nil || helpers[target(x)] {
+					break
+				}
+				borrowed := false
+				for _, arg := range x.Args {
+					borrowed = borrowed || derived(arg)
+				}
+				if !borrowed {
+					break
+				}
+				for _, arg := range x.Args {
+					pointer, ok := info.TypeOf(arg).Underlying().(*types.Pointer)
+					if !ok || !registryReference(pointer.Elem()) || derived(arg) {
+						continue
+					}
+					if addr, ok := arg.(*ast.UnaryExpr); ok && addr.Op == token.AND {
+						if id, ok := addr.X.(*ast.Ident); ok {
+							obj := object(id)
+							if obj != nil && obj.Pos() > root.Pos() && obj.Pos() < root.End() {
+								continue
+							}
+						}
+					}
+					reject(arg, "borrowed reference passed to external storage helper")
+				}
 			case *ast.AssignStmt:
 				for j, lhs := range x.Lhs {
 					if len(x.Rhs) == 1 {
