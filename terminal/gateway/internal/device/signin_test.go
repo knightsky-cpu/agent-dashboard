@@ -149,3 +149,14 @@ func TestSignInRefusals(t *testing.T) {
 		}
 	})
 }
+
+// Review 142 F3: Challenge never makes a sign-in challenge or a mixed binding.
+func TestChallengeRefusesSignInBindings(t *testing.T) {
+	f := setup(t)
+	_, s := enroll(t, f, 1)
+	for _, b := range []Binding{{SignIn: true}, {SessionID: s.ID, SignIn: true}} {
+		if _, e := f.r.Challenge(b, Assert); e == nil {
+			t.Fatalf("Challenge accepted %+v", b)
+		}
+	}
+}

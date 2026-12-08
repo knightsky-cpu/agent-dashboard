@@ -149,3 +149,15 @@ func TestDeviceStateFile(t *testing.T) {
 		t.Fatal("a symlinked state file was accepted")
 	}
 }
+
+// Review 142 F1: an existing empty state file is refused, not read as "no devices".
+func TestEmptyStateFileRefused(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "devices.json")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadState(path); err == nil {
+		t.Fatal("empty state file accepted")
+	}
+}
