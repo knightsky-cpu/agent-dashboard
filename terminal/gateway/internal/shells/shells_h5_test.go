@@ -8,7 +8,8 @@ import (
 	"testing"
 )
 
-// Pass H5t: review 135 W4-1 to W4-3 and review 155 F1.
+// Pass H5t: review 135 W4-1 to W4-3, review 155 F1 and F3, and review 128
+// F10 at the unit level.
 
 // h5tTmux answers list-sessions with list and fails the commands in fail.
 type h5tTmux struct {
@@ -107,5 +108,81 @@ func TestH5TrailingTabOrCROnLastLine(t *testing.T) {
 	f := &h5tTmux{list: strings.Join([]string{"1 lab-term-1", "0 lab-term-2"}, "\n")}
 	if list, _ := h5tManager(t, f).List(context.Background()); len(list) != 2 {
 		t.Fatal(list)
+	}
+}
+
+// Review 155 F3: only "<decimal count> <name>", the format asked for, is
+// placed. A bare line, or one whose count is not a plain decimal number, is
+// dropped: under tmux 3.6 it can be the rest of a name with a line break in it.
+// Test fakes answer in the same format.
+func TestH5ListDropsLinesItCannotPlace(t *testing.T) {
+	f := &h5tTmux{list: "1 lab-term-1\nlab-term-2\nx lab-term-3\n+1 lab-term-4\n-1 lab-term-5\n 0 lab-term-6\n0 lab-term-7\n00 lab-term-8\n2 lab-term-9"}
+	list, err := h5tManager(t, f).List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Shell{{"lab-term-1", true}, {"lab-term-7", false}, {"lab-term-8", false}, {"lab-term-9", true}}
+	if !reflect.DeepEqual(list, want) {
+		t.Fatalf("list=%v", list)
+	}
+	for _, name := range []string{"lab-term-2", "lab-term-3", "lab-term-4", "lab-term-5", "lab-term-6"} {
+		if h5tManager(t, f).Exists(context.Background(), name) {
+			t.Fatal(name, "placed from a line it cannot place")
+		}
+	}
+}
+
+// Review 128 F10: Attach names the session exactly and refuses a bad name.
+func TestH5Attach(t *testing.T) {
+	f := &h5tTmux{}
+	m := h5tManager(t, f)
+	argv, err := m.Attach("lab-term-3")
+	if err != nil || !reflect.DeepEqual(argv, []string{"/fake/tmux", "attach-session", "-t", "=lab-term-3"}) {
+		t.Fatalf("attach argv %q %v", argv, err)
+	}
+	for _, bad := range []string{"", "other", "lab-term-", "lab-term-UP", "=lab-term-1", "lab-term-1 x"} {
+		if argv, err := m.Attach(bad); !errors.Is(err, ErrName) || argv != nil {
+			t.Fatalf("attach %q: %q %v", bad, argv, err)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatal("Attach ran tmux", f.calls)
+	}
+}
+
+// Review 128 F10: ending a shell that is not listed is ErrNotFound and kills
+// nothing; a failed list is an error and kills nothing.
+func TestH5EndMissingShell(t *testing.T) {
+	f := &h5tTmux{list: "0 lab-term-1\n0 lab-term-2"}
+	m := h5tManager(t, f)
+	if err := m.End(context.Background(), "lab-term-3"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("end of a missing shell", err)
+	}
+	f.fail = map[string]bool{"list-sessions": true}
+	if err := m.End(context.Background(), "lab-term-1"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatal("end with a failed list", err)
+	}
+	if f.ran("kill-session") != 0 {
+		t.Fatal("a session was killed", f.calls)
+	}
+	f.fail = nil
+	if err := m.End(context.Background(), "lab-term-2"); err != nil || f.ran("kill-session") != 1 {
+		t.Fatal("end of a listed shell", err)
+	}
+}
+
+// Review 128 F10: creating a shell whose name is taken is refused (ErrLimit)
+// without asking tmux for a new session.
+func TestH5DuplicateCreate(t *testing.T) {
+	f := &h5tTmux{list: "1 lab-term-x"}
+	m := h5tManager(t, f)
+	if name, err := m.Create(context.Background(), "lab-term-x"); !errors.Is(err, ErrLimit) || name != "" {
+		t.Fatal("duplicate create", name, err)
+	}
+	if f.ran("new-session") != 0 || f.ran("set-option") != 0 {
+		t.Fatal("tmux asked to make a duplicate", f.calls)
+	}
+	if name, err := m.Create(context.Background(), "lab-term-y"); err != nil || name != "lab-term-y" {
+		t.Fatal("a free name", name, err)
 	}
 }

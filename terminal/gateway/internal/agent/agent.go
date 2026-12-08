@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
@@ -67,7 +68,7 @@ type Agent struct {
 	// slots holds one token per open or opening stream, at most maxStreams.
 	slots chan struct{}
 	// beatExit, a test seam, runs as a session's heartbeat goroutine returns.
-	beatExit func()
+	beatExit atomic.Pointer[func()]
 }
 
 // ParseHub accepts only an https origin: a host and an optional numeric port,

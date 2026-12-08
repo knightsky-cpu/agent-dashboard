@@ -678,7 +678,7 @@ func TestStreamRendezvous(t *testing.T) {
 	}
 	s := got.s
 	touched := 0
-	s.Touch = func() { touched++ }
+	s.Touch = func() bool { touched++; return true }
 	if err := s.Resize(30, 100); err != nil {
 		t.Fatal(err)
 	}

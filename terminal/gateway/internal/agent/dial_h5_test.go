@@ -272,6 +272,17 @@ func TestH5StateModeMatrix(t *testing.T) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Review 165 F3: with no writer at all, LoadKey must not wait on the FIFO.
+	loaded := make(chan error, 1)
+	go func() { _, err := LoadKey(dir); loaded <- err }()
+	select {
+	case err := <-loaded:
+		if err == nil || errors.Is(err, ErrNoKey) {
+			t.Fatal("a writerless FIFO key:", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("LoadKey blocked on a writerless FIFO")
+	}
 	w, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -447,6 +458,8 @@ func h5tProxy(t *testing.T, target string) (*url.URL, *atomic.Int32) {
 	var connects atomic.Int32
 	l := listen(t)
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var tunnels []net.Conn
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
 			http.Error(w, "connect only", http.StatusMethodNotAllowed)
@@ -464,12 +477,23 @@ func h5tProxy(t *testing.T, target string) (*url.URL, *atomic.Int32) {
 			up.Close()
 			return
 		}
+		mu.Lock()
+		tunnels = append(tunnels, up, down)
+		mu.Unlock()
 		wg.Add(2)
 		go func() { defer wg.Done(); io.Copy(up, rw); up.Close(); down.Close() }()
 		go func() { defer wg.Done(); io.Copy(down, up); down.Close(); up.Close() }()
 	})}
 	go server.Serve(l)
-	t.Cleanup(func() { server.Close() })
+	t.Cleanup(func() {
+		server.Close()
+		mu.Lock()
+		for _, c := range tunnels {
+			c.Close()
+		}
+		mu.Unlock()
+		wg.Wait() // no tunnel goroutine outlives the test
+	})
 	u, _ := url.Parse("http://" + l.Addr().String())
 	return u, &connects
 }

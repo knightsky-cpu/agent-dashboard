@@ -242,8 +242,8 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 	go func() {
 		defer beating.Done()
 		a.heartbeat(beat, c, raw)
-		if a.beatExit != nil {
-			a.beatExit()
+		if exit := a.beatExit.Load(); exit != nil {
+			(*exit)()
 		}
 	}()
 	quiet := func() { stopBeat(); beating.Wait() }

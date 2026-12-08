@@ -36,6 +36,10 @@ const (
 // before its "ready" is written.
 var agentReadyHook atomic.Pointer[func()]
 
+// agentAcceptedHook, a test seam, runs after an agent socket's upgrade and
+// before its handshake.
+var agentAcceptedHook atomic.Pointer[func()]
+
 func agentError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, agents.ErrBadRequest):
@@ -235,6 +239,9 @@ func (a *API) acceptAgent(w http.ResponseWriter, r *http.Request) *agentConn {
 		return nil
 	}
 	c.SetReadLimit(agentproto.MaxFrame)
+	if hook := agentAcceptedHook.Load(); hook != nil {
+		(*hook)()
+	}
 	return &agentConn{Conn: c, transport: tw.conn, slots: a.handshakes, ctx: ctx}
 }
 
@@ -390,7 +397,8 @@ func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, mac
 		agentError(w, err)
 		return
 	}
-	s.Touch = func() { a.config.Sessions.Touch(sessionID) }
+	// Input is activity; once the session is over, nothing reaches the agent (R133-1).
+	s.Touch = func() bool { return a.config.Sessions.Touch(sessionID) }
 	defer s.Close()
 	a.config.Bridge.Handler(sessionID, s).ServeHTTP(w, r)
 }

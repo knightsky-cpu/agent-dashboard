@@ -45,8 +45,8 @@ func TestH5RemoveKeptWhenSaveFails(t *testing.T) {
 	s.mu.Lock()
 	s.fail = true
 	s.mu.Unlock()
-	if err := r.Remove("alpha"); err == nil || errors.Is(err, ErrNotFound) {
-		t.Fatal("an unsaved removal was reported as done", err)
+	if err := r.Remove("alpha"); !errors.Is(err, ErrOffline) {
+		t.Fatal("an unsaved removal must report unavailable", err)
 	}
 	if !h5tListed(r, "alpha") || !h5tOnline(r, "alpha") {
 		t.Fatal("the agent was removed although agents.json was not saved")
@@ -393,5 +393,135 @@ func TestH5SendAndReplyShareTimeout(t *testing.T) {
 	}
 	if d := time.Since(start); d > timeout+150*time.Millisecond || d < timeout-50*time.Millisecond {
 		t.Fatalf("a slow write and no reply took %v, want about %v", d, timeout)
+	}
+}
+
+// Review 133 R133-1, the agent stream: once Touch reports the session over,
+// neither input nor a resize is written to the agent, and the stream ends.
+// Each runs first on its own stream, so neither hides behind the other.
+func TestH5StreamRefusesInputWhenTouchFails(t *testing.T) {
+	for _, first := range []string{"write", "resize"} {
+		t.Run(first, func(t *testing.T) {
+			r, l, f := connected(t, 2*time.Second)
+			opened := make(chan *Stream, 1)
+			go func() { s, _ := r.OpenStream(context.Background(), "alpha", "lab-term-1"); opened <- s }()
+			req := f.next(t)
+			conn := newFakeStream()
+			if _, err := r.ClaimStream("alpha", req.Stream, conn); err != nil {
+				t.Fatal(err)
+			}
+			l.Deliver(agentproto.Frame{Type: "result", ID: req.ID})
+			s := <-opened
+			var mu sync.Mutex
+			live := true
+			s.Touch = func() bool { mu.Lock(); defer mu.Unlock(); return live }
+			if n, err := s.Write([]byte("live")); n != 4 || err != nil {
+				t.Fatal("live input", n, err)
+			}
+			<-conn.fromHub
+			mu.Lock()
+			live = false
+			mu.Unlock()
+			if first == "write" {
+				if n, err := s.Write([]byte("late")); n != 0 || !errors.Is(err, ErrSessionEnded) {
+					t.Fatal("input after the session ended", n, err)
+				}
+			} else if err := s.Resize(30, 90); !errors.Is(err, ErrSessionEnded) {
+				t.Fatal("resize after the session ended", err)
+			}
+			select {
+			case fr := <-conn.fromHub:
+				t.Fatalf("written to the agent after the session ended: %q", fr.data)
+			default:
+			}
+			select {
+			case <-s.Done():
+			default:
+				t.Fatal("the stream outlived its session")
+			}
+			select {
+			case <-conn.closed:
+			default:
+				t.Fatal("the agent's transport was left open")
+			}
+		})
+	}
+}
+
+// Review 165 F1: a removal whose save fails closes nothing and withdraws
+// nothing: an attached stream stays open and a pending offer stays claimable.
+func TestH5UnsavedRemoveLeavesStreamsAndOffers(t *testing.T) {
+	r, l, f := connected(t, 2*time.Second)
+	opened := make(chan *Stream, 2)
+	go func() { s, _ := r.OpenStream(context.Background(), "alpha", "lab-term-1"); opened <- s }()
+	req := f.next(t)
+	conn := newFakeStream()
+	if _, err := r.ClaimStream("alpha", req.Stream, conn); err != nil {
+		t.Fatal(err)
+	}
+	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID})
+	active := <-opened
+	type res struct {
+		s   *Stream
+		err error
+	}
+	waiting := make(chan res, 1)
+	go func() { s, err := r.OpenStream(context.Background(), "alpha", "lab-term-2"); waiting <- res{s, err} }()
+	offer := f.next(t) // the offer is pending; nothing has claimed it
+	l.Deliver(agentproto.Frame{Type: "result", ID: offer.ID})
+	saver := &saver{fail: true}
+	r.mu.Lock()
+	r.config.Save = saver.save
+	r.mu.Unlock()
+	if err := r.Remove("alpha"); !errors.Is(err, ErrOffline) {
+		t.Fatal("unsaved removal", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-active.Done():
+		t.Fatal("an unsaved removal closed an attached stream")
+	case <-conn.closed:
+		t.Fatal("an unsaved removal closed a stream's transport")
+	case got := <-waiting:
+		t.Fatal("an unsaved removal withdrew a pending offer", got)
+	default:
+	}
+	claimed, err := r.ClaimStream("alpha", offer.Stream, newFakeStream())
+	if err != nil {
+		t.Fatal("the pending offer was withdrawn", err)
+	}
+	if got := <-waiting; got.err != nil || got.s != claimed {
+		t.Fatal("the waiting socket did not get its stream", got)
+	}
+	active.Close()
+	claimed.Close()
+}
+
+// Review 165 F5: reply waits that time out or are cancelled each give their
+// in-flight place back: more than MaxInFlight of them never fill the cap.
+func TestH5AbandonedReplyWaitsFreeTheirPlaces(t *testing.T) {
+	r, l, f := connected(t, 150*time.Millisecond)
+	for range MaxInFlight + 2 { // the agent never answers: each times out
+		if _, err := r.List(context.Background(), "alpha"); !errors.Is(err, ErrOffline) {
+			t.Fatal(err)
+		}
+		f.next(t)
+	}
+	for range MaxInFlight + 2 { // each caller gives up after its frame is out
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { _, err := r.List(ctx, "alpha"); done <- err }()
+		f.next(t)
+		cancel()
+		if err := <-done; !errors.Is(err, ErrOffline) {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { _, err := r.List(context.Background(), "alpha"); done <- err }()
+	req := f.next(t)
+	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{}})
+	if err := <-done; err != nil {
+		t.Fatal("abandoned waits filled the in-flight cap", err)
 	}
 }

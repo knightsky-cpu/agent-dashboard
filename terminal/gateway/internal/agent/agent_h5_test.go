@@ -78,11 +78,24 @@ func TestH5NewRefusesInvalidKeys(t *testing.T) {
 		"D negated":       func() *ecdsa.PrivateKey { k := clone(good); k.D = new(big.Int).Neg(k.D); return k },
 		"no D":            func() *ecdsa.PrivateKey { k := clone(good); k.D = nil; return k },
 		"no X":            func() *ecdsa.PrivateKey { k := clone(good); k.X = nil; return k },
+		"D past 256 bits": func() *ecdsa.PrivateKey { k := clone(good); k.D = new(big.Int).Lsh(big.NewInt(1), 256); return k },
+		"D 2^256 + D": func() *ecdsa.PrivateKey {
+			k := clone(good)
+			k.D = new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 256), k.D)
+			return k
+		},
 	}
 	for name, make := range cases {
-		if _, err := New(Config{Hub: "https://hub.invalid", Machine: "alpha", Key: make()}); err == nil {
-			t.Fatalf("%s: invalid key accepted", name)
-		}
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("%s: New panicked instead of refusing: %v", name, p)
+				}
+			}()
+			if _, err := New(Config{Hub: "https://hub.invalid", Machine: "alpha", Key: make()}); err == nil {
+				t.Fatalf("%s: invalid key accepted", name)
+			}
+		}()
 	}
 	if _, err := New(Config{Hub: "https://hub.invalid", Machine: "alpha", Key: good}); err != nil {
 		t.Fatal("a good key refused", err)
@@ -259,7 +272,7 @@ func TestH5StopKeepsFullCloseWindow(t *testing.T) {
 }
 
 // Review 152 F1: a clean close from the hub, with a ping still out, logs no
-// ping timeout and the agent dials again.
+// ping timeout. (That it dials again is TestReconnectAfterHubDrops.)
 func TestH5CleanHubCloseLogsNoPingTimeout(t *testing.T) {
 	h, peers := h5tPeerHub(t)
 	r := runAgent(t, h, func(c *Config) { c.PingInterval, c.PingTimeout = 20*time.Millisecond, 5*time.Second })

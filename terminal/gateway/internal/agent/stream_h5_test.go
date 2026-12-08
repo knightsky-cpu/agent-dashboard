@@ -240,7 +240,8 @@ func TestH5NoHeartbeatAfterRun(t *testing.T) {
 	r := runAgent(t, h, func(c *Config) { c.PingInterval, c.PingTimeout = 5*time.Millisecond, time.Second })
 	var exited atomic.Bool
 	waitFor(t, peers, "raw peer") // it answers pings and the close at once
-	r.agent.beatExit = func() { time.Sleep(300 * time.Millisecond); exited.Store(true) }
+	exit := func() { time.Sleep(300 * time.Millisecond); exited.Store(true) }
+	r.agent.beatExit.Store(&exit)
 	time.Sleep(50 * time.Millisecond)
 	r.stop(t)
 	if !exited.Load() {
@@ -249,5 +250,23 @@ func TestH5NoHeartbeatAfterRun(t *testing.T) {
 	buf := make([]byte, 1<<20)
 	if s := string(buf[:runtime.Stack(buf, true)]); strings.Contains(s, "(*Agent).heartbeat") {
 		t.Fatal("a heartbeat outlived Run")
+	}
+}
+
+// Review 165 F9: a resize that finds the frame queue full ends the stream
+// (going away); it is never silently dropped.
+func TestH5ResizeAtFullQueueEndsStream(t *testing.T) {
+	h := startHub(t)
+	g := newGate()
+	_, _, hs := h5tGate(t, h, g)
+	streamWrite(t, hs, websocket.MessageText, []byte(`{"type":"resize","rows":24,"cols":80}`))
+	streamWrite(t, hs, websocket.MessageBinary, []byte("k"))
+	waitFor(t, g.writes, "PTY write")
+	for range maxQueuedFrames {
+		streamWrite(t, hs, websocket.MessageBinary, []byte("k"))
+	}
+	streamWrite(t, hs, websocket.MessageText, []byte(`{"type":"resize","rows":30,"cols":90}`))
+	if code := streamClosed(t, hs); code != websocket.StatusGoingAway {
+		t.Fatal("close code", code)
 	}
 }

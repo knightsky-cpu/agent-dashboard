@@ -483,3 +483,89 @@ func TestH5AgentEnrollCodeRules(t *testing.T) {
 	f.request(t, "POST", "/agent/enroll", body(code), 200)
 	f.request(t, "POST", "/agent/enroll", body(code), 403)
 }
+
+// Review 133 R133-1, the agent path: when the bridge's own check has passed
+// but the session ended before the write (here the bridge's gate always
+// passes), the stream's Touch refuses: no input or resize reaches the agent,
+// and the agent's stream ends.
+func TestH5AgentStreamRefusesInputAfterSessionEnds(t *testing.T) {
+	f := setupCustom(t, nil, nil, openGate{})
+	server := listen(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	f.enroll(t)
+	f.step(t, 1)
+	k := newAgentKey(t)
+	f.enrollAgent(t, "beta", k)
+	a := newFakeAgent(t, server, "beta", k)
+	if err := a.connect(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.request(t, "POST", "/api/shells", map[string]any{"machine": "beta"}, 201)
+	ticket := f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+	c, status := h5tDialStatus(ctx, server, "/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", http.Header{"Origin": {origin}, "Cookie": {f.cookie.Name + "=" + f.cookie.Value}})
+	if status != 101 {
+		t.Fatal(status)
+	}
+	defer c.CloseNow()
+	stream := <-a.streams
+	if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","rows":24,"cols":80}`)); err != nil {
+		t.Fatal(err)
+	}
+	<-a.resizes
+	if err := c.Write(ctx, websocket.MessageBinary, []byte("live")); err != nil {
+		t.Fatal(err)
+	}
+	if in := <-a.inputs; string(in) != "live" {
+		t.Fatal("input while live", string(in))
+	}
+	f.advance(2 * time.Hour) // past the idle limit: the table ends the session on its next look
+	_ = c.Write(ctx, websocket.MessageBinary, []byte("late"))
+	_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","rows":30,"cols":90}`))
+	if _, data, err := c.Read(ctx); err == nil {
+		t.Fatalf("the agent answered input sent after the session ended: %q", data)
+	}
+	waitClosed(t, ctx, stream, "agent stream after the session ended")
+	select {
+	case in := <-a.inputs:
+		t.Fatalf("input after the session ended reached the agent: %q", in)
+	case got := <-a.resizes:
+		t.Fatal("a resize after the session ended reached the agent", got)
+	default:
+	}
+}
+
+// Review 165 F4: the handshake runs under the context taken before the
+// upgrade. A CloseAll that lands between the upgrade and the handshake (when
+// the registry renews its context) still ends it at once: the socket closes
+// without waiting for the agent's answer. (The library may still send the
+// challenge: a write whose lock is free does not look at its context.)
+func TestH5CloseAllAfterUpgradeEndsHandshake(t *testing.T) {
+	for _, path := range []string{"/agent/connect", "/agent/stream"} {
+		t.Run(strings.TrimPrefix(path, "/agent/"), func(t *testing.T) {
+			f := setup(t)
+			server := listen(t, f)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			hook := func() { f.api.config.Agents.CloseAll() }
+			agentAcceptedHook.Store(&hook)
+			t.Cleanup(func() { agentAcceptedHook.Store(nil) })
+			c, status := dialStatus(ctx, server, path)
+			if status != 101 {
+				t.Fatal(status)
+			}
+			defer c.CloseNow()
+			rctx, rcancel := context.WithTimeout(ctx, 3*time.Second)
+			defer rcancel()
+			start := time.Now()
+			for {
+				if _, _, err := c.Read(rctx); err != nil {
+					break
+				}
+			}
+			if d := time.Since(start); d > time.Second {
+				t.Fatal("the handshake outlived CloseAll by", d)
+			}
+		})
+	}
+}

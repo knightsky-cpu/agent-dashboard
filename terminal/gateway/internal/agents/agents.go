@@ -39,6 +39,8 @@ var (
 	// connection, a timeout, too many requests in flight, or the agent's own
 	// "unavailable". The page shows all of them as 503 unavailable.
 	ErrOffline = errors.New("agents: unavailable")
+	// ErrSessionEnded: the stream's Touch reports the owner's session over.
+	ErrSessionEnded = errors.New("agents: session ended")
 )
 
 const (
@@ -756,8 +758,10 @@ func (r *Registry) ClaimStream(machine, id string, conn StreamConn) (*Stream, er
 // terminal (wsterm.Terminal): input and resizes go to the agent, its binary
 // frames come back as output, and Close ends the agent's stream.
 type Stream struct {
-	// Touch, set before use, runs on every input and resize (session activity).
-	Touch    func()
+	// Touch, set before use, runs on every input and resize (session
+	// activity) and reports whether the session is still live. Once it is
+	// not, nothing more reaches the agent and the stream ends (R133-1).
+	Touch    func() bool
 	registry *Registry
 	machine  string
 	conn     StreamConn
@@ -770,10 +774,13 @@ type Stream struct {
 
 func (s *Stream) Done() <-chan struct{} { return s.done }
 
-func (s *Stream) touch() {
-	if s.Touch != nil {
-		s.Touch()
+// live records input on the session; false ends the stream unwritten.
+func (s *Stream) live() bool {
+	if s.Touch == nil || s.Touch() {
+		return true
 	}
+	s.Close()
+	return false
 }
 
 // Read is called by one reader at a time (the bridge's output loop).
@@ -796,7 +803,9 @@ func (s *Stream) Read(b []byte) (int, error) {
 }
 
 func (s *Stream) Write(b []byte) (int, error) {
-	s.touch()
+	if !s.live() {
+		return 0, ErrSessionEnded
+	}
 	if err := s.conn.Write(s.ctx, websocket.MessageBinary, b); err != nil {
 		s.Close()
 		return 0, err
@@ -805,7 +814,9 @@ func (s *Stream) Write(b []byte) (int, error) {
 }
 
 func (s *Stream) Resize(rows, cols uint16) error {
-	s.touch()
+	if !s.live() {
+		return ErrSessionEnded
+	}
 	if err := s.conn.Write(s.ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "resize", Rows: rows, Cols: cols})); err != nil {
 		s.Close()
 		return err
