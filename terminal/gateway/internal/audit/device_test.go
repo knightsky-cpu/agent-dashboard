@@ -59,3 +59,35 @@ func TestDeviceVocabularyAndPrivacy(t *testing.T) {
 		})
 	}
 }
+
+func TestUTF8ReasonsAreAdditiveAndPrivate(t *testing.T) {
+	for _, c := range []struct {
+		reason Reason
+		name   string
+	}{
+		{WebauthnClientUtf8, "webauthn_client_utf8"},
+		{WebauthnCborUtf8, "webauthn_cbor_utf8"},
+	} {
+		var out bytes.Buffer
+		log, err := New(&out, nil, bytes.NewReader(bytes.Repeat([]byte{5}, 32)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Record(StepUpRefused, "client-secret", "cbor-secret", RootRoute, c.reason); err != nil {
+			t.Fatal(err)
+		}
+		var event map[string]any
+		if err := json.Unmarshal(out.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event["reason"] != c.name || event["kind"] != "step_up_refused" {
+			t.Fatal("UTF-8 reason name missing", event)
+		}
+		if strings.Contains(out.String(), "secret") {
+			t.Fatal("raw identifier leaked")
+		}
+		if len(event["session"].(string)) != 24 || len(event["device"].(string)) != 24 {
+			t.Fatal("tags missing")
+		}
+	}
+}

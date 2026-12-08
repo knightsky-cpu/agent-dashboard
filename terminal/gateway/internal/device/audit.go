@@ -13,6 +13,10 @@ func auditReason(err error) audit.Reason {
 	var web webauthn.Error
 	if errors.As(err, &web) {
 		switch web.Code {
+		case "client_utf8":
+			return audit.WebauthnClientUtf8
+		case "cbor_utf8":
+			return audit.WebauthnCborUtf8
 		case "attestation_authdata":
 			return audit.WebauthnAttestationAuthdata
 		case "attestation_format":

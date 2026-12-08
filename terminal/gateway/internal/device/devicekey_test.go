@@ -144,12 +144,6 @@ func TestDeviceKeyRefusals(t *testing.T) {
 				} else {
 					_, e = f.r.DeviceKeyStepUp(s.ID, ch, pub, sig)
 				}
-				if mode == "other device" && operation == "register" {
-					if e != nil {
-						t.Fatal("new public key with own proof is valid", e)
-					}
-					return
-				}
 				if e == nil {
 					t.Fatal("invalid device-key ceremony accepted")
 				}

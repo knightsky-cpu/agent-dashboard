@@ -23,11 +23,19 @@ import (
 const origin = "https://alpha.invalid:8843"
 
 type testClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu      sync.Mutex
+	now     time.Time
+	observe func()
 }
 
-func (c *testClock) Now() time.Time          { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *testClock) Now() time.Time {
+	if c.observe != nil {
+		c.observe()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
 func (c *testClock) Advance(d time.Duration) { c.mu.Lock(); defer c.mu.Unlock(); c.now = c.now.Add(d) }
 
 type inertTimer struct{}
@@ -35,11 +43,15 @@ type inertTimer struct{}
 func (inertTimer) Stop() bool { return true }
 
 type seededReader struct {
-	n    uint64
-	fail bool
+	n       uint64
+	fail    bool
+	observe func()
 }
 
 func (r *seededReader) Read(p []byte) (int, error) {
+	if r.observe != nil {
+		r.observe()
+	}
 	if r.fail {
 		return 0, io.ErrUnexpectedEOF
 	}

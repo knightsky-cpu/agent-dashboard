@@ -19,6 +19,7 @@ func wait(t testing.TB, ch <-chan struct{}) {
 func contend(t *testing.T, calls ...func() bool) int {
 	t.Helper()
 	start := make(chan struct{})
+	ready := make(chan struct{}, len(calls))
 	done := make(chan struct{})
 	var group sync.WaitGroup
 	var wins atomic.Int32
@@ -26,11 +27,15 @@ func contend(t *testing.T, calls ...func() bool) int {
 		group.Add(1)
 		go func() {
 			defer group.Done()
+			ready <- struct{}{}
 			<-start
 			if call() {
 				wins.Add(1)
 			}
 		}()
+	}
+	for range calls {
+		<-ready
 	}
 	close(start)
 	go func() { group.Wait(); close(done) }()

@@ -1,0 +1,281 @@
+package device
+
+import (
+	"bytes"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"math"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"testing"
+	"time"
+
+	"agentdashboard/terminal/gateway/internal/audit"
+	"agentdashboard/terminal/gateway/internal/webauthn"
+)
+
+func TestInvalidGrantLeavesEveryChallengeUntouched(t *testing.T) {
+	for _, invalid := range []string{"", "unknown"} {
+		for _, supplied := range []string{"none", "session", "grant"} {
+			t.Run(invalid+"/"+supplied, func(t *testing.T) {
+				f := setup(t)
+				_, s := enroll(t, f, 1)
+				s = step(t, f, s, 1, 1)
+				_, other := enroll(t, f, 2)
+				b := Binding{SessionID: s.ID}
+				assertCh := challenge(t, f.r, b, Assert)
+				registerCh := challenge(t, f.r, b, Register)
+				keyCh := challenge(t, f.r, b, DeviceKey)
+				challenge(t, f.r, Binding{SessionID: other.ID}, Assert)
+				g := f.grant(t)
+				grantCh := challenge(t, f.r, Binding{GrantID: g}, Register)
+				var presented []byte
+				switch supplied {
+				case "session":
+					presented = registerCh
+				case "grant":
+					presented = grantCh
+				}
+				var before map[[32]byte]pending
+				var grants map[[32]byte]grant
+				f.r.with(func(st *registryState) { before = maps.Clone(st.challenges); grants = maps.Clone(st.grants) })
+				if _, _, err := f.r.FinishEnrollment(invalid, "lane-3", presented, nil, nil); auditReason(err) != audit.DeviceGrant {
+					t.Fatalf("invalid grant reason: %v", err)
+				}
+				f.r.with(func(st *registryState) {
+					if !reflect.DeepEqual(before, st.challenges) || !reflect.DeepEqual(grants, st.grants) {
+						t.Error("invalid grant changed pending capabilities")
+					}
+				})
+				cd, ao := registration(3, registerCh)
+				if err := f.r.AddPasskey(s.ID, registerCh, cd, ao); err != nil {
+					t.Errorf("invalid grant burned session registration: %v", err)
+				}
+				k := key(8)
+				pub := elliptic.Marshal(k.Curve, k.X, k.Y)
+				if err := f.r.AddDeviceKey(s.ID, keyCh, pub, sign(k, keyMessage("register", keyCh))); err != nil {
+					t.Errorf("invalid grant burned device-key registration: %v", err)
+				}
+				id, cd, ad, sig := assertion(1, assertCh, 2)
+				if _, err := f.r.StepUp(s.ID, assertCh, id, cd, ad, sig); err != nil {
+					t.Errorf("invalid grant burned assertion: %v", err)
+				}
+				cd, ao = registration(4, grantCh)
+				if _, _, err := f.r.FinishEnrollment(g, "lane-3", grantCh, cd, ao); err != nil {
+					t.Errorf("invalid grant burned another grant's challenge: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestDeviceKeyUniqueAcrossActiveAndRevokedDevices(t *testing.T) {
+	for _, revoked := range []bool{false, true} {
+		for _, seed := range []byte{8, 9} {
+			t.Run(strconv.FormatBool(revoked)+"/"+strconv.Itoa(int(seed)), func(t *testing.T) {
+				f := setup(t)
+				_, actor := enroll(t, f, 1)
+				owner, old := enroll(t, f, 2)
+				actor = step(t, f, actor, 1, 1)
+				old = step(t, f, old, 2, 1)
+				addKey(t, f, old.ID, 8)
+				addKey(t, f, old.ID, 9)
+				if revoked {
+					if err := f.r.Revoke(old.ID, owner.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				k := key(seed)
+				pub := elliptic.Marshal(k.Curve, k.X, k.Y)
+				ch := challenge(t, f.r, Binding{SessionID: actor.ID}, DeviceKey)
+				if err := f.r.AddDeviceKey(actor.ID, ch, pub, sign(k, keyMessage("register", ch))); auditReason(err) != audit.DeviceDuplicateKey {
+					t.Errorf("cross-device duplicate key accepted: %v", err)
+				}
+				ch = challenge(t, f.r, Binding{SessionID: actor.ID}, DeviceKey)
+				if _, err := f.r.DeviceKeyStepUp(actor.ID, ch, pub, sign(k, keyMessage("assert", ch))); err == nil {
+					t.Error("other device's key stepped up")
+				}
+				// A distinct key remains usable; a refused duplicate consumes no slot.
+				addKey(t, f, actor.ID, 10)
+				addKey(t, f, actor.ID, 11)
+				if !revoked {
+					ch = challenge(t, f.r, Binding{SessionID: old.ID}, DeviceKey)
+					if _, err := f.r.DeviceKeyStepUp(old.ID, ch, pub, sign(k, keyMessage("assert", ch))); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestGrantExpiryRecheckedAtUse(t *testing.T) {
+	for _, operation := range []string{"challenge", "enroll"} {
+		for _, delta := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
+			t.Run(operation+"/"+delta.String(), func(t *testing.T) {
+				f := setup(t)
+				g := f.grant(t)
+				expires := f.clock.Now().Add(10 * time.Minute)
+				f.clock.Advance(9 * time.Minute)
+				ch := challenge(t, f.r, Binding{GrantID: g}, Register)
+				cd, ao := registration(1, ch)
+				calls := 0
+				f.r.config.Now = func() time.Time {
+					calls++
+					if calls == 1 {
+						return expires.Add(-time.Nanosecond)
+					}
+					return expires.Add(delta)
+				}
+				var err error
+				if operation == "challenge" {
+					_, err = f.r.Challenge(Binding{GrantID: g}, Register)
+				} else {
+					_, _, err = f.r.FinishEnrollment(g, "lane-1", ch, cd, ao)
+				}
+				if delta < 0 {
+					if err != nil {
+						t.Fatal("live grant refused", err)
+					}
+				} else {
+					if auditReason(err) != audit.DeviceGrant {
+						t.Errorf("expired grant accepted at use: %v", err)
+					}
+					f.r.with(func(st *registryState) {
+						if len(st.challenges) != 1 {
+							t.Error("expired grant touched challenges")
+						}
+						if _, ok := st.challenges[sha256.Sum256(ch)]; !ok {
+							t.Error("expired grant burned challenge")
+						}
+						if len(st.devices) != 0 {
+							t.Error("expired grant created device")
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+// A missing map entry has a zero expiry. With an injected clock before zero,
+// the explicit presence guard is required independently of the expiry guard.
+func TestMissingGrantIsNotAZeroExpiryGrant(t *testing.T) {
+	for _, operation := range []string{"challenge", "enroll"} {
+		t.Run(operation, func(t *testing.T) {
+			f := setup(t)
+			f.clock.mu.Lock()
+			f.clock.now = time.Time{}.Add(-time.Nanosecond)
+			f.clock.mu.Unlock()
+			var err error
+			if operation == "challenge" {
+				_, err = f.r.Challenge(Binding{GrantID: "unknown"}, Register)
+			} else {
+				_, err = f.r.BeginEnrollment("unknown")
+				if auditReason(err) != audit.DeviceBootstrap {
+					t.Fatal("bootstrap fixture", err)
+				}
+				_, _, err = f.r.FinishEnrollment("unknown", "lane-1", nil, nil, nil)
+			}
+			if auditReason(err) != audit.DeviceGrant {
+				t.Fatal("missing grant was treated as a live zero-expiry grant", err)
+			}
+			f.r.with(func(st *registryState) {
+				if len(st.challenges) != 0 || len(st.devices) != 0 || len(st.grants) != 0 {
+					t.Error("missing grant created capabilities")
+				}
+			})
+		})
+	}
+}
+
+// Collect the verifier's actual closed vocabulary instead of a second list
+// which could silently omit newly added refusal codes.
+func TestVerifierFailLiteralsHaveDistinctAuditReasons(t *testing.T) {
+	files, err := filepath.Glob("../webauthn/*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatal("verifier files missing", err)
+	}
+	codes := map[string]bool{}
+	for _, path := range files {
+		if filepath.Ext(path) != ".go" || len(path) >= 8 && path[len(path)-8:] == "_test.go" {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			name, ok := call.Fun.(*ast.Ident)
+			if !ok || name.Name != "fail" {
+				return true
+			}
+			if len(call.Args) != 1 {
+				t.Fatal("unexpected fail arity")
+			}
+			literal, ok := call.Args[0].(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				t.Fatal("fail code is not a string literal")
+			}
+			code, err := strconv.Unquote(literal.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			codes[code] = true
+			return true
+		})
+	}
+	if len(codes) == 0 {
+		t.Fatal("no verifier refusal codes collected")
+	}
+	seen := map[audit.Reason]string{}
+	for code := range codes {
+		t.Run(code, func(t *testing.T) {
+			reason := auditReason(webauthn.Error{Code: code})
+			if old, exists := seen[reason]; exists {
+				t.Errorf("%s and %s share reason %v", old, code, reason)
+			}
+			seen[reason] = code
+			var out bytes.Buffer
+			log, err := audit.New(&out, nil, bytes.NewReader(bytes.Repeat([]byte{3}, 32)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := log.Record(audit.StepUpRefused, "session-1", "device-1", audit.RootRoute, reason); err != nil {
+				t.Fatal(err)
+			}
+			var event struct{ Reason string }
+			if err := json.Unmarshal(out.Bytes(), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Reason != "webauthn_"+code {
+				t.Errorf("%s mapped to %q", code, event.Reason)
+			}
+		})
+	}
+}
+
+func TestNeverSteppedUpEvenWithHugeWindowOrZeroClock(t *testing.T) {
+	for _, now := range []time.Time{time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), {}, time.Time{}.Add(time.Nanosecond)} {
+		f := setup(t)
+		f.clock.mu.Lock()
+		f.clock.now = now
+		f.clock.mu.Unlock()
+		_, s := enroll(t, f, 1)
+		for _, within := range []time.Duration{time.Duration(math.MaxInt64), 5 * time.Minute} {
+			if f.r.StepUpFresh(s.ID, within) {
+				t.Fatal("never-stepped-up session reported fresh", now, within)
+			}
+		}
+	}
+}

@@ -171,7 +171,7 @@ func (r *Registry) Challenge(b Binding, c Ceremony) (value []byte, err error) {
 		}
 		deviceID := ""
 		if b.GrantID != "" {
-			if _, ok := s.grants[sha256.Sum256([]byte(b.GrantID))]; !ok {
+			if gr, ok := s.grants[sha256.Sum256([]byte(b.GrantID))]; !ok || !r.config.Now().Before(gr.expires) {
 				return errors.New("device: grant")
 			}
 			if c != Register {
@@ -241,16 +241,18 @@ func (r *Registry) FinishEnrollment(g, label string, ch, cd, ao []byte) (device 
 	}()
 	err = r.active(func(s *registryState) error {
 		id := sha256.Sum256([]byte(g))
-		_, ok := s.grants[id]
+		gr, ok := s.grants[id]
+		// An invalid grant has no authority to consume any challenge, including
+		// the session-bound challenges whose GrantID is empty.
+		if !ok || !r.config.Now().Before(gr.expires) {
+			return errors.New("device: grant")
+		}
 		delete(s.grants, id)
 		e := s.take(r, Binding{GrantID: g}, Register, ch)
 		for id, p := range s.challenges {
 			if p.binding.GrantID == g {
 				delete(s.challenges, id)
 			}
-		}
-		if !ok {
-			return errors.New("device: grant")
 		}
 		if e != nil {
 			return e
@@ -477,9 +479,13 @@ func (r *Registry) AddDeviceKey(id string, ch, pub, sig []byte) (err error) {
 		if e != nil {
 			return e
 		}
-		for _, old := range d.DeviceKeys {
-			if old.Equal(k) {
-				return errors.New("device: duplicate key")
+		// Keep revoked devices in this search: their keys are tombstones, just
+		// like passkey credential IDs, and cannot be moved to another device.
+		for _, owner := range s.devices {
+			for _, old := range owner.DeviceKeys {
+				if old.Equal(k) {
+					return errors.New("device: duplicate key")
+				}
 			}
 		}
 		d.DeviceKeys = append(d.DeviceKeys, k)
