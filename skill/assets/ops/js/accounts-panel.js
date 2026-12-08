@@ -1,6 +1,8 @@
+import { patchHTML } from './patch-html.js';
+
 // accounts-panel.js: DOM side of the P4b accounts and usage panel (docs/p4b-accounts.md §3).
-// Self-contained: its own esc, no import from p4/ops modules. Renders HTML strings into el and
-// handles clicks by delegation on el, so the DOM surface is innerHTML + add/removeEventListener.
+// Owns its escaping and delegates clicks on el; the DOM patcher keeps action nodes alive.
+// String-only elements are also supported for the standalone rendering tests.
 //
 // ctx = {fetchJSON(path) -> Promise, getState() -> store state, subscribe(fn) -> unsubscribe,
 //        openPanel(), and optional overrides: model, now, setInterval, clearInterval,
@@ -134,32 +136,21 @@ function safe(fn, fallback) {
   try { const v = fn(); return v === undefined ? fallback : v; } catch (_) { return fallback; }
 }
 
-// Shared lifecycle: load on mount, poll every 5 min, re-render on store changes, clean up.
-function controller(el, ctx, render, onAct) {
-  const model = ctx.model || realModel || {};
+// The shell passes the same fetch boundary to both slots. Own one reading/poller until its last slot leaves.
+const sources = new WeakMap();
+function sourceFor(ctx) {
+  const key = ctx.fetchJSON;
+  if (sources.has(key)) return sources.get(key);
   const timers = {
     si: ctx.setInterval || ((f, ms) => globalThis.setInterval(f, ms)),
     ci: ctx.clearInterval || ((id) => globalThis.clearInterval(id)),
     st: ctx.setTimeout || ((f, ms) => globalThis.setTimeout(f, ms)),
     ct: ctx.clearTimeout || ((id) => globalThis.clearTimeout(id)),
   };
-  const now = () => (ctx.now ? ctx.now() : Date.now());
-  // seq numbers every request; applied is the newest request whose reply was used. A reply to a request
-  // started before that one is out of order and dropped.
   const s = { body: null, failed: false, loaded: false, dead: false, timers, seq: 0, applied: 0 };
-
-  const view = () => {
-    const state = safe(() => (ctx.getState ? ctx.getState() : undefined), undefined);
-    const cs = safe(() => (typeof model.cards === 'function' ? model.cards(s.body, state, now()) : []), []);
-    return { state, cards: Array.isArray(cs) ? cs : [] };
-  };
-  const paint = () => {
-    if (s.dead) return;
-    el.innerHTML = render(s, view(), model);
-    paintStyles(el);
-  };
-  const repaint = () => ctx.keepPlace ? ctx.keepPlace(paint) : paint();
-  const load = (path) => {
+  const listeners = new Set();
+  const repaint = () => { for (const paint of listeners) paint(); };
+  const load = path => {
     const id = ++s.seq;
     const fresh = () => {
       if (s.dead || id < s.applied) return false;
@@ -168,29 +159,58 @@ function controller(el, ctx, render, onAct) {
     };
     return Promise.resolve()
       .then(() => ctx.fetchJSON(path))
-      .then((b) => { if (!fresh()) return; s.body = b && typeof b === 'object' ? b : null; s.failed = !s.body; s.loaded = true; repaint(); },
+      .then(b => { if (!fresh()) return; s.body = b && typeof b === 'object' ? b : null; s.failed = !s.body; s.loaded = true; repaint(); },
         () => { if (!fresh()) return; s.failed = true; s.loaded = true; repaint(); });
   };
+  const iv = timers.si(() => { load(PATH); }, POLL_MS);
+  const source = { s, load, repaint, listeners, release() {
+    if (listeners.size) return;
+    s.dead = true;
+    timers.ci(iv);
+    if (s.cooldown != null) timers.ct(s.cooldown);
+    sources.delete(key);
+  } };
+  sources.set(key, source);
+  load(PATH);
+  return source;
+}
 
-  const onClick = (evt) => {
+function controller(el, ctx, render, onAct) {
+  const model = ctx.model || realModel || {};
+  const source = sourceFor(ctx), { s, load } = source;
+  const now = () => (ctx.now ? ctx.now() : Date.now());
+  let dead = false, shown = null;
+  const view = () => {
+    const state = safe(() => (ctx.getState ? ctx.getState() : undefined), undefined);
+    const cs = safe(() => (typeof model.cards === 'function' ? model.cards(s.body, state, now()) : []), []);
+    return { state, cards: Array.isArray(cs) ? cs : [] };
+  };
+  const paint = () => {
+    if (dead) return;
+    const html = render(s, view(), model);
+    if (html === shown) return;
+    patchHTML(el, html);
+    shown = html;
+    paintStyles(el);
+  };
+  const repaint = () => ctx.keepPlace ? ctx.keepPlace(paint) : paint();
+  source.listeners.add(repaint);
+  const onClick = evt => {
     const t = evt && evt.target && typeof evt.target.closest === 'function' ? evt.target.closest('[data-act]') : null;
     const act = t && typeof t.getAttribute === 'function' ? t.getAttribute('data-act') : null;
-    if (act) onAct(act, { s, load, paint, repaint });
+    if (act) onAct(act, { s, load, paint: source.repaint, repaint: source.repaint });
   };
   el.addEventListener('click', onClick);
   const unsub = ctx.subscribe ? ctx.subscribe(() => paint()) : null;
-  const iv = timers.si(() => { load(PATH); }, POLL_MS);
   repaint();
-  load(PATH);
-
   return {
     update: paint,
     destroy() {
-      if (s.dead) return;
-      s.dead = true;
+      if (dead) return;
+      dead = true;
       if (typeof unsub === 'function') unsub();
-      timers.ci(iv);
-      if (s.cooldown != null) { timers.ct(s.cooldown); s.cooldown = null; }
+      source.listeners.delete(repaint);
+      source.release();
       el.removeEventListener('click', onClick);
     },
   };

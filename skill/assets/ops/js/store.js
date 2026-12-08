@@ -376,14 +376,17 @@ function joinPid(state, host, pid) {
 }
 
 // Sessions are keyed <host_id>|<session_id>; `host` is the machine (null when unmapped).
-function onSession(sessions, hostId, host, kind, d, agent, ts) {
+function onSession(sessions, hostId, host, kind, d, agent, ts, seenMs) {
   if (typeof d.session_id !== 'string' || !d.session_id) return sessions;
   const key = hostId + '|' + d.session_id;
+  if (kind === 'session.end') {
+    if (!own(sessions, key)) return sessions;
+    const next = { ...sessions }; delete next[key]; return next;
+  }
   const prev = own(sessions, key) || { host, hostId, harness: str(d.harness), sessionId: d.session_id, agent: null,
     status: null, ended: false, usage: null, usageTs: null, turns: 0, lastTurnMs: null, compactions: 0 };
-  const next = { ...prev };
+  const next = { ...prev, lastSeenMs: Math.max(fin(prev.lastSeenMs) ?? -Infinity, seenMs ?? -Infinity) };
   if (d.harness === 'claude') { next.agent = agent; next.status = str(d.status) || null; }
-  if (kind === 'session.end') next.ended = true;
   if (kind === 'token.usage') { next.usage = d; next.usageTs = Number.isFinite(ts) ? ts : null; }
   if (kind === 'turn.end') { next.turns += 1; next.lastTurnMs = typeof d.duration_ms === 'number' ? d.duration_ms : null; }
   if (kind === 'compaction') next.compactions += 1;
@@ -426,7 +429,8 @@ function applyEvent(state, { id, kind, env }, now, animate) {
     next.breaks = state.breaks.concat({ id, host, hostId, kind, ts: env.ts, from_seq: d.from_seq ?? null, to_seq: d.to_seq ?? null }).slice(-BREAK_MAX);
   }
   const agent = kind.startsWith('session.') && d.harness === 'claude' ? joinPid(state, host, d.pid) : null;
-  if (typeof d.session_id === 'string') next.sessions = onSession(state.sessions, hostId, host, kind, d, agent, env.ts);
+  if (typeof d.session_id === 'string') next.sessions = onSession(state.sessions, hostId, host, kind, d, agent, env.ts, (fin(env.ts_ingest) ?? fin(env.ts)) !== null
+    ? (fin(env.ts_ingest) ?? fin(env.ts)) * 1000 : fin(now));
   const flags = host !== null ? own(state.hosts, host) : own(state.unknown, hostId);
   // A pulse lights a machine (or a card on it): an unmapped host has nothing to light.
   if (animate && host !== null && own(flags, 'stale') !== true && env.provenance === 'observed' && PULSE.has(kind)) {
@@ -463,7 +467,7 @@ function onReset(state) {
   return { ...initial(), machines, presenceMachines, network, source, updated, liveAt, collector, notice };
 }
 
-export function reduce(state, action, deps) {
+function reduceAction(state, action, deps) {
   switch (action && action.type) {
     case 'live': return onLive(state, action, deps);
     case 'snapshot': return onSnapshot(state, action);
@@ -474,4 +478,15 @@ export function reduce(state, action, deps) {
     case 'error': return { ...state, errors: { ...state.errors, [str(action.what)]: action.now } };
     default: return state;
   }
+}
+
+// One lifetime rule for both usage consumers. Polls/errors expire quiet sessions even without SSE.
+const SESSION_AGE_MS = 30 * 60 * 1000;
+export function reduce(state, action, deps) {
+  const next = reduceAction(state, action, deps);
+  const now = fin(action && action.now);
+  const entries = Object.entries(next.sessions || {});
+  const kept = entries.filter(([, s]) => !s.ended && (now === null || !Number.isFinite(s.lastSeenMs)
+    || now - s.lastSeenMs < SESSION_AGE_MS));
+  return kept.length === entries.length ? next : { ...next, sessions: Object.fromEntries(kept) };
 }

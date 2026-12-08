@@ -272,7 +272,7 @@ for (const fail of [false, true]) test(`LP10b accounts poll ${fail ? 'failure' :
   const h = mountAccountsSlot(el, Object.assign(p.ctx(), { importer: async () => ({ mountAccountsPanel: (el, c) => mountAccountsPanel(el, { ...c, setInterval: fn => { poll = fn; return 1; }, clearInterval() {} }) }), fetchJSON: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
     getState: () => ({}), subscribe: p.subscribe, setInterval: fn => { poll = fn; return 1; }, clearInterval() {} }));
   const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-  await h.ready; await flush(); pending.shift().resolve({ enabled: false }); await flush(); poll(); await flush(); delta = 140;
+  await h.ready; await flush(); pending.shift().resolve({ enabled: true }); await flush(); poll(); await flush(); delta = 140;
   const req = pending.shift(); if (fail) req.reject(new Error('synthetic')); else req.resolve({ enabled: false }); await flush();
   assert.equal(lg.getBoundingClientRect().top, 40); assert.equal(p.calls.length, 1); h.destroy();
 });
@@ -503,7 +503,7 @@ for (const view of ['ops', 'accounts']) for (const stage of ['initial', 'load', 
     await handle.ready; await flushAccounts();
     if (stage === 'initial') assert.equal(paints[0], true, 'first async mount paint is inside keepPlace');
     else {
-      if (stage !== 'load') { pending.shift().resolve({ enabled: false }); await flushAccounts(); }
+      if (stage !== 'load') { pending.shift().resolve({ enabled: true }); await flushAccounts(); }
       paints = []; const before = p.win.scrollY; delta = 140;
       if (stage === 'load') pending.shift().resolve({ enabled: false });
       else if (stage === 'cooldown') { delta = 0; click({ target: { closest: () => ({ getAttribute: () => 'refresh' }) } }); delta = 140; paints = []; cooldown(); }
