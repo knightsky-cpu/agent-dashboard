@@ -72,4 +72,18 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - R133-6 (nit): `jsonErrors` has no guard against a second `WriteHeader`.
 - **Review 134** (W3 pairing, FAIL on F1–F3; the lead fixed F1–F5 in the next commit, re-reviewed as review 136):
   - F6: no tests for switching between the shells, tabs and devices panels while a countdown runs, or for a cancelled or failed in-place unlock.
+- **Review 136** (W3 fixes, FAIL on F136-1 to F136-3; fixed by the lead, re-reviewed as review 137):
+  - F136-4: the "newer panel" test never opened a newer panel (review 137's reopened-panel test now does).
+  - F136-5: no test that a tap works again after a failed mint or a cancelled unlock.
+- **Review 137** (W3 fixes, PASS):
+  - F137-1: an abandoned pairing request's error can still show a banner over a newer panel.
+  - F137-2: the reopened-panel test does not finish the abandoned request first, so clearing the guard unconditionally survives.
+  - F137-3 (nit): the page-leave test does not fire `pageshow` afterwards.
+
+## Gateway shells (`internal/shells`)
+
+- **Review 135** (W4 tmux status width, PASS):
+  - W4-1: the ignored `set-option` error path has no test.
+  - W4-2: the early return when `new-session` fails has no test.
+  - W4-3 (nit): an explicit valid name is not exercised for the `set-option` argv.
 
