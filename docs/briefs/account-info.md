@@ -252,3 +252,5 @@ After AI3c was installed on all five machines, agy reads ok on three and Claude 
 Report to `.tmp/lane-ai/report-ai3d.md`.
 
 **After merge (lead):** install both files on every machine, restart the collectors, and check that Claude and agy readings are ok on all five.
+
+**AI3d stop 1 resolution (lead, 2026-12-08).** The builder stopped correctly: the Bravo sandbox denies `bind` on a Unix socket, so review 122's `security_probes.py` cannot run its socket-candidate probe there. Replay the script in a scratch copy with only that probe skipped, and list it under "Not run" with the reason. The reviewer and the lead run the whole script outside the sandbox. The repository's own tests must not need a real socket bind: patch `lstat` to report a socket where one is needed. Everything else in the pass is unchanged.
