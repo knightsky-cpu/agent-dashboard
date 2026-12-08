@@ -22,3 +22,5 @@ No server, route or Python change.
 4. **Nothing else changes.** Tap targets stay at least 44 px, the keyboard order and focus are unchanged, the document height does not change, and no page jumps. Run Log keeps its own page.
 
 Tests: RED first, then the full JS and Python suites. Lead check: the Duo simulator with the app's safe-area setting on (inner portrait, outer, landscape), then a Claude review agent. Report to `.tmp/lane-sa/report-sa1.md`.
+
+5. **Run Log page (owner, 2026-12-08: "yes").** /view/runlog's "Pipeline" link moves out of the top-right corner zone in the same way, centred in its strip. The same corner-zone test applies at the four sizes.
