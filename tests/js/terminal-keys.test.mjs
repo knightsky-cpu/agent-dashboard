@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { KeyMap, SYMBOLS } from '../../terminal/web/keys.mjs';
+import { KeyMap, SYMBOLS, hardwareKey, touchKeyboard } from '../../terminal/web/keys.mjs';
 
 test('ctrl and alt latch for one key, including terminal input', () => {
   const keys = new KeyMap();
@@ -27,4 +27,47 @@ test('key bar sends escape, tab, all arrows in both modes and all eight symbols'
   }
   assert.deepEqual(SYMBOLS, ['|', '~', '/', '-', '_', '\\', '`', '$']);
   for (const symbol of SYMBOLS) assert.equal(keys.encode(symbol), symbol);
+});
+
+// Owner report: Ctrl-C from a Bluetooth keyboard on the iPhone does nothing. iOS WebKit
+// gives hardware keydowns a keyCode of 229 or 0 in xterm's text field, so xterm's
+// keyCode-based mapping drops them; the page maps them by the named key instead.
+const key = (k, mods = {}) => ({ type: 'keydown', key: k, keyCode: 229, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, isComposing: false, ...mods });
+test('hardware keys map by their name, whatever the keyCode', () => {
+  assert.equal(hardwareKey(key('c', { ctrlKey: true })), '\x03');
+  assert.equal(hardwareKey(key('C', { ctrlKey: true, shiftKey: true })), '\x03');
+  assert.equal(hardwareKey(key('d', { ctrlKey: true })), '\x04');
+  assert.equal(hardwareKey(key('z', { ctrlKey: true })), '\x1a');
+  assert.equal(hardwareKey(key('[', { ctrlKey: true })), '\x1b');
+  assert.equal(hardwareKey(key(' ', { ctrlKey: true })), '\x00');
+  assert.equal(hardwareKey(key('\\', { ctrlKey: true })), '\x1c');
+  assert.equal(hardwareKey(key('Escape')), '\x1b');
+  assert.equal(hardwareKey(key('Tab')), '\t');
+  assert.equal(hardwareKey(key('Tab', { shiftKey: true })), '\x1b[Z');
+  assert.equal(hardwareKey(key('Enter')), '\r');
+  assert.equal(hardwareKey(key('Backspace')), '\x7f');
+  assert.equal(hardwareKey(key('Delete')), '\x1b[3~');
+  assert.equal(hardwareKey(key('ArrowUp')), '\x1b[A');
+  assert.equal(hardwareKey(key('ArrowLeft')), '\x1b[D');
+  assert.equal(hardwareKey(key('ArrowUp'), true), '\x1bOA');
+  assert.equal(hardwareKey(key('ArrowRight', { ctrlKey: true })), '\x1b[1;5C');
+  assert.equal(hardwareKey(key('ArrowDown', { shiftKey: true })), '\x1b[1;2B');
+  assert.equal(hardwareKey(key('Home')), '\x1b[H');
+  assert.equal(hardwareKey(key('End'), true), '\x1bOF');
+  assert.equal(hardwareKey(key('PageUp')), '\x1b[5~');
+  assert.equal(hardwareKey(key('PageDown')), '\x1b[6~');
+});
+test('hardware keys leave typing, command shortcuts, option characters and composition alone', () => {
+  for (const event of [key('c'), key('C', { shiftKey: true }), key('c', { metaKey: true }), key('v', { metaKey: true }),
+    key('ç', { altKey: true }), key('c', { ctrlKey: true, isComposing: true }), key('Shift', { shiftKey: true }),
+    key('Control', { ctrlKey: true }), key('1', { ctrlKey: true }), { ...key('c', { ctrlKey: true }), type: 'keyup' }]) {
+    assert.equal(hardwareKey(event), null, JSON.stringify(event));
+  }
+});
+test('only iPhone and iPad take the hardware key path', () => {
+  assert.equal(touchKeyboard({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_1 like Mac OS X)', platform: 'iPhone', maxTouchPoints: 5 }), true);
+  assert.equal(touchKeyboard({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 5 }), true);
+  assert.equal(touchKeyboard({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 0 }), false);
+  assert.equal(touchKeyboard({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux x86_64', maxTouchPoints: 0 }), false);
+  assert.equal(touchKeyboard(undefined), false);
 });
