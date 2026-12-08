@@ -165,3 +165,28 @@ Reports are kept in the lead's private review folder as `agy-<n>.md` (agy review
 - **Reviews 164 and 166** (PW4b; 164 FAIL on C1 and S1, both fixed in 49d6741; 166 PASS):
   - R166-n1 (nit): on the outer screen a crowded board can show only its header, with its loose agents counted in "+N more" but not drawn.
   - R166-n2 (nit): if no corner of a Systems cell is clear, the grouped "+N idle worktrees" label is not drawn. No case was found in 7518 scanned cells.
+
+## Terminal hardening H5 (lanes HD, HA, HT; merged)
+
+H5 closed the terminal entries above on the full bar, except for these, which are left for one tests-only pass.
+
+- **Review 165 F7** (accepted by the lead): the two-layer `/ws` single-use ticket check (`Sessions.UseTicket` and the `a.tickets` delete) is defence in depth. Either layer alone still blocks reuse; removing both is caught.
+- **Review 169** (HT round 2, PASS):
+  - F1: `ParseUint` base 16 or base 0 mutants survive; add hex and `0x1` count lines.
+  - F2: drain the echoed frame before asserting the read fails.
+  - F3: a multi-digit or tab-prefixed count.
+  - F4: the placement of `agentAcceptedHook`.
+  - F5 (nit).
+- **Review 171** (HA round 3, PASS): asset-walk mutants survive:
+  - `OpenRoot` error turned into continue;
+  - `sub.Stat(".")` swapped for `dir.Stat(name)`;
+  - `f.Stat()` swapped for `dir.Stat(name)`;
+  - `root.Stat(".")` swapped for `os.Stat(web)`;
+  - the fstat size guard dropped;
+  - the in-read size bound or `LimitReader` dropped;
+  - N1: a swallowed `Lstat` error;
+  - N2: `t.Fatal` in a goroutine.
+- **Older than H5:**
+  - `agentproto.go:128` uses `d.More()`, which accepts a trailing `}` or `]` after a valid frame;
+  - `cmd/labterm --machine` defaults to `os.Hostname()`, which may not fit the page's tab-key pattern (the live hub passes `--machine`);
+  - review 127 F9: audits still run after a seam panics inside the borrow.
