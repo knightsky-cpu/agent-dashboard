@@ -813,6 +813,35 @@ Ordinary code stays blocking. That means a second direct `r.with` call, a `with`
 
 Report to `.tmp/lane-gd/report-t2e-d.md`.
 
+### Pass T2e-e · behaviour tests guard the device registry; the rule stays small (owner decision, 2026-12-08; lane GD; full bar; tests only)
+
+**Owner decision.** Review 123 found the registry's behaviour correct, but for the fourth round (reviews 109, 114, 120, 123) ordinary Go could still get past the code-shape test. The owner applied the T2b-k ruling to `internal/device`: "pin every security property with behaviour tests and keep a small rule". From now on, for `internal/device`, a mutant is blocking only if it changes behaviour that a test can observe: something live after Kill, a challenge, grant or bootstrap used twice, a revoked device or its sessions still allowed, a sign-count or key-uniqueness check lost under contention, the passkey cap exceeded, an audit write or session call that deadlocks or blocks other operations, or a data race seen by `-race`. A mutant that only changes the code's shape without changing any of those is a minor note. The obfuscation standard of T2e-d still applies.
+
+Base T2e-d as committed (`c8977b1`, rebased on main). Files: `terminal/gateway/internal/device/*_test.go` only; no production change. Evidence: `.tmp/lane-gd/evidence/review-123/` (REPORT.md and its scripts `run_campaigns.py`, `run_followup.py`, `run_test_mutants.py`, `run_tm_part2.py`) and `review-120/`. Read them; write your own tests.
+
+1. **Shrink the rule (blocking).** The registry's structural tests (`atomic_structure_test.go`, `structure_test.go`, `seam_lock_test.go`, `storage_owner_test.go`) together keep only these rules:
+   - `Registry`'s field list is exactly `mu`, `state`, `config`, `verifier` (no embedded fields), and `registryState` is reached only through `r.with`;
+   - `with`'s body is Lock, deferred Unlock, then the callback on `r.state`, with a pointer receiver;
+   - no closure passed to `r.with` calls `r.with` or an exported `Registry` method;
+   - no goroutine is started inside a `with` literal.
+
+   Everything else goes: single-entry counts, escape typing, storage-helper and reason-code-by-shape checks beyond what item 3 needs. Aim for under 200 lines in total, and report the size. Every harmless refactor from reviews 120 and 123 must pass (extra pure helpers, unnamed or renamed receivers, a type alias for the callback, helpers taking the state type, moved methods).
+2. **Behaviour tests for every security property (blocking).** Deterministic through the existing pause seams where they allow it, otherwise bounded stress tests run under `-race` (Linux: no cgo, so `-race` is a lead run on the Mac; say which tests need it). Each must fail on the matching ordinary-Go mutants of reviews 109, 114, 120 and 123, including review 123's F2 (a `*Device` escaped by a range assignment and written after `with`), F3 (a session table carried out in an array and `RevokeDevice` or `Rotate` called after `with`), F4 (an audit write inside the closure through a local `*audit.Log`) and F5 (escapes through ordinary helpers, `copy`, `maps.Copy`, receivers and conversions):
+   - Kill against every operation (BeginEnrollment, Challenge, FinishEnrollment, StepUp, AddPasskey, AddDeviceKey, DeviceKeyStepUp, Revoke, Reset): nothing live, enrolled or stepped up after Kill returns.
+   - Bootstrap grants, enrollment grants and challenges are single-use under contention: at most one winner over many rounds.
+   - Revoke (self and other) against StepUp, DeviceKeyStepUp, StepUpFresh, AddPasskey and AddDeviceKey: nothing allowed and no session minted or rotated for the device after Revoke returns.
+   - Concurrent StepUps with the same passkey: the sign-count clone check holds (the stored count never goes backwards and a replayed count is refused), and the stored passkey state is never torn.
+   - Concurrent AddDeviceKey and AddPasskey: device keys stay unique across active and revoked devices; the passkey cap of 4 is never exceeded.
+   - Audit and session calls happen outside the lock: a blocking audit writer and a re-entrant session `OnEnd` do not block other registry operations or deadlock (watchdog).
+   - All operations overlapping under `-race`.
+
+   List every mutant you tried, the test that fails on it, and its failure rate over 10 runs for stress tests (8 CPU burners, started and stopped by exact pid). Name any mutant no behaviour test can catch, and say why it is harmless (shape only).
+3. **Reason codes (keep).** The reason-code test still fails when a verifier error code has no audit reason. Literal forms only; review 123's F8 (constants, field assignment, parentheses) is a minor note under this ruling.
+4. **Minor:** review 123's F6, F7, F9 and F10 are shape-only under this ruling. Close any that a behaviour test from item 2 catches for free; list the rest as minor.
+5. **Flakes:** run the device package `-count=200`.
+
+Report to `.tmp/lane-gd/report-t2e-e.md`.
+
 ### Pass T2f · pairing codes (lane GD; full security bar; stacked on T2e)
 
 Branch `t3/t2f-pairing`, stacked on `t3/t2e-devices` (T2e and T2d in review). Files:
