@@ -397,21 +397,36 @@ func (f *fakeLink) next(t *testing.T) agentproto.Frame {
 	return agentproto.Frame{}
 }
 
+// connectAs answers a fresh challenge with k's connect signature.
+func connectAs(t *testing.T, r *Registry, machine string, k *ecdsa.PrivateKey, f *fakeLink) (*Link, error) {
+	t.Helper()
+	ch, _ := Challenge()
+	return r.Connect(machine, ch, signFor(t, k, agentproto.Connect, machine, ch, ""), f.send, f.hangup)
+}
+
+// connected enrolls "alpha" and connects it; the key is kept for reconnecting.
 func connected(t *testing.T, timeout time.Duration) (*Registry, *Link, *fakeLink) {
 	t.Helper()
+	r, l, f, _ := connectedKey(t, timeout)
+	return r, l, f
+}
+
+func connectedKey(t *testing.T, timeout time.Duration) (*Registry, *Link, *fakeLink, *ecdsa.PrivateKey) {
+	t.Helper()
 	r, _, _ := newRegistry(t, Config{RequestTimeout: timeout, StreamTimeout: timeout})
-	enroll(t, r, "alpha", newKey(t))
+	k := newKey(t)
+	enroll(t, r, "alpha", k)
 	f := newFakeLink()
-	l, err := r.Connect("alpha", f.send, f.hangup)
+	l, err := connectAs(t, r, "alpha", k, f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r, l, f
+	return r, l, f, k
 }
 
 func TestRequests(t *testing.T) {
 	r, _, _ := newRegistry(t, Config{})
-	if _, err := r.Connect("alpha", newFakeLink().send, func() {}); !errors.Is(err, ErrForbidden) {
+	if _, err := connectAs(t, r, "alpha", newKey(t), newFakeLink()); !errors.Is(err, ErrForbidden) {
 		t.Fatal("unknown machine connected", err)
 	}
 	enroll(t, r, "alpha", newKey(t))
@@ -524,12 +539,12 @@ func TestRequestTimeoutAndCap(t *testing.T) {
 }
 
 func TestReplacedConnection(t *testing.T) {
-	r, old, f1 := connected(t, 5*time.Second)
+	r, old, f1, k := connectedKey(t, 5*time.Second)
 	e := make(chan error, 1)
 	go func() { _, err := r.List(context.Background(), "alpha"); e <- err }()
 	f1.next(t)
 	f2 := newFakeLink()
-	l2, err := r.Connect("alpha", f2.send, f2.hangup)
+	l2, err := connectAs(t, r, "alpha", k, f2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,8 +792,8 @@ func TestChallenge(t *testing.T) {
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
 func TestExactNamesAndResultIDs(t *testing.T) {
-	r, l, _ := connected(t, time.Second)
-	if _, err := r.Connect("ALPHA", newFakeLink().send, func() {}); !errors.Is(err, ErrForbidden) {
+	r, l, _, ka := connectedKey(t, time.Second)
+	if _, err := connectAs(t, r, "ALPHA", ka, newFakeLink()); !errors.Is(err, ErrForbidden) {
 		t.Fatal("another spelling connected", err)
 	}
 	ch := make([]byte, 32)
@@ -798,10 +813,11 @@ func TestExactNamesAndResultIDs(t *testing.T) {
 
 func TestRemovePersistsAndDropsOffers(t *testing.T) {
 	r, _, s := newRegistry(t, Config{RequestTimeout: 2 * time.Second, StreamTimeout: 2 * time.Second})
-	enroll(t, r, "alpha", newKey(t))
+	ka := newKey(t)
+	enroll(t, r, "alpha", ka)
 	enroll(t, r, "beta", newKey(t))
 	f := newFakeLink()
-	l, err := r.Connect("alpha", f.send, f.hangup)
+	l, err := connectAs(t, r, "alpha", ka, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -840,5 +856,205 @@ func TestCloseAllEndsStreams(t *testing.T) {
 	case <-conn.closed:
 	default:
 		t.Fatal("transport open")
+	}
+}
+
+// Review 145 F2: CloseAll wakes a browser socket waiting for its stream at
+// once, instead of leaving it to the stream timeout.
+func TestCloseAllWakesStreamWaiters(t *testing.T) {
+	r, l, f := connected(t, 5*time.Second)
+	e := make(chan error, 1)
+	go func() { _, err := r.OpenStream(context.Background(), "alpha", "lab-term-1"); e <- err }()
+	req := f.next(t)
+	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID})
+	r.CloseAll()
+	select {
+	case err := <-e:
+		if !errors.Is(err, ErrOffline) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a pending stream waited out its timeout after CloseAll")
+	}
+}
+
+// Review 145 F3: the kill switch (CloseAll) ends the enrollment window: a
+// code or a challenge given out before it no longer enrolls.
+func TestCloseAllEndsEnrollment(t *testing.T) {
+	r, _, _ := newRegistry(t, Config{})
+	k := newKey(t)
+	pub := agentproto.MarshalPublic(&k.PublicKey)
+	code, _ := r.NewCode()
+	r.CloseAll()
+	if _, err := r.BeginEnroll(code, "alpha", pub); !errors.Is(err, ErrForbidden) {
+		t.Fatal("a code from before the kill switch was accepted", err)
+	}
+	code, _ = r.NewCode()
+	ch, err := r.BeginEnroll(code, "alpha", pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.CloseAll()
+	if err := r.FinishEnroll(ch, signFor(t, k, agentproto.Enroll, "alpha", ch, "")); !errors.Is(err, ErrForbidden) {
+		t.Fatal("a challenge from before the kill switch enrolled", err)
+	}
+}
+
+// Review 145 F4: a key that passed the connect check, then was removed while
+// the machine enrolled again with a new key, can never take the machine's link.
+func TestRemovedKeyCannotTakeOverLink(t *testing.T) {
+	r, _, _ := newRegistry(t, Config{RequestTimeout: time.Second, StreamTimeout: time.Second})
+	old := newKey(t)
+	enroll(t, r, "alpha", old)
+	ch, _ := Challenge()
+	if !r.Verify(agentproto.Connect, "alpha", ch, "", signFor(t, old, agentproto.Connect, "alpha", ch, "")) {
+		t.Fatal("old key not verified")
+	}
+	if err := r.Remove("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	fresh := newKey(t)
+	enroll(t, r, "alpha", fresh)
+	f2 := newFakeLink()
+	if _, err := connectAs(t, r, "alpha", fresh, f2); err != nil {
+		t.Fatal(err)
+	}
+	// The old key's connection reaches Connect only now.
+	if _, err := r.Connect("alpha", ch, signFor(t, old, agentproto.Connect, "alpha", ch, ""), newFakeLink().send, func() {}); err == nil {
+		t.Fatal("a removed key took over the re-enrolled machine's link")
+	}
+	select {
+	case <-f2.hungup:
+		t.Fatal("the new key's link was closed")
+	default:
+	}
+}
+
+// Connect verifies the signature itself, against the key enrolled now.
+func TestConnectVerifiesSignature(t *testing.T) {
+	r, _, _ := newRegistry(t, Config{})
+	k := newKey(t)
+	enroll(t, r, "alpha", k)
+	ch, _ := Challenge()
+	for name, sig := range map[string][]byte{
+		"other key":       signFor(t, newKey(t), agentproto.Connect, "alpha", ch, ""),
+		"wrong purpose":   signFor(t, k, agentproto.Enroll, "alpha", ch, ""),
+		"other challenge": signFor(t, k, agentproto.Connect, "alpha", make([]byte, 32), ""),
+		"empty":           nil,
+	} {
+		if _, err := r.Connect("alpha", ch, sig, newFakeLink().send, func() {}); !errors.Is(err, ErrForbidden) {
+			t.Fatal(name, err)
+		}
+	}
+	if m := r.Machines(); m[0].Online {
+		t.Fatal("refused connection online")
+	}
+	if _, err := r.Connect("alpha", ch, signFor(t, k, agentproto.Connect, "alpha", ch, ""), newFakeLink().send, func() {}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While the kill switch is on nothing connects, claims, enrolls or opens.
+func TestKilledRefusesEverything(t *testing.T) {
+	var mu sync.Mutex
+	killed := false
+	r, _, _ := newRegistry(t, Config{RequestTimeout: 2 * time.Second, StreamTimeout: 2 * time.Second, Killed: func() bool { mu.Lock(); defer mu.Unlock(); return killed }})
+	k := newKey(t)
+	enroll(t, r, "alpha", k)
+	f := newFakeLink()
+	if _, err := connectAs(t, r, "alpha", k, f); err != nil {
+		t.Fatal(err)
+	}
+	go r.OpenStream(context.Background(), "alpha", "lab-term-1")
+	req := f.next(t)
+	code, _ := r.NewCode()
+	mu.Lock()
+	killed = true
+	mu.Unlock()
+	if _, err := r.ClaimStream("alpha", req.Stream, newFakeStream()); !errors.Is(err, ErrForbidden) {
+		t.Fatal("claimed while killed", err)
+	}
+	if _, err := connectAs(t, r, "alpha", k, newFakeLink()); !errors.Is(err, ErrForbidden) {
+		t.Fatal("connected while killed", err)
+	}
+	if _, err := r.NewCode(); err == nil {
+		t.Fatal("code while killed")
+	}
+	if _, err := r.BeginEnroll(code, "beta", agentproto.MarshalPublic(&newKey(t).PublicKey)); !errors.Is(err, ErrForbidden) {
+		t.Fatal("enrollment while killed", err)
+	}
+	if _, err := r.OpenStream(context.Background(), "alpha", "lab-term-1"); !errors.Is(err, ErrOffline) {
+		t.Fatal("stream offered while killed", err)
+	}
+	select {
+	case fr := <-f.sentCh:
+		t.Fatal("the agent was asked while killed", fr)
+	default:
+	}
+	// Cleared: all of it works again.
+	mu.Lock()
+	killed = false
+	mu.Unlock()
+	if _, err := connectAs(t, r, "alpha", k, newFakeLink()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.NewCode(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// CloseAll cancels the handshake context and renews it; Shutdown is for good.
+func TestShutdown(t *testing.T) {
+	r, l, f, k := connectedKey(t, 2*time.Second)
+	first := r.Context()
+	r.CloseAll()
+	if first.Err() == nil || r.Context().Err() != nil || r.Closed() {
+		t.Fatal("CloseAll epoch")
+	}
+	select {
+	case <-l.Done():
+	default:
+		t.Fatal("link kept")
+	}
+	<-f.hungup
+	r.Shutdown()
+	if !r.Closed() || r.Context().Err() == nil {
+		t.Fatal("Shutdown not for good")
+	}
+	if _, err := connectAs(t, r, "alpha", k, newFakeLink()); !errors.Is(err, ErrForbidden) {
+		t.Fatal("connected after Shutdown", err)
+	}
+	if _, err := r.ClaimStream("alpha", "unknown-stream-0000", newFakeStream()); err == nil {
+		t.Fatal("claimed after Shutdown")
+	}
+	if _, err := r.NewCode(); err == nil {
+		t.Fatal("code after Shutdown")
+	}
+	if _, err := r.OpenStream(context.Background(), "alpha", "lab-term-1"); !errors.Is(err, ErrOffline) {
+		t.Fatal("stream after Shutdown", err)
+	}
+	r.CloseAll()
+	if r.Context().Err() == nil {
+		t.Fatal("CloseAll reopened after Shutdown")
+	}
+}
+
+// Removing an agent wakes a socket waiting for one of its streams.
+func TestRemoveWakesStreamWaiters(t *testing.T) {
+	r, l, f := connected(t, 5*time.Second)
+	e := make(chan error, 1)
+	go func() { _, err := r.OpenStream(context.Background(), "alpha", "lab-term-1"); e <- err }()
+	req := f.next(t)
+	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID})
+	if err := r.Remove("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-e:
+		if !errors.Is(err, ErrOffline) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a pending stream waited out its timeout after Remove")
 	}
 }

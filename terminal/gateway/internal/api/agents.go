@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
@@ -22,6 +25,10 @@ import (
 const (
 	agentHandshake = 10 * time.Second
 	killPoll       = 250 * time.Millisecond
+	// maxAgentHandshakes caps the agent sockets still unauthenticated (from
+	// the upgrade until the hub's ready, or the refusal's close); more are
+	// refused with 503 before the upgrade.
+	maxAgentHandshakes = 16
 )
 
 func agentError(w http.ResponseWriter, err error) {
@@ -148,63 +155,110 @@ func (a *API) agentOrigin(r *http.Request) bool {
 	return len(values) == 0 || len(values) == 1 && values[0] == "https://"+a.config.Host
 }
 
-func (a *API) acceptAgent(w http.ResponseWriter, r *http.Request) *websocket.Conn {
+// transportWriter keeps the connection the upgrade hijacks: the library's
+// CloseNow cannot interrupt a Close already in progress, closing this can.
+type transportWriter struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (w *transportWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.conn = conn
+	}
+	return conn, rw, err
+}
+
+// agentConn is an upgraded agent socket that holds one handshake place
+// until done is called.
+type agentConn struct {
+	*websocket.Conn
+	transport net.Conn
+	once      sync.Once
+	slots     chan struct{}
+}
+
+func (c *agentConn) done() { c.once.Do(func() { <-c.slots }) }
+
+// fail refuses the agent: a close frame, and the connection dropped within
+// killPoll even if the agent never answers it. The place is freed after.
+func (c *agentConn) fail() {
+	timer := time.AfterFunc(killPoll, func() { _ = c.transport.Close() })
+	_ = c.Close(websocket.StatusPolicyViolation, "")
+	timer.Stop()
+	c.done()
+}
+
+func (a *API) acceptAgent(w http.ResponseWriter, r *http.Request) *agentConn {
 	if !a.agentOrigin(r) {
 		refuse(w, 403, "forbidden")
 		return nil
 	}
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
-	if err != nil {
+	if a.config.Agents.Closed() {
+		refuse(w, 503, "unavailable")
+		return nil
+	}
+	select {
+	case a.handshakes <- struct{}{}:
+	default:
+		refuse(w, 503, "unavailable")
+		return nil
+	}
+	tw := &transportWriter{ResponseWriter: w}
+	c, err := websocket.Accept(tw, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	if err != nil || tw.conn == nil {
+		if c != nil {
+			_ = c.CloseNow()
+		}
+		<-a.handshakes
 		return nil
 	}
 	c.SetReadLimit(agentproto.MaxFrame)
-	return c
+	return &agentConn{Conn: c, transport: tw.conn, slots: a.handshakes}
 }
 
-// closeSoon sends a close frame but never waits on the peer for long.
-func closeSoon(c *websocket.Conn, code websocket.StatusCode) {
-	done := make(chan struct{})
-	go func() { _ = c.Close(code, ""); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(killPoll):
-		_ = c.CloseNow()
-	}
-}
-
-// handshake sends a fresh challenge and checks the agent's signed answer:
-// "hello" (purpose connect) or "stream" (purpose stream, with its stream id).
-func (a *API) handshake(ctx context.Context, c *websocket.Conn, purpose agentproto.Purpose) (agentproto.Frame, bool) {
+// handshake sends a fresh challenge and reads the agent's signed answer:
+// "hello" (purpose connect, checked by Agents.Connect as it connects) or
+// "stream" (purpose stream, with its stream id, checked here).
+func (a *API) handshake(ctx context.Context, c *agentConn, purpose agentproto.Purpose) (agentproto.Frame, []byte, []byte, bool) {
 	ch, err := agents.Challenge()
 	if err != nil {
-		return agentproto.Frame{}, false
+		return agentproto.Frame{}, nil, nil, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, agentHandshake)
 	defer cancel()
 	if c.Write(ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "challenge", Challenge: encode(ch)})) != nil {
-		return agentproto.Frame{}, false
+		return agentproto.Frame{}, nil, nil, false
 	}
 	kind, data, err := c.Read(ctx)
 	if err != nil || kind != websocket.MessageText {
-		return agentproto.Frame{}, false
+		return agentproto.Frame{}, nil, nil, false
 	}
 	f, err := agentproto.Decode(data)
 	if err != nil {
-		return agentproto.Frame{}, false
+		return agentproto.Frame{}, nil, nil, false
 	}
 	sig, err := bin(f.Signature)
-	want := "hello"
-	if purpose == agentproto.Stream {
-		want = "stream"
+	if err != nil {
+		return agentproto.Frame{}, nil, nil, false
 	}
-	if err != nil || f.Type != want || !a.config.Agents.Verify(purpose, f.Machine, ch, f.Stream, sig) {
-		return agentproto.Frame{}, false
+	switch {
+	case purpose == agentproto.Connect && f.Type == "hello" && f.Stream == "":
+	case purpose == agentproto.Stream && f.Type == "stream" && a.config.Agents.Verify(purpose, f.Machine, ch, f.Stream, sig):
+	default:
+		return agentproto.Frame{}, nil, nil, false
 	}
-	return f, true
+	return f, ch, sig, true
 }
 
 // untilKilled runs stop as soon as the kill switch is on, unless done first.
+// It looks at once, then every killPoll.
 func (a *API) untilKilled(done <-chan struct{}, stop func()) {
+	if a.config.Devices.Counts().Killed {
+		stop()
+		return
+	}
 	tick := time.NewTicker(killPoll)
 	defer tick.Stop()
 	for {
@@ -225,28 +279,45 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
+	defer c.done()
+	// Requests wait for ready, which goes only to a registered link. On any
+	// exit, after the socket is closed, a waiting request goes on and fails.
+	ready := make(chan struct{})
+	var readyOnce sync.Once
+	openReady := func() { readyOnce.Do(func() { close(ready) }) }
+	defer openReady()
 	defer c.CloseNow()
-	ctx, cancel := context.WithCancel(context.Background())
+	// The kill switch and shutdown (Agents.CloseAll) cancel this context.
+	ctx, cancel := context.WithCancel(a.config.Agents.Context())
 	defer cancel()
-	hello, ok := a.handshake(ctx, c, agentproto.Connect)
+	hello, ch, sig, ok := a.handshake(ctx, c, agentproto.Connect)
 	if !ok {
-		closeSoon(c, websocket.StatusPolicyViolation)
+		c.fail()
 		return
 	}
+	// Connect checks the signature against the key enrolled now and registers
+	// in one step, so a key removed meanwhile never connects or gets ready.
+	link, err := a.config.Agents.Connect(hello.Machine, ch, sig, func(ctx context.Context, b []byte) error {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return c.Write(ctx, websocket.MessageText, b)
+	}, func() { _ = c.CloseNow() })
+	if err != nil {
+		c.fail()
+		return
+	}
+	defer link.Close()
 	wctx, wcancel := context.WithTimeout(ctx, agentHandshake)
-	err := c.Write(wctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ready"}))
+	err = c.Write(wctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ready"}))
 	wcancel()
 	if err != nil {
 		return
 	}
-	link, err := a.config.Agents.Connect(hello.Machine, func(ctx context.Context, b []byte) error {
-		return c.Write(ctx, websocket.MessageText, b)
-	}, func() { _ = c.CloseNow() })
-	if err != nil {
-		closeSoon(c, websocket.StatusPolicyViolation)
-		return
-	}
-	defer link.Close()
+	openReady()
+	c.done()
 	go a.untilKilled(link.Done(), link.Close)
 	for {
 		kind, data, err := c.Read(ctx)
@@ -265,17 +336,19 @@ func (a *API) agentStream(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
+	defer c.done()
 	defer c.CloseNow()
-	f, ok := a.handshake(context.Background(), c, agentproto.Stream)
+	f, _, _, ok := a.handshake(a.config.Agents.Context(), c, agentproto.Stream)
 	if !ok {
-		closeSoon(c, websocket.StatusPolicyViolation)
+		c.fail()
 		return
 	}
-	s, err := a.config.Agents.ClaimStream(f.Machine, f.Stream, c)
+	s, err := a.config.Agents.ClaimStream(f.Machine, f.Stream, c.Conn)
 	if err != nil {
-		closeSoon(c, websocket.StatusPolicyViolation)
+		c.fail()
 		return
 	}
+	c.done()
 	// The browser's socket owns the stream from here; this request only lasts
 	// as long as it does, and the kill switch ends it.
 	a.untilKilled(s.Done(), func() { s.Close() })

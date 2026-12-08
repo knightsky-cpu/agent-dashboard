@@ -222,7 +222,7 @@ func TestAgentsStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var log strings.Builder
-	reg, err := openAgents(dir, "https://hub.invalid", "hub", &log)
+	reg, err := openAgents(dir, "https://hub.invalid", "hub", nil, &log)
 	if err != nil || len(reg.Machines()) != 0 {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestAgentsStateFile(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 || !info.Mode().IsRegular() {
 		t.Fatal("agents.json mode", err)
 	}
-	again, err := openAgents(dir, "https://hub.invalid", "hub", &log)
+	again, err := openAgents(dir, "https://hub.invalid", "hub", nil, &log)
 	if err != nil || len(again.Machines()) != 1 || again.Machines()[0].Name != "beta" {
 		t.Fatal("restore", err)
 	}
@@ -256,7 +256,7 @@ func TestAgentsStateFile(t *testing.T) {
 	} {
 		os.Remove(path)
 		prepare()
-		if _, err := openAgents(dir, "https://hub.invalid", "hub", &log); err == nil {
+		if _, err := openAgents(dir, "https://hub.invalid", "hub", nil, &log); err == nil {
 			t.Fatal("refused file loaded:", name)
 		}
 	}
@@ -265,11 +265,11 @@ func TestAgentsStateFile(t *testing.T) {
 func TestAgentAdminCommands(t *testing.T) {
 	dir := t.TempDir()
 	os.Chmod(dir, 0o700)
-	reg, err := openAgents(dir, "https://hub.invalid", "hub", io.Discard)
+	killed := false
+	reg, err := openAgents(dir, "https://hub.invalid", "hub", func() bool { return killed }, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	killed := false
 	c := agentCommands(reg, func() { killed = true })
 	code, err := c.AgentCode()
 	if err != nil || len(code) != 8 {
@@ -289,8 +289,21 @@ func TestAgentAdminCommands(t *testing.T) {
 	if got := strings.Join(c.Agents(), "|"); got != "gamma offline" {
 		t.Fatal(got)
 	}
+	// Review 145 F3: a code from before the kill switch dies with it, and none
+	// is given out while it is on.
+	code, _ = c.AgentCode()
 	c.Kill()
 	if !killed {
 		t.Fatal("kill not passed on")
+	}
+	if _, err := reg.BeginEnroll(code, "delta", agentproto.MarshalPublic(&agentKey(t).PublicKey)); err == nil {
+		t.Fatal("a code from before the kill switch was accepted")
+	}
+	if _, err := c.AgentCode(); err == nil {
+		t.Fatal("an agent code while killed")
+	}
+	killed = false
+	if _, err := c.AgentCode(); err != nil {
+		t.Fatal("no agent code after clear-kill", err)
 	}
 }
