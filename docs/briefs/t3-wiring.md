@@ -78,9 +78,23 @@ Report to `.tmp/lane-gw/report-w1.md`.
 
 `enroll/finish` sets the first session cookie. A wrong or used grant gets the registry's refusal, mapped to one generic 403 that never says which part failed.
 
+**W1 stop 2 resolution (lead, 2026-12-08).** The builder was right: the registry has no read API, and the brief forbade changing `internal/device` while T2f was in flight. T2f is now merged on main, so W1's branch is rebased onto it and these rules apply:
+1. **Registry reads.** W1 may add read-only methods to `internal/device` (a new file `read.go` and its tests), each one `with` call that returns copies, never pointers into state:
+   - `Devices() []DeviceInfo`, with `{ID, Label, Created, Revoked, Passkeys int, DeviceKeys int, PairedBy string}`;
+   - `DeviceInfo(id) (DeviceInfo, bool)`;
+   - `CredentialIDs(deviceID) [][]byte`, for `allowCredentials`;
+   - `Counts()`, for admin status.
+   No second device catalog in the HTTP layer. No other change to the registry's existing code.
+2. **Pairing routes (folded in from W1b),** on T2f's registry API, following the contract's conventions:
+   - `POST /api/pair/mint` returns `{code, expiresAt}` (session; step-up fresh);
+   - `POST /api/pair/redeem {code}` returns `{grant}` (no session; a refusal is the generic 403);
+   - `POST /api/challenge {ceremony: "register", grant}` also accepts a pairing grant;
+   - `POST /api/pair/finish {grant, label, challenge, clientDataJSON, attestationObject}` returns `{device}` and sets the cookie.
+3. **The W1–W2 API contract** later in this file is binding. W2 is already built against it.
+
 ## Later passes (proposal; briefed when W1 lands)
 
-- **W1b:** pairing routes on top of T2f, and a registry state file in the state dir (devices and passkeys survive a restart; sessions do not).
+- **W1b:** a registry state file in the state dir (devices and passkeys survive a restart; sessions do not).
 - **W2 (page):** the terminal page under `terminal/web/`:
   - Session Tabs exactly as D61: it fits every Duo position and the desktop, auto-scrolls like a real terminal, has the 8-key bar with symbols;
   - xterm.js 6 with fit, WebGL and unicode11 (D40), vendored with SHA-256 pins by the lead;
