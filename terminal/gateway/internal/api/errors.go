@@ -11,9 +11,12 @@ import (
 // jsonErrors turns refusals written by the gate and the WebSocket bridge
 // (http.Error's text) into the contract's {"error": code}. Replies that are
 // already JSON, and every success, pass through unchanged.
+// Only the first final status is sent: a later WriteHeader, or one after the
+// body has started, is dropped and never adds a second body.
 type jsonErrors struct {
 	http.ResponseWriter
 	swallow bool
+	wrote   bool
 }
 
 func errorCode(status int) string {
@@ -36,6 +39,11 @@ func errorCode(status int) string {
 }
 
 func (w *jsonErrors) WriteHeader(status int) {
+	if w.wrote {
+		return
+	}
+	// 1xx replies other than 101 are interim: a final status still follows.
+	w.wrote = status >= 200 || status == http.StatusSwitchingProtocols
 	h := w.Header()
 	if status < 400 || strings.HasPrefix(h.Get("Content-Type"), "application/json") {
 		w.ResponseWriter.WriteHeader(status)
@@ -53,6 +61,8 @@ func (w *jsonErrors) Write(b []byte) (int, error) {
 	if w.swallow {
 		return len(b), nil
 	}
+	// A body without a status is an implicit 200.
+	w.wrote = true
 	return w.ResponseWriter.Write(b)
 }
 

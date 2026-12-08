@@ -2,7 +2,7 @@
 //
 //	labterm serve --listen 127.0.0.1:PORT --host NAME[:PORT] --state-dir DIR [--web DIR] [--machine NAME]
 //	labterm admin bootstrap|kill|clear-kill|reset|status|agent-code|agents [--state-dir DIR]
-//	labterm admin agent-remove NAME [--state-dir DIR]
+//	labterm admin agent-remove [--] NAME [--state-dir DIR]
 //
 // serve listens on loopback only; `tailscale serve` is the only way in.
 // admin talks to the running gateway through its private socket in the state
@@ -130,8 +130,13 @@ func parseAdmin(args []string) (command, dir string, err error) {
 	switch command {
 	case "bootstrap", "kill", "clear-kill", "reset", "status", "agent-code", "agents":
 	case "agent-remove":
-		// The name comes first; one that looks like a flag is refused.
-		if len(rest) == 0 || !agentproto.ValidMachine(rest[0]) || strings.HasPrefix(rest[0], "-") {
+		// The name comes first; one that looks like a flag is refused unless
+		// "--" comes before it (review 145 F5: a name may start with "-").
+		escaped := len(rest) > 1 && rest[0] == "--"
+		if escaped {
+			rest = rest[1:]
+		}
+		if len(rest) == 0 || !agentproto.ValidMachine(rest[0]) || (!escaped && strings.HasPrefix(rest[0], "-")) {
 			return "", "", errors.New("agent-remove needs a machine name")
 		}
 		command += " " + rest[0]
@@ -152,6 +157,9 @@ func parseAdmin(args []string) (command, dir string, err error) {
 	return command, dir, nil
 }
 
+// stateOwner is os.Getuid; a test replaces it to prove the owner check.
+var stateOwner = os.Getuid
+
 // prepareStateDir creates the folder 0700, or accepts an existing one only if
 // it is a real directory owned by this user and closed to everyone else.
 func prepareStateDir(dir string) error {
@@ -168,28 +176,46 @@ func prepareStateDir(dir string) error {
 		return err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ok || st.Uid != uint32(os.Getuid()) || info.Mode().Perm()&0o077 != 0 {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ok || st.Uid != uint32(stateOwner()) || info.Mode().Perm()&0o077 != 0 {
 		return errors.New("state folder must be a 0700 directory owned by this user")
 	}
 	return nil
 }
 
+// stateChecked and stateOpened, when set by a test, run just before and just
+// after loadState opens path: they let a test change the file at that moment.
+var stateChecked, stateOpened func(path string)
+
 // loadState reads a state file (devices.json, agents.json): nil when there is
-// none, an error unless it is a regular 0600 file owned by this user (a symlink
-// is refused).
+// none, an error unless it is a regular 0600 file owned by this user. It opens
+// the final path with O_NOFOLLOW (a symlink is refused, never followed) and
+// O_NONBLOCK (a FIFO never blocks), then checks the open descriptor with
+// fstat, so the file checked is the file read (reviews 142 F6, 144 M3).
 func loadState(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
+	if stateChecked != nil {
+		stateChecked(path)
+	}
+	refused := errors.New(filepath.Base(path) + " must be a 0600 file owned by this user")
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, refused
+	}
+	defer f.Close()
+	if stateOpened != nil {
+		stateOpened(path)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return nil, refused
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || !ok || st.Uid != uint32(os.Getuid()) || info.Mode().Perm() != 0o600 {
-		return nil, errors.New(filepath.Base(path) + " must be a 0600 file owned by this user")
+	if !info.Mode().IsRegular() || !ok || st.Uid != uint32(stateOwner()) || info.Mode().Perm() != 0o600 {
+		return nil, refused
 	}
-	b, err := os.ReadFile(path)
+	b, err := io.ReadAll(f)
 	if err == nil && len(b) == 0 {
 		// An empty file is damage (a crash mid-write cannot produce one: writes are atomic).
 		return nil, errors.New(filepath.Base(path) + " is empty")
@@ -300,53 +326,9 @@ func serve(c serveConfig, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	origin := "https://" + c.host
-	u, _ := url.Parse(origin)
-	table, err := session.New(session.Config{AbsoluteTTL: 24 * time.Hour, IdleTTL: 4 * time.Hour, TicketTTL: 30 * time.Second, BootstrapTTL: 10 * time.Minute, BootstrapAttempts: 5, Audit: log})
+	gateway, commands, err := assemble(c, shells.Config{Tmux: tmux, Home: me.HomeDir, LoginShell: shell}, log, stderr)
 	if err != nil {
 		return err
-	}
-	// Paired devices survive restarts (pass W7); sessions never do.
-	statePath := filepath.Join(c.stateDir, "devices.json")
-	saved, err := loadState(statePath)
-	if err != nil {
-		return err
-	}
-	registry, err := device.New(device.Config{Sessions: table, WebAuthn: webauthn.Config{RPID: u.Hostname(), Origin: origin}, Audit: log,
-		Saved: saved, Save: func(b []byte) error {
-			err := saveState(statePath, b)
-			if err != nil {
-				fmt.Fprintln(stderr, "labterm: could not save devices:", err)
-			}
-			return err
-		}})
-	if err != nil {
-		return err
-	}
-	bridge, err := wsterm.New(origin, table)
-	if err != nil {
-		return err
-	}
-	table.OnEnd(bridge.End)
-	manager, err := shells.New(shells.Config{Tmux: tmux, Home: me.HomeDir, LoginShell: shell})
-	if err != nil {
-		return err
-	}
-	hub, err := openAgents(c.stateDir, origin, c.machine, func() bool { return registry.Counts().Killed }, stderr)
-	if err != nil {
-		return err
-	}
-	gateway, err := api.New(api.Config{Host: c.host, Machine: c.machine, Web: c.web, Sessions: table, Devices: registry, Bridge: bridge, Shells: manager, Audit: log, Agents: hub})
-	if err != nil {
-		return err
-	}
-	commands := agentCommands(hub, registry.Kill)
-	commands.Bootstrap = table.NewBootstrap
-	commands.ClearKill = registry.ClearKill
-	commands.Reset = registry.Reset
-	commands.Status = func() string {
-		n := registry.Counts()
-		return fmt.Sprintf("devices=%d revoked=%d passkeys=%d killed=%t", n.Devices, n.Revoked, n.Passkeys, n.Killed)
 	}
 	control, err := admin.Serve(filepath.Join(c.stateDir, "admin.sock"), commands)
 	if err != nil {
@@ -362,7 +344,7 @@ func serve(c serveConfig, stderr io.Writer) error {
 	defer stop()
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
-	fmt.Fprintln(stderr, "labterm: listening on", c.listen, "for", origin)
+	fmt.Fprintln(stderr, "labterm: listening on", c.listen, "for", origin(c))
 	select {
 	case err := <-served:
 		return err
@@ -372,4 +354,62 @@ func serve(c serveConfig, stderr io.Writer) error {
 	defer cancel()
 	_ = gateway.Close(shutdown)
 	return server.Shutdown(shutdown)
+}
+
+func origin(c serveConfig) string { return "https://" + c.host }
+
+// assemble wires the gateway from a prepared state folder: one session table,
+// the device registry on it (devices.json), one bridge, the shells, the agents
+// (agents.json) and the API, all writing to the one audit log, and the admin
+// socket's commands.
+func assemble(c serveConfig, sh shells.Config, log *audit.Log, stderr io.Writer) (*api.API, admin.Commands, error) {
+	origin := origin(c)
+	u, _ := url.Parse(origin)
+	table, err := session.New(session.Config{AbsoluteTTL: 24 * time.Hour, IdleTTL: 4 * time.Hour, TicketTTL: 30 * time.Second, BootstrapTTL: 10 * time.Minute, BootstrapAttempts: 5, Audit: log})
+	if err != nil {
+		return nil, admin.Commands{}, err
+	}
+	// Paired devices survive restarts (pass W7); sessions never do.
+	statePath := filepath.Join(c.stateDir, "devices.json")
+	saved, err := loadState(statePath)
+	if err != nil {
+		return nil, admin.Commands{}, err
+	}
+	registry, err := device.New(device.Config{Sessions: table, WebAuthn: webauthn.Config{RPID: u.Hostname(), Origin: origin}, Audit: log,
+		Saved: saved, Save: func(b []byte) error {
+			err := saveState(statePath, b)
+			if err != nil {
+				fmt.Fprintln(stderr, "labterm: could not save devices:", err)
+			}
+			return err
+		}})
+	if err != nil {
+		return nil, admin.Commands{}, err
+	}
+	bridge, err := wsterm.New(origin, table)
+	if err != nil {
+		return nil, admin.Commands{}, err
+	}
+	table.OnEnd(bridge.End)
+	manager, err := shells.New(sh)
+	if err != nil {
+		return nil, admin.Commands{}, err
+	}
+	hub, err := openAgents(c.stateDir, origin, c.machine, func() bool { return registry.Counts().Killed }, stderr)
+	if err != nil {
+		return nil, admin.Commands{}, err
+	}
+	gateway, err := api.New(api.Config{Host: c.host, Machine: c.machine, Web: c.web, Sessions: table, Devices: registry, Bridge: bridge, Shells: manager, Audit: log, Agents: hub})
+	if err != nil {
+		return nil, admin.Commands{}, err
+	}
+	commands := agentCommands(hub, registry.Kill)
+	commands.Bootstrap = table.NewBootstrap
+	commands.ClearKill = registry.ClearKill
+	commands.Reset = registry.Reset
+	commands.Status = func() string {
+		n := registry.Counts()
+		return fmt.Sprintf("devices=%d revoked=%d passkeys=%d killed=%t", n.Devices, n.Revoked, n.Passkeys, n.Killed)
+	}
+	return gateway, commands, nil
 }

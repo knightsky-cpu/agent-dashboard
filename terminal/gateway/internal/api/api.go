@@ -121,8 +121,12 @@ func (a *API) Close(ctx context.Context) error {
 	a.config.Agents.Shutdown()
 	return a.config.Bridge.Shutdown(ctx)
 }
+
+// reply sends v as JSON; a nil v (204) sends no body and no content type.
 func reply(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
+	if v != nil {
+		w.Header().Set("Content-Type", "application/json")
+	}
 	w.WriteHeader(status)
 	if v != nil {
 		_ = json.NewEncoder(w).Encode(v)
@@ -573,8 +577,15 @@ func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item
 // mintTicket binds a single-use socket ticket to the session, machine and shell.
 func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell string) {
 	value, e := a.config.Sessions.MintTicket(sessionID)
-	if e != nil {
+	switch {
+	case errors.Is(e, session.ErrSessionUnavailable):
+		refuse(w, 401, "unauthorized")
+		return
+	case errors.Is(e, session.ErrTicketLimit):
 		refuse(w, 409, "limit")
+		return
+	case e != nil:
+		refuse(w, 503, "unavailable")
 		return
 	}
 	expires := a.config.Now().Add(TicketTTL)
@@ -630,7 +641,7 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Sessio
 	}
 	terminal := newLazy(r.Context(), argv, a.config.Start)
 	// Client input is activity: it keeps the session's idle deadline fresh.
-	terminal.touch = func() { a.config.Sessions.Touch(item.ID) }
+	terminal.touch = func() bool { return a.config.Sessions.Touch(item.ID) }
 	defer terminal.Close()
 	a.config.Bridge.Handler(item.ID, terminal).ServeHTTP(w, r)
 }
