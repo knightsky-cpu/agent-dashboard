@@ -86,4 +86,19 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - W4-1: the ignored `set-option` error path has no test.
   - W4-2: the early return when `new-session` fails has no test.
   - W4-3 (nit): an explicit valid name is not exercised for the `set-option` argv.
+- **Review 139** (W6 in-app signing, PASS):
+  - F1: the default bridge lookup (`webkit.messageHandlers.labDeviceKey`) is untested; every test injects it.
+  - F2: a cancelled `pair()`, the default label and the in-app fetch options are untested.
+  - F3: the in-app form submission is not exercised; `kind-setup.checked` has no extra in-app guard.
+  - F4 (nit): `inApp` checks for the handler object, not for its `postMessage`.
+- **Review 141** (W6 key reset, PASS):
+  - F1: the key-reset test does not check non-Error rejections.
+  - F2: the key-reset UI test does not cover the in-place unlock path or field states.
+
+## Lab Ops app (separate repository, commit 961117a on `terminal-app-key`; Claude fallback reviewer, PASS)
+
+- N1: a key made during a biometric lockout leaves an older saved fingerprint state in place (matters only on a phone restored from a backup).
+- N2: the signing path ignores `delete`'s result and reports `reset` even if the delete failed (one compiler warning).
+- N3: a failed Settings reset shows nothing, and a reset never revokes the old public key on the gateway; revoke the old device from another device after pairing again.
+- T1/T2: `SecureEnclaveSigner`'s save, compare, delete and `reset()`, and the Settings reset, have no tests; the fingerprint-change reset needs one check on a real phone.
 
