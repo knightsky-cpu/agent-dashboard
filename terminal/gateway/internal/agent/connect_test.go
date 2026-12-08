@@ -519,8 +519,3 @@ func TestNotReadyRefused(t *testing.T) {
 		})
 	}
 }
-
-// format fills tmux's -F format for one session, as tmux does.
-func format(argv []string, name, attached string) string {
-	return strings.NewReplacer("#{session_name}", name, "#{session_attached}", attached).Replace(argv[len(argv)-1])
-}
