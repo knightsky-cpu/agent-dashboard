@@ -262,37 +262,65 @@ export class TerminalApp {
     }
     if (!this.tabs.names.length) body.append(this.button('Choose a shell', () => this.picker()));
   }
+  // The panel opens at once; every machine is asked together and filled in as
+  // it answers, so a slow or stuck machine holds up only its own section.
   async picker() {
     const epoch = this.epoch;
-    const { machines } = await this.api.machines();
-    if (epoch !== this.epoch || this.mode !== 'ready') return;
-    const lists = [];
-    for (const m of machines) {
-      let result = null;
-      if (m.online) { try { result = await this.api.shells(this.remote(m.name)); } catch (error) { if (locks(error)) throw error; result = null; } }
-      if (epoch !== this.epoch || this.mode !== 'ready') return;
-      lists.push({ m, result });
-    }
     const body = this.panel('Shells');
-    for (const { m, result } of lists) {
-      const head = this.element('h3', m.online && result ? m.name : `${m.name} · offline`, `machine-head machine-${machineColour(m.name)}`);
-      body.append(head);
-      if (!m.online || !result) continue;
-      for (const shell of result.shells) {
-        const key = tabKey(m.name, shell.name);
-        const row = this.element('div', undefined, 'list-row');
-        row.append(this.button(shell.name, () => this.open(key), 'row-main'),
-          this.element('span', shell.attached ? 'Attached' : 'Available', 'muted'),
-          this.button('End', () => this.endShell(key), 'danger'));
-        body.append(row);
-      }
-      const create = this.button(`+ new on ${m.name}`, async () => {
+    const gen = this.panelGen;
+    const live = () => epoch === this.epoch && this.mode === 'ready' && gen === this.panelGen;
+    const waiting = this.element('p', 'Loading…', 'muted');
+    body.append(waiting);
+    let machines;
+    try { ({ machines } = await this.api.machines()); } catch (error) { if (live()) this.closePanel(); throw error; }
+    if (!live()) return;
+    waiting.hidden = true;
+    await Promise.all(machines.map(m => {
+      const head = this.element('h3', m.online ? m.name : `${m.name} · offline`, `machine-head machine-${machineColour(m.name)}`);
+      const section = this.element('div', undefined, 'machine-section');
+      body.append(head, section);
+      if (!m.online) return undefined;
+      const note = this.element('p', 'Loading…', 'muted');
+      section.append(note);
+      return this.api.shells(this.remote(m.name)).then(result => {
+        if (!live()) return;
+        note.hidden = true;
+        this.machineShells(section, m, result);
+      }, error => {
+        if (locks(error)) throw error;
+        if (!live()) return;
+        note.hidden = true;
+        head.textContent = `${m.name} · offline`;
+      });
+    }));
+  }
+  machineShells(section, m, result) {
+    for (const shell of result.shells) {
+      const key = tabKey(m.name, shell.name);
+      const row = this.element('div', undefined, 'list-row');
+      row.append(this.button(shell.name, () => this.open(key), 'row-main'),
+        this.element('span', shell.attached ? 'Attached' : 'Available', 'muted'),
+        this.button('End', () => this.endShell(key), 'danger'));
+      section.append(row);
+    }
+    const label = `+ new on ${m.name}`;
+    const create = this.button(label, async () => {
+      // One shell at a time: further taps wait for this one to open.
+      if (this.starting) return;
+      this.starting = true;
+      create.disabled = true;
+      create.textContent = `Starting a shell on ${m.name}…`;
+      try {
         const made = await this.api.createShell(this.remote(m.name));
         await this.open(tabKey(m.name, made.name));
-      });
-      create.disabled = result.shells.length >= result.max || this.tabs.names.length >= 6;
-      body.append(create);
-    }
+      } finally {
+        this.starting = false;
+        create.disabled = false;
+        create.textContent = label;
+      }
+    });
+    create.disabled = result.shells.length >= result.max || this.tabs.names.length >= 6;
+    section.append(create);
   }
   async endShell(key) {
     if (!parseTab(key)) key = tabKey(this.machine, key);
