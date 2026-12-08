@@ -931,6 +931,7 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_foreign_owned_inbox_is_refused_without_changing_it(self):
+        self.home.mkdir(mode=0o700)
         inbox = self.home / "inbox"
         inbox.mkdir(parents=True, mode=0o700)
         payload = dict(rate_limits={"five_hour": dict(used_percentage=12)})

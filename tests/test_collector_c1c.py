@@ -100,7 +100,7 @@ class C1cTests(CollectorCase):
         self.assertEqual(self.read("read 0"), (3, [], "not initialized\n"))
         self.assertEqual(self.snapshot(), before)
 
-    def test_04_deep_finite_usage_round_trips_and_recovers_sequence(self):
+    def test_04_deep_nonnumeric_usage_is_dropped_and_recovers_sequence(self):
         self.config()
         writer = self.spool()
         nested = {"finite": 1.25}
@@ -111,7 +111,7 @@ class C1cTests(CollectorCase):
         code, objects, err = self.read("read 0")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual([event["host_seq"] for event in objects[1:]], [1])
-        self.assertEqual(json.dumps(objects[1]["data"]), json.dumps(data))
+        self.assertEqual(objects[1]["data"], {"harness": "codex", "rate_limits": {"primary": {}}})
         writer.state["host_seq"] = 0
         writer.save_state()
         writer.close()

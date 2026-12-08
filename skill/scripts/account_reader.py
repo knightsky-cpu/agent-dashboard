@@ -195,7 +195,7 @@ class Reader:
     def close(self):
         if self.stop is not None:
             self.stop.set()
-        if isinstance(self.runner, CommandRunner):
+        if isinstance(self.runner, af.CommandRunner):
             self.runner.close()
         if self.thread is not None:
             self.thread.join(timeout=2)

@@ -22,6 +22,15 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lab_address import _address_free
 
+USER_NAMES = {os.path.basename(home) for home in
+              (os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~")))}
+
+
+# Keep identical to probe._label: that probe also runs as standalone source.
+def _label(value, tool):
+    return value if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9 ._:-]{1,64}", value)
+                     and _address_free(value) and value.strip() not in USER_NAMES) else tool
+
 
 _accounts_spec = importlib.util.spec_from_file_location("account_reader", Path(__file__).resolve().with_name("account_reader.py"))
 ar = importlib.util.module_from_spec(_accounts_spec)
@@ -151,7 +160,7 @@ def _depth(value):
 
 
 def _worktree_data(data):
-    """Strict PW2 boundary: refuse the whole inventory, never truncate/repair."""
+    """Validate the PW2 inventory shape and sanitize its display labels."""
     def name(value):
         return (isinstance(value, str) and value != "." and ".." not in value
                 and re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", value) is not None)
@@ -193,8 +202,8 @@ def _worktree_data(data):
             if not valid_mtime:
                 raise ValueError("invalid head time")
             ids.add(item["id"])
-            worktrees.append(dict(item))
-        result.append({"repo": repo["repo"], "worktrees": worktrees})
+            worktrees.append(dict(item, name=_label(item["name"], "git")))
+        result.append({"repo": _label(repo["repo"], "git"), "worktrees": worktrees})
     return {"repos": result}
 
 
@@ -207,6 +216,13 @@ def _worktree_links(data):
                 if value is not None and (not isinstance(value, str) or
                         re.fullmatch(r"[0-9a-f]{12}", value) is None):
                     raise ValueError("invalid worktree link")
+
+
+def _finite_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _clean_data(kind, data, adapter=None):
@@ -234,6 +250,18 @@ def _clean_data(kind, data, adapter=None):
     if kind.startswith("session.") and data.get("harness") == "codex":
         keys = {"harness", "session_id", "version"}
     cleaned = {key: value for key, value in data.items() if key in keys}
+    if kind in ("proc.start", "proc.exit") and "label" in cleaned:
+        tool = cleaned.get("tool")
+        tool = tool if tool in ("claude", "codex", "agy") else "agent"
+        cleaned["label"] = _label(cleaned.get("label"), tool)
+    numeric = {"token.usage": {"total_tokens", "input_tokens", "output_tokens", "context_window",
+                              "last_input_tokens", "observed_at"},
+               "turn.end": {"duration_ms"}, "compaction": {"window_number"}}
+    fields = {"pid"} if kind.startswith("session.") else numeric.get(kind, set())
+    for key in fields:
+        if key in cleaned and not _finite_number(cleaned[key]):
+            if key != "observed_at" or cleaned[key] is not None:
+                cleaned.pop(key)
     if kind.startswith(("session.", "turn.")) or kind in ("token.usage", "compaction"):
         if cleaned.get("harness") not in ("claude", "codex", "agy"):
             raise ValueError("invalid session harness")
@@ -259,7 +287,7 @@ def _clean_data(kind, data, adapter=None):
         limits = cleaned["rate_limits"]
         cleaned["rate_limits"] = {
             name: {key: value for key, value in part.items()
-                   if key in {"used_percent", "window_minutes", "resets_at"}}
+                   if key in {"used_percent", "window_minutes", "resets_at"} and _finite_number(value)}
             for name, part in limits.items()
             if name in {"primary", "secondary"} and isinstance(part, dict)
         } if isinstance(limits, dict) else {}
@@ -330,6 +358,8 @@ def _validate_state(state):
                 entry["pending_usage"] = cleaned
         codex[name] = entry
     state["codex"] = codex
+    state["procs"] = {name: _clean_data("proc.start", entry)
+                      for name, entry in state["procs"].items() if isinstance(entry, dict)}
     for harness in ("claude", "codex", "agy"):
         key = harness + "_hooks"
         if key in state:

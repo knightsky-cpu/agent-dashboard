@@ -103,10 +103,9 @@ class CommandFixTests(unittest.TestCase):
         (evil / "node").write_text("#!/bin/sh\nprintf evil")
         (evil / "node").chmod(0o700)
         good_node = self.bin / "node"
-        good_node.write_text("#!/bin/sh\nprintf trusted")
-        good_node.chmod(0o700)
+        good_node.symlink_to("/bin/sh")
         self.script("")
-        (self.bin / "fixture").write_text("#!/usr/bin/env node\n")
+        (self.bin / "fixture").write_text("#!/usr/bin/env node\nprintf trusted")
         inherited = os.pathsep.join((str(evil), ".", "relative", str(self.bin / ".." / "bin"), str(self.bin)))
         with patch.dict(os.environ, {"PATH": inherited}):
             for runner in (self.af.subprocess_runner, self.module.CommandRunner()):

@@ -376,7 +376,7 @@ def _wt_metadata(root):
 
 def _wt_record(root, admin, kind, missing=False):
     name = os.path.basename(root)
-    if root in HOMES or name.strip() in USER_NAMES or not _wt_name(name):
+    if root in HOMES or not _wt_name(name):
         raise ValueError("invalid folder name")
     text, mtime = _wt_read(os.path.join(admin, "HEAD"))
     branch, detached = None, None
@@ -389,7 +389,7 @@ def _wt_record(root, admin, kind, missing=False):
         detached = text[:7].lower()
     else:
         raise ValueError("invalid HEAD")
-    return {"id": hashlib.sha1(os.fsencode(root)).hexdigest()[:12], "name": name,
+    return {"id": hashlib.sha1(os.fsencode(root)).hexdigest()[:12], "name": _label(name, "git"),
             "kind": kind, "branch": branch, "detached": detached, "missing": missing,
             "head_mtime": mtime}
 
@@ -623,6 +623,12 @@ def tmux_panes():
     return panes
 
 
+# Keep identical to collector._label; this probe also runs as standalone source.
+def _label(value, tool):
+    return value if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9 ._:-]{1,64}", value)
+                     and _address_free(value) and value.strip() not in USER_NAMES) else tool
+
+
 def claude_register():
     reg = {}
     folder = os.path.join(HOME, ".claude", "sessions")
@@ -636,11 +642,9 @@ def claude_register():
         try:
             with open(os.path.join(folder, fn)) as f:
                 d = json.load(f)
-            name = d.get("name")
-            if (not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9 ._:-]{1,64}", name) is None
-                    or not _address_free(name) or name.strip() in USER_NAMES):
-                name = ""
-            reg[int(fn[:-5])] = {"name": name, "state": str(d.get("status") or "")}
+            name = _label(d.get("name"), "")
+            state = _label(d.get("status"), "")
+            reg[int(fn[:-5])] = {"name": name, "state": state}
         except (OSError, ValueError, AttributeError, TypeError):
             continue
     return reg
@@ -691,8 +695,7 @@ def processes(darwin, worktrees=None):
         if label is None:
             folder = short_folder(cwds.get(root) or cwds.get(pid))
             label = "app service" if folder == "home" else folder
-        if label.strip() in USER_NAMES:
-            label = "app service"
+        label = _label(label, r["tool"])
         key = (r["tool"], label)
         g = groups.setdefault(key, {"tool": r["tool"], "label": label[:80], "state": state,
                                     "n": 0, "up": 0, "cpu": 0.0, "rss": 0, "procs": 0, "roots": set()})

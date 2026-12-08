@@ -33,8 +33,8 @@ class TrustReviewTests(unittest.TestCase):
         return path
 
     def test_f1_trailing_path_and_symlink_directory_keep_trusted_helpers(self):
-        self.executable("claude", b"#!/usr/bin/env node\n")
-        self.executable("node", b"#!/bin/sh\nprintf trusted")
+        self.executable("claude", b"#!/usr/bin/env node\nprintf trusted")
+        (self.bin / "node").symlink_to("/bin/sh")
         link = self.temp / "linkbin"
         for target in (str(self.bin) + "/", "bin/"):
             link.symlink_to(target)
@@ -63,7 +63,7 @@ class TrustReviewTests(unittest.TestCase):
                     with patch.object(subprocess, "Popen", side_effect=AssertionError("unsafe interpreter spawned")):
                         self.assertEqual(runner(self.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp / "work"), (127, b""))
                 node.chmod(0o700)
-                self.assertTrue(self.af._trusted_interpreter(script, self.af.command_environment()))
+                self.assertEqual(self.af._trusted_interpreter(script, self.af.command_environment()), args == "node")
                 node.chmod(0o777)
 
     def test_f19_injected_shared_runner_still_excludes_own_processes(self):
@@ -221,8 +221,7 @@ class ProbeReviewTests(CollectorCase):
         (admin / "HEAD").write_text("ref: refs/heads/main\n")
         with patch.object(probe, "USER_NAMES", {"fixture-user"}), \
                 patch.object(probe, "sh", side_effect=AssertionError("real reader")):
-            with self.assertRaises(ValueError):
-                probe._wt_record(str(root), str(admin), "main")
+            self.assertEqual(probe._wt_record(str(root), str(admin), "main")["name"], "git")
 
     def test_f16_register_name_is_validated_before_process_label(self):
         probe = load("probe")

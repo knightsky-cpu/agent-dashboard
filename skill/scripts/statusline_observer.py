@@ -97,9 +97,27 @@ def _metadata(provider, payload, now):
     return af.clean_account_reading(result)
 
 
-def _append(home, provider, raw):
+def _open_home(home):
+    home = os.fspath(home)
+    if not os.path.isabs(home):
+        return None
+    home = home.rstrip("/") or "/"
     os.makedirs(home, mode=0o700, exist_ok=True)
+    info = os.lstat(home)
+    if stat.S_ISLNK(info.st_mode):
+        return None
     root = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    info = os.fstat(root)
+    if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+        os.close(root)
+        return None
+    return root
+
+
+def _append(home, provider, raw):
+    root = _open_home(home)
+    if root is None:
+        return
     try:
         try:
             os.mkdir("inbox", 0o700, dir_fd=root)
@@ -178,8 +196,9 @@ def _append(home, provider, raw):
 
 def _deduplicated_append(home, provider, raw, data, now):
     """Persist only sanitized fingerprints/times, independently of inbox drain."""
-    os.makedirs(home, mode=0o700, exist_ok=True)
-    root = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    root = _open_home(home)
+    if root is None:
+        return
     try:
         info = os.fstat(root)
         if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():

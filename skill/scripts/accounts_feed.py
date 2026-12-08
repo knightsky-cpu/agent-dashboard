@@ -470,6 +470,11 @@ def resolve_command(name):
     return None
 
 
+def _path_folder(value):
+    return (value.startswith("/") and os.pathsep not in value and "\n" not in value
+            and not any(part in (".", "..") for part in value.split("/")))
+
+
 def command_environment():
     """Restore login names and give interpreters/helpers only trusted PATH dirs."""
     child_env = dict(os.environ)
@@ -482,11 +487,11 @@ def command_environment():
         pass
     folders = []
     for part in os.get_exec_path():
-        if not part.startswith("/") or any(p in (".", "..") for p in part.split("/")):
+        if not _path_folder(part):
             continue
         try:
             target = _command_target(part, uid, private_gid, directory=True)
-            if target is not None:
+            if target is not None and _path_folder(target):
                 folders.append(target)
         except (OSError, ValueError, RuntimeError):
             continue
@@ -495,18 +500,19 @@ def command_environment():
 
 
 def _trusted_interpreter(executable, environment, depth=0):
-    """Validate the actual shebang chain as well as the selected CLI file."""
-    if depth >= 8:
+    """Allow one shebang level, with an absolute interpreter or plain env name."""
+    if depth > 1:
         return False
     try:
         with open(executable, "rb") as stream:
             first = stream.readline(4097)
         if not first.startswith(b"#!"):
             return True
-        if len(first) > 4096:
+        if depth or len(first) > 4096:
             return False
         words = first[2:].decode("utf-8").strip().split()
-        if not words or not words[0].startswith("/"):
+        if (not words or not words[0].startswith("/") or len(words) > 2
+                or (len(words) == 2 and re.fullmatch(r"[A-Za-z0-9_./:+-]+", words[1]) is None)):
             return False
         uid = os.getuid()
         try:
@@ -517,11 +523,9 @@ def _trusted_interpreter(executable, environment, depth=0):
         if interpreter is None:
             return False
         if os.path.basename(words[0]) == "env" or os.path.basename(interpreter) == "env":
-            # Support the standard env NAME and env -S NAME [args] forms.
             args = words[1:]
-            if args and args[0] == "-S":
-                args = args[1:]
-            if not args or args[0].startswith("-") or "=" in args[0] or "/" in args[0]:
+            if (len(args) != 1 or re.fullmatch(r"[A-Za-z0-9_.]+", args[0]) is None
+                    or args[0] in (".", "..", "env")):
                 return False
             for folder in environment["PATH"].split(os.pathsep):
                 if not folder:
@@ -531,6 +535,8 @@ def _trusted_interpreter(executable, environment, depth=0):
                     interpreter = _command_target(candidate, uid, private_gid)
                     break
             else:
+                return False
+            if interpreter is not None and os.path.basename(interpreter) == "env":
                 return False
         return interpreter is not None and _trusted_interpreter(interpreter, environment, depth + 1)
     except (OSError, ValueError, UnicodeError, RuntimeError):
