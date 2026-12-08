@@ -131,3 +131,38 @@ Minor: **F6** NaN or Infinity anywhere in status-line stdin is refused; **F7** a
 9. **The sweep, so the next review finds nothing new.** For every condition the AI1 to AI1e commits add or change in `statusline_observer.py`, `accounts_feed.py` and the account code in `hub_store.py`: flip each boundary, negate each comparison, drop each `&&`/`and`/`or` operand and each clause of a SQL `WHERE`, replace each early return or raise with fall-through. Any mutant that survives the full Python suite and is not equivalent gets a test that kills it. List every mutant in the report as killed, killed by your new test, or equivalent (one-line reason). `account_reader.py` and `collector.py` are out of the sweep (reviews 90 to 96 mutated them heavily).
 
 Memory rule: run Python as `bash -c 'ulimit -v 6000000; exec timeout 600 python3 -I -m unittest …'`; the Node envelope test file runs directly under node with the same wrapper. Python 3.9 syntax. Report to `.tmp/lane-ai/report-ai1f.md`.
+
+## Pass AI3 · account readings work on every machine (lane AI; full bar)
+
+Owner, 2026-12-07: account reading is on, on every machine. The lead's live check (shapes only, no values recorded) found two faults.
+
+1. **Claude's 5-hour meter is now labelled `session` (blocking).**
+   - In Claude Code 2.1.337, `claude -p /usage` reports `rate_limits.limits[].kind` as `session`, `weekly_all` and `weekly_scoped`. `session` (group `session`) is the rolling 5-hour window: its `resets_at` was about 4.7 hours away in the lead's check.
+   - `account_command_meters` raises "unknown meter window" for `session`, so the whole Claude usage reading becomes `unsupported` on the Bravo and the Charlie. The older 2.1.332 on the Delta still says `five_hour`.
+   - **Fix:** map `session` to window `5h`, and keep every existing kind. Any other unknown kind still refuses the reading.
+   - Add an invented fixture in the new shape: the `usage_report.rate_limits` object with `limits[]` holding `group`, `is_active`, `kind`, `percent`, `resets_at`, `scope` and `severity`, and an `extra_usage` object whose fields may be null. Use made-up values only.
+2. **The Macs cannot find `claude` or `agy` (blocking).**
+   - The collector's LaunchAgent has `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. The programs live in `~/.local/bin` (claude, agy) and `/opt/homebrew/bin` (codex), so every command job exits 127 ("missing").
+   - **Fix, in code, with no LaunchAgent change:** the fixed-command runner (`accounts_feed.subprocess_runner` and `account_reader.CommandRunner`) resolves the command name itself. It tries each directory of the process's PATH, then `$HOME/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, in that order, and runs the first acceptable match by absolute path.
+   - A candidate is acceptable only if:
+     - its final target (after following symlinks, since `~/.local/bin/claude` is usually a symlink to a versioned file) is a regular file;
+     - it is executable and owned by the current user or root;
+     - it is not group- or world-writable;
+     - its containing directory is not group- or world-writable.
+   - Otherwise keep looking. If none is acceptable, the result is "missing", as today.
+   - The `FIXED_COMMANDS` check on the command name and its arguments stays exactly as it is.
+   - Linux behaviour is unchanged wherever PATH already finds the program.
+
+Tests: RED first.
+- Item 1: the new-shape fixture parses to three meters (5h, 7d all, 7d scoped), and an unknown kind is still refused.
+- Item 2, in a fake home under `.tmp/lane-ai/`:
+  - found on PATH; found only in `.local/bin`; found through a symlink;
+  - refused when group- or world-writable, when owned by another user (patch `os.getuid` and `stat`), when a directory, or when the containing directory is writable by others;
+  - PATH wins over the fallbacks;
+  - none found gives 127 and "missing";
+  - the runner never runs anything outside `FIXED_COMMANDS`.
+- Your own condition sweep on both changes. Python 3.9 syntax.
+
+Report to `.tmp/lane-ai/report-ai3.md`.
+
+**After merge (lead):** install `account_reader.py` and `accounts_feed.py` on every machine, restart the collectors, and check that Claude and agy readings come back as ok.
