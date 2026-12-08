@@ -163,7 +163,7 @@ export class TerminalApp {
       const restore = [];
       for (const machine of [...new Set(saved.map(key => parseTab(key).machine))]) {
         let shells;
-        try { ({ shells } = await this.api.shells(this.remote(machine))); } catch (error) { if (locks(error)) throw error; continue; }
+        try { ({ shells } = await this.api.shells(this.remote(machine))); } catch (error) { if (epoch === this.epoch && locks(error)) throw error; continue; }
         if (epoch !== this.epoch) return;
         restore.push(...saved.filter(key => parseTab(key).machine === machine && shells.some(s => s.name === parseTab(key).shell)));
       }
@@ -265,6 +265,7 @@ export class TerminalApp {
   // The panel opens at once; every machine is asked together and filled in as
   // it answers, so a slow or stuck machine holds up only its own section.
   async picker() {
+    if (this.mode !== 'ready') return; // never over a locked or suspended page (review 153 F1)
     const epoch = this.epoch;
     const body = this.panel('Shells');
     const gen = this.panelGen;
@@ -272,7 +273,12 @@ export class TerminalApp {
     const waiting = this.element('p', 'Loading…', 'muted');
     body.append(waiting);
     let machines;
-    try { ({ machines } = await this.api.machines()); } catch (error) { if (live()) this.closePanel(); throw error; }
+    try { ({ machines } = await this.api.machines()); } catch (error) {
+      // An answer from before a lock or a newer picker is stale: no lock, no banner (review 153 F2).
+      if (epoch !== this.epoch) return;
+      if (live()) this.closePanel(); else if (!locks(error)) return;
+      throw error;
+    }
     if (!live()) return;
     waiting.hidden = true;
     await Promise.all(machines.map(m => {
@@ -287,6 +293,7 @@ export class TerminalApp {
         note.hidden = true;
         this.machineShells(section, m, result);
       }, error => {
+        if (epoch !== this.epoch) return;
         if (locks(error)) throw error;
         if (!live()) return;
         note.hidden = true;
@@ -305,16 +312,20 @@ export class TerminalApp {
     }
     const label = `+ new on ${m.name}`;
     const create = this.button(label, async () => {
-      // One shell at a time: further taps wait for this one to open.
-      if (this.starting) return;
-      this.starting = true;
+      // One shell at a time in this session: further taps wait for this one to
+      // open. A start from before a lock neither blocks nor opens later (review 153 F3).
+      const epoch = this.epoch;
+      if (this.starting === epoch) return;
+      this.starting = epoch;
       create.disabled = true;
       create.textContent = `Starting a shell on ${m.name}…`;
       try {
         const made = await this.api.createShell(this.remote(m.name));
-        await this.open(tabKey(m.name, made.name));
+        if (epoch === this.epoch) await this.open(tabKey(m.name, made.name));
+      } catch (error) {
+        if (epoch === this.epoch) throw error;
       } finally {
-        this.starting = false;
+        if (this.starting === epoch) this.starting = null;
         create.disabled = false;
         create.textContent = label;
       }

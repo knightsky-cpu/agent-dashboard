@@ -552,3 +552,71 @@ test('repeated taps on + new start one shell', async () => {
   assert.deepEqual(f.stored(), ['alpha/lab-term-8']);
   assert.equal(f.calls.filter(c => c[0] === 'create').length, 1);
 });
+
+// Review 153 F1: the picker never opens unless the session is ready.
+test('the picker does not open after the page is left or the session locks', async () => {
+  const f = fixture(); await f.app.start();
+  f.events.pagehide();
+  await f.app.picker();
+  assert.equal(f.nodes.panel.hidden, true, 'picker opened while suspended');
+  const g = fixture(); await g.app.start(); await g.app.open('lab-term-1');
+  g.connections[0].options.onError({ code: 'stepup_required' });
+  await g.app.picker();
+  assert.equal(g.nodes.panel.hidden, true, 'picker opened while locked');
+});
+
+// Review 153 F2: a late answer from before a lock cannot lock the new session or banner a newer picker.
+test('late answers from before a lock and unlock are ignored', async () => {
+  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  let reject;
+  f.api.shells = machine => machine === 'beta' ? new Promise((_, r) => { reject = r; }) : Promise.resolve({ machine: 'alpha', max: 8, shells: [] });
+  const pending = f.app.run(() => f.app.picker());
+  await new Promise(resolve => setImmediate(resolve));
+  f.connections[0].options.onError({ code: 'stepup_required' });
+  assert.equal(f.app.mode, 'unlock');
+  await f.app.start();
+  assert.equal(f.app.mode, 'ready');
+  reject({ code: 'stepup_required' }); await pending;
+  assert.equal(f.app.mode, 'ready', 'a stale refusal locked the unlocked session');
+  assert.equal(f.nodes['terminal-screen'].hidden, false);
+  // A first picker failing after a second one opened shows no banner over it.
+  const g = fixture(); await g.app.start();
+  let failFirst; let first = true;
+  g.api.machines = () => first ? (first = false, new Promise((_, r) => { failFirst = r; })) : Promise.resolve({ machines: [{ name: 'alpha', online: true, local: true }] });
+  const one = g.app.run(() => g.app.picker());
+  await g.app.run(() => g.app.picker());
+  failFirst({ code: 'http_error' }); await one;
+  assert.equal(g.nodes.message.hidden, true, 'stale error bannered the open picker');
+  assert.equal(g.nodes.panel.hidden, false);
+});
+
+// Review 153 F3: a "+ new" from before a lock neither blocks new taps nor opens its shell later.
+test('a shell started before a lock does not block or open after the unlock', async () => {
+  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  const finish = [];
+  f.api.createShell = () => { f.calls.push(['create']); return new Promise(resolve => finish.push(resolve)); };
+  await f.app.picker();
+  const old = button(f.nodes['panel-body'], '+ new on alpha').click();
+  f.connections[0].options.onError({ code: 'stepup_required' });
+  await f.app.start(); await f.app.picker();
+  const fresh = button(f.nodes['panel-body'], '+ new on alpha').click();
+  assert.equal(f.calls.filter(c => c[0] === 'create').length, 2, 'the new tap was ignored');
+  finish[0]({ name: 'lab-term-8' }); await old;
+  assert.ok(!f.stored().includes('alpha/lab-term-8'), 'the stale shell opened');
+  finish[1]({ name: 'lab-term-9' }); await fresh;
+  assert.ok(f.stored().includes('alpha/lab-term-9'));
+});
+
+// Review 153 F2/F3: a "+ new" from before a lock that fails later cannot lock the new session.
+test('a stale failed shell start does not lock the unlocked session', async () => {
+  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  let fail;
+  f.api.createShell = () => new Promise((_, reject) => { fail = reject; });
+  await f.app.picker();
+  const old = button(f.nodes['panel-body'], '+ new on alpha').click();
+  f.connections[0].options.onError({ code: 'stepup_required' });
+  await f.app.start();
+  fail({ code: 'stepup_required' }); await old;
+  assert.equal(f.app.mode, 'ready');
+  assert.equal(f.nodes.message.hidden, true);
+});
