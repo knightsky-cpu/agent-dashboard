@@ -623,6 +623,17 @@ Base T2d-b as committed (`95860ec`). Files: `terminal/gateway/internal/webauthn/
 
 Report to `.tmp/lane-gd2/report-t2d-c.md`.
 
+### Pass T2d-d · the final-label boundary (lane GD2; full bar; tests only)
+
+Base T2d-c as committed (`4778ed4`). Files: `terminal/gateway/internal/webauthn/*_test.go` only. Review 116 found the code correct; its scripts are in `.tmp/lane-gd2/evidence/review-116/`.
+1. **F1 (blocking).** A multi-label RP ID whose final label starts with each digit `0` to `9` is refused, for example `a.6`, `a.7x` and `127.0.0.9`, and a final label starting with `a` is accepted. Every mutant review 116 lists for `verifier.go:37` must fail.
+2. **F3.** Also test:
+   - a 64-character middle label (refused);
+   - non-ASCII and IDNA forms such as `xn--` (accepted only when ASCII and valid by the rule) and `é.example` (refused).
+3. **F2** (deliberate obfuscation) stays a minor note: no work.
+
+Report to `.tmp/lane-gd2/report-t2d-d.md`.
+
 ### Pass T2e · devices, challenges, enrollment, step-up and revocation (lane GD; full security bar; stacked on T2d)
 
 Branch `t3/t2e-devices`, stacked on `t3/t2d-webauthn` (T2d at `4cc49a3`, in review). Files: new only, `terminal/gateway/internal/device/…` and its `_test.go` files. It may import `internal/session`, `internal/audit` and `internal/webauthn`; it changes none of them. If it needs a change there, stop and report. Standard library only. No files, no network: state lives in memory, and a later wiring pass persists it. Design rules: D7r, D30, D34, D59 and rule 2 in `terminal/docs/`; §7.6 of the private design is summarised here.
