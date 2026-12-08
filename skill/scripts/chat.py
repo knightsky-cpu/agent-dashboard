@@ -17,33 +17,42 @@ MAX_ITEMS = 40
 MAX_TEXT = 6000
 _REMINDER = re.compile(r"<system-reminder(?:\s[^<>]*)?>(?:(?!</?system-reminder).)*?</system-reminder>", re.S)
 _CACHE = {}
-_MIDTURN = re.compile(r"The user sent a new message while you were working:\s*(.*?)\s*(?:This is how Claude Code surfaces|</system-reminder>|$)", re.S)
+_MIDTURN_PREFIX = "The user sent a new message while you were working:"
 
 
 def _midturn(raw):
     """Messages the person sent while Claude was mid-task arrive inside system notes."""
     blocks = [raw] if isinstance(raw, str) else raw or []
-    trailing = ""
-    for block in blocks:
-        # Never pair a tool's incomplete opening with a later harness closing,
-        # even when the harness note arrives in a separate text block.
-        outside = _REMINDER.sub("", block)
+    blocks = [block for block in blocks if isinstance(block, str) and block.strip()]
+    if not blocks:
+        return []
+    trailing = blocks[-1].rstrip()
+    opening, closing = "<system-reminder>", "</system-reminder>"
+    if not trailing.endswith(closing):
+        return []
+    start = trailing.rfind(opening)
+    if start < 0:
+        return []
+    body = trailing[start + len(opening):-len(closing)]
+    # Every other tag fragment, even in a separate block, makes the result
+    # ambiguous. Never join an incomplete tool tag to a harness reminder.
+    for outside in blocks[:-1] + [trailing[:start], body]:
         if "<system-reminder" in outside or "</system-reminder" in outside:
             return []
-        if block.strip():
-            trailing = block
-    out = []
-    for reminder in _REMINDER.finditer(trailing):
-        if trailing[reminder.end():].strip():
-            continue
-        for m in _MIDTURN.finditer(reminder.group(0)):
-            text = m.group(1).strip()
-            if text and _is_owner_text(text):
-                out.append(text[:MAX_TEXT])
-    return out
+    body = body.lstrip()
+    if not body.startswith(_MIDTURN_PREFIX):
+        return []
+    text = body[len(_MIDTURN_PREFIX):]
+    footer = text.find("This is how Claude Code surfaces")
+    if footer >= 0:
+        text = text[:footer]
+    text = text.strip()
+    return [text[:MAX_TEXT]] if _is_owner_text(text) else []
 
 
 def _clean(text):
+    if not isinstance(text, str):
+        return ""
     text = _REMINDER.sub("", text or "").strip()
     return text[:MAX_TEXT] + (" ..." if len(text) > MAX_TEXT else "")
 
@@ -72,7 +81,8 @@ def _result_blocks(block):
     if isinstance(c, str):
         return [c]
     if isinstance(c, list):
-        return [b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text"]
+        return [b["text"] for b in c if isinstance(b, dict) and b.get("type") == "text"
+                and isinstance(b.get("text"), str)]
     return []
 
 
@@ -107,16 +117,16 @@ def read_feed(path):
             if isinstance(a, dict) and a.get("type") == "queued_command":
                 prompt = a.get("prompt")
                 if isinstance(prompt, list):
-                    prompt = "\n".join(x.get("text", "") for x in prompt if isinstance(x, dict) and x.get("type") == "text")
+                    prompt = "\n".join(x["text"] for x in prompt if isinstance(x, dict)
+                                       and x.get("type") == "text" and isinstance(x.get("text"), str))
                 text = _clean(prompt if isinstance(prompt, str) else "")
                 if _is_owner_text(text):
                     items.append({"role": "owner", "text": text, "ts": ts})
             continue
         content = (d.get("message") or {}).get("content")
         if t == "user":
-            raws = [content] if isinstance(content, str) else [
-                (b.get("text") if b.get("type") == "text" else _result_blocks(b))
-                for b in (content or []) if isinstance(b, dict) and b.get("type") in ("text", "tool_result")]
+            raws = [_result_blocks(b) for b in content
+                    if isinstance(b, dict) and b.get("type") == "tool_result"] if isinstance(content, list) else []
             for raw_text in raws:
                 for text in _midturn(raw_text):
                     items.append({"role": "owner", "text": text, "ts": ts})
