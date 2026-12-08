@@ -89,6 +89,24 @@ test('PW3 worktree inspector shows repo, folder, branch/detached, missing, linke
   assert.equal(sameRef(ref, { ...ref, id: 'bbbbbbbbbbbb' }), false);
   assert.equal(sameRef(ref, { ...ref }), true);
 });
+test('PW3c worktree card keeps every labelled value distinct from its heading and other rows', () => {
+  const s = state(), ref = { type: 'worktree', machine: 'alpha', id: 'aaaaaaaaaaaa' };
+  s.machines[0].agents[0].name = 'builder-7';
+  s.hosts.alpha.worktrees.repos[0].worktrees[0].name = 'feature-folder';
+  const rows = id => {
+    const { el } = dom();
+    el.innerHTML = inspectorHTML(s, { ...ref, id }, { now: () => 1000000 });
+    return el.querySelectorAll('.row').map(row => [row.querySelector('span').textContent, row.querySelector('b').textContent]);
+  };
+  assert.deepEqual(rows('aaaaaaaaaaaa'), [
+    ['Repo', 'lab'], ['Folder', 'feature-folder'], ['Branch', 'p4/demo'], ['Kind', 'linked'],
+    ['Missing', 'no'], ['Linked agents', 'builder-7'], ['Age', '1m'],
+  ]);
+  assert.deepEqual(rows('bbbbbbbbbbbb'), [
+    ['Repo', 'lab'], ['Folder', 'scratch'], ['Detached', '@abc1234'], ['Kind', 'clone'],
+    ['Missing', 'yes'], ['Linked agents', 'none'], ['Age', 'age unknown'],
+  ]);
+});
 test('PW3 header links preserve the key, show Board only, and pipeline stays in the viewport plan', () => {
   const html = viewLinkHTML('pipeline', path => path + '?k=demo');
   assert.match(html, /href="\/view\/pipeline\?k=demo#board"[^>]*aria-current="page"[^>]*>Board</);
