@@ -73,7 +73,9 @@ func (m *Manager) list(ctx context.Context) ([]Shell, error) {
 		return nil, err
 	}
 	result := make([]Shell, 0)
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	// Only line breaks are trimmed: a name is the rest of its line exactly, so a
+	// session called "lab-term-1 " (trailing space) never lists as lab-term-1.
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 		attached, name, ok := strings.Cut(line, " ")
 		if !ok {
 			attached, name = "", line
