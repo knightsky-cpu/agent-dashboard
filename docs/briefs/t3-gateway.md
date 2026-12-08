@@ -475,3 +475,89 @@ Run the session package `-count=200`, and `-race -count=20` under load. Report t
 - Item 2's seam matrix is corrected to the seams each operation reaches. The audit writer and the timer's `Stop`: Kill, Revoke, RevokeDevice and Rotate; assert the lock is released, the ended session is refused and OnEnd ran exactly once. The random source: Rotate only, which reads it before ending anything; assert the lock is released, the old session is still valid and OnEnd did not run. AfterFunc: Rotate only, which arms the new session after ending the old one; assert the lock is released, the old session is refused and OnEnd ran exactly once.
 - Known limit, not fixed here: a panic in AfterFunc or in the SessionRotated audit leaves the new session in the table without its id reaching the caller. Kill and RevokeDevice still end it. Record it in the report.
 - The "finish without defer" mutant must still fail the test. Then continue with items 1 and 3 and the full verification as written.
+
+## Terminal restart (owner, 2026-12-07: "begin the terminal work with our codex builders and queue in the reviews")
+
+Builders run on the Charlie, which has Go 1.27.4 at `$HOME/sdk/go1.27.4/bin/go` (the Bravo has no Go). Call that binary by its absolute path, because HOME is redirected under `.tmp/<lane>/` for every Go command (§5). Linux has no cgo, so `-race` is not available there; say so in the report. If the sandbox blocks loopback sockets or `/dev/ptmx`, packages that need them (`gate`, `wsterm`, `pty`, `term`) may fail for that reason alone. Report it as a sandbox limit and do not work around it; the lead reruns the full suite outside the sandbox. Your own package must pass inside the sandbox.
+
+### Pass T2b-n · a Kill split the other way fails every run (lane G; full security bar; tests only)
+
+Branch `t3/t2b-n` from main. Files: `terminal/gateway/internal/session/*_test.go` only. Change no production code; if a test shows a real defect, stop and report.
+
+1. **XC64-1 (blocking).** The mutant: Kill as two `with` calls in the other order from T2b-m item 1. Phase 1 ends every session under a deferred snapshot. Phase 2 sets `killed`, drops the bootstrap and records the KillSwitch audit. A Create, NewBootstrap or Rotate that runs between the phases leaves a live session or a usable bootstrap code after Kill returns. Today this survives every `GOMAXPROCS=1` run and about 1.5 % of loaded runs. Make it fail 10 of 10 under plain `go test`, idle and loaded:
+   - Prefer a deterministic order through an existing seam (the audit writer, Now, Random or AfterFunc) that pauses Kill between ending the sessions and setting the flag.
+   - Or use contenders that keep issuing (Create, NewBootstrap, Rotate) until the table refuses them, then assert that nothing they made is still live.
+   - Keep what the existing Kill tests prove.
+2. **Also kill, with the same test or a sibling:** the same split for RevokeDevice (end, then a separate step), if one exists in the code's shape.
+3. **Known limit, no work:** `GOMAXPROCS=1` survivors of other call-free split-lock mutants (review 66 F1, Go's mutex fast path). Note which of your new tests also fail at `GOMAXPROCS=1`.
+
+Report each mutant's failure rate over 10 plain runs, idle and under 8 CPU burners that you start and stop by exact pid. Run the session package with `-count=50`. Report to `.tmp/lane-g/report-t2b-n.md`.
+
+### Pass T2d · the passkey verifier (new lane GD; full security bar)
+
+Branch `t3/t2d-webauthn` from main, worktree `.worktrees/lane-gd`. Files: new only, `terminal/gateway/internal/webauthn/…` and its `_test.go` files. Standard library only. This package is pure: no state, no network, no files, no clock. It is used by the T2e pairing pass and by the wiring pass. Reference (read-only, never copy): `.tmp/lane-gd/reference/webauthn.mjs`, the E25 experiment verifier, whose rule set passed a 75-case matrix and an independent Python and Go cross-check. Design rules: D30, D34 and rule 2 in `terminal/docs/`.
+
+**API.**
+- `Config{RPID, Origin string}`, validated by `NewVerifier(Config) (*Verifier, error)`:
+  - RPID is a lowercase host name;
+  - Origin is exactly `https://` + RPID, with an optional explicit port;
+  - anything else is refused.
+- `(*Verifier).VerifyRegistration(challenge, clientDataJSON, attestationObject []byte) (Credential, error)`
+- `(*Verifier).VerifyAssertion(challenge []byte, stored Credential, credentialID, clientDataJSON, authenticatorData, signature []byte) (Assertion, error)`
+- `Credential{ID []byte; PublicKey *ecdsa.PublicKey; SignCount uint32; BackupEligible, BackedUp bool}`
+- `Assertion{SignCount uint32; BackedUp bool}`
+- Errors are values of one exported type that carries a reason code per rule, for metadata-only audit. An error never contains input bytes.
+
+**Rules (each must fail a test if dropped).**
+1. **clientDataJSON:**
+   - at most 4 KiB, valid UTF-8, one JSON object, with duplicate keys refused at any depth;
+   - `type` is exactly `webauthn.create` for registration and `webauthn.get` for assertion;
+   - `challenge` is base64url without padding and decodes to exactly the expected bytes, compared in constant time;
+   - `origin` equals the configured Origin byte for byte (no normalisation: case, trailing slash, default port and `:0443` all differ);
+   - `crossOrigin` is absent or false, `topOrigin` is absent, and `tokenBinding.status` `present` is refused;
+   - other fields are ignored.
+2. **authenticatorData:**
+   - at least 37 bytes, and `rpIdHash` equals SHA-256(RPID);
+   - UP and UV are both set (every ceremony is a step-up);
+   - BS without BE is refused;
+   - ED (extensions) is refused;
+   - AT is required for registration and refused for assertion;
+   - no trailing bytes.
+3. **attestationObject:**
+   - a CBOR map with exactly `fmt`, `attStmt` and `authData`;
+   - `fmt` is `none` with an empty `attStmt`.
+4. **The credential:**
+   - the credential ID is 16 to 1023 bytes;
+   - the COSE key is a map with exactly `1:2`, `3:-7`, `-1:1`, `-2` (32 bytes) and `-3` (32 bytes), and the point is on P-256;
+   - ES256 only.
+5. **CBOR:** a strict subset decoder.
+   - Definite lengths only, shortest-form integers, and canonical key order.
+   - No duplicate keys, no tags, no floats or simple values, and no trailing bytes.
+   - Depth at most 4, at most 32 items per container, and an attestationObject of at most 8 KiB.
+   - Each limit is refused one past it and accepted at it.
+6. **The signature:**
+   - strict DER ECDSA over `authenticatorData || SHA-256(clientDataJSON)` with the stored key;
+   - the credential ID must equal the stored ID;
+   - high-S is accepted (WebAuthn has no low-S rule; the single-use challenge is the replay protection), so document it.
+7. **The sign count:**
+   - if the stored and new counts are both 0, accept (synced passkeys);
+   - otherwise the new count must be greater than the stored one, or the assertion is refused as a possible clone.
+
+**Tests (RED first).**
+- A synthetic P-256 authenticator in test code builds clientData, authData and the CBOR. Use a fixed-seed generator: no real passkey, no network.
+- A refusal matrix with at least one case per rule and per boundary.
+- A valid registration and a valid assertion, round-trip.
+- Go fuzz targets for the CBOR decoder and for both Verify functions. Seed corpora run in plain `go test`; a short `-fuzz` run of at least 60 s each is reported, not committed.
+- Run your own condition sweep on every check: drop it, negate it, flip each boundary. List every mutant as killed or equivalent with a reason.
+
+**Known limit, recorded:** the strict canonical-CBOR, exact-COSE and ED rules have not yet been tried against a real Apple passkey (E25's browser legs need T1). Write that in the package doc. Before it ships, the lead runs a real Safari registration and assertion on the HTTPS origin.
+
+Report to `.tmp/lane-gd/report-t2d.md`.
+
+**Next (proposal only, not started): T2e, pairing and devices.**
+- A device registry with credentials and device keys (D59: a Secure Enclave P-256 key unlocked by the device's biometric, signing a server challenge bound to the exact origin).
+- Single-use server challenges bound to ceremony and session.
+- Pairing codes from a stepped-up session: few, short-lived, locked out after failures, stored with their issuer, and cancelled with every unused grant when the issuer is revoked (rule 2).
+- Revoking another device needs a fresh step-up; a device can always revoke itself; the kill switch and a local re-bootstrap override everything (D7r).
+- Step-up freshness: 5 minutes for "open shell".
+- Rotation on step-up and pairing.
