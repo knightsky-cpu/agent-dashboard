@@ -1058,3 +1058,63 @@ func TestRemoveWakesStreamWaiters(t *testing.T) {
 		t.Fatal("a pending stream waited out its timeout after Remove")
 	}
 }
+
+// Review 148 B1-B3: between the kill switch turning on and CloseAll, nothing
+// may enroll, no request may reach an agent, and a handshake context handed
+// out while killed is already cancelled.
+func TestKilledRefusesFinishRequestsAndContext(t *testing.T) {
+	var mu sync.Mutex
+	killed := false
+	setKilled := func(v bool) { mu.Lock(); killed = v; mu.Unlock() }
+	r, _, _ := newRegistry(t, Config{RequestTimeout: 2 * time.Second, StreamTimeout: 2 * time.Second, Killed: func() bool { mu.Lock(); defer mu.Unlock(); return killed }})
+	k := newKey(t)
+	enroll(t, r, "alpha", k)
+	f := newFakeLink()
+	if _, err := connectAs(t, r, "alpha", k, f); err != nil {
+		t.Fatal(err)
+	}
+	kb := newKey(t)
+	code, err := r.NewCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := r.BeginEnroll(code, "beta", agentproto.MarshalPublic(&kb.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setKilled(true) // the kill switch is on; CloseAll has not run yet
+	if err := r.FinishEnroll(ch, signFor(t, kb, agentproto.Enroll, "beta", ch, "")); err == nil {
+		t.Fatal("B1: an enrollment finished while killed")
+	}
+	for _, m := range r.Machines() {
+		if m.Name == "beta" {
+			t.Fatal("B1: beta enrolled while killed")
+		}
+	}
+	ctx := context.Background()
+	if _, err := r.Create(ctx, "alpha", "lab-term-2"); !errors.Is(err, ErrOffline) {
+		t.Fatal("B2: create while killed", err)
+	}
+	if _, err := r.List(ctx, "alpha"); !errors.Is(err, ErrOffline) {
+		t.Fatal("B2: list while killed", err)
+	}
+	if err := r.End(ctx, "alpha", "lab-term-1"); !errors.Is(err, ErrOffline) {
+		t.Fatal("B2: end while killed", err)
+	}
+	select {
+	case fr := <-f.sentCh:
+		t.Fatal("B2: the agent was asked while killed", fr)
+	default:
+	}
+	if r.Context().Err() == nil {
+		t.Fatal("B3: a live handshake context while killed, before CloseAll")
+	}
+	r.CloseAll()
+	if r.Context().Err() == nil {
+		t.Fatal("B3: a live handshake context while killed, after CloseAll")
+	}
+	setKilled(false)
+	if r.Context().Err() != nil {
+		t.Fatal("cleared: handshakes should run again")
+	}
+}
