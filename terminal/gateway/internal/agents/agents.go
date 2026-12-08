@@ -553,13 +553,24 @@ func (r *Registry) request(ctx context.Context, machine string, f agentproto.Fra
 		}
 		l.mu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.config.RequestTimeout)
-	defer cancel()
-	if err := l.send(ctx, agentproto.Encode(f)); err != nil {
+	// A caller that has already given up sends nothing. The write itself runs on
+	// the hub's own time limit, never the caller's context: a cancelled browser
+	// request must not cut the frame (which ends the WebSocket) or take a
+	// healthy agent offline. Only a real write failure closes the link (review 150 F1).
+	if ctx.Err() != nil {
+		forget()
+		return agentproto.Frame{}, ErrOffline
+	}
+	sctx, scancel := context.WithTimeout(context.Background(), r.config.RequestTimeout)
+	err := l.send(sctx, agentproto.Encode(f))
+	scancel()
+	if err != nil {
 		forget()
 		l.Close()
 		return agentproto.Frame{}, ErrOffline
 	}
+	ctx, cancel := context.WithTimeout(ctx, r.config.RequestTimeout)
+	defer cancel()
 	select {
 	case res := <-ch:
 		switch res.Error {

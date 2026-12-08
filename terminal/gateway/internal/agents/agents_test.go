@@ -1118,3 +1118,48 @@ func TestKilledRefusesFinishRequestsAndContext(t *testing.T) {
 		t.Fatal("cleared: handshakes should run again")
 	}
 }
+
+// Review 150 F1: a caller that gives up (a cancelled browser request) must not
+// take a healthy agent offline: only a real write failure closes the link.
+func TestCancelledCallerKeepsTheLink(t *testing.T) {
+	r, _, _ := newRegistry(t, Config{RequestTimeout: 2 * time.Second})
+	k := newKey(t)
+	enroll(t, r, "alpha", k)
+	f := newFakeLink()
+	ch, _ := Challenge()
+	// Like the WebSocket write, this send fails once its context is done.
+	send := func(ctx context.Context, b []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return f.send(ctx, b)
+	}
+	link, err := r.Connect("alpha", ch, signFor(t, k, agentproto.Connect, "alpha", ch, ""), send, f.hangup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.List(gone, "alpha"); err == nil {
+		t.Fatal("a cancelled caller got an answer")
+	}
+	select {
+	case <-f.hungup:
+		t.Fatal("a cancelled caller hung up the agent's link")
+	default:
+	}
+	online := false
+	for _, m := range r.Machines() {
+		online = online || m.Name == "alpha" && m.Online
+	}
+	if !online {
+		t.Fatal("alpha went offline because a caller gave up")
+	}
+	go func() {
+		req := f.next(t)
+		link.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{}})
+	}()
+	if _, err := r.List(context.Background(), "alpha"); err != nil {
+		t.Fatal("the link no longer serves requests", err)
+	}
+}
