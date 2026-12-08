@@ -127,9 +127,9 @@ Report to `.tmp/lane-ph/report-ph1d.md`.
 
 ## Pass PH2 · the phone card is as wide as a lab card (lane PH; page bar)
 
-Owner, 2026-12-08, with a screenshot of the Machines page at 1024 px wide: "why is the phone card so much wider than the other cards?"
-- **Cause:** `machines.css` gives `.mc-column.presence-column` `grid-column:1/-1; width:100%; max-width:24rem`. The phone column spans the whole grid row and grows to 24rem, while each lab column is one grid track (about 20.5rem at that width).
-- **Fix:** the phone column is one ordinary grid track, exactly like a lab column. Drop the full-row span and the width cap. It stays last in DOM and keyboard order, after the lab machines, as `stackColumns` already places it. On the single-column stack layouts (the Duo outer screen and portrait), it is full width like every other card, as today.
+Owner, 2026-12-08, with a screenshot of the Machines page on the Duo, unfolded, in portrait (the 669 × 951 layout, two card columns): "why is the phone card so much wider than the other cards?"
+- **Cause:** `machines.css` gives `.mc-column.presence-column` `grid-column:1/-1; width:100%; max-width:24rem`. The phone column spans the whole grid row and grows to 24rem, while each lab column is one grid track (narrower than 24rem at that width).
+- **Fix:** the phone column is one ordinary grid track, exactly like a lab column. Drop the full-row span and the width cap. It stays last in DOM and keyboard order, after the lab machines, as `stackColumns` already places it. Where the layout has a single card column (the Duo outer screen), it is full width like every other card, as today.
 - Nothing else about the card changes: content, colour, no tap action, no metrics.
 
 Base main at the commit named in your start message. Files: `skill/assets/ops/machines.css`, `skill/assets/ops/js/machines.js` only if needed, and `tests/js/ops-presence.test.mjs`.
@@ -139,4 +139,4 @@ Base main at the commit named in your start message. Files: `skill/assets/ops/ma
 - In each of the four geometry cases (382 × 562, 669 × 951, 786 × 669, 1440 × 900), the phone column is a direct child of the grid and comes after every lab column.
 - The existing PH1 card tests still pass unchanged.
 
-The lead checks the real widths in the browser at 1024, 1440 and the Duo sizes before review. Report to `.tmp/lane-ph/report-ph2.md`.
+The lead checks the real widths in the browser at the four Duo and desktop sizes before review, the 669 × 951 unfolded portrait first. Report to `.tmp/lane-ph/report-ph2.md`.
