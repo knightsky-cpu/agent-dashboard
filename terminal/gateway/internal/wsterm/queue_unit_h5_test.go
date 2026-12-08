@@ -128,14 +128,23 @@ func TestH5WriterFreesQueueRoom(t *testing.T) {
 	})
 	done := make(chan struct{})
 	go func() { defer close(done); s.writeInput() }()
+	drained := make(chan struct{})
+	defer close(drained)
 	go func() {
-		for range terminal.inputs {
+		for {
+			select {
+			case <-terminal.inputs:
+			case <-drained:
+				return
+			}
 		}
 	}()
 	go s.readInput()
+	// The writer frees a frame's room just after its write lands: wait for
+	// both, so the check below never races the last decrement.
 	deadline := time.Now().Add(5 * time.Second)
-	for len(terminal.inputBytes()) < total*maxMessage && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	for (len(terminal.inputBytes()) < total*maxMessage || s.queued.Load() != 0) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
 	}
 	if len(terminal.inputBytes()) != total*maxMessage || s.queued.Load() != 0 {
 		t.Fatalf("wrote %d bytes, %d still counted", len(terminal.inputBytes()), s.queued.Load())
@@ -200,6 +209,28 @@ func (f *failingTerminal) Resize(r, c uint16) error {
 		return f.resize
 	}
 	return f.testTerminal.Resize(r, c)
+}
+
+// countedFailure writes the bytes it is given and still reports an error, as
+// an io.Writer may.
+type countedFailure struct{ *testTerminal }
+
+func (f *countedFailure) Write(b []byte) (int, error) {
+	n, _ := f.testTerminal.Write(b)
+	return n, errors.New("write")
+}
+
+// Review 167 F6: an error is a failure even when the write counted every byte.
+func TestH5WriterErrorWithFullCountEndsTheStream(t *testing.T) {
+	terminal := &countedFailure{newTerminal(t)}
+	s, codes := queueSocket(t, terminal, allow, nil)
+	s.queue <- inputItem{b: []byte("x")}
+	s.queue <- inputItem{b: []byte("next")}
+	writeFor(t, s)
+	wantCode(t, codes, websocket.StatusGoingAway)
+	if got := string(terminal.inputBytes()); got != "x" {
+		t.Fatalf("the writer went on after a failure: %q", got)
+	}
 }
 
 // A failed write or resize ends the stream with 1001.

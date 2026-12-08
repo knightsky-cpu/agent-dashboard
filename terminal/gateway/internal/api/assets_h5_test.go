@@ -37,10 +37,12 @@ func TestH5AssetSwappedForOutsideLinkIsNeverRead(t *testing.T) {
 				assetChecked = nil
 				path := filepath.Join(web, c.swap)
 				if err := os.RemoveAll(path); err != nil {
-					t.Fatal(err)
+					t.Error(err)
+					return
 				}
 				if err := os.Symlink(c.target, path); err != nil {
-					t.Fatal(err)
+					t.Error(err)
+					return
 				}
 			}
 			assets, err := loadAssets(web)
@@ -139,10 +141,12 @@ func TestH5WebFolderSwappedAfterCheckRefused(t *testing.T) {
 		}
 		assetChecked = nil
 		if err := os.Rename(web, filepath.Join(parent, "moved")); err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return
 		}
 		if err := os.Symlink(outside, web); err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return
 		}
 	}
 	assets, err := loadAssets(web)
@@ -163,10 +167,12 @@ func TestH5AssetSwappedForFIFORefused(t *testing.T) {
 		assetChecked = nil
 		path := filepath.Join(web, rel)
 		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return
 		}
 		if err := syscall.Mkfifo(path, 0o600); err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return
 		}
 	}
 	done := make(chan error, 1)

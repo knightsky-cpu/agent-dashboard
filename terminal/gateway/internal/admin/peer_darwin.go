@@ -3,7 +3,6 @@ package admin
 import (
 	"errors"
 	"net"
-	"os"
 	"syscall"
 	"unsafe"
 )
@@ -43,9 +42,4 @@ func peerUID(c *net.UnixConn) (uint32, error) {
 		return 0, errors.New("admin: unexpected peer credentials")
 	}
 	return cred.uid, nil
-}
-
-func ownedByMe(info os.FileInfo) bool {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && st.Uid == uint32(os.Getuid())
 }

@@ -106,7 +106,7 @@ func loadAssets(web string) (map[string]asset, error) {
 		if assetChecked != nil {
 			assetChecked(rel)
 		}
-		body, err := readAsset(root, rel)
+		body, err := readAsset(root, rel, fi)
 		if err != nil {
 			return err
 		}
@@ -123,16 +123,20 @@ func loadAssets(web string) (map[string]asset, error) {
 	return assets, nil
 }
 
-// readAsset reads one file inside root. It must still be a regular file within
-// the size cap when opened (never blocking on a FIFO swapped in).
-func readAsset(root *os.Root, rel string) ([]byte, error) {
+// readAsset reads one file inside root. The file opened must be the very file
+// the walk saw (walked is its lstat): os.Root follows a symlink whose target
+// stays inside the folder, so a file or folder swapped for such a link since
+// the walk would otherwise serve a hidden or skipped file (review 167 F1).
+// Nothing is read unless the open descriptor is that file, still regular and
+// within the size cap, and it never blocks on a FIFO swapped in.
+func readAsset(root *os.Root, rel string, walked fs.FileInfo) ([]byte, error) {
 	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxAssetBytes {
+	if err != nil || !os.SameFile(walked, fi) || !fi.Mode().IsRegular() || fi.Size() > maxAssetBytes {
 		return nil, errors.New("web file changed while reading")
 	}
 	body, err := io.ReadAll(io.LimitReader(f, maxAssetBytes+1))
