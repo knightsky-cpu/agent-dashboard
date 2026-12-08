@@ -2,10 +2,12 @@
 import ast
 import contextlib
 import copy
+from datetime import datetime
 import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -89,11 +91,34 @@ class PresenceTests(unittest.TestCase):
         r, _, _ = self.read(peers=[{"HostName": "POCKET-DEVICE"}])
         self.assertEqual(r[0]["presence"], {"state": "unknown", "last_seen": None, "os": None, "checked": NOW})
 
+    def test_fractional_last_seen_matches_python39_to_the_microsecond(self):
+        def python39(value):
+            fraction = re.search(r"\.([0-9]+)", value)
+            if fraction and len(fraction[1]) not in (3, 6):
+                raise ValueError("fraction unsupported by Python 3.9")
+            return datetime.fromisoformat(value)
+
+        for parser in (datetime.fromisoformat, python39):
+            with mock.patch.object(self.p, "datetime") as dates:
+                dates.fromisoformat.side_effect = parser
+                for fraction, expected in [("5", 1800000000.5), ("123", 1800000000.123),
+                                           ("123456", 1800000000.123456),
+                                           ("1234569", 1800000000.123456),
+                                           ("987654999", 1800000000.987654)]:
+                    for clock, zone in [("08:00:00", "Z"), ("09:00:00", "+01:00"),
+                                        ("07:00:00", "-01:00")]:
+                        value = "2027-01-15T" + clock + "." + fraction + zone
+                        with self.subTest(parser=parser.__name__, value=value):
+                            self.assertEqual(self.status(LastSeen=value)["last_seen"], expected)
+
     def test_rfc3339_offset_ranges_do_not_depend_on_platform_parser_leniency(self):
         # Some Python versions normalise out-of-range offset components.
         with mock.patch.object(self.p, "datetime") as parser:
             parser.fromisoformat.return_value.astimezone.return_value.timestamp.return_value = NOW
-            for value in ["2020-01-01T00:00:00+00:60", "2020-01-01T00:00:00-24:00"]:
+            for value in ["2020-01-01T00:00:00+00:60", "2020-01-01T00:00:00-24:00",
+                          "2020-01-01T00:00:00.5+24:00", "2020-01-01T00:00:00.5junkZ",
+                          "2020-01-01T00:00:00.5 Z", "2020-01-01T00:00:00.Z",
+                          "2020-01-01T00:00:00.5z", "2020-01-01T00:00:00,5Z"]:
                 self.assertIsNone(self.p.last_seen(value, NOW))
             parser.fromisoformat.assert_not_called()
 

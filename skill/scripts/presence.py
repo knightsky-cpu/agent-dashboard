@@ -73,6 +73,9 @@ def last_seen(value, now):
     if not isinstance(value, str) or not RFC3339.fullmatch(value):
         return None
     try:
+        # Python 3.9 accepts only 3 or 6 fraction digits; Go emits up to 9.
+        value = re.sub(r"\.([0-9]+)(?=Z$|[+-][0-9]{2}:[0-9]{2}$)",
+                       lambda match: "." + (match[1] + "000000")[:6], value)
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc).timestamp()
     except (ValueError, OverflowError, OSError):
         return None
