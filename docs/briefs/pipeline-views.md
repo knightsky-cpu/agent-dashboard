@@ -191,3 +191,39 @@ Base: PW3b, rebased on main after PW2 and PW2b merged. Review 104 found the Boar
 6. **Minors, if cheap:** stale-row dimming (F06) and orphans ordered after the other bays (F08).
 
 Re-apply review 104's mutants M13h, M13d, the Folder deletion, M20, M18b, M21, M22, M25, M19, M19b and M24 on scratch copies, and list each as killed in the report. Report to `.tmp/lane-pw-b/report-pw3c.md`.
+
+## Pass PW4 · Systems and Circuit (lane PW-V; page bar; base main)
+
+Owner, 2026-12-08: build the other two Pipeline views now, with Claude builders and reviews on the Bravo and Charlie. Board (PW3) is live; this pass adds **Systems** and **Circuit** on the same data, in the same fixed drawn region. No server, route, collector or Python change.
+
+Branch `p4/pipeline-views`, base main as the lead names it. Files:
+- `skill/assets/ops/js/systems.js` and `skill/assets/ops/js/circuit.js` (new);
+- `pipeline.js` (the `/view/pipeline` mount and the view switch only), `header.js` or wherever PW3's view switch lives, `board.js` only to share helpers it already has (do not change the Board's behaviour), `views.js`, `main.js` (wiring), `derive.js` (only if a shared derivation is missing), `inspector.js` (reuse the agent and worktree cards; change only if a view needs a field they lack), `tap.js` (reuse, do not change), `pipeline.css`;
+- `skill/assets/ops/index.html` (add `systems` and `circuit` to `data-modules` only);
+- `tests/js/` and `tests/fixtures/p4/` (only if the fixtures lack something a view needs).
+
+Visual reference (private, sample data, not code to copy): `.tmp/lane-pw-v/reference/b-systems.js`, `d-circuit.js` and `shared/`. Take their look from there: layout, glyphs, animation and label rules.
+
+1. **View switch (blocking).** The header's view switch from PW3 now shows **Board**, **Systems** and **Circuit**, beside Run Log, built with `withKey` as before. The choice is held in `#board`, `#systems` or `#circuit` on the URL and survives a reload; Board stays the default. Switching views does not change the size of anything outside the drawn region (no jump).
+2. **Systems (blocking).** Machine-first, from live data, as the reference shows:
+   - each machine is a star (its colour; dimmed and marked stale when stale), with its counts (busy, waiting, idle, off);
+   - each worktree is a planet on an orbit around its machine: the main checkout innermost, lanes, then review clones, then temporary ones outermost; a short branch label (or "@" plus the 7-hex detached id, or the folder name); a `missing` worktree is marked;
+   - each agent is a moon of the worktree it is linked to by `wt`: waiting moons innermost and amber, idle moons dim and drifting slowly, busy moons outermost in the machine colour, with a flare on each tool event and a red flash on a failed tool (`tool.end` with `ok` false);
+   - orphan worktrees (kind not `main`, no agent linked, and links known for that machine) are dashed and show their age from `head_mtime`; with links unknown (no `wt` key in the machine's latest sample) show "links not reported", never orphans (as PW3b);
+   - agents with no worktree link orbit the star directly;
+   - busy systems get more space; labels never overlap planets, and fall back to an ellipsis rather than collide.
+3. **Circuit (blocking).** Git-first, from live data, as the reference shows:
+   - the MAIN bus runs along the top edge; each machine is a board section with a header (name, counts, loose LEDs for agents on no worktree, a stale stamp);
+   - each worktree is a trace forking off the bus with a 45° jog, ending in a chip with the branch silkscreened on it; `missing` and orphan worktrees are marked as on the Board (orphans only when links are known);
+   - agents are LEDs on their chip: busy lit in the machine colour with a packet running along the trace on each tool event, waiting amber, idle dim; a failed tool flashes red;
+   - the busiest boards get the most room; the layout keeps its arrangement unless another is clearly better, so boards do not reshuffle on every status change.
+4. **Both views: layouts and motion (blocking).** Text at least 11 px, nothing overlaps, overflow becomes "+N", at 382 × 562, 669 × 951, 786 × 669 and 1440 × 900; the outer screen uses a compact form. No per-frame allocation in the draw loop; animation pauses when the page is hidden. Reduce motion gives a still, correct frame. No branch data (old collectors): show "branch data not available" and still draw the agents.
+5. **Cards (blocking).** Tapping a moon or LED opens the existing agent card; tapping a planet or chip opens the worktree card; both through the shared inspector at the top centre on phones (PW1), using `tap.js`, so a scroll never opens a card. Outside-tap dismissal works as today.
+6. **Keyboard and screen reader (blocking).** As the Board: a visually hidden but focusable list mirrors every agent and worktree in each view, in order; Enter opens the same card; the region has an accessible name and a live summary of counts.
+7. **No content (D8).** Only names, kinds, status, tool names and counts. Every string is escaped or set as text.
+
+Tests: RED first.
+- Behaviour, per view: view switching and the URL; moons or LEDs by status, machine and `wt` link; orbit or trace order by kind; orphans only with known links; missing marks; failure flashes and their fade; the no-data state; "+N" overflow; the keyboard list; cards through the tap guard; the document height constant across feed updates and view switches.
+- Geometry at the four sizes.
+
+Lead visual check in the Duo simulator before review. Page bar. Report to `.tmp/lane-pw-v/report-pw4.md`.
