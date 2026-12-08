@@ -48,7 +48,10 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
   const api = {
     platform: 'Browser', inApp,
     async me() { calls.push(['me']); if (error) throw { code: error }; return { device: { id: 'device-a' }, stepUpFresh: fresh, machine: 'alpha' }; },
-    async shells() { return { machine: 'alpha', max: 8, shells: shellList }; },
+    async shells(machine) { calls.push(['shells', machine]); if (machine === 'gamma') throw { code: 'unavailable' };
+      return { machine: machine ?? 'alpha', max: 8, shells: shellList }; },
+    async machines() { return { machines: [{ name: 'alpha', online: true, local: true }, { name: 'beta', online: true, local: false },
+      { name: 'gamma', online: false, local: false }] }; },
     async createShell() { calls.push(['create']); return { name: 'lab-term-8' }; },
     async endShell(name) { calls.push(['end', name]); },
     async enroll(code, label) { calls.push(['enroll', code, label]); error = null; fresh = false; },
@@ -109,31 +112,32 @@ test('restores only available shells, switches tabs, caps six and detaches witho
   await f.app.open('lab-term-7');
   assert.equal(f.connections.length, 6);
   assert.match(f.nodes.message.textContent, /six/i);
-  f.app.select('lab-term-2');
+  f.app.select('alpha/lab-term-2');
   assert.equal(f.nodes['current-tab'].textContent, 'alpha · lab-term-2');
   assert.equal(f.nodes.tabs.children.length, 6);
   f.app.showTabs();
   await button(f.nodes['panel-body'], 'alpha · lab-term-1').click();
   assert.equal(f.nodes['current-tab'].textContent, 'alpha · lab-term-1');
-  f.app.detach('lab-term-1');
+  f.app.detach('alpha/lab-term-1');
   assert.equal(f.stored().length, 5);
+  assert.ok(f.stored().every(k => k.startsWith('alpha/lab-term-')));
   assert.equal(f.calls.some(c => c[0] === 'end'), false);
   assert.ok(f.connections.every(c => c.started));
 });
 
 test('picker lists machine shells, disconnected machines, creates a shell and confirms shell ending', async () => {
   const f = fixture(); await f.app.start(); await f.app.picker();
-  assert.match(f.nodes['panel-title'].textContent, /alpha/);
-  assert.ok(descendants(f.nodes['panel-body']).some(c => /not connected yet/i.test(c.textContent)));
-  assert.equal(button(f.nodes['panel-body'], '+ new').disabled, false);
-  await button(f.nodes['panel-body'], '+ new').click();
+  assert.equal(f.nodes['panel-title'].textContent, 'Shells');
+  assert.ok(descendants(f.nodes['panel-body']).some(c => c.textContent === 'gamma · offline'));
+  assert.equal(button(f.nodes['panel-body'], '+ new on alpha').disabled, false);
+  await button(f.nodes['panel-body'], '+ new on alpha').click();
   assert.ok(f.calls.some(c => c[0] === 'create'));
-  assert.deepEqual(f.stored(), ['lab-term-8']);
-  await f.app.endShell('lab-term-8');
+  assert.deepEqual(f.stored(), ['alpha/lab-term-8']);
+  await f.app.endShell('alpha/lab-term-8');
   assert.equal(f.confirms.length, 1);
   assert.ok(f.calls.some(c => c[0] === 'end' && c[1] === 'lab-term-8'));
   assert.deepEqual(f.stored(), []);
-  const refused = fixture({ answer: false }); await refused.app.endShell('lab-term-1');
+  const refused = fixture({ answer: false }); await refused.app.endShell('alpha/lab-term-1');
   assert.equal(refused.calls.some(c => c[0] === 'end'), false);
 });
 
@@ -190,8 +194,8 @@ test('pending panels cannot reappear after the session is locked', async () => {
   for (const method of ['picker', 'devices']) {
     const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
     let finish;
-    const reply = method === 'picker' ? { machine: 'alpha', max: 8, shells: [] } : { devices: [] };
-    f.api[method === 'picker' ? 'shells' : 'devices'] = () => new Promise(resolve => { finish = resolve; });
+    const reply = method === 'picker' ? { machines: [{ name: 'alpha', online: true, local: true }] } : { devices: [] };
+    f.api[method === 'picker' ? 'machines' : 'devices'] = () => new Promise(resolve => { finish = resolve; });
     const pending = f.app[method]();
     f.connections[0].options.onError({ code: 'stepup_required' });
     finish(reply); await pending;
@@ -213,7 +217,7 @@ test('a shell created after leaving the page does not open a new attachment', as
   const f = fixture(); await f.app.start(); await f.app.picker();
   let finish;
   f.api.createShell = () => new Promise(resolve => { finish = resolve; });
-  const pending = button(f.nodes['panel-body'], '+ new').click();
+  const pending = button(f.nodes['panel-body'], '+ new on alpha').click();
   f.events.pagehide();
   finish({ name: 'lab-term-8' }); await pending;
   assert.equal(f.connections.length, 0);
@@ -458,4 +462,37 @@ test('text size starts smaller on a narrow screen, A+ and A- change every pane a
   assert.equal(f.store['terminal-font'], '10');
   const again = fixture({ saved: ['lab-term-1'], font: '10' }); await again.app.start();
   assert.equal(again.paneOptions[0].fontSize, 10);
+});
+
+// T4: the picker lists every machine; a tab is one machine's shell.
+test('the picker lists every machine, opens another machine\'s shell and labels and colours its tab', async () => {
+  const f = fixture(); await f.app.start(); await f.app.picker();
+  const text = descendants(f.nodes['panel-body']).map(c => c.textContent).join(' | ');
+  assert.match(text, /alpha/); assert.match(text, /beta/); assert.match(text, /gamma.*offline/);
+  assert.ok(text.indexOf('alpha') < text.indexOf('beta'));
+  await f.app.open('beta/lab-term-1');
+  const conn = f.connections.at(-1);
+  assert.equal(conn.options.shell, 'lab-term-1');
+  assert.equal(conn.options.machine, 'beta');
+  const tab = descendants(f.nodes.tabs).find(c => c.textContent === 'beta 1');
+  assert.ok(tab, 'tab labelled beta 1');
+  assert.deepEqual(f.stored(), ['beta/lab-term-1']);
+});
+
+test('the hub\'s own shells connect without naming a machine', async () => {
+  const f = fixture(); await f.app.start();
+  await f.app.open('alpha/lab-term-2');
+  assert.equal(f.connections.at(-1).options.machine, undefined);
+});
+
+test('tabs saved before machines existed reopen as the hub\'s shells', async () => {
+  const f = fixture({ saved: ['lab-term-1'] }); await f.app.start();
+  assert.deepEqual(f.stored(), ['alpha/lab-term-1']);
+  assert.equal(f.paneOptions.length, 1);
+});
+
+test('a paired device unlocking after a closed app sees no code banner', async () => {
+  const f = fixture({ error: 'unauthorized', paired: '1' }); await f.app.start();
+  assert.equal(f.nodes['signin-title'].textContent, 'Unlock with Touch ID');
+  assert.equal(f.nodes.message.hidden, true);
 });

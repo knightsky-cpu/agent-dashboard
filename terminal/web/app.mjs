@@ -1,5 +1,5 @@
 import { Api, friendlyError } from './api.mjs';
-import { Tabs, shortTabLabel, defaultFontSize, clampFontSize } from './model.mjs';
+import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, machineColour } from './model.mjs';
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
@@ -98,7 +98,8 @@ export class TerminalApp {
     if (error?.code === 'key_reset') { this.forget(); this.signin('enroll'); }
     if (error?.code === 'stepup_required') this.signin('unlock');
     if (error?.code === 'killed') this.signin('killed');
-    this.message(friendlyError(error));
+    // A paired device going back to "Unlock with Touch ID" needs no code banner.
+    this.message(error?.code === 'unauthorized' && this.mode === 'signin' ? '' : friendlyError(error));
   }
   stopPanes() {
     this.epoch++;
@@ -154,23 +155,35 @@ export class TerminalApp {
       this.$('signin-screen').hidden = true;
       this.$('terminal-screen').hidden = false;
       this.$('add-shell').disabled = this.$('devices-button').disabled = false;
-      let hash = 0;
-      for (const char of this.machine) hash = (hash + char.charCodeAt(0)) % 6;
-      for (let i = 0; i < 6; i++) this.$('app').classList.toggle(`machine-${i}`, i === hash);
-      const { shells } = await this.api.shells();
-      if (epoch !== this.epoch) return;
-      const restore = this.saved.filter(name => shells.some(shell => shell.name === name));
-      for (const name of restore) await this.open(name);
+      this.colour(this.machine);
+      // Reopen saved tabs whose shells still exist; plain names saved before T4 are the hub's.
+      const saved = this.saved.map(key => parseTab(key) ? key : tabKey(this.machine, key));
+      const restore = [];
+      for (const machine of [...new Set(saved.map(key => parseTab(key).machine))]) {
+        let shells;
+        try { ({ shells } = await this.api.shells(this.remote(machine))); } catch { continue; }
+        if (epoch !== this.epoch) return;
+        restore.push(...saved.filter(key => parseTab(key).machine === machine && shells.some(s => s.name === parseTab(key).shell)));
+      }
+      for (const key of saved) if (restore.includes(key)) await this.open(key);
       this.renderTabs();
     });
   }
+  // The machine to name in requests: none for the hub's own shells.
+  remote(machine) { return machine === this.machine ? undefined : machine; }
+  colour(machine) {
+    const hash = machineColour(machine);
+    for (let i = 0; i < 6; i++) this.$('app').classList.toggle(`machine-${i}`, i === hash);
+  }
   async open(name) {
     if (this.mode !== 'ready') return;
+    if (!parseTab(name)) name = tabKey(this.machine, name);
     if (!this.tabs.open(name)) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
     if (!this.panes.has(name)) {
       const host = this.element('div', undefined, 'terminal-pane');
       this.$('terminal-stack').append(host);
-      const connection = this.makeConnection({ api: this.api, shell: name, host: this.window.location.host,
+      const { machine, shell } = parseTab(name);
+      const connection = this.makeConnection({ api: this.api, shell, machine: this.remote(machine), host: this.window.location.host,
         onData: data => this.panes.get(name)?.pane.output(data),
         onState: state => {
           const entry = this.panes.get(name);
@@ -192,6 +205,7 @@ export class TerminalApp {
   }
   select(name) {
     this.tabs.select(name);
+    this.colour(parseTab(this.tabs.current)?.machine ?? this.machine);
     for (const [shell, { pane }] of this.panes) pane.setActive(shell === this.tabs.current);
     this.renderTabs();
   }
@@ -203,12 +217,13 @@ export class TerminalApp {
     this.persist();
   }
   persist() { this.saved = [...this.tabs.names]; saveTabs(this.storage, this.saved); }
-  tabLabel(name) { return `${this.machine} · ${name}`; }
+  tabLabel(key) { const t = parseTab(key); return t ? `${t.machine} · ${t.shell}` : key; }
   renderTabs() {
     this.$('tabs').replaceChildren();
     for (const name of this.tabs.names) {
-      const row = this.element('div', undefined, 'session-tab');
-      const button = this.button(shortTabLabel(this.machine, name), () => this.select(name), 'tab-name');
+      const { machine, shell } = parseTab(name);
+      const row = this.element('div', undefined, `session-tab machine-${machineColour(machine)}`);
+      const button = this.button(shortTabLabel(machine, shell), () => this.select(name), 'tab-name');
       button.title = this.tabLabel(name);
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', name === this.tabs.current);
@@ -247,24 +262,42 @@ export class TerminalApp {
   }
   async picker() {
     const epoch = this.epoch;
-    const { machine, shells, max } = await this.api.shells();
+    const { machines } = await this.api.machines();
     if (epoch !== this.epoch || this.mode !== 'ready') return;
-    const body = this.panel(`${machine} · shells`);
-    for (const shell of shells) {
-      const row = this.element('div', undefined, 'list-row');
-      row.append(this.button(shell.name, () => this.open(shell.name), 'row-main'),
-        this.element('span', shell.attached ? 'Attached' : 'Available', 'muted'),
-        this.button('End', () => this.endShell(shell.name), 'danger'));
-      body.append(row);
+    const lists = [];
+    for (const m of machines) {
+      let result = null;
+      if (m.online) { try { result = await this.api.shells(this.remote(m.name)); } catch { result = null; } }
+      if (epoch !== this.epoch || this.mode !== 'ready') return;
+      lists.push({ m, result });
     }
-    const create = this.button('+ new', async () => { const shell = await this.api.createShell(); await this.open(shell.name); });
-    create.disabled = shells.length >= max || this.tabs.names.length >= 6;
-    body.append(create, this.element('p', 'Other machines · not connected yet', 'muted'));
+    const body = this.panel('Shells');
+    for (const { m, result } of lists) {
+      const head = this.element('h3', m.online && result ? m.name : `${m.name} · offline`, `machine-head machine-${machineColour(m.name)}`);
+      body.append(head);
+      if (!m.online || !result) continue;
+      for (const shell of result.shells) {
+        const key = tabKey(m.name, shell.name);
+        const row = this.element('div', undefined, 'list-row');
+        row.append(this.button(shell.name, () => this.open(key), 'row-main'),
+          this.element('span', shell.attached ? 'Attached' : 'Available', 'muted'),
+          this.button('End', () => this.endShell(key), 'danger'));
+        body.append(row);
+      }
+      const create = this.button(`+ new on ${m.name}`, async () => {
+        const made = await this.api.createShell(this.remote(m.name));
+        await this.open(tabKey(m.name, made.name));
+      });
+      create.disabled = result.shells.length >= result.max || this.tabs.names.length >= 6;
+      body.append(create);
+    }
   }
-  async endShell(name) {
-    if (!this.confirm(`End ${name}? Its running work will stop.`)) return;
-    await this.api.endShell(name);
-    this.detach(name);
+  async endShell(key) {
+    if (!parseTab(key)) key = tabKey(this.machine, key);
+    const { machine, shell } = parseTab(key);
+    if (!this.confirm(`End ${shell} on ${machine}? Its running work will stop.`)) return;
+    await this.api.endShell(shell, this.remote(machine));
+    this.detach(key);
     await this.picker();
   }
   async devices() {

@@ -18,6 +18,7 @@ const messages = {
   limit: 'The limit has been reached. Close a shell or remove a device first.',
   killed: 'The terminal is switched off. Contact the owner.',
   key_reset: "This phone's Touch ID key was reset. Pair it again with a code from another device.",
+  unavailable: 'That machine is offline. Try again when its agent is running.',
   passkeys_unavailable: 'This browser cannot use passkeys. Open this page in a browser that supports them.',
 };
 export function friendlyError(error) {
@@ -127,8 +128,10 @@ export class Api {
   me() { return this.request('/api/me'); }
   devices() { return this.request('/api/devices'); }
   revoke(target) { return this.request('/api/devices/revoke', { target }); }
-  shells() { return this.request('/api/shells'); }
-  createShell() { return this.request('/api/shells', {}); }
-  endShell(name) { return this.request('/api/shells/end', { name }); }
-  ticket(shell) { return this.request('/api/ticket', { shell }); }
+  // T4: other machines are named; the hub's own shells are not.
+  machines() { return this.request('/api/machines'); }
+  shells(machine) { return this.request(machine ? `/api/shells?machine=${encodeURIComponent(machine)}` : '/api/shells'); }
+  createShell(machine) { return this.request('/api/shells', machine ? { machine } : {}); }
+  endShell(name, machine) { return this.request('/api/shells/end', machine ? { machine, name } : { name }); }
+  ticket(shell, machine) { return this.request('/api/ticket', machine ? { machine, shell } : { shell }); }
 }

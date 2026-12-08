@@ -97,3 +97,5 @@ h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; overflow-wrap: anywhere;
 .font-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .font-row button { min-width: 56px; }
 .font-size { min-width: 52px; text-align: center; }
+.machine-head { margin: 12px 0 4px; font-size: 13px; }
+.machine-head::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--machine); margin-right: 6px; }

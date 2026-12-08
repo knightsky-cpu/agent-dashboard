@@ -1,8 +1,8 @@
 // A connection owns one attachment, never the tmux shell itself.
 export class Connection {
-  constructor({ api, shell, host, Socket = globalThis.WebSocket, later = setTimeout, cancel = clearTimeout,
+  constructor({ api, shell, machine, host, Socket = globalThis.WebSocket, later = setTimeout, cancel = clearTimeout,
     onData = () => {}, onState = () => {}, onError = () => {} }) {
-    Object.assign(this, { api, shell, host, Socket, later, cancel, onData, onState, onError });
+    Object.assign(this, { api, shell, machine, host, Socket, later, cancel, onData, onState, onError });
     this.stopped = false;
     this.attempt = 0;
     this.socket = null;
@@ -13,9 +13,9 @@ export class Connection {
     if (this.stopped) return;
     this.onState('Connecting…');
     try {
-      const { ticket } = await this.api.ticket(this.shell);
+      const { ticket } = await this.api.ticket(this.shell, this.machine);
       if (this.stopped) return;
-      const query = new URLSearchParams({ ticket, shell: this.shell });
+      const query = new URLSearchParams({ ticket, shell: this.shell, ...(this.machine ? { machine: this.machine } : {}) });
       const socket = this.socket = new this.Socket(`wss://${this.host}/ws?${query}`);
       socket.binaryType = 'arraybuffer';
       socket.onopen = () => {
