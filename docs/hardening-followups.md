@@ -138,3 +138,12 @@ Reports are kept in the lead's private review folder as `agy-<n>.md` (agy review
 - **Review 155** (shells, lead-verified; the reviewer's sandbox could not run Go): F1 trailing tab or CR on the last line under tmux 3.6 is not tested directly; F3 a non-numeric count prefix and bare lines are accepted for test fakes.
 - **Reviews 146, 153, 156–158** (page): 146 F3 and 153 F4 test gaps (the machine argument of createShell/endShell in fixtures, the machine colour, one failing machine leaving the others usable, the picker hidden while shells() is pending, URL encoding, tab keys in readTabs/saveTabs); 146 F4 `parseTab` destructuring on an invalid key throws; 156 R4 a "+ new" whose create never answers blocks "+ new" for that session; 156 R7 a saved tab on a machine offline at restore is dropped; 157 K1 (CJK/IME users only, untested on a device) the Enter that commits a composition may run before the composed text arrives; 157 K2 Shift+Page Up/Down goes to the shell rather than scrolling the scrollback; 157 K3 Option/Ctrl+Backspace, Alt+Enter/Esc, Ctrl+/ and Ctrl+digits are left to xterm; 158 M1 revoking another device across a lock and unlock refreshes Devices in the new session; 158 M2 a "killed" error from a pending action after a socket-triggered lock shows "Unlock" until the next unlock attempt.
 - **Same class, older gateway code:** `internal/wsterm` readInput writes to the PTY synchronously, as A1 did before review 149.
+
+## Pipeline views, PW4 (`skill/assets/ops/js/{systems,circuit,board}.js`; page-only bar)
+
+- **Review 159** (PW4, PASS; Claude review agent):
+  - M1: when a Systems planet cannot be placed, its agents get no "+N" of their own. `cell.moonsMore` is computed and tested but never drawn (`systems.js`). The header counts and the keyboard list still have every agent.
+  - M2: a worktree whose only linked agent is "off" shows as a Circuit pad reading "no agent", while the Board does not treat it as an orphan. The pad text checks `linksReported`, not `w.orphan`. The pad hatching is keyed on the first pad only, so a later orphan loses it.
+  - M3: `failAt` uses the hub's event time without the Board's clamp to zero, so the Systems and Circuit failure flash starts late when the hub clock runs ahead.
+  - N1 (nit): the new `flareAt` loop doubles the per-frame events-by-pulses cost in `buildBoard`.
+  - N2 (nit): on a narrow, crowded Circuit board header, the loose-LED "+N" and the hidden-worktree "+N" sit side by side without a label.
