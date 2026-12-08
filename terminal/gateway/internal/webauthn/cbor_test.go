@@ -2,8 +2,32 @@ package webauthn
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 )
+
+func TestCBORMapDepth(t *testing.T) {
+	for _, keys := range []bool{false, true} {
+		for _, depth := range []int{4, 5} {
+			t.Run(fmt.Sprintf("keys=%v/depth=%d", keys, depth), func(t *testing.T) {
+				b := []byte{0}
+				for i := 0; i < depth; i++ {
+					if keys {
+						b = append(append([]byte{0xa1}, b...), 0)
+					} else {
+						b = append([]byte{0xa1, 0}, b...)
+					}
+				}
+				_, err := decodeCBOR(b)
+				if depth == 4 && err != nil {
+					t.Fatal(err)
+				} else if depth == 5 {
+					requireCode(t, err, "cbor_depth")
+				}
+			})
+		}
+	}
+}
 
 func TestCBOR(t *testing.T) {
 	valid := [][]byte{

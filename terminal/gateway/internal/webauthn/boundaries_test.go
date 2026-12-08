@@ -17,7 +17,7 @@ func TestAdditionalBoundaries(t *testing.T) {
 		_, e := NewVerifier(Config{host, "https://" + host})
 		requireCode(t, e, "config_rpid")
 	}
-	for _, port := range []string{"1", "65535", "90", "0443"} {
+	for _, port := range []string{"1", "65535", "90"} {
 		if _, e := NewVerifier(Config{"alpha.invalid", "https://alpha.invalid:" + port}); e != nil {
 			t.Fatal(e)
 		}

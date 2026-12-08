@@ -66,6 +66,22 @@ func validRegistration() ([]byte, []byte) {
 	ad := registrationAuth(testID(16), encMap(cosePairs()...), 0x45)
 	return clientJSON("webauthn.create"), attestation(ad)
 }
+func TestRegistrationOffCurve(t *testing.T) {
+	for _, n := range []int64{0, 1} {
+		pairs := cosePairs()
+		coordinate := big.NewInt(n).FillBytes(make([]byte, 32))
+		pairs[3].v, pairs[4].v = encBytes(coordinate), encBytes(coordinate)
+		_, err := verifier(t).VerifyRegistration(testChallenge, clientJSON("webauthn.create"), attestation(registrationAuth(testID(16), encMap(pairs...), 0x45)))
+		requireCode(t, err, "cose_point")
+	}
+}
+
+func TestRegistrationBackupEligibleNotBackedUp(t *testing.T) {
+	cred, err := verifier(t).VerifyRegistration(testChallenge, clientJSON("webauthn.create"), attestation(registrationAuth(testID(16), encMap(cosePairs()...), 0x4d)))
+	if err != nil || !cred.BackupEligible || cred.BackedUp {
+		t.Fatalf("BE=1 BS=0: eligible=%v backed=%v err=%v", cred.BackupEligible, cred.BackedUp, err)
+	}
+}
 func TestRegistration(t *testing.T) {
 	v := verifier(t)
 	cd, ao := validRegistration()

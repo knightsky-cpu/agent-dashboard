@@ -56,6 +56,9 @@ func jsonValue(d *json.Decoder) (any, error) {
 	}
 }
 func (v *Verifier) clientData(challenge, b []byte, kind string) error {
+	if len(challenge) < 16 {
+		return fail("client_challenge")
+	}
 	if len(b) > 4096 {
 		return fail("client_size")
 	}
@@ -98,8 +101,11 @@ func (v *Verifier) clientData(challenge, b []byte, kind string) error {
 	if _, present := obj["topOrigin"]; present {
 		return fail("client_top_origin")
 	}
-	if binding, ok := obj["tokenBinding"].(map[string]any); ok && binding["status"] == "present" {
-		return fail("client_token_binding")
+	if binding, present := obj["tokenBinding"]; present {
+		value, ok := binding.(map[string]any)
+		if !ok || (value["status"] != "supported" && value["status"] != "not-supported") {
+			return fail("client_token_binding")
+		}
 	}
 	return nil
 }

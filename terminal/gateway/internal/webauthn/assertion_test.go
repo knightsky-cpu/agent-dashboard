@@ -43,6 +43,20 @@ func storedCredential(t testing.TB) Credential {
 	}
 	return c
 }
+func TestAssertionInvalidCoordinates(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		x, y *big.Int
+	}{{"nil X", nil, big.NewInt(1)}, {"nil Y", big.NewInt(1), nil}, {"nonzero off curve", big.NewInt(1), big.NewInt(1)}} {
+		t.Run(c.name, func(t *testing.T) {
+			stored := storedCredential(t)
+			stored.PublicKey = &ecdsa.PublicKey{Curve: elliptic.P256(), X: c.x, Y: c.y}
+			cd, ad := clientJSON("webauthn.get"), authHeader(5, 8)
+			_, err := verifier(t).VerifyAssertion(testChallenge, stored, stored.ID, cd, ad, sign(ad, cd, false))
+			requireCode(t, err, "stored_key")
+		})
+	}
+}
 func TestAssertionRoundTrip(t *testing.T) {
 	v := verifier(t)
 	stored := storedCredential(t)

@@ -81,35 +81,170 @@ func TestClientData(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) { requireCode(t, v.clientData(testChallenge, c.b, "webauthn.create"), c.code) })
 	}
 	// Nonzero unused base64 bits must be refused even when decoding gives the expected bytes.
-	requireCode(t, v.clientData([]byte{0}, clientChange(base, "challenge", "AB"), "webauthn.create"), "client_challenge")
-	if e := v.clientData([]byte{0}, clientChange(base, "challenge", "AA"), "webauthn.create"); e != nil {
+	zeros := make([]byte, 16)
+	requireCode(t, v.clientData(zeros, clientChange(base, "challenge", strings.Repeat("A", 21)+"B"), "webauthn.create"), "client_challenge")
+	if e := v.clientData(zeros, clientChange(base, "challenge", strings.Repeat("A", 22)), "webauthn.create"); e != nil {
 		t.Fatal(e)
 	}
-	if e := v.clientData(nil, clientChange(base, "challenge", ""), "webauthn.create"); e != nil {
-		t.Fatal(e)
-	}
+	requireCode(t, v.clientData(nil, clientChange(base, "challenge", ""), "webauthn.create"), "client_challenge")
 	requireCode(t, v.clientData(append(append([]byte{}, testChallenge...), 0), base, "webauthn.create"), "client_challenge")
 }
 func clientChangeRaw(b []byte, field string) []byte {
 	return []byte(strings.TrimSuffix(string(b), "}") + "," + field + "}")
 }
+func TestExpectedChallengeMinimum(t *testing.T) {
+	v := verifier(t)
+	for _, n := range []int{0, 1, 15, 16, 17} {
+		challenge := bytes.Repeat([]byte{0x35}, n)
+		for _, kind := range []string{"webauthn.create", "webauthn.get"} {
+			cd := clientChange(clientJSON(kind), "challenge", base64.RawURLEncoding.EncodeToString(challenge))
+			err := v.clientData(challenge, cd, kind)
+			if n < 16 {
+				requireCode(t, err, "client_challenge")
+				// An invalid JSON body must not be examined before this guard.
+				requireCode(t, v.clientData(challenge, nil, kind), "client_challenge")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestTokenBindingShape(t *testing.T) {
+	v := verifier(t)
+	for _, kind := range []string{"webauthn.create", "webauthn.get"} {
+		base := clientJSON(kind)
+		for _, status := range []string{"supported", "not-supported"} {
+			if err := v.clientData(testChallenge, clientChange(base, "tokenBinding", map[string]any{"status": status}), kind); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, binding := range []any{nil, true, 1, "supported", []any{}, map[string]any{}, map[string]any{"status": nil}, map[string]any{"status": 1}, map[string]any{"status": ""}, map[string]any{"status": "present"}, map[string]any{"status": "unknown"}} {
+			requireCode(t, v.clientData(testChallenge, clientChange(base, "tokenBinding", binding), kind), "client_token_binding")
+		}
+	}
+}
+
+// Pin every use of the decoded challenge, rather than merely finding a call
+// somewhere in the file. A preliminary equality/length check or an alias would
+// introduce another use and must fail this test.
 func TestChallengeConstantTime(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "client.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	var decode *ast.AssignStmt
 	ast.Inspect(f, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok {
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "subtle" && sel.Sel.Name == "ConstantTimeCompare" {
-					found = true
+		a, ok := n.(*ast.AssignStmt)
+		if !ok || len(a.Rhs) != 1 {
+			return true
+		}
+		c, ok := a.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "DecodeString" {
+			decode = a
+		}
+		return true
+	})
+	if decode == nil {
+		t.Fatal("missing challenge decoding")
+	}
+	decoded, ok := decode.Lhs[0].(*ast.Ident)
+	if !ok {
+		t.Fatal("decoded challenge must be a local")
+	}
+	allowed := map[*ast.Ident]bool{decoded: true}
+	compares := 0
+	var comparison *ast.CallExpr
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		constant := ok && pkg.Name == "subtle" && sel.Sel.Name == "ConstantTimeCompare"
+		canonical := false
+		if encoding, ok := sel.X.(*ast.SelectorExpr); ok {
+			pkg, ok := encoding.X.(*ast.Ident)
+			canonical = ok && pkg.Name == "base64" && encoding.Sel.Name == "RawURLEncoding" && sel.Sel.Name == "EncodeToString"
+		}
+		if constant {
+			compares++
+			comparison = call
+			if len(call.Args) != 2 {
+				t.Error("constant-time comparison must take decoded and expected challenge")
+			} else {
+				left, lok := call.Args[0].(*ast.Ident)
+				right, rok := call.Args[1].(*ast.Ident)
+				if !lok || left.Obj != decoded.Obj || !rok || right.Name != "challenge" {
+					t.Error("constant-time comparison must take decoded and expected challenge")
+				}
+			}
+		}
+		if constant || canonical {
+			for _, arg := range call.Args {
+				if id, ok := arg.(*ast.Ident); ok && id.Obj == decoded.Obj {
+					allowed[id] = true
 				}
 			}
 		}
 		return true
 	})
-	if !found {
-		t.Fatal("challenge comparison must call crypto/subtle.ConstantTimeCompare")
+	ast.Inspect(f, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Obj == decoded.Obj && !allowed[id] {
+			t.Error("decoded challenge used outside canonical encoding and constant-time comparison")
+		}
+		return true
+	})
+	if compares != 1 {
+		t.Fatalf("want exactly one constant-time comparison, got %d", compares)
+	}
+	guarded := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		guard, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		condition, ok := guard.Cond.(*ast.BinaryExpr)
+		if !ok || condition.Op != token.NEQ || condition.X != comparison {
+			return true
+		}
+		one, ok := condition.Y.(*ast.BasicLit)
+		if !ok || one.Kind != token.INT || one.Value != "1" || len(guard.Body.List) != 1 {
+			return true
+		}
+		ret, ok := guard.Body.List[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			return true
+		}
+		refusal, ok := ret.Results[0].(*ast.CallExpr)
+		if !ok || len(refusal.Args) != 1 {
+			return true
+		}
+		name, nok := refusal.Fun.(*ast.Ident)
+		code, cok := refusal.Args[0].(*ast.BasicLit)
+		guarded = nok && name.Name == "fail" && cok && code.Value == `"client_challenge"`
+		return true
+	})
+	if !guarded {
+		t.Error("constant-time comparison must directly guard challenge refusal")
+	}
+}
+
+func TestClientStringUTF8(t *testing.T) {
+	cd := clientChangeRaw(clientJSON("webauthn.create"), "\"ignored\":\""+string([]byte{0xff})+"\"")
+	requireCode(t, verifier(t).clientData(testChallenge, cd, "webauthn.create"), "client_utf8")
+}
+
+func TestClientIgnoredLargeNumber(t *testing.T) {
+	cd := clientChangeRaw(clientJSON("webauthn.create"), `"ignored":1e400`)
+	if err := verifier(t).clientData(testChallenge, cd, "webauthn.create"); err != nil {
+		t.Fatal(err)
 	}
 }
