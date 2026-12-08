@@ -363,3 +363,20 @@ An enrolled agent receives everything the owner types into that machine's shells
 - **What:** Restore and reconnect pick a shell by name alone. The gateway reuses the lowest free lab-term-N (shells.go:116-121). If a shell ends while this page is locked and a new one with the same name is created (from another device, or by '+ new'), the next unlock at app.mjs:191 reattaches the saved tab to the new, unrelated shell. Keystrokes then go into a shell the user never picked on this device, with no notice. Separately, every page instance in the same browser writes the single 'terminal-tabs' key (persist() at app.mjs:251-254, saveTabs in terminal.mjs:128). With two tabs of the page open, whichever saves last overwrites the other's list, so the other's tabs are not restored on the next load.
 - **Reproduce:** Device A has alpha/lab-term-1 open, running a long job, and locks (stale step-up). Device B ends lab-term-1 and creates a new shell, which is named lab-term-1 again. A unlocks: start() finds 'lab-term-1' in /api/shells and opens it, attached to B's new shell. For the storage problem: open the page in two browser tabs and open different shells in each. Detach one in tab 1, then reload tab 2: tab 2 restores tab 1's list.
 - **Suggested fix (a starting point, not a requirement):** Have the gateway return a per-shell creation id or tmux session id and keep it in the tab key, so restore and reconnect refuse a different shell with the same name. Alternatively, stop reusing names. For the storage problem, merge with the stored list on save, or listen for the storage event.
+
+## Pass FS1b · drop the classic page's QR code (owner, 2026-12-08)
+
+FS1's nonce CSP on `/` blocks the classic page's QR library, which loads from a public CDN. The owner chose to drop the QR code rather than allow that script ("Drop the QR code").
+
+**Files:**
+- `skill/assets/template.html`;
+- `skill/scripts/agent-dash`;
+- their tests.
+
+**Change:**
+- Remove the "Open on phone" button and the QR box from the classic page: their markup, their CSS and their script. That includes the `phone.json` fetch on that page, the CDN loader and the `#phone` auto-open.
+- The page must make no request to any other origin.
+- `agent-dash --up` opens the page without `#phone`, and its usage text no longer mentions a QR code.
+- The `/phone.json` route in `live.py` stays as it is. Routes are frozen, and other clients may use it.
+
+**RED first:** a test that fails on FS1's code because the rendered classic page still has a phone button, a QR box or any `https://` script URL. Keep every FS1 test green.
