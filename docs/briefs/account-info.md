@@ -267,3 +267,17 @@ Base AI3d as committed (`0b1c9a9`). Files: `tests/test_account_resolution.py` on
 3. Mutants: `args[0]` set to the target path, `executable` dropped, and the name looked up again by PATH must each fail item 1's test on macOS and Linux.
 
 Report to `.tmp/lane-ai/report-ai3e.md`.
+
+## Pass AI3f · review 126's gaps in the private-group rule (lane AI; full bar)
+
+Base AI3e as committed (`9ff8345`, on top of AI3d `1a3e2ea`). Files: `skill/scripts/accounts_feed.py` (item 6 only), `tests/test_account_resolution.py` and other tests under `tests/`. Review 126 found the code's behaviour correct but these mutants of named controls surviving. Its report and `security_probes.py` are in `.tmp/lane-ai/evidence/review-126/`; replay them. Each new test must fail on its mutant.
+1. **F1:** `test_private_group_versioned_symlink_layout_keeps_owner_only_links` fails under `umask 0000`, because `.local/share` keeps mode 0777. Set every directory the test creates explicitly. Run the whole resolution suite under umask 0000 and 0077 as well as 0022.
+2. **F2 (M39, M100):** a rejected private group must trust no gid at all. Test rejected cases where the path's gid is 0 and where it equals the user's uid.
+3. **F3 (M38):** a `grp.getgrgid` or `pwd.getpwall` error trusts nothing: test with group-writable paths at gid 0, the user's uid and the user's primary gid.
+4. **F4 (M68, M69):** when `pwd.getpwuid` fails, nothing group-writable is trusted, whatever its gid, including the uid and `os.getgid()`.
+5. **F5 (M51):** with a verified private group, a group-writable path owned by gid 0 is still refused.
+6. **F6 (minor, production with RED first):** `_private_group` also requires a non-empty `pw_name`, at least one `pwd.getpwall()` entry that is the user (same name and uid), and treats an entry with the same name but a different uid sharing the gid as another user. Add the six questions.
+7. **F7:** exact matches for the group name and members: `"LANEUSER"` and `"laneuser-extra"` are refused.
+8. F8 is a nit, no work. F9 (the Fable labels in `docs/p1-design.md`) is the lead's.
+
+Report to `.tmp/lane-ai/report-ai3f.md`.
