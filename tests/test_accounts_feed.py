@@ -8,6 +8,7 @@ import json
 import contextlib
 import importlib.util
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -794,6 +795,15 @@ class SubprocessRunnerTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.cwd = Path(self.temp.name) / "accounts"
+        self.fake_bin = Path(self.temp.name) / "bin"
+        self.fake_bin.mkdir(mode=0o700)
+        for name in ("claude", "agy"):
+            command = self.fake_bin / name
+            command.write_text("#!/bin/sh\nprintf '{}'\n")
+            command.chmod(0o700)
+        environment = mock.patch.dict(os.environ, {"HOME": self.temp.name, "PATH": str(self.fake_bin)})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.real_run = af.subprocess.run
         self.seen = []
         self.result = subprocess.CompletedProcess([], 0, stdout=b"{}")
@@ -811,7 +821,7 @@ class SubprocessRunnerTests(unittest.TestCase):
     def test_no_shell_stdin_devnull_stderr_devnull_timeout(self):
         self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30, cwd=self.cwd), (0, b"{}"))
         (args, kwargs), = self.seen
-        self.assertEqual(args, (["agy", "usage", "--json"],))
+        self.assertEqual(args, ([str(self.fake_bin / "agy"), "usage", "--json"],))
         self.assertFalse(kwargs.get("shell", False))
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
         self.assertIs(kwargs["stderr"], subprocess.DEVNULL)

@@ -223,6 +223,11 @@ class ReaderTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.dict(os.environ, {"HOME": str(self.temp), "PATH": str(self.temp)}))
+        for name in ("claude", "agy"):
+            command = self.temp / name
+            command.write_text("#!/bin/sh\nprintf '{}'\n")
+            command.chmod(0o700)
         self.module = load("account_reader")
         self.killpg = self.stack.enter_context(patch.object(self.module.os, "killpg"))
         self.af = self.module.af
@@ -649,7 +654,7 @@ class ReaderTests(unittest.TestCase):
                 patch.object(subprocess, "Popen", return_value=process) as popen:
             self.assertEqual(runner(list(self.af.CLAUDE_ACCOUNT_ARGV), 30, self.temp), (0, b"{}"))
         args, options = popen.call_args
-        self.assertEqual(args[0], list(self.af.CLAUDE_ACCOUNT_ARGV))
+        self.assertEqual(args[0], [str(self.temp / "claude")] + list(self.af.CLAUDE_ACCOUNT_ARGV[1:]))
         self.assertEqual(options["stdin"], subprocess.DEVNULL)
         self.assertEqual(options["stderr"], subprocess.DEVNULL)
         self.assertFalse(options["shell"])
@@ -1727,7 +1732,17 @@ class CommandLifecycleTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.dict(os.environ, {"HOME": str(self.temp), "PATH": str(self.temp)}))
+        for name in ("claude", "agy"):
+            command = self.temp / name
+            command.write_text("#!/bin/sh\nprintf '{}'\n")
+            command.chmod(0o700)
         self.module = load("account_reader")
+        resolve = self.module.af.resolve_command
+        # These tests whitelist the running Python solely as a synthetic child;
+        # interpreter installation ownership is not an account lookup control.
+        self.stack.enter_context(patch.object(self.module.af, "resolve_command",
+            side_effect=lambda name: sys.executable if name == sys.executable else resolve(name)))
 
     def command(self, code):
         argv = (sys.executable, "-I", "-c", code)

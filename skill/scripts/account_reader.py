@@ -69,12 +69,15 @@ class CommandRunner:
         process = None
         if self.closed.is_set():
             return None, b""
+        executable = af.resolve_command(argv[0])
+        if executable is None:
+            return 127, b""
         try:
             cwd = Path(cwd)
             cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
             cwd.chmod(0o700)
             child_env = dict(os.environ, LAB_ROLE="account-reader")
-            process = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            process = subprocess.Popen([executable] + list(argv[1:]), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, shell=False, cwd=cwd, env=child_env, start_new_session=True)
             with self.lock:
                 self.active[process.pid] = process

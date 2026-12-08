@@ -14,7 +14,9 @@ their output into a small allow-listed shape and serves it at /accounts.json.
 """
 import json
 import math
+import os
 import re
+import stat
 import subprocess
 import threading
 from datetime import datetime
@@ -327,7 +329,7 @@ def account_command_meters(provider, rows):
     for row in rows:
         kind = row.get("kind")
         window = {"weekly_all": "7d", "weekly_scoped": "7d", "five_hour": "5h",
-                  "weekly": "7d", "5h": "5h"}.get(kind)
+                  "weekly": "7d", "5h": "5h", "session": "5h"}.get(kind)
         if window is None:
             raise ValueError("unknown meter window")
         if kind == "weekly_scoped" and not row.get("label"):
@@ -362,6 +364,32 @@ def parse_agy_reading(raw):
 FIXED_COMMANDS = (CLAUDE_ACCOUNT_ARGV, CLAUDE_USAGE_ARGV, AGY_USAGE_ARGV)
 
 
+def resolve_command(name):
+    """Find the first safe executable target in PATH, then common installs.
+
+    Callers validate the complete fixed argv before lookup. Symlinks are
+    allowed, but the final regular file and its directory must not be
+    writable by other users.
+    """
+    folders = [Path(part) for part in os.get_exec_path()]
+    folders.extend((Path(os.path.expanduser("~/.local/bin")),
+                    Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
+    for folder in folders:
+        try:
+            target = (folder / name).resolve()
+            info = target.stat()
+            if (not stat.S_ISREG(info.st_mode)
+                    or info.st_uid not in (0, os.getuid())
+                    or info.st_mode & 0o022
+                    or target.parent.stat().st_mode & 0o022
+                    or not os.access(target, os.X_OK)):
+                continue
+            return str(target)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return None
+
+
 def subprocess_runner(argv, timeout, cwd):
     """Run one of the fixed commands: no shell, no stdin, no stderr.
 
@@ -371,10 +399,13 @@ def subprocess_runner(argv, timeout, cwd):
     """
     if not isinstance(argv, (list, tuple)) or tuple(argv) not in FIXED_COMMANDS:
         raise ValueError("not a fixed accounts command")
+    executable = resolve_command(argv[0])
+    if executable is None:
+        return 127, b""
     try:
         cwd = Path(cwd)
         cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
-        done = subprocess.run(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        done = subprocess.run([executable] + list(argv[1:]), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=timeout, shell=False,
                               check=False, cwd=cwd)
     except subprocess.TimeoutExpired:
