@@ -161,7 +161,7 @@ func TestListSurvivesTmux38Formatting(t *testing.T) {
 	sessions := []struct {
 		name     string
 		attached int
-	}{{"lab-term-1", 0}, {"lab-term-2", 1}, {"lab-term-1 x", 0}, {"notes", 2}}
+	}{{"lab-term-1", 0}, {"lab-term-2", 1}, {"lab-term-1 x", 0}, {"notes", 2}, {" lab-term-3", 0}, {"lab-term-4\u00a0", 0}, {"lab-term-5 ", 1}}
 	run := func(_ context.Context, argv []string, _ string) ([]byte, error) {
 		if argv[1] != "list-sessions" || len(argv) != 4 || argv[2] != "-F" {
 			return nil, nil
