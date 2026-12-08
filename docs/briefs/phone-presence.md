@@ -56,3 +56,8 @@ Run your own condition sweep on the reader and the payload filter: drop or negat
 Report to `.tmp/lane-ph/report-ph1.md`.
 
 **After merge (lead, with the owner):** add the phone's entry to the server's `dashboard.json` on the Delta. The lead shows the owner the exact entry first.
+
+**PH1 stop 1 resolution (lead, 2026-12-07).** The builder was right: `snapshot.collect` probes an entry with no `host` as `"local"`. No change to `snapshot.py` is needed. A presence entry must set `"host": "none"`, which `probe()` already skips, as well as having no `collector`.
+- `presence` is honoured only on an entry that has both. On any other entry it is ignored, and one startup log line names the entry's id and the reason, nothing else.
+- Test it: a presence entry with `"host": "none"` is never probed, which you assert with a recording probe. An entry with `presence` but a real host is probed as before and gets no presence status.
+- The non-interactive card (no tap action) is accepted.
