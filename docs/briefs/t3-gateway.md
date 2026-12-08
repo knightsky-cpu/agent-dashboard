@@ -667,6 +667,41 @@ Report to `.tmp/lane-gd/report-t2e.md`.
 - **Audit:** a new additive Kind, "passkey added".
 - Removing a single passkey is not part of T2e; revoking the device covers loss.
 
+### Pass T2e-b · review 109's defects in the device registry (lane GD; full bar)
+
+Base: T2e rebased onto T2d-b (`t3/t2e-devices`). Files: `terminal/gateway/internal/device/…`, and additive changes in `internal/audit`. Review 109 failed T2e on two real defects and several test gaps. Every production fix needs a RED test first and the six questions.
+
+**Production fixes:**
+1. **F1 (blocking).** `FinishEnrollment` must look up and validate its grant before touching any challenge.
+   - An empty or unknown grant is refused at once and changes nothing.
+   - In particular it must never drop challenges bound to a session. Today any caller can pass `""` and wipe every session's pending challenges.
+   - Also F11: no challenge is burned on an invalid grant.
+2. **F7 (blocking).**
+   - A device key already registered on any device is refused, whether that device is active or revoked, exactly as `AddPasskey` does for credentials. Revocation means that key is refused from then on, everywhere.
+   - Test that a revoked device's key, added to another device, is refused and cannot step up.
+3. **F3 (blocking).**
+   - Every `webauthn` reason code must map to its own `audit.Reason`, including `client_utf8`, `cbor_utf8` and every code T2d-b added.
+   - Add a structural test that collects every `fail("…")` code literal in `internal/webauthn/*.go` and fails if any lacks a mapping. New codes are then caught automatically.
+4. **F9 (minor).** Re-check grant expiry at the moment of use in `Challenge()` and `FinishEnrollment()`, as `take()` does for challenges.
+
+**Tests that must fail on the named mutants:**
+
+5. **F2.** Rename `kill_windows_test.go`: Go treats `_windows_test.go` as Windows-only, so it never ran. Confirm that its 28 subtests run on Linux and macOS, and that it kills M16 (Kill calls `Sessions.Kill` before setting the flag) and M17 (ClearKill clears the flag before `Sessions.ClearKill`).
+6. **F4.** Audit of `DeviceKeyStepUp`, ok and refused, is asserted with a real audit log, killing M115.
+7. **F5.** `StepUpFresh` for a session that never stepped up is false even with a huge window (`math.MaxInt64`) and with a clock near the zero time, killing M73.
+8. **F6.**
+   - A structural test: each Registry method takes the registry lock once for its whole check-then-act, and never in two separate sections.
+   - Deterministic seams for each named split, every one failing 10 of 10 plain runs, idle and loaded: M108, M110, M111f, M112f, M113f, M131f, M132, M135, M136, M137 and M163.
+   - Use the existing pause seams (Now, Random, the audit writer) with ready barriers, not timing.
+9. **F8.**
+   - Audit writes happen outside the registry lock in every audited method (StepUp, DeviceKeyStepUp, AddPasskey, AddDeviceKey, Revoke, Reset, FinishEnrollment). Assert this with a blocking audit writer.
+   - Every audited event carries its session and device tags. Assert their presence, not "if present", killing M116 to M119, M129, M130 and M149 to M152.
+10. **F10 (minor).**
+    - The token retry: one collision followed by a fresh value succeeds (M31).
+    - `cloneDevice` copies DeviceKeys, so a caller cannot mutate registry state through a returned device (M140).
+
+Re-apply every mutant review 109 names on scratch copies, and list each as killed. Run a sweep of your own on the changed code. Report to `.tmp/lane-gd/report-t2e-b.md`.
+
 ### Pass T2f · pairing codes (lane GD; full security bar; stacked on T2e)
 
 Branch `t3/t2f-pairing`, stacked on `t3/t2e-devices` (T2e and T2d in review). Files:
