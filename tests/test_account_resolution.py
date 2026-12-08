@@ -155,10 +155,11 @@ class ResolutionTests(unittest.TestCase):
                         self.assertEqual(dict(os.environ), parent)
 
     def private_group_metadata(self, modes=None, gids=None, owners=None, members=(),
-                               group_name="laneuser", passwd=None, group_error=None):
+                               group_name="laneuser", passwd=None, group_error=None,
+                               user_name="laneuser", include_self=True):
         # Every fact is invented; no real group membership is consulted.
-        user = SimpleNamespace(pw_name="laneuser", pw_uid=12345, pw_gid=23456, pw_dir=str(self.home))
-        others = [user] if passwd is None else [user] + passwd
+        user = SimpleNamespace(pw_name=user_name, pw_uid=12345, pw_gid=23456, pw_dir=str(self.home))
+        others = ([user] if include_self else []) + (passwd or [])
         real_lstat = Path.lstat
         def lstat(path, *args, **kwargs):
             values = list(real_lstat(path, *args, **kwargs))
@@ -222,16 +223,94 @@ class ResolutionTests(unittest.TestCase):
     def test_private_group_versioned_symlink_layout_keeps_owner_only_links(self):
         versions = self.home / ".local/share/claude/versions"
         versions.mkdir(parents=True)
+        for folder in (self.home / ".local/share", versions.parent, versions):
+            folder.chmod(0o775)
         target = self.executable(versions, name="v1", output="versioned")
         link = self.local / "claude"
         link.symlink_to("../share/claude/versions/v1")
         modes = {folder: 0o775 for folder in
-                 (self.local, self.home / ".local/share/claude", versions)}
+                 (self.local, self.home / ".local/share", versions.parent, versions)}
         modes[link] = 0o777
         with self.private_group_metadata(modes=modes):
             self.run_both((0, b"versioned"))
         with self.private_group_metadata(modes=modes, owners={link: 12346}):
             self.run_both((127, b""))
+
+    def test_rejected_private_group_never_trusts_zero_or_uid_gid(self):
+        target = self.executable(self.path)
+        rejections = (dict(group_name="staff"), dict(members=("other",)),
+                      dict(passwd=[SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=23456)]))
+        for node in (self.path, target, self.temp, Path("/")):
+            for gid in (0, 12345):
+                for facts in rejections:
+                    with self.subTest(node=node.name, gid=gid, facts=facts), \
+                            self.private_group_metadata(modes={node: 0o775}, gids={node: gid}, **facts):
+                        self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_private_group_lookup_errors_never_trust_any_candidate_gid(self):
+        target = self.executable(self.path)
+        for lookup, module in (("getgrgid", grp), ("getpwall", pwd)):
+            for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
+                for node in (self.path, target, self.temp, Path("/")):
+                    for gid in (0, 12345, 23456):
+                        with self.subTest(lookup=lookup, error=type(error).__name__, node=node.name, gid=gid), \
+                                self.private_group_metadata(modes={node: 0o775}, gids={node: gid}), \
+                                patch.object(module, lookup, side_effect=error):
+                            self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_failed_user_lookup_never_trusts_any_candidate_gid(self):
+        target = self.executable(self.path)
+        # A shared macOS-like process gid differs from both the uid and passwd gid.
+        with patch.object(os, "getgid", return_value=20):
+            for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
+                for node in (self.path, target, self.temp, Path("/")):
+                    for gid in (0, 12345, 23456, os.getgid()):
+                        with self.subTest(error=type(error).__name__, node=node.name, gid=gid), \
+                                self.private_group_metadata(modes={node: 0o775}, gids={node: gid}), \
+                                patch.object(pwd, "getpwuid", side_effect=error):
+                            self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_verified_private_group_never_trusts_gid_zero(self):
+        target = self.executable(self.path)
+        for node in (self.path, target, self.temp, Path("/")):
+            for owner in (0, 12345):
+                with self.subTest(node=node.name, owner=owner), \
+                        self.private_group_metadata(modes={node: 0o775}, gids={node: 0}, owners={node: owner}):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_private_group_names_and_members_require_exact_matches(self):
+        target = self.executable(self.path)
+        for node in (self.path, target):
+            for value in ("LANEUSER", "laneuser-extra"):
+                for facts in (dict(group_name=value), dict(members=(value,))):
+                    with self.subTest(node=node.name, facts=facts), \
+                            self.private_group_metadata(modes={node: 0o775}, **facts):
+                        self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_private_group_requires_nonempty_user_name(self):
+        target = self.executable(self.path)
+        for node in (self.path, target):
+            with self.subTest(node=node.name), self.private_group_metadata(
+                    modes={node: 0o775}, user_name="", group_name="", members=("",)):
+                self.run_both((127, b""))
+
+    def test_private_group_requires_passwd_self_with_matching_name_and_uid(self):
+        target = self.executable(self.path)
+        for entries in ([], [SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=23457)],
+                        [SimpleNamespace(pw_name="laneuser", pw_uid=12346, pw_gid=23457)],
+                        [SimpleNamespace(pw_name="alias", pw_uid=12345, pw_gid=23457)]):
+            for node in (self.path, target):
+                with self.subTest(node=node.name, entries=entries), self.private_group_metadata(
+                        modes={node: 0o775}, include_self=False, passwd=entries):
+                    self.run_both((127, b""))
+
+    def test_private_group_refuses_same_name_different_uid_sharing_primary_gid(self):
+        target = self.executable(self.path)
+        duplicate = SimpleNamespace(pw_name="laneuser", pw_uid=12346, pw_gid=23456)
+        for node in (self.path, target):
+            with self.subTest(node=node.name), self.private_group_metadata(
+                    modes={node: 0o775}, passwd=[duplicate]):
+                self.run_both((127, b""))
 
     def test_private_group_passwd_lookup_errors_keep_strict_permissions(self):
         target = self.executable(self.path, output="unsafe")

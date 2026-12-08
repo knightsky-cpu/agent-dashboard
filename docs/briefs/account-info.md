@@ -281,3 +281,22 @@ Base AI3e as committed (`9ff8345`, on top of AI3d `1a3e2ea`). Files: `skill/scri
 8. F8 is a nit, no work. F9 (the Fable labels in `docs/p1-design.md`) is the lead's.
 
 Report to `.tmp/lane-ai/report-ai3f.md`.
+
+## Pass AI3g · review 160's test gaps (lane AI; TESTS ONLY; full bar)
+
+Base: main with AI3f merged. Review 160 (AI3f, PASS) found the code correct, but some mutants of named controls survive; they are listed in `docs/hardening-followups.md` under review 160.
+
+**Files:** `tests/test_account_resolution.py` only. **No production change.** If a test shows a real defect, stop and report it.
+
+Each new test must fail on its mutant and pass on main:
+1. **F1:** a rejected private group returning `os.getgid()` (patch `os.getgid` to a staff-like gid) is refused. Do the same for the lookup-error path in F3.
+2. **F2:** a shorter prefix or substring of the user name is refused for both `gr_name` and `gr_mem` (for example `"lane"` and `"user"` for `"laneuser"`).
+3. **F3:** a case variant in the `getpwall()` scan is not treated as the user: `"LANEUSER"` with the same uid, and with another uid sharing the gid.
+4. **F4:** padded names (`"laneuser "`) are refused for `gr_name` and `gr_mem`.
+5. **F5:**
+   - an empty user name with an empty member list is refused;
+   - with a verified private group, a path owned by the process gid (not the private gid) is refused.
+6. **F7:** the five `pwd.getpwuid` stubs gain `pw_uid`.
+7. **F6** (a duplicate user name with another uid and another primary gid, reached through `gr_mem`) is a design question about an invalid passwd file. Write a short note in your report; no change.
+
+Report to `.tmp/lane-ai/report-ai3g.md`, with a table of each mutant and the test that kills it.
