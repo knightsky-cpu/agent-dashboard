@@ -39,6 +39,8 @@ func TestNewChecksConfig(t *testing.T) {
 		"machine": {Hub: good.Hub, Machine: "al pha", Key: k},
 		"long":    {Hub: good.Hub, Machine: strings.Repeat("a", 25), Key: k},
 		"key":     {Hub: good.Hub, Machine: "alpha"},
+		// A transport the agent cannot capture could not be dropped on a stalled close.
+		"transport": {Hub: good.Hub, Machine: "alpha", Key: k, Client: &http.Client{Transport: roundTripper(nil)}},
 	} {
 		if _, err := New(c); err == nil {
 			t.Fatalf("%s: bad config accepted", name)
@@ -81,7 +83,8 @@ func TestEnrollRefused(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "forbidden") {
 		t.Fatal("wrong code: want a plain error without the hub's body", err)
 	}
-	for _, bad := range []string{`{"challenge":"AAAA"}`, `{"challenge":1}`, `{}`, `{"challenge":"` + b64(make([]byte, 32)) + `","x":1}`, `not json`} {
+	for _, bad := range []string{`{"challenge":"AAAA"}`, `{"challenge":1}`, `{}`, `{"challenge":"` + b64(make([]byte, 32)) + `","x":1}`, `not json`,
+		`{"challenge":"` + b64(make([]byte, 32)) + `"} }`, `{"challenge":"` + b64(make([]byte, 32)) + `"}]`} {
 		h.mu.Lock()
 		h.enrollBad = bad
 		h.requests = nil
@@ -133,3 +136,8 @@ func TestEnrollRefusesRedirect(t *testing.T) {
 		t.Fatalf("redirect followed: %d requests", n)
 	}
 }
+
+// roundTripper is any transport that is not an *http.Transport.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

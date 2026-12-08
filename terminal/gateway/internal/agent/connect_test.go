@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"reflect"
 	"sort"
@@ -25,9 +26,17 @@ type fakeTmux struct {
 	sessions map[string]bool
 	fail     bool
 	calls    [][]string
+	// gate, when set before a request, holds every tmux call until it closes.
+	gate chan struct{}
 }
 
 func (f *fakeTmux) run(_ context.Context, argv []string, dir string) ([]byte, error) {
+	f.mu.Lock()
+	gate := f.gate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, append([]string(nil), argv...))
@@ -42,16 +51,21 @@ func (f *fakeTmux) run(_ context.Context, argv []string, dir string) ([]byte, er
 			if attached {
 				n = "1"
 			}
-			lines = append(lines, name+"\t"+n)
+			lines = append(lines, format(argv, name, n))
 		}
 		sort.Strings(lines)
-		return []byte(strings.Join(append(lines, "unrelated\t1"), "\n")), nil
+		return []byte(strings.Join(append(lines, format(argv, "unrelated", "1")), "\n")), nil
 	case "new-session":
 		f.sessions[argv[4]] = false
 	case "kill-session":
 		delete(f.sessions, strings.TrimPrefix(argv[3], "="))
 	}
 	return nil, nil
+}
+
+// format answers list-sessions in exactly the -F format the shells package asked for.
+func format(argv []string, name, attached string) string {
+	return strings.NewReplacer("#{session_name}", name, "#{session_attached}", attached).Replace(argv[len(argv)-1])
 }
 
 func newShells(t *testing.T, f *fakeTmux) *shells.Manager {
@@ -372,7 +386,7 @@ func TestBadChallengeRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := startHub(t)
 			answers := make(chan error, 4)
-			h.connectHook = func(c *websocket.Conn, r *http.Request) {
+			h.connectHook = func(c *websocket.Conn, _ net.Conn, r *http.Request) {
 				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 				defer cancel()
 				var err error
@@ -474,7 +488,7 @@ func TestNotReadyRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := startHub(t)
 			answers := make(chan error, 4)
-			h.connectHook = func(c *websocket.Conn, r *http.Request) {
+			h.connectHook = func(c *websocket.Conn, _ net.Conn, r *http.Request) {
 				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 				defer cancel()
 				if _, f, err := challenge(ctx, c); err != nil || f.Type != "hello" {

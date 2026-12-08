@@ -53,10 +53,15 @@ type Terminal interface {
 }
 
 type Agent struct {
-	config  Config
-	origin  string
-	host    string
-	streams sync.WaitGroup
+	config Config
+	origin string
+	host   string
+	// transport is cloned for each WebSocket dial so the dial's own
+	// connection can be captured and dropped (see dial).
+	transport *http.Transport
+	streams   sync.WaitGroup
+	// slots holds one token per open or opening stream, at most maxStreams.
+	slots chan struct{}
 }
 
 // ParseHub accepts only an https origin: a host and an optional numeric port,
@@ -96,6 +101,17 @@ func New(c Config) (*Agent, error) {
 	// belong to this hub only.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c.Client = client
+	transport, _ := http.DefaultTransport.(*http.Transport)
+	if client.Transport != nil {
+		t, ok := client.Transport.(*http.Transport)
+		if !ok {
+			return nil, errors.New("agent: Client.Transport must be an *http.Transport")
+		}
+		transport = t
+	}
+	if transport == nil {
+		transport = &http.Transport{}
+	}
 	if c.Start == nil {
 		c.Start = func(ctx context.Context, argv []string, o term.Options) (Terminal, error) {
 			return term.Start(ctx, argv, o)
@@ -113,7 +129,8 @@ func New(c Config) (*Agent, error) {
 	if c.Log == nil {
 		c.Log = func(string) {}
 	}
-	return &Agent{config: c, origin: origin, host: strings.TrimPrefix(origin, "https://")}, nil
+	return &Agent{config: c, origin: origin, host: strings.TrimPrefix(origin, "https://"), transport: transport,
+		slots: make(chan struct{}, maxStreams)}, nil
 }
 
 var enrollCode = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
@@ -192,7 +209,7 @@ func (a *Agent) post(ctx context.Context, path string, body any, into any) error
 	}
 	d := json.NewDecoder(io.LimitReader(resp.Body, 4096))
 	d.DisallowUnknownFields()
-	if err := d.Decode(into); err != nil || d.More() {
+	if err := d.Decode(into); err != nil || d.Decode(new(any)) != io.EOF {
 		return errors.New("the hub sent a malformed answer")
 	}
 	return nil

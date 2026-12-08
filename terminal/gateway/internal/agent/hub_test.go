@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -44,7 +45,9 @@ type fakeHub struct {
 	// stream: each verified stream connection.
 	streams chan *hubStream
 	// connectHook, when set, replaces the challenge/hello exchange.
-	connectHook func(c *websocket.Conn, r *http.Request)
+	connectHook func(c *websocket.Conn, raw net.Conn, r *http.Request)
+	// streamHook, when set, replaces the stream challenge exchange.
+	streamHook func(c *websocket.Conn, raw net.Conn, r *http.Request)
 	// refuseStreams makes /agent/stream answer 503.
 	refuseStreams atomic.Bool
 	// done ends every handler still holding a connection, at cleanup.
@@ -53,11 +56,13 @@ type fakeHub struct {
 
 type hubConn struct {
 	c   *websocket.Conn
+	raw net.Conn // the hub's transport, for frames the library would never send
 	ctx context.Context
 }
 
 type hubStream struct {
 	c     *websocket.Conn
+	raw   net.Conn
 	ctx   context.Context
 	frame agentproto.Frame
 }
@@ -205,16 +210,31 @@ func (h *fakeHub) finish(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *fakeHub) accept(w http.ResponseWriter, r *http.Request) *websocket.Conn {
-	if !h.checkHeaders(w, r) {
-		return nil
+// captureWriter keeps the hijacked transport, so a test can play a hostile hub.
+type captureWriter struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (w *captureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.conn = conn
 	}
-	c, err := websocket.Accept(w, r, nil)
+	return conn, rw, err
+}
+
+func (h *fakeHub) accept(w http.ResponseWriter, r *http.Request) (*websocket.Conn, net.Conn) {
+	if !h.checkHeaders(w, r) {
+		return nil, nil
+	}
+	cw := &captureWriter{ResponseWriter: w}
+	c, err := websocket.Accept(cw, r, nil)
 	if err != nil {
 		h.t.Error("accept", err)
-		return nil
+		return nil, nil
 	}
-	return c
+	return c, cw.conn
 }
 
 // challenge sends a fresh challenge and reads the agent's one answer frame.
@@ -233,13 +253,13 @@ func challenge(ctx context.Context, c *websocket.Conn) ([]byte, agentproto.Frame
 }
 
 func (h *fakeHub) connect(w http.ResponseWriter, r *http.Request) {
-	c := h.accept(w, r)
+	c, raw := h.accept(w, r)
 	if c == nil {
 		return
 	}
 	defer c.CloseNow()
 	if h.connectHook != nil {
-		h.connectHook(c, r)
+		h.connectHook(c, raw, r)
 		<-h.done
 		return
 	}
@@ -262,7 +282,7 @@ func (h *fakeHub) connect(w http.ResponseWriter, r *http.Request) {
 	if err := c.Write(ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ready"})); err != nil {
 		return
 	}
-	h.controls <- &hubConn{c: c, ctx: ctx}
+	h.controls <- &hubConn{c: c, raw: raw, ctx: ctx}
 	<-h.done // the test owns the connection until cleanup
 }
 
@@ -271,11 +291,16 @@ func (h *fakeHub) stream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	c := h.accept(w, r)
+	c, raw := h.accept(w, r)
 	if c == nil {
 		return
 	}
 	defer c.CloseNow()
+	if h.streamHook != nil {
+		h.streamHook(c, raw, r)
+		<-h.done
+		return
+	}
 	ctx := r.Context()
 	ch, f, err := challenge(ctx, c)
 	if err != nil {
@@ -291,7 +316,7 @@ func (h *fakeHub) stream(w http.ResponseWriter, r *http.Request) {
 		c.Close(websocket.StatusPolicyViolation, "")
 		return
 	}
-	h.streams <- &hubStream{c: c, ctx: ctx, frame: f}
+	h.streams <- &hubStream{c: c, raw: raw, ctx: ctx, frame: f}
 	<-h.done // the test owns the connection until cleanup
 }
 
