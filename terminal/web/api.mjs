@@ -56,7 +56,7 @@ export class Api {
     });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new ApiError(data.error || 'unavailable');
+      throw new ApiError(data.error || 'http_error');
     }
     return response.status === 204 ? undefined : response.json();
   }

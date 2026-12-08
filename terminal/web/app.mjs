@@ -3,6 +3,8 @@ import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, 
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
+// Session refusals lock the page; only other failures mark a machine offline.
+const locks = error => ['unauthorized', 'stepup_required', 'killed', 'key_reset'].includes(error?.code);
 
 export class TerminalApp {
   constructor({ document, window, api = new Api(), storage, confirm = message => window.confirm(message),
@@ -161,7 +163,7 @@ export class TerminalApp {
       const restore = [];
       for (const machine of [...new Set(saved.map(key => parseTab(key).machine))]) {
         let shells;
-        try { ({ shells } = await this.api.shells(this.remote(machine))); } catch { continue; }
+        try { ({ shells } = await this.api.shells(this.remote(machine))); } catch (error) { if (locks(error)) throw error; continue; }
         if (epoch !== this.epoch) return;
         restore.push(...saved.filter(key => parseTab(key).machine === machine && shells.some(s => s.name === parseTab(key).shell)));
       }
@@ -267,7 +269,7 @@ export class TerminalApp {
     const lists = [];
     for (const m of machines) {
       let result = null;
-      if (m.online) { try { result = await this.api.shells(this.remote(m.name)); } catch { result = null; } }
+      if (m.online) { try { result = await this.api.shells(this.remote(m.name)); } catch (error) { if (locks(error)) throw error; result = null; } }
       if (epoch !== this.epoch || this.mode !== 'ready') return;
       lists.push({ m, result });
     }

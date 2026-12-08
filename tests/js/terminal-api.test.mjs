@@ -250,3 +250,10 @@ test('machine requests name the machine only when it is not the hub', async () =
     ['/api/ticket', 'POST', { machine: 'beta', shell: 'lab-term-1' }], ['/api/shells', 'GET', undefined],
   ]);
 });
+
+// Review 146 F2: an error with no JSON code is not reported as an offline machine.
+test('a response without an error code says could not connect, not machine offline', async () => {
+  const api = new Api(async () => ({ ok: false, status: 502, json: () => Promise.reject(new SyntaxError('x')) }));
+  await assert.rejects(api.me(), e => e.code !== 'unavailable' && friendlyError(e) === 'Could not connect. Please try again.');
+  assert.match(friendlyError({ code: 'unavailable' }), /offline/);
+});

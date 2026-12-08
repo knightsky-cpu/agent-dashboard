@@ -496,3 +496,21 @@ test('a paired device unlocking after a closed app sees no code banner', async (
   assert.equal(f.nodes['signin-title'].textContent, 'Unlock with Touch ID');
   assert.equal(f.nodes.message.hidden, true);
 });
+
+// Review 146 F1: a session refusal while listing a machine's shells locks the page; it is not "offline".
+test('a session refusal while listing shells locks the page instead of marking machines offline', async () => {
+  for (const [code, mode] of [['killed', 'killed'], ['stepup_required', 'unlock'], ['unauthorized', 'enroll']]) {
+    const f = fixture(); await f.app.start();
+    f.api.shells = async () => { throw { code }; };
+    await f.app.run(() => f.app.picker());
+    assert.equal(f.nodes.panel.hidden, true, code);
+    assert.equal(f.nodes['signin-screen'].hidden, false, code);
+    assert.equal(f.app.mode, mode, code);
+    const g = fixture({ saved: ['alpha/lab-term-1'] });
+    g.api.shells = async () => { throw { code }; };
+    await g.app.start();
+    assert.equal(g.nodes['terminal-screen'].hidden, true, code);
+    assert.equal(g.app.mode, mode, code);
+    assert.equal(g.connections.length, 0, code);
+  }
+});
