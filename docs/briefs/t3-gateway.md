@@ -634,6 +634,27 @@ Base T2d-c as committed (`4778ed4`). Files: `terminal/gateway/internal/webauthn/
 
 Report to `.tmp/lane-gd2/report-t2d-d.md`.
 
+### Pass T2d-e · an exhaustive differential test of the RP ID rule (lane GD2; full bar; tests only)
+
+Base T2d-d as committed (`24d2ad0`). Files: `terminal/gateway/internal/webauthn/*_test.go` only. Review 118 found two more single-operator survivors in the RP ID character check (F1: `ch == '-'` loosened to `ch <= '-'`; F2: the character loop skipped on the final label), and two minor ones. Close the whole class at once. Review 118's scripts are in `.tmp/lane-gd2/evidence/review-118/`.
+
+1. **A reference rule in the test.** Write the rule independently of `verifier.go`:
+   - Use `regexp` with the brief's grammar: labels `[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?`, a final label `[a-z]([a-z0-9-]{0,61}[a-z0-9])?`, at least two labels, total length at most 253.
+   - Use it only as the oracle.
+2. **An exhaustive differential test.**
+   - For every byte value 0 to 255, place the byte:
+     - in each label position: first, middle and final, in a three-label name;
+     - at each character position: first, inner and last character of that label.
+   - Assert that `NewVerifier` (with a matching Origin) accepts exactly when the oracle does.
+   - Add whole-name cases: a leading or trailing dot, empty labels (`a..b`), leading or trailing whitespace, uppercase, `_`, and a two-label name with `_` in each label.
+   - Add length cases where several sizes are tried together, so no `==` edit survives: names of 252, 253, 254 and 255 characters, and labels of 62, 63, 64 and 65 characters, each in first, middle and final position.
+3. **The mutants.**
+   - Replay every mutant in review 118's scripts.
+   - Then run every single-token operator change in `NewVerifier`'s RP ID code (`==`, `!=`, `<`, `<=`, `>`, `>=` swapped, constants plus or minus one, each boolean operand dropped, `continue` inserted per label position).
+   - Each must fail the differential test, or be listed as equivalent with a reason.
+
+Report to `.tmp/lane-gd2/report-t2d-e.md`.
+
 ### Pass T2e · devices, challenges, enrollment, step-up and revocation (lane GD; full security bar; stacked on T2d)
 
 Branch `t3/t2e-devices`, stacked on `t3/t2d-webauthn` (T2d at `4cc49a3`, in review). Files: new only, `terminal/gateway/internal/device/…` and its `_test.go` files. It may import `internal/session`, `internal/audit` and `internal/webauthn`; it changes none of them. If it needs a change there, stop and report. Standard library only. No files, no network: state lives in memory, and a later wiring pass persists it. Design rules: D7r, D30, D34, D59 and rule 2 in `terminal/docs/`; §7.6 of the private design is summarised here.
