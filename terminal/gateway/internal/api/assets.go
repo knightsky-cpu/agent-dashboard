@@ -2,12 +2,14 @@ package api
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 // asset is one file of the page, read once at start. Requests never touch the
@@ -36,11 +38,18 @@ var (
 	assetPath = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 )
 
+// assetChecked, when set by a test, runs after the folder (".") or a file
+// passed its checks and before it is opened: it lets a test change the folder
+// at that moment.
+var assetChecked func(rel string)
+
 const placeholder = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Lab terminal</title><p>Lab terminal: the page is not installed.</p></html>"
 
 // loadAssets maps "/" to index.html and "/assets/<path>" to every other regular
 // file with a known type. Symlinks, hidden files and unknown types are skipped.
-// A missing folder gives the placeholder page only.
+// A missing folder gives the placeholder page only. The folder is walked and
+// read through os.OpenRoot: a file or folder swapped for a symlink while it is
+// read can never reach outside it.
 func loadAssets(web string) (map[string]asset, error) {
 	assets := map[string]asset{"/": {[]byte(placeholder), assetTypes[".html"]}}
 	if web == "" {
@@ -55,15 +64,22 @@ func loadAssets(web string) (map[string]asset, error) {
 	if err != nil || !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
 		return nil, errors.New("web folder must be a directory")
 	}
-	err = filepath.WalkDir(web, func(name string, d fs.DirEntry, err error) error {
+	if assetChecked != nil {
+		assetChecked(".")
+	}
+	root, err := os.OpenRoot(web)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	// The folder opened must be the one checked, not a link swapped in since.
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("web folder changed while opening")
+	}
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(web, name)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
 		if rel == "." {
 			return nil
 		}
@@ -87,7 +103,10 @@ func loadAssets(web string) (map[string]asset, error) {
 		if len(assets) >= maxAssets {
 			return errors.New("too many web files")
 		}
-		body, err := os.ReadFile(name)
+		if assetChecked != nil {
+			assetChecked(rel)
+		}
+		body, err := readAsset(root, rel)
 		if err != nil {
 			return err
 		}
@@ -102,4 +121,26 @@ func loadAssets(web string) (map[string]asset, error) {
 		return nil, err
 	}
 	return assets, nil
+}
+
+// readAsset reads one file inside root. It must still be a regular file within
+// the size cap when opened (never blocking on a FIFO swapped in).
+func readAsset(root *os.Root, rel string) ([]byte, error) {
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxAssetBytes {
+		return nil, errors.New("web file changed while reading")
+	}
+	body, err := io.ReadAll(io.LimitReader(f, maxAssetBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxAssetBytes {
+		return nil, errors.New("web file too large")
+	}
+	return body, nil
 }

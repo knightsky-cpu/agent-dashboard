@@ -25,6 +25,11 @@ const (
 	outputRead  = 16 * 1024
 	batchWindow = 2 * time.Millisecond
 	closeWindow = 250 * time.Millisecond
+	// maxQueued and maxQueuedFrames bound the client input waiting for the
+	// terminal, as the agent's A3 does. A terminal whose program stops reading
+	// blocks its writer; past these bounds the stream ends instead.
+	maxQueued       = 1 << 20
+	maxQueuedFrames = 1024
 )
 
 // Gate is checked immediately before each message's bytes or control action
@@ -93,7 +98,7 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		conn.SetReadLimit(maxMessage)
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		s := &socket{bridge: b, id: sessionID, terminal: terminal, conn: conn, transport: upgradeWriter.conn, ctx: ctx, cancel: cancel, stopping: make(chan struct{}), closed: make(chan struct{}), terminalDone: make(chan struct{})}
+		s := newSocket(b, sessionID, terminal, conn, upgradeWriter.conn, ctx, cancel)
 		b.mu.Lock()
 		b.sockets[s] = struct{}{}
 		stopped := b.stopped
@@ -106,8 +111,9 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		}
 		chunks := make(chan outputChunk) // No unbounded application output queue.
 		var workers sync.WaitGroup
-		workers.Add(4)
+		workers.Add(5)
 		go func() { defer workers.Done(); s.readInput() }()
+		go func() { defer workers.Done(); s.writeInput() }()
 		go func() { defer workers.Done(); s.readOutput(chunks) }()
 		go func() { defer workers.Done(); s.writeOutput(chunks) }()
 		go func() {
@@ -176,6 +182,11 @@ type socketConnection interface {
 	CloseNow() error
 }
 
+// Only readInput reads the client, and it never touches the terminal: input
+// and resizes go, in order, through a bounded queue to writeInput, the one
+// goroutine that does. A terminal that stops draining blocks only that writer,
+// so a close or a revocation is still seen, and ending the stream closes the
+// terminal, which fails the blocked write.
 type socket struct {
 	bridge       *Bridge
 	id           string
@@ -188,6 +199,19 @@ type socket struct {
 	stopping     chan struct{}
 	closed       chan struct{}
 	terminalDone chan struct{}
+	queue        chan inputItem // client input for writeInput, in arrival order
+	queued       atomic.Int64   // bytes in queue or being written
+}
+
+// inputItem is one client frame for the terminal: a resize when rows is set,
+// else bytes.
+type inputItem struct {
+	b          []byte
+	rows, cols uint16
+}
+
+func newSocket(b *Bridge, id string, terminal Terminal, conn socketConnection, transport io.Closer, ctx context.Context, cancel context.CancelFunc) *socket {
+	return &socket{bridge: b, id: id, terminal: terminal, conn: conn, transport: transport, ctx: ctx, cancel: cancel, stopping: make(chan struct{}), closed: make(chan struct{}), terminalDone: make(chan struct{}), queue: make(chan inputItem, maxQueuedFrames)}
 }
 
 func (s *socket) stop(code websocket.StatusCode) {
@@ -235,22 +259,70 @@ func (s *socket) readInput() {
 		if !s.allowed() {
 			return
 		}
+		var in inputItem
 		if kind == websocket.MessageText {
 			rows, cols, err := resizeMessage(data)
 			if err != nil {
 				s.stop(websocket.StatusPolicyViolation)
 				return
 			}
+			in = inputItem{rows: rows, cols: cols}
+		} else if len(data) == 0 {
+			continue
+		} else {
+			in = inputItem{b: data}
+		}
+		if !s.allowed() {
+			return
+		}
+		if !s.enqueue(in) {
+			// The terminal is not draining its input (the lead's A3 decision).
+			s.stop(websocket.StatusGoingAway)
+			return
+		}
+	}
+}
+
+// enqueue hands one frame to writeInput without waiting; it reports false when
+// the queue is full.
+func (s *socket) enqueue(in inputItem) bool {
+	n := int64(len(in.b))
+	if s.queued.Load()+n > maxQueued {
+		return false
+	}
+	s.queued.Add(n)
+	select {
+	case s.queue <- in:
+		return true
+	default:
+		s.queued.Add(-n)
+		return false
+	}
+}
+
+// writeInput applies the queued resizes and input to the terminal in order
+// until the stream stops. The gate is checked before each action reaches the
+// terminal; once stopping, no queued frame is taken. A failed write or resize
+// ends the stream.
+func (s *socket) writeInput() {
+	for {
+		var in inputItem
+		select {
+		case <-s.stopping:
+			return
+		case in = <-s.queue:
+		}
+		if in.rows != 0 {
 			if !s.allowed() {
 				return
 			}
-			if err := s.terminal.Resize(rows, cols); err != nil {
+			if err := s.terminal.Resize(in.rows, in.cols); err != nil {
 				s.stop(websocket.StatusGoingAway)
 				return
 			}
 			continue
 		}
-		for len(data) > 0 {
+		for data := in.b; len(data) > 0; {
 			if !s.allowed() {
 				return
 			}
@@ -261,6 +333,7 @@ func (s *socket) readInput() {
 			}
 			data = data[n:]
 		}
+		s.queued.Add(-int64(len(in.b)))
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"agentdashboard/terminal/gateway/internal/agents"
 )
 
 // Unix socket paths have a short length limit, so each test works inside its
@@ -158,7 +160,7 @@ func agentCommands(calls *[]string) Commands {
 		AgentRemove: func(name string) error {
 			*calls = append(*calls, "agent-remove "+name)
 			if name != "beta" {
-				return errors.New("no such agent")
+				return agents.ErrNotFound
 			}
 			return nil
 		},

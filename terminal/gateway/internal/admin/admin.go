@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/agents"
 )
 
 // Commands are the only actions the socket can run.
@@ -53,15 +54,19 @@ var errNoPeerCredentials = errors.New("peer credentials unavailable")
 
 func allowed(peer, self uint32) bool { return peer == self }
 
-// readPeer is peerUID; tests replace it to prove refusals.
-var readPeer = peerUID
+// readPeer is peerUID and folderOwned is ownedByMe; tests replace them to
+// prove refusals.
+var (
+	readPeer    = peerUID
+	folderOwned = ownedByMe
+)
 
 // Serve listens on path. Its folder must be owned by this user and closed to
 // everyone else (0700), and an existing file there is replaced only if it is a
 // socket left by an earlier run.
 func Serve(path string, commands Commands) (*Server, error) {
 	dir, err := os.Lstat(filepath.Dir(path))
-	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0o077 != 0 || !ownedByMe(dir) {
+	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0o077 != 0 || !folderOwned(dir) {
 		return nil, errors.New("admin folder must be a 0700 directory owned by this user")
 	}
 	if old, err := os.Lstat(path); err == nil {
@@ -183,10 +188,18 @@ func run(commands Commands, command string) string {
 		if commands.AgentRemove == nil {
 			return "error unavailable"
 		}
-		if commands.AgentRemove(name) != nil {
+		// Only an agent the registry does not know is "not found"; a removal
+		// that could not be saved (the agent stays) is "unavailable".
+		switch err := commands.AgentRemove(name); {
+		case err == nil:
+			return "ok"
+		case errors.Is(err, agents.ErrNotFound):
 			return "error not found"
+		case errors.Is(err, agents.ErrBadRequest):
+			return "error bad request"
+		default:
+			return "error unavailable"
 		}
-		return "ok"
 	}
 	return "error unknown command"
 }
@@ -208,6 +221,12 @@ func Client(path, command string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return readReply(data)
+}
+
+// readReply checks a whole reply. Only an exact error reply is a failure: a
+// listing line that merely starts with "error" (an agent named so) is not.
+func readReply(data []byte) (string, error) {
 	if len(data) > maxReply || len(data) == 0 || data[len(data)-1] != '\n' {
 		return "", errors.New("admin: bad reply")
 	}
