@@ -39,3 +39,11 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - F7: the mint lockout boundary and some defence-in-depth rechecks are untested.
   - F8: some audit reason mappings are untested.
   - F9 (nit): deferred audit after a seam panic.
+
+## Terminal page (`terminal/web/`)
+
+- **Review 129** (W2, FAIL on F1; F1 and F2 fixed by the lead in 7abeae2, re-reviewed):
+  - F3: if the first `/api/me` fails with a network error, "Continue" sends an enrollment with an empty code instead of retrying.
+  - F4: an `endShell` that finishes after `pagehide` can overwrite the saved tabs with an empty list.
+  - F5: test gaps: `cache: 'no-store'`, null credentials, missing `credentials.get`, malformed error JSON, server option overrides; key-bar scroll-to-bottom from scrolled up; writes after dispose; killed-mode UI; machine colour class; key-bar `preventDefault`.
+  - F6 (nit): the symbol keys put backtick and backslash in the other order from the brief.
