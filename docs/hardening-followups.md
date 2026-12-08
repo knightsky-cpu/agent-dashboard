@@ -199,3 +199,16 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
   - N1: the Graph maximise button clears the corner zone by about 1 px at the short sizes.
   - N2: the /ops main header's Accounts chip and links sit in the corner zone at 1440 wide; the brief did not cover it.
   - M4 (owner's call): the Run Log page now hides "updated … ago" at 700 px and below, as the Pipeline page does.
+
+## Ops page audit fixes, FP1 and FP1b (`skill/assets/ops/**`; page-only bar)
+
+- **Reviews 174 and 177.** 174 failed FP1 on FP1-1, the reused Run Log rows losing `--c`; that was fixed in FP1b, and 177 passed.
+- **FP1-2 (patch-html.js key handling):**
+  - `data-act` and `data-ev` share one key namespace;
+  - claimed keys are not removed on reuse;
+  - duplicate sibling keys would move a node and drop the first sibling;
+  - a hub reset and a new /history landing in one frame while a tap is held could attach the tap to the new event with the same id.
+  - This is safe under today's invariants: event ids are monotonic, and the two attributes never share a container.
+- **FP1-5:** the shared Refresh cooldown is not exercised with both the chip and the panel mounted.
+- **FP1b-1:** keeping the painter-owned `style` on reused nodes can keep a stale `--c` when a node drops its `data-c` or inline style. Today's markup does not reach it: card meters always emit a colour, and Run Log rows always emit `data-c`. Fix by clearing the painted properties when `data-*` is removed, or by repainting after each patch.
+- **FP1b-2:** a surviving mutant. No test checks that two slots with an invalid `fetchJSON` get separate sources rather than one shared sentinel.
