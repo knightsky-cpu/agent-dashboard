@@ -72,6 +72,12 @@ Do not change `internal/device`: pass T2f is changing it in parallel, and pairin
 
 Report to `.tmp/lane-gw/report-w1.md`.
 
+**W1 stop 1 resolution (lead, 2026-12-08).** The builder was right: first enrollment happens before any session exists. Routes are authorised in one of two ways:
+- **By grant, with no session needed:** `POST /api/enroll/begin` (by bootstrap code), `POST /api/challenge` with a `grant` and ceremony `register`, and `POST /api/enroll/finish`. Each is checked by the registry against the grant: single use, expiry, and the binding of the challenge to the grant.
+- **By session:** every other route, through `Table.Touch` on the cookie. That covers `/api/challenge` without a grant (step-up, add passkey and device key), step-up finish, the passkey add, me, devices, revoke, shells, ticket and ws.
+
+`enroll/finish` sets the first session cookie. A wrong or used grant gets the registry's refusal, mapped to one generic 403 that never says which part failed.
+
 ## Later passes (proposal; briefed when W1 lands)
 
 - **W1b:** pairing routes on top of T2f, and a registry state file in the state dir (devices and passkeys survive a restart; sessions do not).
