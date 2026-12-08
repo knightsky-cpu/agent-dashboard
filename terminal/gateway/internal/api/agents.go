@@ -177,6 +177,9 @@ type agentConn struct {
 	transport net.Conn
 	once      sync.Once
 	slots     chan struct{}
+	// ctx is the registry's handshake context, taken before the upgrade: the
+	// kill switch and shutdown cancel it.
+	ctx context.Context
 }
 
 func (c *agentConn) done() { c.once.Do(func() { <-c.slots }) }
@@ -195,7 +198,9 @@ func (a *API) acceptAgent(w http.ResponseWriter, r *http.Request) *agentConn {
 		refuse(w, 403, "forbidden")
 		return nil
 	}
-	if a.config.Agents.Closed() {
+	// Taken before the upgrade, so a kill or shutdown that lands now refuses here (review 148 B3).
+	ctx := a.config.Agents.Context()
+	if a.config.Agents.Closed() || ctx.Err() != nil {
 		refuse(w, 503, "unavailable")
 		return nil
 	}
@@ -215,7 +220,7 @@ func (a *API) acceptAgent(w http.ResponseWriter, r *http.Request) *agentConn {
 		return nil
 	}
 	c.SetReadLimit(agentproto.MaxFrame)
-	return &agentConn{Conn: c, transport: tw.conn, slots: a.handshakes}
+	return &agentConn{Conn: c, transport: tw.conn, slots: a.handshakes, ctx: ctx}
 }
 
 // handshake sends a fresh challenge and reads the agent's signed answer:
@@ -288,7 +293,7 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	defer openReady()
 	defer c.CloseNow()
 	// The kill switch and shutdown (Agents.CloseAll) cancel this context.
-	ctx, cancel := context.WithCancel(a.config.Agents.Context())
+	ctx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
 	hello, ch, sig, ok := a.handshake(ctx, c, agentproto.Connect)
 	if !ok {
@@ -338,7 +343,7 @@ func (a *API) agentStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.done()
 	defer c.CloseNow()
-	f, _, _, ok := a.handshake(a.config.Agents.Context(), c, agentproto.Stream)
+	f, _, _, ok := a.handshake(c.ctx, c, agentproto.Stream)
 	if !ok {
 		c.fail()
 		return

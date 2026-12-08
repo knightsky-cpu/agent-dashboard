@@ -148,6 +148,13 @@ func (r *Registry) stoppedLocked() bool {
 func (r *Registry) Context() context.Context {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Killed or shut down: an already-cancelled context, never the fresh epoch
+	// CloseAll made for after the kill is cleared (review 148 B3).
+	if r.stoppedLocked() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
 	return r.epoch
 }
 
@@ -304,6 +311,10 @@ func (r *Registry) FinishEnroll(challenge, signature []byte) error {
 	defer r.mu.Unlock()
 	e := r.enroll
 	r.enroll = nil
+	// Killed or shut down: the challenge is used up and nothing is stored (review 148 B1).
+	if r.stoppedLocked() {
+		return ErrForbidden
+	}
 	if e == nil || len(challenge) != len(e.challenge) || subtle.ConstantTimeCompare(challenge, e.challenge) != 1 || !r.config.Now().Before(e.expires) {
 		return ErrForbidden
 	}
@@ -517,6 +528,10 @@ func (l *Link) Deliver(f agentproto.Frame) bool {
 func (r *Registry) request(ctx context.Context, machine string, f agentproto.Frame) (agentproto.Frame, error) {
 	r.mu.Lock()
 	l := r.links[machine]
+	// Killed or shut down, even before CloseAll has closed the links (review 148 B2).
+	if r.stoppedLocked() {
+		l = nil
+	}
 	r.mu.Unlock()
 	if l == nil {
 		return agentproto.Frame{}, ErrOffline
@@ -538,13 +553,24 @@ func (r *Registry) request(ctx context.Context, machine string, f agentproto.Fra
 		}
 		l.mu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.config.RequestTimeout)
-	defer cancel()
-	if err := l.send(ctx, agentproto.Encode(f)); err != nil {
+	// A caller that has already given up sends nothing. The write itself runs on
+	// the hub's own time limit, never the caller's context: a cancelled browser
+	// request must not cut the frame (which ends the WebSocket) or take a
+	// healthy agent offline. Only a real write failure closes the link (review 150 F1).
+	if ctx.Err() != nil {
+		forget()
+		return agentproto.Frame{}, ErrOffline
+	}
+	sctx, scancel := context.WithTimeout(context.Background(), r.config.RequestTimeout)
+	err := l.send(sctx, agentproto.Encode(f))
+	scancel()
+	if err != nil {
 		forget()
 		l.Close()
 		return agentproto.Frame{}, ErrOffline
 	}
+	ctx, cancel := context.WithTimeout(ctx, r.config.RequestTimeout)
+	defer cancel()
 	select {
 	case res := <-ch:
 		switch res.Error {

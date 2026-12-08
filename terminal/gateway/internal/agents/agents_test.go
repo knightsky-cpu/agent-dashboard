@@ -1058,3 +1058,108 @@ func TestRemoveWakesStreamWaiters(t *testing.T) {
 		t.Fatal("a pending stream waited out its timeout after Remove")
 	}
 }
+
+// Review 148 B1-B3: between the kill switch turning on and CloseAll, nothing
+// may enroll, no request may reach an agent, and a handshake context handed
+// out while killed is already cancelled.
+func TestKilledRefusesFinishRequestsAndContext(t *testing.T) {
+	var mu sync.Mutex
+	killed := false
+	setKilled := func(v bool) { mu.Lock(); killed = v; mu.Unlock() }
+	r, _, _ := newRegistry(t, Config{RequestTimeout: 2 * time.Second, StreamTimeout: 2 * time.Second, Killed: func() bool { mu.Lock(); defer mu.Unlock(); return killed }})
+	k := newKey(t)
+	enroll(t, r, "alpha", k)
+	f := newFakeLink()
+	if _, err := connectAs(t, r, "alpha", k, f); err != nil {
+		t.Fatal(err)
+	}
+	kb := newKey(t)
+	code, err := r.NewCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := r.BeginEnroll(code, "beta", agentproto.MarshalPublic(&kb.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setKilled(true) // the kill switch is on; CloseAll has not run yet
+	if err := r.FinishEnroll(ch, signFor(t, kb, agentproto.Enroll, "beta", ch, "")); err == nil {
+		t.Fatal("B1: an enrollment finished while killed")
+	}
+	for _, m := range r.Machines() {
+		if m.Name == "beta" {
+			t.Fatal("B1: beta enrolled while killed")
+		}
+	}
+	ctx := context.Background()
+	if _, err := r.Create(ctx, "alpha", "lab-term-2"); !errors.Is(err, ErrOffline) {
+		t.Fatal("B2: create while killed", err)
+	}
+	if _, err := r.List(ctx, "alpha"); !errors.Is(err, ErrOffline) {
+		t.Fatal("B2: list while killed", err)
+	}
+	if err := r.End(ctx, "alpha", "lab-term-1"); !errors.Is(err, ErrOffline) {
+		t.Fatal("B2: end while killed", err)
+	}
+	select {
+	case fr := <-f.sentCh:
+		t.Fatal("B2: the agent was asked while killed", fr)
+	default:
+	}
+	if r.Context().Err() == nil {
+		t.Fatal("B3: a live handshake context while killed, before CloseAll")
+	}
+	r.CloseAll()
+	if r.Context().Err() == nil {
+		t.Fatal("B3: a live handshake context while killed, after CloseAll")
+	}
+	setKilled(false)
+	if r.Context().Err() != nil {
+		t.Fatal("cleared: handshakes should run again")
+	}
+}
+
+// Review 150 F1: a caller that gives up (a cancelled browser request) must not
+// take a healthy agent offline: only a real write failure closes the link.
+func TestCancelledCallerKeepsTheLink(t *testing.T) {
+	r, _, _ := newRegistry(t, Config{RequestTimeout: 2 * time.Second})
+	k := newKey(t)
+	enroll(t, r, "alpha", k)
+	f := newFakeLink()
+	ch, _ := Challenge()
+	// Like the WebSocket write, this send fails once its context is done.
+	send := func(ctx context.Context, b []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return f.send(ctx, b)
+	}
+	link, err := r.Connect("alpha", ch, signFor(t, k, agentproto.Connect, "alpha", ch, ""), send, f.hangup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.List(gone, "alpha"); err == nil {
+		t.Fatal("a cancelled caller got an answer")
+	}
+	select {
+	case <-f.hungup:
+		t.Fatal("a cancelled caller hung up the agent's link")
+	default:
+	}
+	online := false
+	for _, m := range r.Machines() {
+		online = online || m.Name == "alpha" && m.Online
+	}
+	if !online {
+		t.Fatal("alpha went offline because a caller gave up")
+	}
+	go func() {
+		req := f.next(t)
+		link.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{}})
+	}()
+	if _, err := r.List(context.Background(), "alpha"); err != nil {
+		t.Fatal("the link no longer serves requests", err)
+	}
+}
