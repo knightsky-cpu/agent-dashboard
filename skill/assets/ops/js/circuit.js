@@ -1,149 +1,160 @@
-// PW4 Circuit: git-first. The MAIN bus runs along the top edge; each machine is a board section with a header (name,
-// counts, loose LEDs for agents on no worktree, a stale stamp). Each worktree with agents (and the main checkout) is a
-// trace forking off the bus with a 45° jog to a chip carrying its branch; agents are LEDs on their chip. Worktrees with
-// no agent sit on pads in a hatched, unpowered zone (orphans only when the machine reports links). Same live data as the
-// Board, through the shared model in systems.js. Only names, kinds, statuses, tool names and counts are drawn.
+// PW4 / PW4b Circuit: git-first, as the workshop drew it. The MAIN bus runs along the top edge with the operator card at
+// the top right. Machines are boards in a grid (one column on the outer screen, two on the Duo's inner screen, up to four
+// on a desktop), busiest first, each as tall as its content. Each worktree with agents (and the main checkout) is a trace
+// forking off the bus with a 45° jog; its branch sits on the trace at the left and the chip lists the repo and folder,
+// then one row per agent (LED, role letter, name, current tool or waiting or idle). Unlinked agents share one "no
+// worktree" chip; worktrees with no agent are at most three dashed rows, newest first, then "+N idle worktrees".
+// Same live data as the Board, through the shared model in systems.js. Only names, kinds, statuses, tool names and counts.
 import { viewModel, mountView, mirrorHTML, legendRows, fitText, wrapText, textWidth, FONT, BOLD, C, FAIL_MS, DASH, NO_DASH } from './systems.js';
 import { ageText } from './board.js';
 
 export { mirrorHTML };
-const PITCH = 22, BUS_Y = 46, TOP = 54, ROW0 = 3, LINE_H = 14, PACKET_MS = 700, ARRIVE_MS = 500;
-// Density levels, roomiest first. wide: the branch beside its chip; stk: above it (narrow columns).
+const HDR = 22, ROW0 = 4, BOT = 6, SGAP = 8, CGAP = 8, LINE_H = 14, TITLE_H = 20, MIN_COL = 300, MAX_COLS = 4, PITCH = 22;
+const PACKET_MS = 700, ARRIVE_MS = 500, MARGIN = 2, IDLE_GAP = 3;
+// The top strip (MAIN, origin/main and the operator card); tighter on the outer screen.
+const STRIP = { wide: { bus: 46, top: 54, op: 38, tags: 19 }, compact: { bus: 40, top: 46, op: 32, tags: 17 } };
+// Density levels per board, roomiest first: agent row height, gap between chips, idle rows shown, rows per chip, idle row
+// height. The last level is the reference's compact chip: one line, agents as LED cells on it.
 const LV = [
-  { hdr: 22, gap: 5, pad: 26, padGap: 4, bot: 6, sgap: 8, wide: { hot: 44, warm: 30 }, stk: { hot: 50, warm: 38 } },
-  { hdr: 22, gap: 4, pad: 25, padGap: 4, bot: 5, sgap: 7, wide: { hot: 34, warm: 26 }, stk: { hot: 40, warm: 36 } },
-  { hdr: 22, gap: 3, pad: 24, padGap: 3, bot: 5, sgap: 6, wide: { hot: 28, warm: 24 }, stk: { hot: 37, warm: 24 } },
-  { hdr: 22, gap: 2, pad: 23, padGap: 2, bot: 4, sgap: 5, wide: { hot: 24, warm: 24 }, stk: { hot: 24, warm: 24 } },
+  { row: 22, gap: 6, idle: 3, cap: Infinity, pad: 22 },
+  { row: 20, gap: 4, idle: 3, cap: Infinity, pad: 20 },
+  { row: 20, gap: 4, idle: 2, cap: Infinity, pad: 20 },
+  { row: 18, gap: 3, idle: 1, cap: Infinity, pad: 18 },
+  { row: 18, gap: 3, idle: 1, cap: 6, pad: 18 },
+  { row: 18, gap: 3, idle: 0, cap: 3, pad: 18 },
+  { row: 18, gap: 2, idle: 0, cap: 0, pad: 18, inline: true },
 ];
+const INLINE = LV.length - 1;
 const LETTER = { plan: 'P', build: 'B', review: 'R', merge: 'M', you: 'Y' };
-const K = Object.freeze({ board: '#0a0d19', chip: '#0e1329', quiet: '#2a3358', bus: '#c8f7ff', cyan: '#00e5ff', hatch: '#1a2038',
+const K = Object.freeze({ board: '#0a0d19', chip: '#0e1329', quiet: '#2a3358', bus: '#c8f7ff', cyan: '#00e5ff',
   pad: '#07090f', padEdge: '#4a5480', amberDark: '#2a1606', offLamp: '#2a1a10' });
 const MAIN_FONT = '700 12px ui-monospace, Menlo, monospace', OP_FONT = '700 11px ui-monospace, Menlo, monospace';
 const CIRCUIT_LEGEND = [['busy', 'busy'], ['wait', 'waiting'], ['idle', 'idle'], ['packet', 'tool'], ['fail', 'tool fail'],
   ['pad', 'no agent'], ['missing', 'missing'], ['off', 'off: counted']];
 
 const hot = w => w.linked.some(a => a.mood !== 'idle');
-const weight = w => w.linked.reduce((n, a) => n + (a.mood === 'busy' ? 2 : a.mood === 'wait' ? 3 : 0.3), 0);
+const newest = (a, b) => (a.ageS ?? Infinity) - (b.ageS ?? Infinity) || a.order - b.order;
+const weightOf = x => x.stale ? -1000 + x.counts.busy + x.counts.wait + x.counts.idle
+  : x.counts.busy * 2 + x.counts.wait * 3 + x.counts.idle * 0.3;
 
-// Circuit order: the board's loose LEDs, then each trace (main first) followed by its LEDs, then pads, then off agents.
+// Circuit order, per machine: each chip (main first) followed by its agents, the loose agents, the idle worktrees
+// (newest first, grouped ones included), then off agents.
 export function buildCircuit(state, nowMs) {
   const m = viewModel(state, nowMs);
   for (const x of m.machines) {
-    x.rows = x.worktrees.filter(w => w.linked.length || w.rank === 0);
-    x.pads = x.worktrees.filter(w => !x.rows.includes(w));
+    x.chips = x.worktrees.filter(w => w.linked.length || w.rank === 0);
+    x.idle = x.worktrees.filter(w => !x.chips.includes(w)).sort(newest);
   }
-  m.entries = m.machines.flatMap(x => [...x.loose, ...x.rows.flatMap(w => [w, ...w.linked]), ...x.pads, ...x.agents.filter(a => a.mood === 'off')]);
+  m.entries = m.machines.flatMap(x => [...x.chips.flatMap(w => [w, ...w.linked]), ...x.loose, ...x.idle, ...x.agents.filter(a => a.mood === 'off')]);
   m.waiting = m.machines.flatMap(x => x.agents.filter(a => a.mood === 'wait'));
   return m;
 }
 
 const noteOf = x => !x.hasInventory ? 'branch data not available' : !x.worktrees.length ? 'no worktrees'
   : !x.linksReported ? 'links not reported' : null;
-const padsPer = (cw, wide) => Math.max(1, Math.floor((cw - 28 + 6) / ((wide ? 170 : 150) + 6)));
-const rowBase = (w, lv, wide) => (wide ? lv.wide : lv.stk)[hot(w) ? 'hot' : 'warm'];
-function needOf(x, lv, cw, wide) {
-  const note = noteOf(x);
-  let h = lv.hdr + ROW0 + (note ? wrapText(note, cw - 30).length * LINE_H + 2 : 0);
-  for (const w of x.rows) h += rowBase(w, lv, wide) + lv.gap;
-  if (x.pads.length) h += Math.ceil(x.pads.length / padsPer(cw, wide)) * (lv.pad + lv.padGap);
-  return h + lv.bot;
-}
-// Contiguous split of the machine list into c columns that minimises the tallest column.
-function partition(needs, c, gap) {
-  const n = needs.length, pre = [0];
-  for (const v of needs) pre.push(pre[pre.length - 1] + v);
-  const span = (a, b) => pre[b] - pre[a] + gap * (b - a - 1);
-  const best = [Array.from({ length: n + 1 }, (_, i) => i ? span(0, i) : 0)], cut = [Array(n + 1).fill(0)];
-  for (let k = 1; k < c; k++) {
-    best.push(Array(n + 1).fill(Infinity)); cut.push(Array(n + 1).fill(0));
-    for (let i = k + 1; i <= n; i++) for (let j = k; j < i; j++) {
-      const v = Math.max(best[k - 1][j], span(j, i));
-      if (v < best[k][i]) { best[k][i] = v; cut[k][i] = j; }
-    }
-  }
-  const groups = [];
-  for (let k = c - 1, i = n; k >= 0; k--) { const j = k ? cut[k][i] : 0; groups.unshift([j, i]); i = j; }
-  return { max: best[c - 1][n], groups, hs: groups.map(([a, b]) => span(a, b)) };
-}
+const chipH = (n, lv) => lv.inline ? 22 : n ? TITLE_H + 3 + n * lv.row + 3 : TITLE_H + 2;
 
-function rowGeom(w, colX, y, cw, h, wide) {
-  const sx = colX + 10, chipR = colX + cw - 6, main = w.rank === 0;
-  const short = (w.missing ? '! ' : '') + w.label;
-  let mode, chip, cy, labelX = 0, labelY = 0, label;
-  if (wide) {
-    const lw = Math.max(70, Math.min(150, Math.round(cw * 0.3)));
-    mode = 0; chip = { x: sx + 16 + lw + 6, y: y + 3, h: h - 6 }; cy = y + h / 2; label = fitText(short, lw); labelX = sx + 16; labelY = cy - 8;
-  } else if (h >= 36) {
-    mode = 1; chip = { x: sx + 12, y: y + 15, h: h - 17 }; cy = chip.y + chip.h / 2; label = fitText(short, chipR - sx - 16); labelX = chip.x + 2; labelY = y + 7;
-  } else { mode = 2; chip = { x: sx + 12, y: y + 1, h: h - 2 }; cy = y + h / 2; }
+function rightOf(a) {
+  if (a.mood === 'busy') return a.tool ? fitText(a.tool, 60) : 'busy';
+  return a.mood === 'wait' ? 'waiting' : 'idle';
+}
+// One chip: a worktree with its agents, or the loose chip. Rows past the level's cap end in "+N agents".
+function chipGeom(kind, w, agents, colX, y, cw, lv, wide) {
+  const sx = colX + 10, chipR = colX + cw - 6, labelW = Math.max(70, Math.min(150, Math.round(cw * 0.3)));
+  const n = agents.length, top = wide ? 0 : 14, chip = { x: wide ? sx + 16 + labelW + 6 : sx + 12, y: y + top + 1, w: 0, h: 0 };
   chip.w = chipR - chip.x;
-  const jog = main ? 0 : mode === 0 ? h >= 28 ? 8 : 6 : 6;
-  const n = w.linked.length, maxCells = Math.max(1, Math.floor((chip.w - 14 - (wide ? 56 : 40)) / PITCH));
-  const shown = n <= maxCells ? n : maxCells - 1, more = n - shown, cells = shown + (more ? 1 : 0);
-  const lx0 = chipR - 4 - cells * PITCH, ledH = Math.min(22, h);
-  const leds = w.linked.slice(0, shown).map((a, i) => ({ kind: 'led', entry: a, x: lx0 + i * PITCH, y: cy - ledH / 2, w: PITCH, h: ledH,
-    cx: lx0 + i * PITCH + 6, cy, letter: LETTER[a.stage] || 'B' }));
-  const textX = chip.x + 9, textW = lx0 - textX - 4, lines = [];
-  if (mode === 2) { label = fitText(short, textW); lines.push({ text: label, y: cy, bold: false }); }
-  else if (chip.h >= 32) lines.push({ text: fitText(w.repo, textW), y: cy - 6, bold: true }, { text: fitText(w.name, textW), y: cy + 7, bold: false });
-  else lines.push({ text: textWidth(w.repo + ' · ' + w.name) <= textW ? w.repo + ' · ' + w.name : fitText(w.repo, textW), y: cy, bold: false });
-  return { kind: 'chip', entry: w, x: colX, y, w: cw, h, mode, sx, jog, cy, tapY: cy - jog, chip, label, labelX, labelY,
-    textX, lines: lines.filter(l => l.text), leds, ledMore: more, moreText: more ? '+' + more : '', moreX: lx0 + shown * PITCH + 2,
-    hot: hot(w), pathLen: 0 };
+  // Inline: as many LED cells as fit at the chip's right end, the last one "+N" when they do not all fit.
+  const cells = Math.max(1, Math.floor((chip.w - 14 - 56) / PITCH));
+  const slots = lv.inline ? Math.min(n, cells) : Math.min(n, lv.cap), shown = slots < n ? Math.max(0, slots - 1) : n;
+  chip.h = chipH(slots, lv);
+  const cy = chip.y + (lv.inline ? chip.h : TITLE_H) / 2, jog = kind === 'chip' && w.rank !== 0 ? 8 : 0;
+  const branch = kind === 'chip' ? (w.missing ? '! ' : '') + (w.rank === 0 ? 'main' : w.label) : '';
+  const label = branch ? fitText(branch, wide ? labelW : chip.w - 4) : '';
+  const lx0 = chip.x + chip.w - 4 - (shown + (shown < n ? 1 : 0)) * PITCH;
+  const room = (lv.inline ? lx0 - 4 - chip.x : chip.w) - 18, titleA = kind === 'chip' ? fitText(w.repo, room) : fitText('no worktree', room);
+  const rest = room - textWidth(titleA), tail = kind === 'chip' && w.name !== w.repo ? ' · ' + w.name : '';
+  const titleB = tail && rest >= textWidth(' · ab…') ? fitText(tail, rest) : '';
+  const y0 = chip.y + TITLE_H + 3, rows = agents.slice(0, shown).map((a, i) => {
+    if (lv.inline) {
+      const lx = lx0 + i * PITCH;
+      return { kind: 'led', entry: a, x: lx, y: chip.y, w: PITCH, h: chip.h, cx: lx + 6, cy, letter: LETTER[a.stage] || 'B',
+        letterX: lx + 12, nameX: lx + PITCH, name: '', right: '', rightX: lx + PITCH };
+    }
+    const ry = y0 + i * lv.row, right = rightOf(a), rightX = chip.x + chip.w - 8, nameX = chip.x + 32;
+    return { kind: 'led', entry: a, x: chip.x, y: ry, w: chip.w, h: lv.row, cx: chip.x + 12, cy: ry + lv.row / 2,
+      letter: LETTER[a.stage] || 'B', letterX: chip.x + 20, nameX, name: fitText(a.name, rightX - textWidth(right) - 8 - nameX), right, rightX };
+  });
+  const more = n - shown, rowsMore = !more ? null : lv.inline ? { n: more, text: '+' + more, x: lx0 + shown * PITCH + 2, cy }
+    : { n: more, text: '+' + more + ' agents', x: chip.x + 32, cy: y0 + shown * lv.row + lv.row / 2 };
+  return { kind, entry: w, x: colX, y, w: cw, h: top + chip.h + 2, sx, jog, cy, tapY: cy - jog, chip, label, inline: !!lv.inline,
+    labelX: wide ? sx + 16 : chip.x + 2, labelY: wide ? cy - 7 : y + 7, titleA, titleB, titleBX: chip.x + 9 + textWidth(titleA), titleY: cy,
+    rows, rowsMore, hot: kind === 'chip' && hot(w), pathLen: 0, sepY: lv.inline ? -1 : chip.y + TITLE_H + 1 };
 }
-
-function padText(w, room, known) {
-  const base = (w.missing ? '! ' : '') + w.label;
-  if (!known) return fitText(base, room);
-  const suffix = 'no agent · ' + ageText(w.ageS), full = base + ' · ' + suffix;
+function idleText(w, room) {
+  const base = (w.missing ? '! ' : '') + w.label, suffix = (w.orphan ? 'no agent · ' : '') + ageText(w.ageS), full = base + ' · ' + suffix;
   if (textWidth(full) <= room) return full;
   if (textWidth(suffix) + 40 <= room) return fitText(base, room - textWidth(' · ' + suffix)) + ' · ' + suffix;
-  return fitText(suffix, room);
+  return fitText(full, room);
 }
 
-// Places one board. budget limits its height (overflow): traces, then pads, that do not fit are counted as +N.
-function placeSection(x, colX, y, cw, lv, wide, heights, budget, gapExtra) {
-  const s = { machine: x, x: colX, y, w: cw, h: 0, hdr: lv.hdr, rows: [], pads: [], loose: [], note: null, more: 0, moreText: '', moreX: 0,
-    stamp: null, name: '', nameX: colX + 32, stats: '', statsX: 0, looseMore: 0, looseMoreText: '', looseMoreX: 0, hatch: null, extra: 0 };
-  const limit = y + budget - lv.bot;
-  let yy = y + lv.hdr + ROW0;
+const activity = agents => agents.reduce((n, a) => n + (a.mood === 'busy' ? 2 : a.mood === 'wait' ? 3 : 0.3), 0);
+// Which chips (worktrees, and 'loose') fit in `room`, most active first; an empty main checkout comes last.
+function choose(x, lv, cw, wide, room) {
+  const cands = [...x.chips.map(w => [w, w.linked]), ...(x.loose.length ? [['loose', x.loose]] : [])]
+    .map(([key, agents], i) => ({ key, i, score: activity(agents), h: chipGeom(key === 'loose' ? 'loose' : 'chip', key === 'loose' ? null : key, agents, 0, 0, cw, lv, wide).h + lv.gap }))
+    .sort((a, b) => b.score - a.score || a.i - b.i);
+  const out = new Set();
+  for (const c of cands) if (c.h <= room) { out.add(c.key); room -= c.h; }
+  return out;
+}
+// Places one board. budget limits its height (overflow): blocks that do not fit are counted in the header as "+N more".
+function placeBoard(x, colX, y, cw, lv, wide, budget) {
+  const s = { machine: x, x: colX, y, w: cw, h: 0, hdr: HDR, chips: [], loose: null, idle: [], idleMore: null, note: null, more: 0,
+    moreText: '', moreX: 0, stamp: null, name: '', nameX: colX + 32, stats: '', statsX: 0 };
+  const limit = y + budget - BOT;
+  let yy = y + HDR + ROW0, full = false;
+  const fits = h => { if (!full && yy + h <= limit) return true; full = true; return false; };
   const note = noteOf(x);
-  if (note) { const lines = wrapText(note, cw - 30); s.note = { x: colX + 22, y: yy, w: cw - 28, h: lines.length * LINE_H, lines }; yy += s.note.h + 2; }
-  let full = false;
-  for (const w of x.rows) {
-    const h = heights.get(w);
-    if (full || yy + h > limit) { full = true; s.more++; continue; }
-    s.rows.push(rowGeom(w, colX, yy, cw, h, wide)); yy += h + lv.gap + gapExtra;
+  if (note) {
+    const lines = wrapText(note, cw - 30), h = lines.length * LINE_H;
+    if (fits(h)) { s.note = { x: colX + 22, y: yy, w: cw - 28, h, lines }; yy += h + 2; }
   }
-  if (x.pads.length) {
-    const per = padsPer(cw, wide), pw = (cw - 28 - (per - 1) * 6) / per, known = x.linksReported;
-    x.pads.forEach((w, j) => {
-      const r = Math.floor(j / per), c = j % per, py = yy + r * (lv.pad + lv.padGap);
-      if (full || py + lv.pad > limit) { full = true; s.more++; return; }
-      s.pads.push({ kind: 'pad', entry: w, x: colX + 22 + c * (pw + 6), y: py, w: pw, h: lv.pad, gridCol: c, orphan: w.orphan,
-        text: padText(w, pw - 14, known) });
-    });
-    if (s.pads.length) {
-      const last = s.pads[s.pads.length - 1];
-      yy = last.y + lv.pad + lv.padGap;
-      if (s.pads[0].orphan) s.hatch = { x: colX + 16, y: s.pads[0].y - 2, w: cw - 18, h: last.y + last.h - s.pads[0].y + 4 };
-    }
+  // With a budget (overflow), the most active chips are chosen first; the chosen ones are still drawn in kind order.
+  const chosen = budget === Infinity ? null : choose(x, lv, cw, wide, limit - yy);
+  for (const w of x.chips) {
+    if (chosen && !chosen.has(w)) { s.more++; continue; }
+    const c = chipGeom('chip', w, w.linked, colX, yy, cw, lv, wide);
+    if (!fits(c.h)) { s.more++; continue; }
+    s.chips.push(c); yy += c.h + lv.gap;
   }
-  s.h = Math.min(budget, yy - y + lv.bot);
-  // Header: name, then counts, loose LEDs right-aligned before the hidden count and the stale stamp.
+  if (x.loose.length && (!chosen || chosen.has('loose'))) {
+    const c = chipGeom('loose', null, x.loose, colX, yy, cw, lv, wide);
+    if (fits(c.h)) { s.loose = c; yy += c.h + lv.gap; }
+  }
+  const known = x.linksReported, rowX = colX + 22, rowW = cw - 28;
+  const shown = x.idle.length > lv.idle + 1 ? lv.idle : x.idle.length;
+  for (const w of x.idle.slice(0, shown)) {
+    if (!fits(lv.pad)) { s.more++; continue; }
+    s.idle.push({ kind: 'pad', entry: w, x: rowX, y: yy, w: rowW, h: lv.pad, cy: yy + lv.pad / 2, orphan: w.orphan, text: idleText(w, rowW - 14) });
+    yy += lv.pad + IDLE_GAP;
+  }
+  const rest = x.idle.length - shown;
+  if (rest) {
+    if (fits(lv.pad)) {
+      s.idleMore = { kind: 'padmore', x: rowX, y: yy, w: rowW, h: lv.pad, cy: yy + lv.pad / 2, n: rest,
+        text: fitText('+' + rest + (known ? ' idle worktrees' : ' worktrees'), rowW - 14) };
+      yy += lv.pad + IDLE_GAP;
+    } else s.more += rest;
+  }
+  const blocks = [...s.chips, ...(s.loose ? [s.loose] : []), ...s.idle, ...(s.idleMore ? [s.idleMore] : []), ...(s.note ? [s.note] : [])];
+  s.h = Math.max(HDR, ...blocks.map(b => b.y + b.h - y)) + BOT;
+  // Header: the name, then the counts; the stale stamp and the hidden count on the right.
   s.name = fitText(x.name.toUpperCase(), Math.max(40, cw * 0.4));
   let right = colX + cw - 6;
-  if (x.stale) { const sw = textWidth('STALE') + 10; s.stamp = { x: right - sw, y: y + (lv.hdr - LINE_H) / 2, w: sw, h: LINE_H }; right -= sw + 6; }
-  if (s.more) { s.moreText = '+' + s.more; s.moreX = right - textWidth(s.moreText); right = s.moreX - 6; }
+  if (x.stale) { const sw = textWidth('STALE') + 10; s.stamp = { x: right - sw, y: y + (HDR - LINE_H) / 2, w: sw, h: LINE_H }; right -= sw + 6; }
+  if (s.more) { s.moreText = '+' + s.more + ' more'; s.moreX = right - textWidth(s.moreText); right = s.moreX - 6; }
   s.statsX = s.nameX + textWidth(s.name) + 8;
-  const maxLoose = Math.max(0, Math.floor((right - s.statsX - 40) / PITCH)), n = x.loose.length;
-  const shown = n <= maxLoose ? n : Math.max(0, maxLoose - 1);
-  s.looseMore = n - shown;
-  const x0 = right - (shown + (s.looseMore ? 1 : 0)) * PITCH, ledH = Math.min(22, lv.hdr);
-  s.loose = x.loose.slice(0, shown).map((a, i) => ({ kind: 'led', entry: a, x: x0 + i * PITCH, y: y + (lv.hdr - ledH) / 2, w: PITCH, h: ledH,
-    cx: x0 + i * PITCH + 6, cy: y + lv.hdr / 2, letter: LETTER[a.stage] || 'B' }));
-  if (s.looseMore) { s.looseMoreText = '+' + s.looseMore; s.looseMoreX = x0 + shown * PITCH + 2; }
-  const c = x.counts, room = x0 - 4 - s.statsX;
+  const c = x.counts, room = right - s.statsX;
   const parts = [c.busy && c.busy + ' busy', c.wait && c.wait + ' wait', c.idle && c.idle + ' idle', c.off && c.off + ' off'].filter(Boolean);
   let stats = parts.join(' · ');
   for (const alt of [c.busy + 'b ' + c.wait + 'w ' + c.idle + 'i · ' + c.off + ' off', c.busy + 'b ' + c.wait + 'w ' + c.idle + 'i', c.busy + 'b ' + c.wait + 'w']) {
@@ -154,9 +165,10 @@ function placeSection(x, colX, y, cw, lv, wide, heights, budget, gapExtra) {
   return s;
 }
 
-function operator(model, W) {
+function operator(model, W, strip) {
   const w = W >= 560 ? Math.min(500, Math.round(W * 0.44)) : W - 12 - 66, x = W - 6 - w, list = model.waiting;
-  const op = { x, y: 4, w, h: 38, lit: list.length > 0, title: '', sub: '', tags: [], more: null };
+  const op = { x, y: 4, w, h: strip.op, lit: list.length > 0, title: '', sub: '', tags: [], more: null, titleY: 0, subY: 0, lampY: 0 };
+  op.titleY = op.y + (strip.tags - 9); op.subY = op.y + strip.tags + 7; op.lampY = op.y + strip.op / 2;
   const maxX = x + w - 8, tx = x + 30;
   op.title = fitText(op.lit ? 'AWAITING OPERATOR · ' + list.length : 'OPERATOR · CLEAR', maxX - tx);
   op.sub = op.lit ? '' : fitText('no approval waits', maxX - tx);
@@ -166,91 +178,92 @@ function operator(model, W) {
     let text = list[i].name, tw = textWidth(text) + 10;
     if (cx + tw + restW > maxX) {
       if (i === 0) { text = fitText(list[i].name, maxX - cx - restW - 10); tw = textWidth(text) + 10; }
-      else { op.more = { x: cx, y: op.y + 19, w: restW - 4, h: 15, text: '+' + (list.length - i) }; break; }
+      else { op.more = { x: cx, y: op.y + strip.tags, w: restW - 4, h: 14, text: '+' + (list.length - i) }; break; }
     }
-    if (!text) { op.more = { x: cx, y: op.y + 19, w: restW - 4, h: 15, text: '+' + (list.length - i) }; break; }
-    op.tags.push({ kind: 'tag', entry: list[i], x: cx, y: op.y + 19, w: tw, h: 15, text }); cx += tw + 4;
+    if (!text) { op.more = { x: cx, y: op.y + strip.tags, w: restW - 4, h: 14, text: '+' + (list.length - i) }; break; }
+    op.tags.push({ kind: 'tag', entry: list[i], x: cx, y: op.y + strip.tags, w: tw, h: 14, text }); cx += tw + 4;
   }
   return op;
 }
 
+// Busiest first, but the order holds: a board moves ahead of its neighbour only when clearly busier.
+function boardOrder(xs, prev) {
+  const byId = new Map(xs.map(x => [x.id, x])), wt = id => weightOf(byId.get(id));
+  const fresh = xs.map((x, i) => [x.id, i]).sort((a, b) => wt(b[0]) - wt(a[0]) || a[1] - b[1]).map(([id]) => id);
+  if (!prev?.order) return fresh;
+  const order = [...prev.order.filter(id => byId.has(id)), ...fresh.filter(id => !prev.order.includes(id))];
+  for (let moved = true, guard = 0; moved && guard < order.length * order.length; guard++) {
+    moved = false;
+    for (let i = 1; i < order.length; i++) {
+      if (wt(order[i]) > wt(order[i - 1]) + MARGIN) { [order[i - 1], order[i]] = [order[i], order[i - 1]]; moved = true; }
+    }
+  }
+  return order;
+}
+
+// Boards go, in order, to the shortest column. Returns the column heights (with gaps) and each board's column.
+function masonry(heights, cols) {
+  const ys = Array(cols).fill(0), at = heights.map(h => { const k = ys.indexOf(Math.min(...ys)); ys[k] += h + SGAP; return k; });
+  return { max: Math.max(0, ...ys) - SGAP, at };
+}
+
 export function layoutCircuit(model, width, height, prev) {
   const W = Math.max(0, width), H = Math.max(0, height), compact = W < 520, legend = legendRows(CIRCUIT_LEGEND, W);
-  const xs = model.machines, n = xs.length, maxC = Math.max(1, Math.min(n || 1, Math.floor((W - 12 + 8) / (170 + 8))));
+  const strip = compact ? STRIP.compact : STRIP.wide, TOP = strip.top;
+  const n = model.machines.length, byId = new Map(model.machines.map(x => [x.id, x]));
+  const order = boardOrder(model.machines, prev), xs = order.map(id => byId.get(id));
+  const cols = Math.max(1, Math.min(n || 1, MAX_COLS, compact ? 1 : Math.floor((W - 12 + CGAP) / (MIN_COL + CGAP))));
+  const cw = (W - 12 - CGAP * (cols - 1)) / cols, wide = cw >= MIN_COL, colX = k => 6 + k * (cw + CGAP);
   let avail = H - TOP - legend.h - 2;
-  const candidates = [];
-  if (n) for (let li = 0; li < LV.length; li++) for (let c = 1; c <= maxC; c++) {
-    const cw = (W - 12 - 8 * (c - 1)) / c, wide = cw >= 300, lv = LV[li];
-    const part = partition(xs.map(x => needOf(x, lv, cw, wide)), c, lv.sgap);
-    const score = part.max <= avail ? li * 10000 + (wide ? 0 : 1000) + Math.abs(cw - 400) + 220 * (avail - part.max) / avail
-      : 1e6 + part.max - avail + li;
-    candidates.push({ c, li, cw, wide, part, score });
-  }
-  let pick = candidates.reduce((a, b) => !a || b.score < a.score ? b : a, null);
-  // Hysteresis: keep the current arrangement unless another is clearly better, so boards do not reshuffle on a status flip.
-  const kept = prev && prev.width === W && prev.height === H && prev.pick ? candidates.find(c => c.c === prev.pick.c && c.li === prev.pick.li) : null;
-  if (kept && kept.score < 1e6 && kept.score - pick.score < 90) pick = kept;
-  const sections = [], columns = [];
+  const sections = [];
   let moreMachines = 0;
-  if (pick && pick.score < 1e6) {
-    const { c, cw, wide, li } = pick, lv = LV[li], roomy = wide ? LV[0].wide : LV[0].stk;
-    pick.part.groups.forEach(([a, b], k) => {
-      const colX = 6 + k * (cw + 8), group = xs.slice(a, b), heights = new Map();
-      let slack = avail - pick.part.hs[k];
-      const rows = group.flatMap(x => x.rows);
-      for (const w of rows) heights.set(w, rowBase(w, lv, wide));
-      // Attention first: spare height goes to the busiest traces, then quiet ones, up to the roomiest density.
-      for (const pass of [true, false]) {
-        const grow = rows.filter(w => hot(w) === pass && heights.get(w) < roomy[pass ? 'hot' : 'warm']);
-        const total = grow.reduce((t, w) => t + (pass ? weight(w) + 0.5 : 1), 0);
-        if (!total || slack <= 1) continue;
-        let used = 0;
-        for (const w of grow) {
-          const add = Math.min(roomy[pass ? 'hot' : 'warm'] - heights.get(w), slack * (pass ? weight(w) + 0.5 : 1) / total);
-          heights.set(w, heights.get(w) + add); used += add;
-        }
-        slack -= used;
-      }
-      const gaps = rows.length, eg = gaps ? Math.max(0, Math.min(12, slack / (gaps + 2))) : 0;
-      slack -= eg * gaps;
-      const extra = Math.max(0, slack) / group.length;
-      let y = TOP;
-      for (const x of group) {
-        const s = placeSection(x, colX, y, cw, lv, wide, heights, Infinity, eg);
-        s.extra = extra; s.h += extra; sections.push(s); y += s.h + lv.sgap;
-      }
-      columns.push({ x: colX + 10, top: BUS_Y, bottom: TOP });
-    });
+  // Every board starts at the compact chip; then, busiest first, each takes the roomiest level that still fits.
+  const need = xs.map(x => LV.map(lv => placeBoard(x, 0, 0, cw, lv, wide, Infinity).h));
+  const levels = xs.map(() => INLINE), fitsAll = () => masonry(levels.map((li, i) => need[i][li]), cols).max <= avail;
+  const fits = n > 0 && fitsAll();
+  if (fits) for (let i = 0; i < n; i++) for (let li = 0; li < INLINE; li++) {
+    levels[i] = li;
+    if (fitsAll()) break;
+    levels[i] = INLINE;
+  }
+  if (fits) {
+    const { at } = masonry(levels.map((li, i) => need[i][li]), cols), ys = Array(cols).fill(TOP);
+    xs.forEach((x, i) => { const k = at[i], s = placeBoard(x, colX(k), ys[k], cw, LV[levels[i]], wide, Infinity); s.level = levels[i]; sections.push(s); ys[k] += s.h + SGAP; });
   } else if (n) {
-    // Overflow: the densest level and most columns; each board gets an even share, and what does not fit becomes +N.
-    avail -= 16;
-    const c = maxC, cw = (W - 12 - 8 * (c - 1)) / c, wide = cw >= 300, lv = LV[LV.length - 1];
-    pick = { c, li: LV.length - 1, overflow: true };
-    const minH = lv.hdr + ROW0 + 2 * LINE_H + 2 + lv.bot, share = Math.max(minH, avail / Math.ceil(n / c) - lv.sgap);
-    const heights = new Map(xs.flatMap(x => x.rows.map(w => [w, rowBase(w, lv, wide)])));
-    let k = 0, y = TOP;
-    for (const x of xs) {
-      if (k >= c) { moreMachines++; continue; }
-      if (y + minH > TOP + avail) { k++; y = TOP; if (k >= c) { moreMachines++; continue; } }
-      const s = placeSection(x, 6 + k * (cw + 8), y, cw, lv, wide, heights, Math.min(share, TOP + avail - y), 0);
-      sections.push(s); y += s.h + lv.sgap;
+    // Overflow: boards fill the columns in turn, busiest first; each keeps at least its header (name and counts) and
+    // whatever does not fit becomes "+N more" on the board, or "+N machines".
+    const R = HDR + BOT + SGAP;
+    if (xs.some((_, i) => Math.ceil((i + 1) / cols) * R - SGAP > avail)) avail -= 16;
+    for (let k = 0; k < cols; k++) {
+      const mine = xs.filter((_, i) => i % cols === k), keep = Math.max(0, Math.min(mine.length, Math.floor((avail + SGAP) / R)));
+      moreMachines += mine.length - keep;
+      let y = TOP;
+      mine.slice(0, keep).forEach((x, j) => {
+        // A fair share of what is left; room a board does not use flows on to the boards after it.
+        const left = TOP + avail - y, s = placeBoard(x, colX(k), y, cw, LV[INLINE], wide, Math.max(R - SGAP, left / (keep - j) - SGAP));
+        s.level = INLINE; sections.push(s); y += s.h + SGAP;
+      });
     }
-    for (let j = 0; j <= Math.min(k, c - 1); j++) columns.push({ x: 6 + j * (cw + 8) + 10, top: BUS_Y, bottom: TOP });
   }
-  // Each column's spine drops from the bus to its last tap.
-  for (const s of sections) {
-    const col = columns.find(c => c.x === s.x + 10);
-    if (!col) continue;
-    for (const r of s.rows) col.bottom = Math.max(col.bottom, r.tapY);
-    for (const p of s.pads) if (p.gridCol === 0) col.bottom = Math.max(col.bottom, p.y + p.h / 2);
-    col.bottom = Math.max(col.bottom, s.y + s.hdr / 2);
+  // One spine per column, from the bus to its last tap.
+  const columns = [];
+  for (let k = 0; k < cols; k++) {
+    const mine = sections.filter(s => s.x === colX(k));
+    if (!mine.length) continue;
+    let bottom = TOP;
+    for (const s of mine) {
+      bottom = Math.max(bottom, s.y + s.hdr / 2);
+      for (const c of [...s.chips, ...(s.loose ? [s.loose] : [])]) bottom = Math.max(bottom, c.tapY);
+      for (const r of [...s.idle, ...(s.idleMore ? [s.idleMore] : [])]) bottom = Math.max(bottom, r.cy);
+    }
+    columns.push({ x: colX(k) + 10, top: strip.bus, bottom });
   }
-  for (const s of sections) for (const r of s.rows) r.pathLen = (r.tapY - BUS_Y) + r.jog * Math.SQRT2 + (r.chip.x - r.sx - r.jog);
-  const op = operator(model, W);
-  const items = [...op.tags, ...sections.flatMap(s => [...s.loose, ...s.rows.flatMap(r => [...r.leds, r]), ...s.pads])];
-  return { width: W, height: H, compact, legend, busY: BUS_Y, top: { op, origin: fitText('origin/main', op.x - 16) }, sections, columns, items,
+  for (const s of sections) for (const c of s.chips) c.pathLen = (c.tapY - strip.bus) + c.jog * Math.SQRT2 + (c.chip.x - c.sx - c.jog);
+  const op = operator(model, W, strip);
+  const items = [...op.tags, ...sections.flatMap(s => [...[...s.chips, ...(s.loose ? [s.loose] : [])].flatMap(c => [...c.rows, c]), ...s.idle])];
+  return { width: W, height: H, compact, legend, busY: strip.bus, topY: TOP, bot: BOT, top: { op, origin: fitText('origin/main', op.x - 16) }, sections, columns, items,
     moreMachines, moreText: moreMachines ? fitText('+' + moreMachines + ' machines · keyboard list has all', W - 16) : '',
-    pick: pick ? { c: pick.c, li: pick.li } : null, candidates: candidates.map(({ c, li, score }) => ({ c, li, score })) };
+    order, cols };
 }
 
 export function hitCircuit(G, x, y) {
@@ -258,13 +271,12 @@ export function hitCircuit(G, x, y) {
   if (y >= op.y + 12 && y <= op.y + op.h + 4) for (const t of op.tags) if (x >= t.x - 2 && x <= t.x + t.w + 2) return t.entry;
   for (const s of G.sections) {
     if (x < s.x || x > s.x + s.w || y < s.y || y > s.y + s.h) continue;
-    for (const l of s.loose) if (x >= l.x && x < l.x + l.w && y >= l.y - 2 && y <= l.y + l.h + 2) return l.entry;
-    for (const r of s.rows) {
-      if (y < r.y - 1 || y > r.y + r.h + 1) continue;
-      for (const l of r.leds) if (x >= l.x && x < l.x + l.w && y >= l.y && y <= l.y + l.h) return l.entry;
-      if (x >= r.x + 14) return r.entry;
+    for (const c of [...s.chips, ...(s.loose ? [s.loose] : [])]) {
+      if (y < c.y - 1 || y > c.y + c.h + 1) continue;
+      for (const r of c.rows) if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return r.entry;
+      if (c.kind === 'chip' && x >= c.x + 14) return c.entry;
     }
-    for (const p of s.pads) if (x >= p.x - 2 && x <= p.x + p.w + 2 && y >= p.y - 1 && y <= p.y + p.h + 1) return p.entry;
+    for (const p of s.idle) if (x >= p.x - 2 && x <= p.x + p.w + 2 && y >= p.y - 1 && y <= p.y + p.h + 1) return p.entry;
   }
   return null;
 }
@@ -283,7 +295,7 @@ function dot(g, x, y, r) { g.beginPath(); g.arc(x, y, r, 0, 6.283185307179586); 
 function seg(g, x0, y0, x1, y1) { g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); }
 function box(g, x, y, w, h, r) { g.beginPath(); if (g.roundRect) g.roundRect(x, y, w, h, r); else g.rect(x, y, w, h); }
 function failAge(a, nowMs) { return a.failAt === null ? -1 : nowMs - a.failAt; }
-function drawLed(g, l, color, t, nowMs, reduced, stale) {
+function drawRowLed(g, l, color, t, nowMs, reduced, stale) {
   const a = l.entry, fa = failAge(a, nowMs), failing = fa >= 0 && fa < FAIL_MS, mood = a.mood;
   g.setLineDash(NO_DASH);
   if (failing) {
@@ -291,7 +303,7 @@ function drawLed(g, l, color, t, nowMs, reduced, stale) {
     g.beginPath(); g.arc(l.cx, l.cy, 6, 0, 6.283185307179586); g.stroke();
     g.globalAlpha = 1; g.fillStyle = C.failure; dot(g, l.cx, l.cy, 3.6);
   } else if (mood === 'busy') {
-    g.globalAlpha = stale ? 0.1 : reduced ? 0.25 : 0.2 + 0.08 * Math.sin(t * 3 + l.cx * 0.07); g.fillStyle = color; dot(g, l.cx, l.cy, 8);
+    g.globalAlpha = stale ? 0.1 : reduced ? 0.25 : 0.2 + 0.08 * Math.sin(t * 3 + l.cy * 0.07); g.fillStyle = color; dot(g, l.cx, l.cy, 8);
     g.globalAlpha = stale ? 0.55 : 1; g.fillStyle = color; dot(g, l.cx, l.cy, 3.6);
     g.fillStyle = C.white; g.globalAlpha = 0.85; dot(g, l.cx, l.cy, 1.5);
   } else if (mood === 'wait') {
@@ -304,39 +316,55 @@ function drawLed(g, l, color, t, nowMs, reduced, stale) {
     g.globalAlpha = 1 - arrived / ARRIVE_MS; g.strokeStyle = C.white; g.lineWidth = 1;
     g.beginPath(); g.arc(l.cx, l.cy, 5.6, 0, 6.283185307179586); g.stroke();
   }
-  g.globalAlpha = 1; g.font = BOLD; g.fillStyle = failing ? C.failure : mood === 'busy' ? C.ink : mood === 'wait' ? C.wait : C.dim;
-  g.fillText(l.letter, l.cx + 6, l.cy);
+  g.globalAlpha = stale ? 0.7 : 1; g.font = BOLD; g.fillStyle = failing ? C.failure : mood === 'busy' ? C.ink : mood === 'wait' ? C.wait : C.dim;
+  g.fillText(l.letter, l.letterX, l.cy);
+  g.font = FONT; g.fillStyle = mood === 'idle' ? C.dim : C.ink;
+  if (l.name) g.fillText(l.name, l.nameX, l.cy);
+  if (l.right) {
+    g.textAlign = 'right'; g.fillStyle = failing ? C.failure : mood === 'busy' ? color : mood === 'wait' ? C.wait : C.faint;
+    g.fillText(l.right, l.rightX, l.cy); g.textAlign = 'left';
+  }
 }
-function drawRow(g, r, color, stale, t, nowMs, reduced) {
-  const c = r.chip;
-  g.lineCap = 'round'; g.lineJoin = 'round'; g.setLineDash(NO_DASH);
-  if (r.hot) { g.strokeStyle = color; g.globalAlpha = 0.18; g.lineWidth = 5; g.beginPath(); g.moveTo(r.sx, r.tapY); if (r.jog) g.lineTo(r.sx + r.jog, r.cy); g.lineTo(c.x, r.cy); g.stroke(); }
-  g.globalAlpha = r.hot ? 0.95 : 0.9; g.strokeStyle = r.hot ? color : C.faint; g.lineWidth = r.hot ? 2 : 1;
+function drawChip(g, r, color, stale, t, nowMs, reduced) {
+  const c = r.chip, loose = r.kind === 'loose', lit = r.hot;
+  g.lineCap = 'round'; g.lineJoin = 'round'; g.setLineDash(loose ? DASH : NO_DASH);
+  if (lit) { g.strokeStyle = color; g.globalAlpha = 0.18; g.lineWidth = 5; g.beginPath(); g.moveTo(r.sx, r.tapY); if (r.jog) g.lineTo(r.sx + r.jog, r.cy); g.lineTo(c.x, r.cy); g.stroke(); }
+  g.globalAlpha = lit ? 0.95 : 0.9; g.strokeStyle = lit ? color : C.faint; g.lineWidth = lit ? 2 : 1;
   g.beginPath(); g.moveTo(r.sx, r.tapY); if (r.jog) g.lineTo(r.sx + r.jog, r.cy); g.lineTo(c.x, r.cy); g.stroke();
-  g.globalAlpha = 1; g.fillStyle = r.hot ? color : C.faint; dot(g, r.sx, r.tapY, r.hot ? 2.6 : 2);
+  g.setLineDash(NO_DASH);
+  g.globalAlpha = 1; g.fillStyle = lit ? color : C.faint; dot(g, r.sx, r.tapY, lit ? 2.6 : 2);
   g.font = FONT;
-  if (r.mode !== 2 && r.label) { g.fillStyle = r.entry.missing ? C.failure : r.hot ? color : C.dim; g.fillText(r.label, r.labelX, r.labelY); }
+  if (r.label) { g.fillStyle = r.entry.missing ? C.failure : lit ? color : C.dim; g.fillText(r.label, r.labelX, r.labelY); }
   g.fillStyle = K.chip; box(g, c.x, c.y, c.w, c.h, 3); g.fill();
-  g.lineWidth = 1; g.strokeStyle = r.entry.missing ? C.failure : r.hot ? color : K.quiet; g.globalAlpha = r.hot ? 0.75 : 1; g.stroke();
+  g.setLineDash(loose ? DASH : NO_DASH); g.lineWidth = 1;
+  g.strokeStyle = !loose && r.entry.missing ? C.failure : lit ? color : K.quiet; g.globalAlpha = lit ? 0.75 : 1; g.stroke(); g.setLineDash(NO_DASH);
   // A failed tool on this chip: a red outline that fades.
   let worst = -1;
-  for (let i = 0; i < r.entry.linked.length; i++) {
-    const fa = failAge(r.entry.linked[i], nowMs);
+  for (let i = 0; i < r.rows.length; i++) {
+    const fa = failAge(r.rows[i].entry, nowMs);
     if (fa >= 0 && fa < FAIL_MS && (worst < 0 || fa < worst)) worst = fa;
   }
   if (worst >= 0) { g.globalAlpha = reduced ? 0.9 : 1 - worst / FAIL_MS; g.strokeStyle = C.failure; g.lineWidth = 2; box(g, c.x, c.y, c.w, c.h, 3); g.stroke(); }
-  g.globalAlpha = r.hot ? 0.5 : 0.9; g.fillStyle = r.hot ? color : K.quiet; g.beginPath();
-  for (let px = c.x + 8; px < c.x + c.w - 8; px += 8) { g.rect(px, c.y - 2, 3, 2); g.rect(px, c.y + c.h, 3, 2); }
-  g.fill(); g.globalAlpha = stale ? 0.7 : 1;
-  for (let i = 0; i < r.lines.length; i++) {
-    const line = r.lines[i];
-    g.font = line.bold ? BOLD : FONT;
-    g.fillStyle = r.mode === 2 && r.entry.missing ? C.failure : line.bold || r.hot ? C.ink : C.dim;
-    g.fillText(line.text, r.textX, line.y);
+  if (!loose) {
+    g.globalAlpha = lit ? 0.5 : 0.9; g.fillStyle = lit ? color : K.quiet; g.beginPath();
+    for (let px = c.x + 8; px < c.x + c.w - 8; px += 8) { g.rect(px, c.y - 2, 3, 2); g.rect(px, c.y + c.h, 3, 2); }
+    g.fill();
   }
-  for (let i = 0; i < r.leds.length; i++) drawLed(g, r.leds[i], color, t, nowMs, reduced, stale);
-  if (r.moreText) { g.globalAlpha = 1; g.font = FONT; g.fillStyle = C.dim; g.fillText(r.moreText, r.moreX, r.cy); }
+  g.globalAlpha = stale ? 0.7 : 1;
+  g.font = BOLD; g.fillStyle = loose ? C.dim : lit ? C.ink : C.dim; g.fillText(r.titleA, c.x + 9, r.titleY);
+  if (r.titleB) { g.font = FONT; g.fillStyle = C.dim; g.fillText(r.titleB, r.titleBX, r.titleY); }
+  if (r.sepY > 0 && (r.rows.length || r.rowsMore)) { g.globalAlpha = 0.3; g.fillStyle = loose ? C.faint : color; g.fillRect(c.x + 6, r.sepY, c.w - 12, 1); }
+  for (let i = 0; i < r.rows.length; i++) drawRowLed(g, r.rows[i], color, t, nowMs, reduced, stale);
+  if (r.rowsMore) { g.globalAlpha = 1; g.font = FONT; g.fillStyle = C.dim; g.fillText(r.rowsMore.text, r.rowsMore.x, r.rowsMore.cy); }
   g.globalAlpha = 1;
+}
+function drawIdle(g, s, p, more) {
+  g.globalAlpha = s.machine.stale ? 0.55 : 1;
+  g.strokeStyle = C.faint; g.lineWidth = 1; g.setLineDash(DASH); seg(g, s.x + 10, p.cy, p.x, p.cy); g.setLineDash(NO_DASH);
+  g.fillStyle = K.pad; box(g, p.x, p.y, p.w, p.h, 3); g.fill();
+  g.setLineDash(more || p.orphan ? DASH : NO_DASH);
+  g.strokeStyle = !more && p.entry.missing ? C.failure : more ? C.faint : p.orphan ? K.padEdge : K.quiet; g.lineWidth = 1; g.stroke();
+  g.setLineDash(NO_DASH); g.font = FONT; g.fillStyle = !more && p.entry.missing ? C.failure : C.dim; g.fillText(p.text, p.x + 7, p.cy);
 }
 function drawSection(g, s, t, nowMs, reduced) {
   const m = s.machine, color = m.color, st = m.stale;
@@ -345,20 +373,10 @@ function drawSection(g, s, t, nowMs, reduced) {
   g.globalAlpha = st ? 0.25 : 0.4; g.strokeStyle = color; g.stroke();
   g.globalAlpha = st ? 0.05 : 0.1; g.fillStyle = color; g.fillRect(s.x + 1, s.y + 1, s.w - 2, s.hdr - 1);
   g.globalAlpha = st ? 0.2 : 0.35; g.fillRect(s.x + 1, s.y + s.hdr, s.w - 2, 1);
-  if (s.hatch) {
-    const z = s.hatch;
-    g.save(); g.beginPath(); g.rect(z.x, z.y, z.w, z.h); g.clip();
-    g.globalAlpha = 1; g.strokeStyle = K.hatch; g.lineWidth = 1; g.beginPath();
-    for (let x = z.x - z.h; x < z.x + z.w; x += 8) { g.moveTo(x, z.y + z.h); g.lineTo(x + z.h, z.y); }
-    g.stroke(); g.restore();
-  }
   g.globalAlpha = st ? 0.7 : 1; g.fillStyle = color; g.fillRect(s.x + 20, s.y + s.hdr / 2 - 4, 8, 8);
   g.font = BOLD; g.fillText(s.name, s.nameX, s.y + s.hdr / 2);
   g.font = FONT; g.fillStyle = C.dim; if (s.stats) g.fillText(s.stats, s.statsX, s.y + s.hdr / 2);
   g.globalAlpha = 1;
-  for (let i = 0; i < s.loose.length; i++) drawLed(g, s.loose[i], color, t, nowMs, reduced, st);
-  g.font = FONT; g.fillStyle = C.dim;
-  if (s.looseMoreText) g.fillText(s.looseMoreText, s.looseMoreX, s.y + s.hdr / 2);
   if (s.moreText) g.fillText(s.moreText, s.moreX, s.y + s.hdr / 2);
   if (s.stamp) {
     g.strokeStyle = C.failure; g.lineWidth = 1.5; g.strokeRect(s.stamp.x + 0.5, s.stamp.y + 0.5, s.stamp.w - 1, s.stamp.h - 1);
@@ -366,15 +384,10 @@ function drawSection(g, s, t, nowMs, reduced) {
   }
   if (s.note) { g.font = FONT; g.fillStyle = C.dim; for (let j = 0; j < s.note.lines.length; j++) g.fillText(s.note.lines[j], s.note.x, s.note.y + LINE_H / 2 + j * LINE_H); }
   g.globalAlpha = st ? 0.55 : 1;
-  for (let i = 0; i < s.rows.length; i++) drawRow(g, s.rows[i], color, st, t, nowMs, reduced);
-  for (let i = 0; i < s.pads.length; i++) {
-    const p = s.pads[i], cy = p.y + p.h / 2;
-    g.globalAlpha = st ? 0.55 : 1;
-    if (p.gridCol === 0) { g.strokeStyle = C.faint; g.lineWidth = 1; g.setLineDash(DASH); seg(g, s.x + 10, cy, p.x, cy); g.setLineDash(NO_DASH); }
-    g.fillStyle = K.pad; box(g, p.x, p.y, p.w, p.h, 3); g.fill();
-    g.setLineDash(p.orphan ? DASH : NO_DASH); g.strokeStyle = p.entry.missing ? C.failure : p.orphan ? K.padEdge : K.quiet; g.lineWidth = 1; g.stroke();
-    g.setLineDash(NO_DASH); g.font = FONT; g.fillStyle = p.entry.missing ? C.failure : C.dim; g.fillText(p.text, p.x + 7, cy);
-  }
+  for (let i = 0; i < s.chips.length; i++) drawChip(g, s.chips[i], color, st, t, nowMs, reduced);
+  if (s.loose) drawChip(g, s.loose, color, st, t, nowMs, reduced);
+  for (let i = 0; i < s.idle.length; i++) drawIdle(g, s, s.idle[i], false);
+  if (s.idleMore) drawIdle(g, s, s.idleMore, true);
   g.globalAlpha = 1;
 }
 function legendIcon(g, icon, x, y) {
@@ -393,19 +406,23 @@ export function drawCircuit(g, model, G, nowMs, reduced) {
   g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.setLineDash(NO_DASH); g.lineWidth = 1; g.lineDashOffset = 0;
   g.clearRect(0, 0, W, H); g.fillStyle = C.back; g.fillRect(0, 0, W, H);
   g.textBaseline = 'middle'; g.textAlign = 'left'; g.font = FONT;
-  for (let i = 0; i < G.sections.length; i++) drawSection(g, G.sections[i], t, nowMs, reduced);
-  // spines: each column's drop from the MAIN bus
+  // spines: each column's drop from the MAIN bus, behind the boards' traces
   g.lineCap = 'round';
   for (let i = 0; i < G.columns.length; i++) {
     const c = G.columns[i];
     g.globalAlpha = 0.16; g.strokeStyle = K.cyan; g.lineWidth = 6; seg(g, c.x, c.top, c.x, c.bottom);
     g.globalAlpha = 1; g.strokeStyle = K.bus; g.lineWidth = 2.2; seg(g, c.x, c.top, c.x, c.bottom);
+  }
+  for (let i = 0; i < G.sections.length; i++) drawSection(g, G.sections[i], t, nowMs, reduced);
+  for (let i = 0; i < G.columns.length; i++) {
+    const c = G.columns[i];
+    g.globalAlpha = 0.9; g.strokeStyle = K.bus; g.lineWidth = 2.2; seg(g, c.x, c.top, c.x, c.bottom);
     if (!reduced) { g.setLineDash(DASH); g.lineDashOffset = -t * 70; g.strokeStyle = C.white; g.globalAlpha = 0.5; seg(g, c.x, c.top, c.x, c.bottom); g.setLineDash(NO_DASH); g.lineDashOffset = 0; }
     g.globalAlpha = 1; g.fillStyle = K.bus; dot(g, c.x, busY, 4);
   }
   // MAIN along the top edge
-  g.globalAlpha = 1; g.font = MAIN_FONT; g.fillStyle = K.bus; g.fillText('MAIN', 8, 16);
-  if (G.top.origin) { g.font = FONT; g.fillStyle = C.dim; g.fillText(G.top.origin, 8, 32); }
+  g.globalAlpha = 1; g.font = MAIN_FONT; g.fillStyle = K.bus; g.fillText('MAIN', 8, busY - 30);
+  if (G.top.origin) { g.font = FONT; g.fillStyle = C.dim; g.fillText(G.top.origin, 8, busY - 14); }
   g.globalAlpha = 0.2; g.strokeStyle = K.cyan; g.lineWidth = 8; seg(g, 6, busY, W - 6, busY);
   g.globalAlpha = 1; g.strokeStyle = K.bus; g.lineWidth = 3; seg(g, 6, busY, W - 6, busY);
   if (!reduced) { g.setLineDash(DASH); g.lineDashOffset = -t * 90; g.strokeStyle = C.white; g.globalAlpha = 0.7; seg(g, 6, busY, W - 6, busY); g.setLineDash(NO_DASH); g.lineDashOffset = 0; }
@@ -414,8 +431,8 @@ export function drawCircuit(g, model, G, nowMs, reduced) {
   if (op.lit) {
     g.globalAlpha = 0.12 + 0.12 * p; g.fillStyle = C.wait; box(g, op.x, op.y, op.w, op.h, 5); g.fill();
     g.globalAlpha = 1; g.strokeStyle = C.wait; g.lineWidth = 1.5; g.stroke();
-    g.fillStyle = C.wait; dot(g, op.x + 16, op.y + 19, 6);
-    g.font = OP_FONT; g.fillText(op.title, op.x + 30, op.y + 10);
+    g.fillStyle = C.wait; dot(g, op.x + 16, op.lampY, 6);
+    g.font = OP_FONT; g.fillText(op.title, op.x + 30, op.titleY);
     for (let i = 0; i < op.tags.length; i++) {
       const tg = op.tags[i];
       g.fillStyle = K.amberDark; box(g, tg.x, tg.y, tg.w, tg.h, 3); g.fill(); g.strokeStyle = C.review; g.lineWidth = 1; g.stroke();
@@ -424,18 +441,18 @@ export function drawCircuit(g, model, G, nowMs, reduced) {
     if (op.more) { g.font = FONT; g.fillStyle = C.dim; g.fillText(op.more.text, op.more.x + 5, op.more.y + op.more.h / 2); }
   } else {
     g.globalAlpha = 1; g.fillStyle = '#080a12'; box(g, op.x, op.y, op.w, op.h, 5); g.fill(); g.strokeStyle = C.edge; g.lineWidth = 1; g.stroke();
-    g.fillStyle = K.offLamp; dot(g, op.x + 16, op.y + 19, 6);
-    g.font = OP_FONT; g.fillStyle = C.dim; g.fillText(op.title, op.x + 30, op.y + 12);
-    g.font = FONT; g.fillStyle = C.faint; g.fillText(op.sub, op.x + 30, op.y + 28);
+    g.fillStyle = K.offLamp; dot(g, op.x + 16, op.lampY, 6);
+    g.font = OP_FONT; g.fillStyle = C.dim; g.fillText(op.title, op.x + 30, op.titleY);
+    g.font = FONT; g.fillStyle = C.faint; g.fillText(op.sub, op.x + 30, op.subY);
   }
-  // packets: each tool event runs from the bus down the spine and along the trace to its LED
+  // packets: each tool event runs from the bus down the spine and along the trace to its row
   if (!reduced) for (let i = 0; i < G.sections.length; i++) {
     const s = G.sections[i];
     if (s.machine.stale) continue;
-    for (let j = 0; j < s.rows.length; j++) {
-      const r = s.rows[j];
-      for (let k = 0; k < r.leds.length; k++) {
-        const a = r.leds[k].entry, age = a.flareAt === null ? -1 : nowMs - a.flareAt;
+    for (let j = 0; j < s.chips.length; j++) {
+      const r = s.chips[j];
+      for (let k = 0; k < r.rows.length; k++) {
+        const a = r.rows[k].entry, age = a.flareAt === null ? -1 : nowMs - a.flareAt;
         if (age < 0 || age >= PACKET_MS) continue;
         const fa = failAge(a, nowMs), col = fa >= 0 && fa < FAIL_MS ? C.failure : s.machine.color, at = r.pathLen * age / PACKET_MS;
         g.fillStyle = col;
@@ -447,7 +464,7 @@ export function drawCircuit(g, model, G, nowMs, reduced) {
   }
   g.globalAlpha = 1;
   if (G.moreText) { g.font = FONT; g.fillStyle = C.dim; g.fillText(G.moreText, 8, H - G.legend.h - 9); }
-  if (!G.sections.length && !G.moreMachines) { g.font = FONT; g.textAlign = 'center'; g.fillStyle = C.dim; g.fillText('No machines yet', W / 2, TOP + (H - TOP - G.legend.h) / 2); g.textAlign = 'left'; }
+  if (!G.sections.length && !G.moreMachines) { g.font = FONT; g.textAlign = 'center'; g.fillStyle = C.dim; g.fillText('No machines yet', W / 2, G.topY + (H - G.topY - G.legend.h) / 2); g.textAlign = 'left'; }
   const y0 = H - G.legend.h + 2;
   g.globalAlpha = 1; g.strokeStyle = C.edge; g.lineWidth = 1; seg(g, 0, y0 - 1.5, W, y0 - 1.5);
   for (let r = 0; r < G.legend.rows.length; r++) {
@@ -462,6 +479,6 @@ export function drawCircuit(g, model, G, nowMs, reduced) {
 // ---- end draw
 
 export function mount(el, ctx) {
-  return mountView(el, ctx, { id: 'circuit', name: 'Circuit', caption: 'main bus, worktree chips, agent LEDs',
+  return mountView(el, ctx, { id: 'circuit', name: 'Circuit', caption: 'main bus, worktree chips, agent rows',
     build: buildCircuit, layout: layoutCircuit, draw: drawCircuit, hit: hitCircuit });
 }

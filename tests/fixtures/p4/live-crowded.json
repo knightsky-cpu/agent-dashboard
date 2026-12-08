@@ -1,0 +1,3108 @@
+{
+ "live": {
+  "updated": "2026-12-06T10:03:00+00:00",
+  "metrics": {
+   "taken": "2026-12-06T10:03:00+00:00",
+   "alpha": {
+    "ok": true,
+    "cores": 10,
+    "load": [
+     3.1,
+     2.8,
+     2.5
+    ],
+    "mem_total": 34359738368,
+    "mem_used": 17867063951,
+    "mem_used_pct": 52,
+    "mem_note": "from memory status level",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "coordinator",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 346030080,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "claude",
+      "label": "builder-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 356515840,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "claude",
+      "label": "builder-2",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 357564416,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "claude",
+      "label": "reviewer-1",
+      "state": "waiting",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 358612992,
+      "procs": 3,
+      "act": "wait",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "claude",
+      "label": "planning",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 347078656,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     }
+    ],
+    "sys": {
+     "cores": [
+      33.0,
+      40.0,
+      36.0,
+      43.0,
+      39.0,
+      35.0,
+      42.0,
+      38.0,
+      34.0,
+      41.0
+     ],
+     "cpu_pct": 38.0,
+     "net": [
+      130000,
+      45000
+     ],
+     "cpu": {
+      "model": "Example CPU 10-core",
+      "p": 5,
+      "e": 5
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "wired": 2147483648,
+      "compressed": 1073741824,
+      "cached": 3221225472
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "bravo": {
+    "ok": true,
+    "cores": 16,
+    "load": [
+     6.4,
+     6.0,
+     5.6
+    ],
+    "mem_total": 68719476736,
+    "mem_used": 41918880809,
+    "mem_used_pct": 61,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "builder-3",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 380633088,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "claude",
+      "label": "builder-4",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 381681664,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "claude",
+      "label": "builder-5",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 382730240,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "claude",
+      "label": "reviewer-2",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 383778816,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "claude",
+      "label": "reviewer-3",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 384827392,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "codex",
+      "label": "cx-lane-6",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 385875968,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "codex",
+      "label": "cx-lane-7",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 386924544,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     }
+    ],
+    "sys": {
+     "cores": [
+      52.0,
+      59.0,
+      55.0,
+      62.0,
+      58.0,
+      54.0,
+      61.0,
+      57.0,
+      53.0,
+      60.0,
+      56.0,
+      52.0,
+      59.0,
+      55.0,
+      62.0,
+      58.0
+     ],
+     "cpu_pct": 57.0,
+     "net": [
+      136000,
+      48000
+     ],
+     "cpu": {
+      "model": "Example CPU 16-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "charlie": {
+    "ok": true,
+    "cores": 12,
+    "load": [
+     7.2,
+     6.9,
+     6.1
+    ],
+    "mem_total": 34359738368,
+    "mem_used": 22677427323,
+    "mem_used_pct": 66,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "codex",
+      "label": "lane-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 415236096,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "codex",
+      "label": "lane-2",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 314572800,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "codex",
+      "label": "lane-3",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 315621376,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "codex",
+      "label": "lane-4",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 316669952,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "codex",
+      "label": "lane-5",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 317718528,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "agy",
+      "label": "agy-rev-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 318767104,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "agy",
+      "label": "agy-rev-2",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 319815680,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "agy",
+      "label": "gemini-rev",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 320864256,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "claude",
+      "label": "swift-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 321912832,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     }
+    ],
+    "sys": {
+     "cores": [
+      59.0,
+      66.0,
+      62.0,
+      69.0,
+      65.0,
+      61.0,
+      68.0,
+      64.0,
+      60.0,
+      67.0,
+      63.0,
+      59.0
+     ],
+     "cpu_pct": 64.0,
+     "net": [
+      132000,
+      46000
+     ],
+     "cpu": {
+      "model": "Example CPU 12-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "delta": {
+    "ok": true,
+    "cores": 8,
+    "load": [
+     1.4,
+     1.2,
+     1.1
+    ],
+    "mem_total": 17179869184,
+    "mem_used": 5669356831,
+    "mem_used_pct": 33,
+    "mem_note": "from memory status level",
+    "procs": [
+     {
+      "tool": "agy",
+      "label": "agy-reviewer",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 348127232,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "codex",
+      "label": "docs-lane",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 349175808,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null
+     },
+     {
+      "tool": "codex",
+      "label": "theme-lane",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 350224384,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null
+     }
+    ],
+    "sys": {
+     "cores": [
+      13.0,
+      20.0,
+      16.0,
+      23.0,
+      19.0,
+      15.0,
+      22.0,
+      18.0
+     ],
+     "cpu_pct": 18.0,
+     "net": [
+      128000,
+      44000
+     ],
+     "cpu": {
+      "model": "Example CPU 8-core",
+      "p": 4,
+      "e": 4
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "wired": 2147483648,
+      "compressed": 1073741824,
+      "cached": 3221225472
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "echo": {
+    "ok": false,
+    "procs": null
+   }
+  },
+  "machines": [
+   {
+    "id": "alpha",
+    "name": "Alpha",
+    "os": "macOS",
+    "role": "lab machine",
+    "color": "#00e5ff",
+    "host": "example-host",
+    "agents": [
+     {
+      "name": "Coordinator",
+      "kind": "coord",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "Owner",
+      "kind": "human",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent.",
+      "match": false
+     },
+     {
+      "name": "builder-1",
+      "kind": "build",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "builder-2",
+      "kind": "build",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "reviewer-1",
+      "kind": "verify",
+      "status": "wait",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "planning",
+      "kind": "plan",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     }
+    ]
+   },
+   {
+    "id": "bravo",
+    "name": "Bravo",
+    "os": "Linux",
+    "role": "lab machine",
+    "color": "#ff2bd6",
+    "host": "example-host",
+    "agents": [
+     {
+      "name": "builder-3",
+      "kind": "build",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "builder-4",
+      "kind": "build",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "builder-5",
+      "kind": "build",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "reviewer-2",
+      "kind": "verify",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "reviewer-3",
+      "kind": "verify",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "cx-lane-6",
+      "kind": "codex",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "cx-lane-7",
+      "kind": "codex",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "merger",
+      "kind": "merge",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     }
+    ]
+   },
+   {
+    "id": "charlie",
+    "name": "Charlie",
+    "os": "Linux",
+    "role": "lab machine",
+    "color": "#a6ff00",
+    "host": "example-host",
+    "agents": [
+     {
+      "name": "lane-1",
+      "kind": "codex",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "lane-2",
+      "kind": "codex",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "lane-3",
+      "kind": "codex",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "lane-4",
+      "kind": "codex",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "lane-5",
+      "kind": "codex",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "agy-rev-1",
+      "kind": "agy",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "agy-rev-2",
+      "kind": "agy",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "gemini-rev",
+      "kind": "agy",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "swift-1",
+      "kind": "build",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "harness",
+      "kind": "coord",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     }
+    ]
+   },
+   {
+    "id": "delta",
+    "name": "Delta",
+    "os": "macOS",
+    "role": "lab machine",
+    "color": "#9d7bff",
+    "host": "example-host",
+    "agents": [
+     {
+      "name": "agy-reviewer",
+      "kind": "agy",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "docs-lane",
+      "kind": "codex",
+      "status": "idle",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "theme-lane",
+      "kind": "codex",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     }
+    ]
+   },
+   {
+    "id": "echo",
+    "name": "Echo",
+    "os": "Linux",
+    "role": "lab machine",
+    "color": "#ff5a6e",
+    "host": "example-host",
+    "agents": [
+     {
+      "name": "builder-8",
+      "kind": "build",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     },
+     {
+      "name": "lane-9",
+      "kind": "codex",
+      "status": "busy",
+      "title": "Lane work",
+      "desc": "Invented agent."
+     }
+    ]
+   }
+  ],
+  "network": {
+   "name": "Lab switch",
+   "sub": "synthetic fixture",
+   "phrase": "the lab network"
+  },
+  "source": "Synthetic fixture records."
+ },
+ "snapshot": {
+  "last_id": 13,
+  "store_id": "c40dded0c0ffee42",
+  "hosts": {
+   "alpha": {
+    "machine_id": "alpha",
+    "last_seq": 5,
+    "stale": false,
+    "stale_since": null,
+    "offset_s": 0.0,
+    "sample_fresh": true,
+    "latest_sample": {
+     "ok": true,
+     "cores": 10,
+     "load": [
+      3.1,
+      2.8,
+      2.5
+     ],
+     "mem_total": 34359738368,
+     "mem_used": 17867063951,
+     "mem_used_pct": 52,
+     "mem_note": "from memory status level",
+     "procs": [
+      {
+       "tool": "claude",
+       "label": "coordinator",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 346030080,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        4201
+       ],
+       "wt": "a10000000000"
+      },
+      {
+       "tool": "claude",
+       "label": "builder-1",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 356515840,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        4211
+       ],
+       "wt": "a10000000001"
+      },
+      {
+       "tool": "claude",
+       "label": "builder-2",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 357564416,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        4212
+       ],
+       "wt": "a10000000001"
+      },
+      {
+       "tool": "claude",
+       "label": "reviewer-1",
+       "state": "waiting",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 358612992,
+       "procs": 3,
+       "act": "wait",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        4213
+       ],
+       "wt": "a10000000002"
+      },
+      {
+       "tool": "claude",
+       "label": "planning",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 347078656,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        4202
+       ],
+       "wt": null
+      }
+     ],
+     "sys": {
+      "cores": [
+       33.0,
+       40.0,
+       36.0,
+       43.0,
+       39.0,
+       35.0,
+       42.0,
+       38.0,
+       34.0,
+       41.0
+      ],
+      "cpu_pct": 38.0,
+      "net": [
+       130000,
+       45000
+      ],
+      "cpu": {
+       "model": "Example CPU 10-core",
+       "p": 5,
+       "e": 5
+      },
+      "gpus": [
+       {
+        "name": "Example GPU",
+        "pct": 9.0,
+        "mem": 536870912,
+        "mem_total": 8589934592
+       }
+      ],
+      "mem": {
+       "wired": 2147483648,
+       "compressed": 1073741824,
+       "cached": 3221225472
+      },
+      "swap": [
+       0,
+       2147483648
+      ],
+      "disk": [
+       214748364800,
+       1073741824000
+      ],
+      "uptime": 262800
+     }
+    },
+    "worktrees": {
+     "repos": [
+      {
+       "repo": "lab",
+       "worktrees": [
+        {
+         "id": "a10000000000",
+         "name": "lab",
+         "kind": "main",
+         "branch": "main",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796550000.0
+        },
+        {
+         "id": "a10000000001",
+         "name": "lane-holo-polish",
+         "kind": "linked",
+         "branch": "p4/holo-polish",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796551560.0
+        },
+        {
+         "id": "a10000000002",
+         "name": "lane-runlog",
+         "kind": "linked",
+         "branch": "p4/runlog",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796550900.0
+        },
+        {
+         "id": "a10000000003",
+         "name": "lane-account-info",
+         "kind": "linked",
+         "branch": "p4/account-info",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796551500.0
+        },
+        {
+         "id": "a10000000004",
+         "name": "lane-terminal-gw",
+         "kind": "linked",
+         "branch": "p4/terminal-gw",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796549303.0
+        },
+        {
+         "id": "a10000000005",
+         "name": "review-a62",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a1d2c9",
+         "missing": false,
+         "head_mtime": 1796544406.0
+        },
+        {
+         "id": "a10000000006",
+         "name": "lane-hooks",
+         "kind": "linked",
+         "branch": "p4/hooks",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796531509.0
+        },
+        {
+         "id": "a10000000007",
+         "name": "lane-swift-app",
+         "kind": "linked",
+         "branch": "p4/swift-app",
+         "detached": null,
+         "missing": true,
+         "head_mtime": 1796461412.0
+        },
+        {
+         "id": "a10000000008",
+         "name": "review-a65",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a202d2",
+         "missing": false,
+         "head_mtime": 1796351315.0
+        },
+        {
+         "id": "a10000000009",
+         "name": "scratch-06",
+         "kind": "scratch",
+         "branch": "tmp/scratch-06",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1795951218.0
+        },
+        {
+         "id": "a1000000000a",
+         "name": "lane-ring-max",
+         "kind": "linked",
+         "branch": "p4/ring-max",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1795051121.0
+        },
+        {
+         "id": "a1000000000b",
+         "name": "review-a68",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a232db",
+         "missing": false,
+         "head_mtime": 1796550724.0
+        },
+        {
+         "id": "a1000000000c",
+         "name": "lane-orbit-fix",
+         "kind": "linked",
+         "branch": "p4/orbit-fix",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796548527.0
+        },
+        {
+         "id": "a1000000000d",
+         "name": "lane-chip-rows",
+         "kind": "linked",
+         "branch": "p4/chip-rows",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796543630.0
+        },
+        {
+         "id": "a1000000000e",
+         "name": "review-a71",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a262e4",
+         "missing": false,
+         "head_mtime": 1796530733.0
+        },
+        {
+         "id": "a1000000000f",
+         "name": "lane-tap-guard",
+         "kind": "linked",
+         "branch": "p4/tap-guard",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796460636.0
+        },
+        {
+         "id": "a10000000010",
+         "name": "scratch-13",
+         "kind": "scratch",
+         "branch": "tmp/scratch-13",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796350539.0
+        },
+        {
+         "id": "a10000000011",
+         "name": "review-a74",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a292ed",
+         "missing": false,
+         "head_mtime": 1795950442.0
+        },
+        {
+         "id": "a10000000012",
+         "name": "lane-runlog-b",
+         "kind": "linked",
+         "branch": "p4/runlog-b",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1795050345.0
+        },
+        {
+         "id": "a10000000013",
+         "name": "lane-account-info-b",
+         "kind": "linked",
+         "branch": "p4/account-info-b",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796549948.0
+        },
+        {
+         "id": "a10000000014",
+         "name": "review-a77",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a2c2f6",
+         "missing": false,
+         "head_mtime": 1796547751.0
+        },
+        {
+         "id": "a10000000015",
+         "name": "lane-web-fixes-b",
+         "kind": "linked",
+         "branch": "p4/web-fixes-b",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796542854.0
+        },
+        {
+         "id": "a10000000016",
+         "name": "lane-hooks-b",
+         "kind": "linked",
+         "branch": "p4/hooks-b",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796529957.0
+        },
+        {
+         "id": "a10000000017",
+         "name": "review-a80",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a2f2ff",
+         "missing": false,
+         "head_mtime": 1796459860.0
+        },
+        {
+         "id": "a10000000018",
+         "name": "lane-pairing-b",
+         "kind": "linked",
+         "branch": "p4/pairing-b",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796349763.0
+        },
+        {
+         "id": "a10000000019",
+         "name": "lane-collector-b",
+         "kind": "linked",
+         "branch": "p4/collector-b",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1795949666.0
+        },
+        {
+         "id": "a1000000001a",
+         "name": "review-a83",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a32308",
+         "missing": false,
+         "head_mtime": 1795049569.0
+        },
+        {
+         "id": "a1000000001b",
+         "name": "lane-board-rail-b",
+         "kind": "linked",
+         "branch": "p4/board-rail-b",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796549172.0
+        },
+        {
+         "id": "a1000000001c",
+         "name": "lane-orbit-fix-b",
+         "kind": "linked",
+         "branch": "p4/orbit-fix-b",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796546975.0
+        },
+        {
+         "id": "a1000000001d",
+         "name": "review-a86",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a35311",
+         "missing": false,
+         "head_mtime": 1796542078.0
+        },
+        {
+         "id": "a1000000001e",
+         "name": "scratch-27",
+         "kind": "scratch",
+         "branch": "tmp/scratch-27",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796529181.0
+        },
+        {
+         "id": "a1000000001f",
+         "name": "lane-tap-guard-b",
+         "kind": "linked",
+         "branch": "p4/tap-guard-b",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796459084.0
+        },
+        {
+         "id": "a10000000020",
+         "name": "review-a89",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a3831a",
+         "missing": false,
+         "head_mtime": 1796348987.0
+        },
+        {
+         "id": "a10000000021",
+         "name": "lane-holo-polish-c",
+         "kind": "linked",
+         "branch": "p4/holo-polish-c",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1795948890.0
+        },
+        {
+         "id": "a10000000022",
+         "name": "lane-runlog-c",
+         "kind": "linked",
+         "branch": "p4/runlog-c",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1795048793.0
+        },
+        {
+         "id": "a10000000023",
+         "name": "review-a92",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a3b323",
+         "missing": false,
+         "head_mtime": 1796548396.0
+        },
+        {
+         "id": "a10000000024",
+         "name": "lane-terminal-gw-c",
+         "kind": "linked",
+         "branch": "p4/terminal-gw-c",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796546199.0
+        },
+        {
+         "id": "a10000000025",
+         "name": "scratch-34",
+         "kind": "scratch",
+         "branch": "tmp/scratch-34",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796541302.0
+        },
+        {
+         "id": "a10000000026",
+         "name": "review-a95",
+         "kind": "clone",
+         "branch": null,
+         "detached": "0a3e32c",
+         "missing": false,
+         "head_mtime": 1796528405.0
+        },
+        {
+         "id": "a10000000027",
+         "name": "lane-swift-app-c",
+         "kind": "linked",
+         "branch": "p4/swift-app-c",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796458308.0
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "bravo": {
+    "machine_id": "bravo",
+    "last_seq": 3,
+    "stale": false,
+    "stale_since": null,
+    "offset_s": 0.0,
+    "sample_fresh": true,
+    "latest_sample": {
+     "ok": true,
+     "cores": 16,
+     "load": [
+      6.4,
+      6.0,
+      5.6
+     ],
+     "mem_total": 68719476736,
+     "mem_used": 41918880809,
+     "mem_used_pct": 61,
+     "mem_note": "total minus available",
+     "procs": [
+      {
+       "tool": "claude",
+       "label": "builder-3",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 380633088,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        5301
+       ],
+       "wt": "b20000000001"
+      },
+      {
+       "tool": "claude",
+       "label": "builder-4",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 381681664,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        5302
+       ]
+      },
+      {
+       "tool": "claude",
+       "label": "builder-5",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 382730240,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        5303
+       ]
+      },
+      {
+       "tool": "claude",
+       "label": "reviewer-2",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 383778816,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        5304
+       ]
+      },
+      {
+       "tool": "claude",
+       "label": "reviewer-3",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 384827392,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        5305
+       ]
+      },
+      {
+       "tool": "codex",
+       "label": "cx-lane-6",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 385875968,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        5306
+       ],
+       "wt": "b20000000002"
+      },
+      {
+       "tool": "codex",
+       "label": "cx-lane-7",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 386924544,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        5307
+       ]
+      }
+     ],
+     "sys": {
+      "cores": [
+       52.0,
+       59.0,
+       55.0,
+       62.0,
+       58.0,
+       54.0,
+       61.0,
+       57.0,
+       53.0,
+       60.0,
+       56.0,
+       52.0,
+       59.0,
+       55.0,
+       62.0,
+       58.0
+      ],
+      "cpu_pct": 57.0,
+      "net": [
+       136000,
+       48000
+      ],
+      "cpu": {
+       "model": "Example CPU 16-thread",
+       "mhz": 2400,
+       "max_mhz": 4800,
+       "temp": 52.0
+      },
+      "gpus": [
+       {
+        "name": "Example GPU",
+        "pct": 9.0,
+        "mem": 536870912,
+        "mem_total": 8589934592
+       }
+      ],
+      "mem": {
+       "cached": 3221225472,
+       "avail": 6442450944
+      },
+      "swap": [
+       0,
+       2147483648
+      ],
+      "disk": [
+       214748364800,
+       1073741824000
+      ],
+      "uptime": 262800
+     }
+    },
+    "worktrees": {
+     "repos": [
+      {
+       "repo": "lab",
+       "worktrees": [
+        {
+         "id": "b20000000000",
+         "name": "lab",
+         "kind": "main",
+         "branch": "main",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796546400.0
+        },
+        {
+         "id": "b20000000001",
+         "name": "lane-import",
+         "kind": "linked",
+         "branch": "p4/import",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796551200.0
+        },
+        {
+         "id": "b20000000002",
+         "name": "lane-settings",
+         "kind": "linked",
+         "branch": "p4/settings",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796547800.0
+        },
+        {
+         "id": "b20000000003",
+         "name": "lane-search",
+         "kind": "linked",
+         "branch": "p4/search",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796521800.0
+        },
+        {
+         "id": "b20000000004",
+         "name": "lane-cache",
+         "kind": "linked",
+         "branch": "p4/cache",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796461800.0
+        },
+        {
+         "id": "b20000000005",
+         "name": "lane-export",
+         "kind": "linked",
+         "branch": "p4/export",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796151800.0
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "charlie": {
+    "machine_id": "charlie",
+    "last_seq": 2,
+    "stale": false,
+    "stale_since": null,
+    "offset_s": 0.0,
+    "sample_fresh": true,
+    "latest_sample": {
+     "ok": true,
+     "cores": 12,
+     "load": [
+      7.2,
+      6.9,
+      6.1
+     ],
+     "mem_total": 34359738368,
+     "mem_used": 22677427323,
+     "mem_used_pct": 66,
+     "mem_note": "total minus available",
+     "procs": [
+      {
+       "tool": "codex",
+       "label": "lane-1",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 415236096,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        6401
+       ],
+       "wt": "c30000000001"
+      },
+      {
+       "tool": "codex",
+       "label": "lane-2",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 314572800,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        6402
+       ]
+      },
+      {
+       "tool": "codex",
+       "label": "lane-3",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 315621376,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        6403
+       ]
+      },
+      {
+       "tool": "codex",
+       "label": "lane-4",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 316669952,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        6404
+       ]
+      },
+      {
+       "tool": "codex",
+       "label": "lane-5",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 317718528,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        6405
+       ]
+      },
+      {
+       "tool": "agy",
+       "label": "agy-rev-1",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 318767104,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        6406
+       ]
+      },
+      {
+       "tool": "agy",
+       "label": "agy-rev-2",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 319815680,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        6407
+       ]
+      },
+      {
+       "tool": "agy",
+       "label": "gemini-rev",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 320864256,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        6408
+       ]
+      },
+      {
+       "tool": "claude",
+       "label": "swift-1",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 321912832,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        6409
+       ],
+       "wt": "c30000000003"
+      }
+     ],
+     "sys": {
+      "cores": [
+       59.0,
+       66.0,
+       62.0,
+       69.0,
+       65.0,
+       61.0,
+       68.0,
+       64.0,
+       60.0,
+       67.0,
+       63.0,
+       59.0
+      ],
+      "cpu_pct": 64.0,
+      "net": [
+       132000,
+       46000
+      ],
+      "cpu": {
+       "model": "Example CPU 12-thread",
+       "mhz": 2400,
+       "max_mhz": 4800,
+       "temp": 52.0
+      },
+      "gpus": [
+       {
+        "name": "Example GPU",
+        "pct": 9.0,
+        "mem": 536870912,
+        "mem_total": 8589934592
+       }
+      ],
+      "mem": {
+       "cached": 3221225472,
+       "avail": 6442450944
+      },
+      "swap": [
+       0,
+       2147483648
+      ],
+      "disk": [
+       214748364800,
+       1073741824000
+      ],
+      "uptime": 262800
+     }
+    },
+    "worktrees": {
+     "repos": [
+      {
+       "repo": "lab",
+       "worktrees": [
+        {
+         "id": "c30000000000",
+         "name": "lab",
+         "kind": "main",
+         "branch": "main",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796544600.0
+        },
+        {
+         "id": "c30000000001",
+         "name": "lane-c1",
+         "kind": "linked",
+         "branch": "p4/c1-cache",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796550600.0
+        },
+        {
+         "id": "c30000000002",
+         "name": "lane-c2",
+         "kind": "linked",
+         "branch": "p4/c2-search",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796501800.0
+        }
+       ]
+      },
+      {
+       "repo": "tools",
+       "worktrees": [
+        {
+         "id": "c30000000003",
+         "name": "tools",
+         "kind": "main",
+         "branch": "main",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1795651800.0
+        },
+        {
+         "id": "c30000000004",
+         "name": "review-c9",
+         "kind": "clone",
+         "branch": null,
+         "detached": "9c0ffee",
+         "missing": false,
+         "head_mtime": 1796548800.0
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "delta": {
+    "machine_id": "delta",
+    "last_seq": 2,
+    "stale": false,
+    "stale_since": null,
+    "offset_s": 0.0,
+    "sample_fresh": true,
+    "latest_sample": {
+     "ok": true,
+     "cores": 8,
+     "load": [
+      1.4,
+      1.2,
+      1.1
+     ],
+     "mem_total": 17179869184,
+     "mem_used": 5669356831,
+     "mem_used_pct": 33,
+     "mem_note": "from memory status level",
+     "procs": [
+      {
+       "tool": "agy",
+       "label": "agy-reviewer",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 348127232,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        7501
+       ]
+      },
+      {
+       "tool": "codex",
+       "label": "docs-lane",
+       "state": "idle",
+       "n": 1,
+       "up": 3600,
+       "cpu": 0.2,
+       "rss": 349175808,
+       "procs": 3,
+       "act": "idle",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        7502
+       ]
+      },
+      {
+       "tool": "codex",
+       "label": "theme-lane",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 350224384,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        7503
+       ]
+      }
+     ],
+     "sys": {
+      "cores": [
+       13.0,
+       20.0,
+       16.0,
+       23.0,
+       19.0,
+       15.0,
+       22.0,
+       18.0
+      ],
+      "cpu_pct": 18.0,
+      "net": [
+       128000,
+       44000
+      ],
+      "cpu": {
+       "model": "Example CPU 8-core",
+       "p": 4,
+       "e": 4
+      },
+      "gpus": [
+       {
+        "name": "Example GPU",
+        "pct": 9.0,
+        "mem": 536870912,
+        "mem_total": 8589934592
+       }
+      ],
+      "mem": {
+       "wired": 2147483648,
+       "compressed": 1073741824,
+       "cached": 3221225472
+      },
+      "swap": [
+       0,
+       2147483648
+      ],
+      "disk": [
+       214748364800,
+       1073741824000
+      ],
+      "uptime": 262800
+     }
+    },
+    "worktrees": {
+     "repos": [
+      {
+       "repo": "lab",
+       "worktrees": [
+        {
+         "id": "d40000000000",
+         "name": "lab",
+         "kind": "main",
+         "branch": "main",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796548200.0
+        },
+        {
+         "id": "d40000000001",
+         "name": "lane-d1",
+         "kind": "linked",
+         "branch": "p4/d1-docs",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796543800.0
+        },
+        {
+         "id": "d40000000002",
+         "name": "lane-d2",
+         "kind": "linked",
+         "branch": "p4/d2-themes",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796451800.0
+        },
+        {
+         "id": "d40000000003",
+         "name": "review-d4",
+         "kind": "clone",
+         "branch": null,
+         "detached": "d4d4d4d",
+         "missing": false,
+         "head_mtime": 1796551300.0
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "echo": {
+    "machine_id": "echo",
+    "last_seq": 1,
+    "stale": true,
+    "stale_since": 1796550000.0,
+    "offset_s": null,
+    "sample_fresh": false,
+    "latest_sample": {
+     "ok": true,
+     "cores": 8,
+     "load": [
+      1.0,
+      1.1,
+      1.2
+     ],
+     "mem_total": 17179869184,
+     "mem_used": 5153960755,
+     "mem_used_pct": 30,
+     "mem_note": "total minus available",
+     "procs": [
+      {
+       "tool": "claude",
+       "label": "builder-8",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 382730240,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        8601
+       ],
+       "wt": "e50000000001"
+      },
+      {
+       "tool": "codex",
+       "label": "lane-9",
+       "state": "busy",
+       "n": 1,
+       "up": 3600,
+       "cpu": 9.0,
+       "rss": 383778816,
+       "procs": 3,
+       "act": "busy",
+       "act_basis": "observed",
+       "quiet": null,
+       "pids": [
+        8602
+       ],
+       "wt": "e50000000002"
+      }
+     ],
+     "sys": {
+      "cores": [
+       9.0,
+       16.0,
+       12.0,
+       19.0,
+       15.0,
+       11.0,
+       18.0,
+       14.0
+      ],
+      "cpu_pct": 14.0,
+      "net": [
+       128000,
+       44000
+      ],
+      "cpu": {
+       "model": "Example CPU 8-thread",
+       "mhz": 2400,
+       "max_mhz": 4800,
+       "temp": 52.0
+      },
+      "gpus": [
+       {
+        "name": "Example GPU",
+        "pct": 9.0,
+        "mem": 536870912,
+        "mem_total": 8589934592
+       }
+      ],
+      "mem": {
+       "cached": 3221225472,
+       "avail": 6442450944
+      },
+      "swap": [
+       0,
+       2147483648
+      ],
+      "disk": [
+       214748364800,
+       1073741824000
+      ],
+      "uptime": 262800
+     }
+    },
+    "worktrees": {
+     "repos": [
+      {
+       "repo": "lab",
+       "worktrees": [
+        {
+         "id": "e50000000000",
+         "name": "lab",
+         "kind": "main",
+         "branch": "main",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796351800.0
+        },
+        {
+         "id": "e50000000001",
+         "name": "lane-e1",
+         "kind": "linked",
+         "branch": "p4/e1-packaging",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796251800.0
+        },
+        {
+         "id": "e50000000002",
+         "name": "lane-e2",
+         "kind": "linked",
+         "branch": "p4/e2-installer",
+         "detached": null,
+         "missing": false,
+         "head_mtime": 1796151800.0
+        }
+       ]
+      }
+     ]
+    }
+   }
+  }
+ },
+ "events": [
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0021",
+   "boot_id": "00000000-0000-4000-8000-000000000101",
+   "host_seq": 1,
+   "ts": 1796551738.75,
+   "mono": 70005.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 1,
+   "ts_ingest": 1796551740.0
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "bravo",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0022",
+   "boot_id": "00000000-0000-4000-8000-000000000102",
+   "host_seq": 1,
+   "ts": 1796551743.75,
+   "mono": 70010.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 2,
+   "ts_ingest": 1796551745.0
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0023",
+   "boot_id": "00000000-0000-4000-8000-000000000103",
+   "host_seq": 1,
+   "ts": 1796551748.75,
+   "mono": 70015.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 3,
+   "ts_ingest": 1796551750.0
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "delta",
+   "epoch": "dddddddddddddddddddddddddddd0024",
+   "boot_id": "00000000-0000-4000-8000-000000000104",
+   "host_seq": 1,
+   "ts": 1796551753.75,
+   "mono": 70020.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 4,
+   "ts_ingest": 1796551755.0
+  },
+  {
+   "v": 1,
+   "kind": "collector.start",
+   "host_id": "echo",
+   "epoch": "eeeeeeeeeeeeeeeeeeeeeeeeeeee0025",
+   "boot_id": "00000000-0000-4000-8000-000000000105",
+   "host_seq": 1,
+   "ts": 1796551758.75,
+   "mono": 70025.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {
+    "version": "1",
+    "python": "3.9",
+    "os": "Linux"
+   },
+   "id": 5,
+   "ts_ingest": 1796551760.0
+  },
+  {
+   "v": 1,
+   "kind": "host.sample",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0021",
+   "boot_id": "00000000-0000-4000-8000-000000000101",
+   "host_seq": 2,
+   "ts": 1796551763.75,
+   "mono": 70030.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "ok": true,
+    "cores": 10,
+    "load": [
+     3.1,
+     2.8,
+     2.5
+    ],
+    "mem_total": 34359738368,
+    "mem_used": 17867063951,
+    "mem_used_pct": 52,
+    "mem_note": "from memory status level",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "coordinator",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 346030080,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4201
+      ],
+      "wt": "a10000000000"
+     },
+     {
+      "tool": "claude",
+      "label": "builder-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 356515840,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4211
+      ],
+      "wt": "a10000000001"
+     },
+     {
+      "tool": "claude",
+      "label": "builder-2",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 357564416,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4212
+      ],
+      "wt": "a10000000001"
+     },
+     {
+      "tool": "claude",
+      "label": "reviewer-1",
+      "state": "waiting",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 358612992,
+      "procs": 3,
+      "act": "wait",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4213
+      ],
+      "wt": "a10000000002"
+     },
+     {
+      "tool": "claude",
+      "label": "planning",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 347078656,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       4202
+      ],
+      "wt": null
+     }
+    ],
+    "sys": {
+     "cores": [
+      33.0,
+      40.0,
+      36.0,
+      43.0,
+      39.0,
+      35.0,
+      42.0,
+      38.0,
+      34.0,
+      41.0
+     ],
+     "cpu_pct": 38.0,
+     "net": [
+      130000,
+      45000
+     ],
+     "cpu": {
+      "model": "Example CPU 10-core",
+      "p": 5,
+      "e": 5
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "wired": 2147483648,
+      "compressed": 1073741824,
+      "cached": 3221225472
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "id": 6,
+   "ts_ingest": 1796551765.0
+  },
+  {
+   "v": 1,
+   "kind": "host.sample",
+   "host_id": "bravo",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0022",
+   "boot_id": "00000000-0000-4000-8000-000000000102",
+   "host_seq": 2,
+   "ts": 1796551768.75,
+   "mono": 70035.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "ok": true,
+    "cores": 16,
+    "load": [
+     6.4,
+     6.0,
+     5.6
+    ],
+    "mem_total": 68719476736,
+    "mem_used": 41918880809,
+    "mem_used_pct": 61,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "claude",
+      "label": "builder-3",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 380633088,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5301
+      ],
+      "wt": "b20000000001"
+     },
+     {
+      "tool": "claude",
+      "label": "builder-4",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 381681664,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5302
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "builder-5",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 382730240,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5303
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "reviewer-2",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 383778816,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5304
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "reviewer-3",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 384827392,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5305
+      ]
+     },
+     {
+      "tool": "codex",
+      "label": "cx-lane-6",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 385875968,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5306
+      ],
+      "wt": "b20000000002"
+     },
+     {
+      "tool": "codex",
+      "label": "cx-lane-7",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 386924544,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       5307
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      52.0,
+      59.0,
+      55.0,
+      62.0,
+      58.0,
+      54.0,
+      61.0,
+      57.0,
+      53.0,
+      60.0,
+      56.0,
+      52.0,
+      59.0,
+      55.0,
+      62.0,
+      58.0
+     ],
+     "cpu_pct": 57.0,
+     "net": [
+      136000,
+      48000
+     ],
+     "cpu": {
+      "model": "Example CPU 16-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "id": 7,
+   "ts_ingest": 1796551770.0
+  },
+  {
+   "v": 1,
+   "kind": "host.sample",
+   "host_id": "charlie",
+   "epoch": "cccccccccccccccccccccccccccc0023",
+   "boot_id": "00000000-0000-4000-8000-000000000103",
+   "host_seq": 2,
+   "ts": 1796551773.75,
+   "mono": 70040.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "ok": true,
+    "cores": 12,
+    "load": [
+     7.2,
+     6.9,
+     6.1
+    ],
+    "mem_total": 34359738368,
+    "mem_used": 22677427323,
+    "mem_used_pct": 66,
+    "mem_note": "total minus available",
+    "procs": [
+     {
+      "tool": "codex",
+      "label": "lane-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 415236096,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       6401
+      ],
+      "wt": "c30000000001"
+     },
+     {
+      "tool": "codex",
+      "label": "lane-2",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 314572800,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       6402
+      ]
+     },
+     {
+      "tool": "codex",
+      "label": "lane-3",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 315621376,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       6403
+      ]
+     },
+     {
+      "tool": "codex",
+      "label": "lane-4",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 316669952,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       6404
+      ]
+     },
+     {
+      "tool": "codex",
+      "label": "lane-5",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 317718528,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       6405
+      ]
+     },
+     {
+      "tool": "agy",
+      "label": "agy-rev-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 318767104,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       6406
+      ]
+     },
+     {
+      "tool": "agy",
+      "label": "agy-rev-2",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 319815680,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       6407
+      ]
+     },
+     {
+      "tool": "agy",
+      "label": "gemini-rev",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 320864256,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       6408
+      ]
+     },
+     {
+      "tool": "claude",
+      "label": "swift-1",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 321912832,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       6409
+      ],
+      "wt": "c30000000003"
+     }
+    ],
+    "sys": {
+     "cores": [
+      59.0,
+      66.0,
+      62.0,
+      69.0,
+      65.0,
+      61.0,
+      68.0,
+      64.0,
+      60.0,
+      67.0,
+      63.0,
+      59.0
+     ],
+     "cpu_pct": 64.0,
+     "net": [
+      132000,
+      46000
+     ],
+     "cpu": {
+      "model": "Example CPU 12-thread",
+      "mhz": 2400,
+      "max_mhz": 4800,
+      "temp": 52.0
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "cached": 3221225472,
+      "avail": 6442450944
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "id": 8,
+   "ts_ingest": 1796551775.0
+  },
+  {
+   "v": 1,
+   "kind": "host.sample",
+   "host_id": "delta",
+   "epoch": "dddddddddddddddddddddddddddd0024",
+   "boot_id": "00000000-0000-4000-8000-000000000104",
+   "host_seq": 2,
+   "ts": 1796551778.75,
+   "mono": 70045.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "sampler",
+    "version": "1"
+   },
+   "data": {
+    "ok": true,
+    "cores": 8,
+    "load": [
+     1.4,
+     1.2,
+     1.1
+    ],
+    "mem_total": 17179869184,
+    "mem_used": 5669356831,
+    "mem_used_pct": 33,
+    "mem_note": "from memory status level",
+    "procs": [
+     {
+      "tool": "agy",
+      "label": "agy-reviewer",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 348127232,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       7501
+      ]
+     },
+     {
+      "tool": "codex",
+      "label": "docs-lane",
+      "state": "idle",
+      "n": 1,
+      "up": 3600,
+      "cpu": 0.2,
+      "rss": 349175808,
+      "procs": 3,
+      "act": "idle",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       7502
+      ]
+     },
+     {
+      "tool": "codex",
+      "label": "theme-lane",
+      "state": "busy",
+      "n": 1,
+      "up": 3600,
+      "cpu": 9.0,
+      "rss": 350224384,
+      "procs": 3,
+      "act": "busy",
+      "act_basis": "observed",
+      "quiet": null,
+      "pids": [
+       7503
+      ]
+     }
+    ],
+    "sys": {
+     "cores": [
+      13.0,
+      20.0,
+      16.0,
+      23.0,
+      19.0,
+      15.0,
+      22.0,
+      18.0
+     ],
+     "cpu_pct": 18.0,
+     "net": [
+      128000,
+      44000
+     ],
+     "cpu": {
+      "model": "Example CPU 8-core",
+      "p": 4,
+      "e": 4
+     },
+     "gpus": [
+      {
+       "name": "Example GPU",
+       "pct": 9.0,
+       "mem": 536870912,
+       "mem_total": 8589934592
+      }
+     ],
+     "mem": {
+      "wired": 2147483648,
+      "compressed": 1073741824,
+      "cached": 3221225472
+     },
+     "swap": [
+      0,
+      2147483648
+     ],
+     "disk": [
+      214748364800,
+      1073741824000
+     ],
+     "uptime": 262800
+    }
+   },
+   "id": 9,
+   "ts_ingest": 1796551780.0
+  },
+  {
+   "v": 1,
+   "kind": "session.start",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0021",
+   "boot_id": "00000000-0000-4000-8000-000000000101",
+   "host_seq": 3,
+   "ts": 1796551783.75,
+   "mono": 70050.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-register",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-000000000041",
+    "pid": 4211,
+    "proc_start": "1796547600",
+    "kind": "interactive",
+    "entrypoint": "cli",
+    "version": "9.9.9",
+    "name": "builder-1",
+    "status": "busy"
+   },
+   "id": 10,
+   "ts_ingest": 1796551785.0
+  },
+  {
+   "v": 1,
+   "kind": "tool.start",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0021",
+   "boot_id": "00000000-0000-4000-8000-000000000101",
+   "host_seq": 4,
+   "ts": 1796551788.75,
+   "mono": 70055.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-hook",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-0000000004b1",
+    "hook_pid": 4211,
+    "tool_use_id": "toolu-0001",
+    "tool_name": "Bash"
+   },
+   "id": 11,
+   "ts_ingest": 1796551790.0
+  },
+  {
+   "v": 1,
+   "kind": "heartbeat",
+   "host_id": "bravo",
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0022",
+   "boot_id": "00000000-0000-4000-8000-000000000102",
+   "host_seq": 3,
+   "ts": 1796551793.75,
+   "mono": 70060.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "collector",
+    "version": "1"
+   },
+   "data": {},
+   "id": 12,
+   "ts_ingest": 1796551795.0
+  },
+  {
+   "v": 1,
+   "kind": "tool.end",
+   "host_id": "alpha",
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0021",
+   "boot_id": "00000000-0000-4000-8000-000000000101",
+   "host_seq": 5,
+   "ts": 1796551798.75,
+   "mono": 70065.0,
+   "provenance": "observed",
+   "source": {
+    "adapter": "claude-hook",
+    "version": "1"
+   },
+   "data": {
+    "harness": "claude",
+    "session_id": "aaaaaaaa-0000-4000-8000-0000000004b1",
+    "hook_pid": 4211,
+    "tool_use_id": "toolu-0001",
+    "tool_name": "Bash",
+    "ok": false
+   },
+   "id": 13,
+   "ts_ingest": 1796551800.0
+  }
+ ]
+}
