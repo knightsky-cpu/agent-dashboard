@@ -174,7 +174,17 @@ export function mount(el, ctx) {
   const request = () => { if (!raf && active() && !rm()) raf = win.requestAnimationFrame(frame); };
   function measure() {
     if (!active()) return;
-    const r = stage.getBoundingClientRect();
+    let r = stage.getBoundingClientRect();
+    // Recover the scene's top at the start of its reading flow. Scrolling must
+    // not grow the orbit surface back over the page's touch-scroll space.
+    const fixed = ctx.view === 'ops' || ctx.dockState?.() === 'max';
+    const top = Math.max(0, r.top + (el.scrollTop || 0) + (fixed ? 0 : win.scrollY || 0)
+      - (win.visualViewport?.offsetTop || 0));
+    const clearance = top + 'px';
+    if (stage.style.getPropertyValue('--hv-scene-top') !== clearance) {
+      stage.style.setProperty('--hv-scene-top', clearance);
+      r = stage.getBoundingClientRect();
+    }
     width = Math.max(0, r.width); height = Math.max(0, r.height);
     dpr = Math.min(1.5, Math.max(1, ctx.dpr ? ctx.dpr() : win.devicePixelRatio || 1));
     const w = Math.round(width * dpr), h = Math.round(height * dpr);
@@ -362,7 +372,8 @@ export function mount(el, ctx) {
       for (let i = 0; i < captions.length; i++) {
         const p = captions[i];
         const r = { x: Math.max(4, Math.min(width - 72, p.x)), y: Math.max(bottom, Math.min(height - (captions.length - i) * 24 - 6, p.y - 11)), width: 68, height: 20 };
-        paint.fillStyle = '#05070f'; paint.globalAlpha = 1; paint.fillRect(r.x, r.y, r.width, r.height);
+        paint.globalAlpha = 1; paint.strokeStyle = '#05070f'; paint.lineWidth = 3; paint.lineJoin = 'round';
+        paint.strokeText(p.text, r.x + 4, r.y + 14);
         paint.fillStyle = '#c9d0f0'; paint.fillText(p.text, r.x + 4, r.y + 14);
         reserved.push(r); bottom = r.y + 24;
       }
@@ -370,7 +381,8 @@ export function mount(el, ctx) {
     paint.font = '13px system-ui'; paint.textAlign = 'left';
     const labels = placeLabels(projected, view, mem, text => paint.measureText(text).width, reserved, rm() ? null : nameSlots);
     for (const label of labels) {
-      paint.globalAlpha = 1; paint.fillStyle = '#05070f'; paint.fillRect(label.x, label.y, label.width, label.height);
+      paint.globalAlpha = 1; paint.strokeStyle = '#05070f'; paint.lineWidth = 3; paint.lineJoin = 'round';
+      paint.strokeText(label.text, label.x + 7, label.y + 15, label.width - 14);
       paint.fillStyle = '#e8ecff'; paint.fillText(label.text, label.x + 7, label.y + 15, label.width - 14);
     }
     for (const e of effects) {

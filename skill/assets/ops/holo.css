@@ -1,7 +1,11 @@
-/* Holo Space owns its width-derived scene and natural-height reading flow. */
+/* Holo Space owns its viewport-capped scene and natural-height reading flow. */
 .hv{width:100%;min-width:0;color:#e8ecff;font:14px/1.45 var(--text,system-ui)}
 .hv *,.hv-pop,.hv-pop *{box-sizing:border-box}
 .hv-scene{position:relative;width:100%;aspect-ratio:1 / 1;overflow:clip;touch-action:none;user-select:none;cursor:grab;border:1px solid #23306a;border-radius:4px;background:radial-gradient(ellipse at 50% 55%,#0d1430,#06081a 60%,#030409);box-shadow:inset 0 0 60px #000,0 0 24px #00e5ff14}
+/* Leave a full touch-scroll strip below the scene, above native tabs and safe
+   area. The measured top includes the strip/dock header; dvh is the fallback
+   until the shared visible-viewport measurement is available. */
+.hv-scene{max-height:max(0px,calc(var(--card-vh,100dvh) - var(--hv-scene-top,0px) - 96px - 4.5rem - env(safe-area-inset-bottom,0px)))}
 @media(min-width:520px){.hv-scene{aspect-ratio:16 / 10}}
 .hv-scene:active{cursor:grabbing}
 .hv-scene canvas{display:block;position:absolute;inset:0;width:100%;height:100%}

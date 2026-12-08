@@ -2614,3 +2614,99 @@ test('PW1 canvas Space opens the selected card without scrolling', t => {
   assert.equal(x.q('.hv-pop').hidden, false);
   assert.equal(e.defaultPrevented, true);
 });
+
+for (const focused of [true, false]) test(`HP2 names and stage captions use outlined text without plates, focused=${focused}`, t => {
+  const x = setup({ width: 951, reduced: true }); t.after(() => x.handle.destroy());
+  if (focused) click(x, '[data-machine="alpha"]');
+  else fire(x.q('[data-node="one"]'), 'focusin');
+  x.draws.length = 0; x.render();
+  const expected = focused ? ['lane-001', 'lane-002', '≈ scratch', 'PLAN', 'BUILD', 'REVIEW', 'MERGE', 'PERSON'] : ['lane-001'];
+  const texts = x.draws.filter(d => d.op === 'fillText');
+  assert.deepEqual(texts.map(d => d.args[0]).sort(), [...expected].sort(), 'every intended label is painted');
+  // Glows may still use gradient rectangles, but no solid rectangle may
+  // obscure points underneath the text or the spaces between its letters.
+  assert.equal(x.draws.filter(d => d.op === 'fillRect' && typeof d.fill === 'string').length, 0, 'no solid label background');
+  for (const text of texts) {
+    const index = x.draws.indexOf(text), outline = x.draws[index - 1];
+    assert.equal(outline.op, 'strokeText', 'dark glyph outline precedes each text fill');
+    assert.deepEqual(outline.args, text.args, 'outline follows the same glyph geometry');
+    assert.equal(outline.stroke, '#05070f');
+    assert.ok(outline.width >= 2 && outline.width <= 4, 'outline remains narrow enough to expose the plots');
+    assert.equal(text.alpha, 1);
+  }
+  assert.deepEqual([...x.q('.hv-agent-keys').querySelectorAll('bdi')].filter((_, i) => i % 2 === 0).map(n => n.textContent), ['lane-001', 'lane-002', 'scratch']);
+});
+
+// Small CSS arithmetic model, as in the card geometry tests. Browser/WebKit
+// rendering remains the lead's visual check; no server or browser is started.
+function hp2SceneStyle(width) {
+  const css = readFileSync(new URL('../../skill/assets/ops/holo.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const style = {};
+  const visit = source => {
+    for (let i = 0; i < source.length;) {
+      const open = source.indexOf('{', i); if (open < 0) break;
+      const head = source.slice(i, open).trim(); let depth = 1, end = open + 1;
+      while (depth && end < source.length) { if (source[end] === '{') depth++; if (source[end] === '}') depth--; end++; }
+      const body = source.slice(open + 1, end - 1); i = end;
+      if (head.startsWith('@media')) {
+        if ([...head.matchAll(/(min|max)-width:\s*([\d.]+)px/g)].every(([, kind, n]) => kind === 'min' ? width >= +n : width <= +n)) visit(body);
+      } else if (head.split(',').some(s => s.trim() === '.hv-scene')) {
+        for (const declaration of body.split(';')) {
+          const colon = declaration.indexOf(':');
+          if (colon >= 0) style[declaration.slice(0, colon).trim()] = declaration.slice(colon + 1).trim();
+        }
+      }
+    }
+  };
+  visit(css); return style;
+}
+function hp2Length(source, vars) {
+  let text = source;
+  for (let m; (m = /([\w-]+)\(/.exec(text));) {
+    let end = m.index + m[0].length, depth = 1;
+    const begin = end;
+    while (depth) { assert.ok(end < text.length, 'balanced CSS function'); if (text[end] === '(') depth++; if (text[end] === ')') depth--; end++; }
+    const args = []; let start = begin; depth = 0;
+    for (let i = begin; i < end - 1; i++) {
+      if (text[i] === '(') depth++; if (text[i] === ')') depth--;
+      if (!depth && text[i] === ',') { args.push(text.slice(start, i)); start = i + 1; }
+    }
+    args.push(text.slice(start, end - 1));
+    const n = ['var', 'env'].includes(m[1]) ? hp2Length(vars[args[0].trim()] ?? args[1] ?? '0px', vars)
+      : m[1] === 'calc' ? hp2Length(args[0], vars) : Math[m[1]](...args.map(a => hp2Length(a, vars)));
+    text = text.slice(0, m.index) + n + text.slice(end);
+  }
+  text = text.replace(/([\d.]+)(px|rem|dvh|vh)/g, (_, n, unit) => +n * ({ px: 1, rem: 16, dvh: vars.visibleHeight / 100, vh: vars.layoutHeight / 100 }[unit]));
+  assert.match(text, /^[\d\s.+*/()\-]+$/); return Function('return (' + text + ')')();
+}
+
+for (const [width, height] of [[382,562], [669,951], [786,669], [951,669], [1440,900]])
+  for (const maximised of [false, true]) for (const safe of [0, 24])
+    test(`HP2 scene leaves 96px of uncovered scroll space at ${width}x${height}, max=${maximised}, safe=${safe}`, t => {
+      const x = setup({ width, reduced: true }); t.after(() => x.handle.destroy());
+      x.ctx.dockState = () => maximised ? 'max' : 'expanded';
+      x.win.innerHeight = height + 100; // Layout viewport is taller than the visible viewport.
+      x.win.visualViewport = Object.assign(new Element('viewport', x.doc), { height, offsetTop: 0 });
+      x.doc.documentElement.style.setProperty('--card-vh', height + 'px');
+      const scene = x.q('.hv-scene'), sceneTop = (maximised ? 112 : 156) + safe;
+      const style = hp2SceneStyle(width), [rw, rh] = style['aspect-ratio'].split('/').map(Number);
+      const naturalHeight = (width - 24) * rh / rw, cap = height - sceneTop - 96 - 72 - safe;
+      scene.clientWidth = width - 24;
+      const update = (documentScroll, internalScroll) => {
+        x.win.scrollY = documentScroll; x.el.scrollTop = internalScroll;
+        scene.getBoundingClientRect = () => ({ left: 12, top: sceneTop - (maximised ? internalScroll : documentScroll), width: scene.clientWidth, height: scene.clientHeight });
+        x.handle.resize();
+        const vars = { visibleHeight: height, layoutHeight: height + 100, '--card-vh': height + 'px',
+          '--hv-scene-top': scene.style.getPropertyValue('--hv-scene-top') || '0px', 'safe-area-inset-bottom': safe + 'px' };
+        const actualCap = style['max-height'] ? hp2Length(style['max-height'], vars) : Infinity;
+        const actualHeight = Math.min(naturalHeight, actualCap);
+        assert.ok(height - 72 - safe - sceneTop - actualHeight >= 96 - 1e-8, 'free touch space clears header and tabs');
+        assert.equal(actualHeight, Math.min(naturalHeight, cap), 'largest scene permitted by the cap, or original aspect below it');
+        scene.clientHeight = actualHeight; x.handle.resize();
+        assert.equal(x.q('canvas').height, Math.round(actualHeight * 1.5), 'camera/canvas measurement follows the capped box');
+      };
+      update(0, 0); update(375, maximised ? 130 : 0);
+      // The dvh fallback must also follow the visible rather than layout viewport.
+      const vars = { visibleHeight: height, layoutHeight: height + 100, '--hv-scene-top': sceneTop + 'px', 'safe-area-inset-bottom': safe + 'px' };
+      assert.equal(style['max-height'] ? hp2Length(style['max-height'], vars) : Infinity, cap);
+    });
