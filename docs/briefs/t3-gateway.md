@@ -566,6 +566,32 @@ Branch `t3/t2d-webauthn` from main, worktree `.worktrees/lane-gd`. Files: new on
 
 Report to `.tmp/lane-gd/report-t2d.md`.
 
+### Pass T2d-b · review 106's gaps in the passkey verifier (lane GD2; full bar)
+
+Base T2d (`t3/t2d-webauthn`, rebased on main). Files: `terminal/gateway/internal/webauthn/…` only. Review 106 found the verifier correct as written, but named checks can break without any test failing. Production changes are allowed only for items 6 to 8 (RED first, six questions).
+
+**Tests that must fail on the named mutants (blocking):**
+1. **F1 and F11.** Map values and map keys nested past depth 4 are refused, and depth 4 is accepted. This kills dropping `+ 1` on map-value recursion (CB17) and on map keys (CB16_key).
+2. **F2.** `VerifyAssertion` with a stored key of X nil and Y set, and of X set and Y nil: each is refused without a panic. This kills dropping either nil guard (A09, A10).
+3. **F3.** A non-zero point off P-256 is refused in registration and in assertion, and (0,0) is refused in registration. This kills weakening the on-curve check (R41b, A11b).
+4. **F4.** The challenge comparison must use `subtle.ConstantTimeCompare` and nothing else: no `bytes.Equal`, `==` or early length check on the decoded challenge before it. Replace the "the call appears somewhere" test with one that fails on CL21 and CL21b. A test seam is fine if a structural test cannot do it.
+5. **F5.** Registration with flags BE=1, BS=0 returns BackupEligible true and BackedUp false. This kills the swapped bitmasks (R50).
+
+**Production tightening (each with a test that fails today):**
+
+6. **F6.** `NewVerifier` refuses a port with a leading zero, and a port of 0.
+7. **F7.** `NewVerifier` refuses an RP ID that is an IP literal in any form (dotted, shortened like `127.1`, octal, hex, all numeric) and any all-numeric label set. RP IDs are DNS names only.
+8. **F8 and F10a.**
+   - An expected challenge shorter than 16 bytes is refused before anything is compared.
+   - `tokenBinding` must be absent or an object whose `status` is exactly `supported` or `not-supported`; anything else is refused.
+
+**Tests only, minor:**
+
+9. **F9:** invalid UTF-8 inside a JSON string field is refused.
+10. **F10b:** a test that fails if `UseNumber` is dropped.
+
+Re-apply every mutant review 106 names (CB16_key, CB17, A09, A10, R41b, A11b, CL21, CL21b, R50, CL08b) on scratch copies, and list each as killed. Report to `.tmp/lane-gd2/report-t2d-b.md`.
+
 ### Pass T2e · devices, challenges, enrollment, step-up and revocation (lane GD; full security bar; stacked on T2d)
 
 Branch `t3/t2e-devices`, stacked on `t3/t2d-webauthn` (T2d at `4cc49a3`, in review). Files: new only, `terminal/gateway/internal/device/…` and its `_test.go` files. It may import `internal/session`, `internal/audit` and `internal/webauthn`; it changes none of them. If it needs a change there, stop and report. Standard library only. No files, no network: state lives in memory, and a later wiring pass persists it. Design rules: D7r, D30, D34, D59 and rule 2 in `terminal/docs/`; §7.6 of the private design is summarised here.
