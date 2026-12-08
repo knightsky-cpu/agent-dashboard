@@ -597,6 +597,25 @@ Branch `t3/t2e-devices`, stacked on `t3/t2d-webauthn` (T2d at `4cc49a3`, in revi
 
 Report to `.tmp/lane-gd/report-t2e.md`.
 
+**T2e stop 1 resolution (lead, 2026-12-07).** The builder stopped correctly. `internal/session` has no way to read the kill state, and `internal/audit` has no device events. The T2d commit on this branch is `1bdfb9e` (the same change as `4cc49a3`, cherry-picked onto main). Both contracts are settled here, and `internal/session` stays unchanged:
+1. **The Registry is the kill switch's entry point.**
+   - `Registry.Kill()` sets the registry's own killed flag under the registry lock and drops every grant and challenge. It then releases the lock and calls `session.Kill()`.
+   - `Registry.ClearKill()` calls `session.ClearKill()` first, then clears the flag.
+   - Every registry operation checks the flag under the registry lock and keeps holding that lock through its session calls. A Kill therefore either happens before the operation, which is refused, or after it completes, which ends what it made. Both windows between the two flags fail closed.
+   - Lock order is always registry, then session, never the reverse.
+   - Document that the wiring pass calls only `Registry.Kill` and `ClearKill`, and that `session.OnEnd` callbacks must never call the Registry. They run while the registry lock may be held.
+   - Tests:
+     - Kill racing every grant-bound and session-bound operation: one winner and nothing live afterwards, 10 of 10 plain runs.
+     - The builder's own case: a grant consumed before any session exists, then Kill, then a registration challenge requested with that grant, which is refused.
+     - ClearKill does not revive dropped grants or challenges.
+2. **Audit is extended, not forked.**
+   - T2e may make additive changes to `internal/audit`:
+     - new Kinds for device enrolled, step-up ok, step-up refused, device key added, device revoked (self or other) and registry reset;
+     - a closed set of Reasons, one per `webauthn` reason code plus the registry's own refusals.
+   - Existing Kinds, Reasons, output and tests stay as they are. Each new value has a test that it is written as its name.
+   - The existing rule that no secret can be logged through the API keeps its tests, and they cover the new values.
+   - No other change in `internal/audit`.
+
 **T2f, next (proposal only):** pairing codes from a stepped-up session.
 - 6 digits, valid 2 minutes, at most 2 outstanding per issuing device, locked out after 5 wrong tries.
 - Stored with their issuer.
