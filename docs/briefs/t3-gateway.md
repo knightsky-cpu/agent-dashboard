@@ -616,6 +616,19 @@ Report to `.tmp/lane-gd/report-t2e.md`.
    - The existing rule that no secret can be logged through the API keeps its tests, and they cover the new values.
    - No other change in `internal/audit`.
 
+**T2e stop 2 resolution (lead, 2026-12-07).** The builder was right: the cap of 4 passkeys had no operation that adds one. Add it, mirroring device keys (item 3):
+- **Add a passkey to the session's own device:**
+  - needs a fresh step-up on that device's session (within 5 minutes);
+  - then a registration (`webauthn.VerifyRegistration`) against a `register` challenge bound to that session.
+  - Use: a second browser or the PWA on a device whose first passkey was made in Safari.
+- **Refusals:**
+  - a stale or missing step-up, a challenge of another session or ceremony, a reused or expired challenge;
+  - a revoked device, the kill switch;
+  - a credential ID already registered on any device;
+  - a fifth passkey: 4 are accepted and the 5th is refused.
+- **Audit:** a new additive Kind, "passkey added".
+- Removing a single passkey is not part of T2e; revoking the device covers loss.
+
 **T2f, next (proposal only):** pairing codes from a stepped-up session.
 - 6 digits, valid 2 minutes, at most 2 outstanding per issuing device, locked out after 5 wrong tries.
 - Stored with their issuer.
