@@ -178,3 +178,16 @@ Base PW3 as committed. The lead checked the app on the Duo at 669 × 951 with th
 3. **The needs-you tile wait time.** With no known wait start, show "waiting", never "?".
 
 Tests: RED first for items 1 and 3; the fixture change is covered by an existing-or-new loader test. Report to `.tmp/lane-pw-b/report-pw3b.md`.
+
+### Pass PW3c · review 104's test gaps (lane PW-B; page bar; tests only)
+
+Base: PW3b, rebased on main after PW2 and PW2b merged. Review 104 found the Board's behaviour correct, but five things a user would notice can break without any test failing. This pass changes tests only: `tests/js/` and, if needed, `tests/fixtures/p4/`. No file under `skill/` changes. If a test cannot be written without a production change, stop and report.
+
+1. **F01 · the worktree card fields.** Give the folder, the branch and the linked agent distinct names in the test state, and assert each row's value: Repo, Folder, Branch or Detached, Missing, Linked agents and Age. Kind as well (F07). Deleting any row, or showing "none" for linked agents, must fail.
+2. **F02 · pod-to-bay link lines.** Assert that a line is drawn from each linked pod to its bay, for example by recording `bezierCurveTo` or the stroke calls on the fake context. Drawing no links must fail.
+3. **F03 · a missing worktree is marked.** Assert the "!" marker and the failure colour on a missing bay.
+4. **F04 · the dry dock.** Assert the hatching and the age label on an orphan in the dry dock. Removing either must fail.
+5. **F05 · compact stage counts.** At 382 × 562, assert that the stage counts are drawn. Removing them must fail.
+6. **Minors, if cheap:** stale-row dimming (F06) and orphans ordered after the other bays (F08).
+
+Re-apply review 104's mutants M13h, M13d, the Folder deletion, M20, M18b, M21, M22, M25, M19, M19b and M24 on scratch copies, and list each as killed in the report. Report to `.tmp/lane-pw-b/report-pw3c.md`.
