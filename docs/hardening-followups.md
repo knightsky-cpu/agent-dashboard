@@ -70,4 +70,6 @@ Test gaps that reviews found in code they judged correct. Under the owner's "use
   - R133-4: no test of a mismatched peer uid through `handle()`.
   - R133-5: the gate audit test checks only that something was logged, not the event's kind and reason.
   - R133-6 (nit): `jsonErrors` has no guard against a second `WriteHeader`.
+- **Review 134** (W3 pairing, FAIL on F1–F3; the lead fixed F1–F5 in the next commit, re-reviewed as review 136):
+  - F6: no tests for switching between the shells, tabs and devices panels while a countdown runs, or for a cancelled or failed in-place unlock.
 
