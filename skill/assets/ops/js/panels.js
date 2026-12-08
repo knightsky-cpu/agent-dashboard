@@ -1,3 +1,5 @@
+import { patchHTML } from './patch-html.js';
+
 // Bottom-row panels (docs/p4-design.md §5, §6): Run log, Dispatch, Tokens & context and the
 // accounts slot that accounts-slot.js fills. The HTML builders are pure; mount() writes the shell
 // once and then rebuilds only the parts whose dirty keys changed. Every data string goes through
@@ -207,7 +209,7 @@ export function mount(el, ctx = {}) {
   el.innerHTML = shellHTML(opts);
   const part = n => el.querySelector('[data-part="' + n + '"]');
   const P = { log: part('log'), logn: part('logn'), toggle: part('log-toggle'), fresh: part('log-new'), status: part('log-status'), disp: part('disp'), tok: part('tok'), ctx: part('ctx') };
-  let flashAfter = null;
+  let flashAfter = null, shownLog = null;
   let latest = null, displayed = [], newCount = 0, generation = 0, resetPending = false;
   const countButton = () => {
     if (!P.fresh) return;
@@ -236,7 +238,8 @@ export function mount(el, ctx = {}) {
       if (flashAfter !== null) newCount += items.filter(e => Number.isInteger(e.id) && e.id > flashAfter).length;
     } else {
       const reduced = typeof ctx.reducedMotion === 'function' && !!ctx.reducedMotion();
-      P.log.innerHTML = logHTML(state, { flashAfter: flashAfter === null ? Infinity : flashAfter, reduced });
+      const html = logHTML(state, { flashAfter: flashAfter === null ? Infinity : flashAfter, reduced });
+      if (html !== shownLog) { patchHTML(P.log, html); shownLog = html; }
       displayed = items.slice(0, LOG_ROWS);
       P.log.scrollTop = 0;
       newCount = 0;

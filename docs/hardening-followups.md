@@ -199,3 +199,44 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
   - N1: the Graph maximise button clears the corner zone by about 1 px at the short sizes.
   - N2: the /ops main header's Accounts chip and links sit in the corner zone at 1440 wide; the brief did not cover it.
   - M4 (owner's call): the Run Log page now hides "updated … ago" at 700 px and below, as the Pipeline page does.
+
+## Ops page audit fixes, FP1 and FP1b (`skill/assets/ops/**`; page-only bar)
+
+- **Reviews 174 and 177.** 174 failed FP1 on FP1-1, the reused Run Log rows losing `--c`; that was fixed in FP1b, and 177 passed.
+- **FP1-2 (patch-html.js key handling):**
+  - `data-act` and `data-ev` share one key namespace;
+  - claimed keys are not removed on reuse;
+  - duplicate sibling keys would move a node and drop the first sibling;
+  - a hub reset and a new /history landing in one frame while a tap is held could attach the tap to the new event with the same id.
+  - This is safe under today's invariants: event ids are monotonic, and the two attributes never share a container.
+- **FP1-5:** the shared Refresh cooldown is not exercised with both the chip and the panel mounted.
+- **FP1b-1:** keeping the painter-owned `style` on reused nodes can keep a stale `--c` when a node drops its `data-c` or inline style. Today's markup does not reach it: card meters always emit a colour, and Run Log rows always emit `data-c`. Fix by clearing the painted properties when `data-*` is removed, or by repainting after each patch.
+- **FP1b-2:** a surviving mutant. No test checks that two slots with an invalid `fetchJSON` get separate sources rather than one shared sentinel.
+
+## Server audit fixes, FS1 to FS1d (`skill/scripts/{live,hub_store,snapshot,chat,build}.py`, `agent-dash`, `skill/assets/template.html`; full bar)
+
+- **Reviews 176, 179 and 180.**
+  - 176 failed FS1 and FS1b on the chat reader (F1).
+  - 179 failed FS1c on tag variants and on regex backtracking.
+  - FS1d replaced the reader's matching with exact string checks, and 180 passed.
+- **176 F3:** the `clean_procs` worktree pattern check is untested on the `snapshot.sane()` SSH path.
+- **176 F4:** the `clean_procs` numeric bounds are untested:
+  - n, procs, up and rss below 2^53;
+  - the pid range;
+  - cpu and quiet at or above zero;
+  - cpu set to None.
+- **176 F5:** the classic CSP directives are not pinned (frame-ancestors, font-src, img-src, style-src, connect-src), and neither is the nonce length.
+- **176 F6:** the defaults `header_timeout = 10` and `max_connections = 32` are not pinned.
+- **176 F7:** five launcher controls have no killing test:
+  - the post-HTTP pid recheck;
+  - the `our_pid` path match;
+  - the key pattern check in `open_page`;
+  - the `--up` listener pre-check;
+  - `open.html` in `clean_run`.
+- **180 F1:** the `<system-reminder` check inside the reminder body has no killing test.
+- **180 F2:** the `_is_owner_text` and emptiness filters on mid-turn text are not tested.
+- **180 F3:** no test covers case-changed tags, a case-changed phrase, or a malformed trailing close.
+- **180 F4:** no test has two footer markers in one reminder (`find` against `rfind`).
+- **180 F5, older than FS1:**
+  - an AskUserQuestion tool_use with no id can make a later id-less tool_result an "answer";
+  - non-dict `message` or `input`, or an unhashable `tool_use_id`, raises, which empties `/chat.json` for that read.

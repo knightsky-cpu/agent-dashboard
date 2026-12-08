@@ -239,7 +239,7 @@ test('claude: an exact pid join puts the pulse on the card', () => {
   });
   assert.equal(s.sessions['alpha|aaaaaaaa-0000-4000-8000-000000000001'].agent, 'Coordinator');
   assert.equal(s.sessions['bravo-1|aaaaaaaa-0000-4000-8000-000000000004'].status, 'waiting');
-  assert.equal(s.sessions['alpha|aaaaaaaa-0000-4000-8000-000000000009'].agent, null);
+  assert.equal(s.sessions['alpha|aaaaaaaa-0000-4000-8000-000000000009'], undefined, 'finished sessions are pruned');
 });
 
 test('claude: a pid in an unmatched sample group never attaches to a card', () => {
