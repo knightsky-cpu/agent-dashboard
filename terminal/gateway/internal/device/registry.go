@@ -101,17 +101,19 @@ func New(c Config) (*Registry, error) {
 		c.Random = rand.Reader
 	}
 	st := &registryState{codes: make(map[string]pairingCode), devices: make(map[string]*Device), usedIDs: make(map[string]bool), grants: make(map[[32]byte]grant), challenges: make(map[[32]byte]pending)}
-	if len(c.Saved) > 0 {
+	// Nil means no file; anything else, even empty, must decode in full.
+	if c.Saved != nil {
 		devices, used, killed, err := decodeState(c.Saved)
 		if err != nil {
 			return nil, err
 		}
 		st.devices, st.usedIDs, st.killed = devices, used, killed
-		st.saved = encodeState(devices, used, killed)
 		if killed {
 			c.Sessions.Kill()
 		}
 	}
+	// What is in memory now is what is on disk (or nothing to save yet).
+	st.saved = encodeState(st.devices, st.usedIDs, st.killed)
 	return &Registry{config: c, verifier: v, state: st}, nil
 }
 
@@ -203,7 +205,8 @@ func (r *Registry) Challenge(b Binding, c Ceremony) (value []byte, err error) {
 		if err = s.prepare(r); err != nil {
 			return
 		}
-		if (b.SessionID == "") == (b.GrantID == "") {
+		// Sign-in challenges come only from SignInChallenge, never mixed with a session or grant.
+		if b.SignIn || (b.SessionID == "") == (b.GrantID == "") {
 			err = errors.New("device: binding")
 			return
 		}

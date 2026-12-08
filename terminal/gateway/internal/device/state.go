@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"encoding/json"
 	"errors"
+	"io"
 	"sort"
 	"time"
 
@@ -71,7 +72,11 @@ func decodeState(data []byte) (map[string]*Device, map[string]bool, bool, error)
 	var in savedState
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if d.Decode(&in) != nil || d.More() || in.Version != 1 {
+	if d.Decode(&in) != nil || in.Version != 1 {
+		return nil, nil, false, bad
+	}
+	// Exactly one object: anything after it, even a stray bracket, refuses the file.
+	if _, err := d.Token(); err != io.EOF {
 		return nil, nil, false, bad
 	}
 	used := make(map[string]bool)

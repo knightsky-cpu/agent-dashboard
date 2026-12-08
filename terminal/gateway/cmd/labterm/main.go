@@ -177,7 +177,12 @@ func loadState(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() || !ok || st.Uid != uint32(os.Getuid()) || info.Mode().Perm() != 0o600 {
 		return nil, errors.New("device state must be a 0600 file owned by this user")
 	}
-	return os.ReadFile(path)
+	b, err := os.ReadFile(path)
+	if err == nil && len(b) == 0 {
+		// An empty file is damage (a crash mid-write cannot produce one: writes are atomic).
+		return nil, errors.New("device state file is empty")
+	}
+	return b, err
 }
 
 // saveState writes the device state atomically: a 0600 temporary file in the

@@ -61,7 +61,7 @@ func (r *Registry) SignInWithKey(ch, pub, sig []byte) (device Device, next sessi
 	did := ""
 	defer func() { r.recordStep(next.ID, did, err) }()
 	r.with(func(s *registryState) {
-		defer s.persist(r)
+		// Nothing durable changes here (a key sign-in has no counter), so no persist.
 		if err = s.prepare(r); err != nil {
 			return
 		}

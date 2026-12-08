@@ -121,3 +121,28 @@ func TestBadSavedStateRefusesToStart(t *testing.T) {
 		}
 	}
 }
+
+// Review 142 F1 and F2: an empty or trailing-junk file never half-loads.
+func TestDamagedStateNeverHalfLoads(t *testing.T) {
+	tbl, _ := session.New(session.Config{AbsoluteTTL: time.Hour, IdleTTL: time.Hour, TicketTTL: time.Second, BootstrapTTL: time.Minute, BootstrapAttempts: 3})
+	for _, bad := range []string{"", `{"version":1,"killed":false,"usedIds":[],"devices":[]}}junk`, `{"version":1,"killed":false,"usedIds":[],"devices":[]}]{"killed":true}`, `{"version":1,"killed":false,"usedIds":[],"devices":[]} {}`} {
+		if _, e := New(Config{Sessions: tbl, WebAuthn: webauthn.Config{RPID: "alpha.invalid", Origin: origin}, Saved: []byte(bad)}); e == nil {
+			t.Fatalf("accepted damaged state %q", bad)
+		}
+	}
+	// No file at all (nil) is a fresh start.
+	if _, e := New(Config{Sessions: tbl, WebAuthn: webauthn.Config{RPID: "alpha.invalid", Origin: origin}}); e != nil {
+		t.Fatal(e)
+	}
+}
+
+// Review 142 F4: refused or read-only calls on a fresh registry write nothing.
+func TestNothingSavedWithoutAChange(t *testing.T) {
+	f, s := savingSetup(t)
+	f.r.SignInWithKey(nil, nil, nil)
+	f.r.SignInWithPasskey(nil, nil, nil, nil, nil)
+	f.r.Revoke("nobody", "nothing")
+	if s.count != 0 {
+		t.Fatal("saved without a durable change", s.count)
+	}
+}
