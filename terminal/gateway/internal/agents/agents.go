@@ -27,6 +27,7 @@ import (
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
 	"agentdashboard/terminal/gateway/internal/audit"
+	"agentdashboard/terminal/gateway/internal/liveness"
 	"agentdashboard/terminal/gateway/internal/shells"
 
 	"github.com/coder/websocket"
@@ -829,6 +830,9 @@ type Stream struct {
 	// read; frames counts what the agent has sent (gateway-1).
 	reading atomic.Bool
 	frames  atomic.Uint64
+	// progress is marked by each frame read from the agent and each write to
+	// it that completes (review 181 F2).
+	progress liveness.Progress
 }
 
 func (s *Stream) Done() <-chan struct{} { return s.done }
@@ -857,6 +861,7 @@ func (s *Stream) Read(b []byte) (int, error) {
 			return 0, errors.New("agents: text frame on a stream")
 		}
 		s.frames.Add(1)
+		s.progress.Mark()
 		s.buf = data
 	}
 	n := copy(b, s.buf)
@@ -872,6 +877,7 @@ func (s *Stream) Write(b []byte) (int, error) {
 		s.Close()
 		return 0, err
 	}
+	s.progress.Mark()
 	return len(b), nil
 }
 
@@ -883,6 +889,7 @@ func (s *Stream) Resize(rows, cols uint16) error {
 		s.Close()
 		return err
 	}
+	s.progress.Mark()
 	return nil
 }
 
@@ -890,25 +897,25 @@ func (s *Stream) Resize(rows, cols uint16) error {
 // frame count and the reading flag.
 var heartbeatGapHook atomic.Pointer[func()]
 
-// Heartbeat pings the agent every interval until the stream ends. A pong later
-// than within means the agent is gone although its transport looks open
-// (gateway-1): the stream ends as a disconnect would. Any other failed ping
-// ends it too, including the library's own 5 s control-write timeout, which
-// fires before within while a Write holds the socket (review 178 F1); the
-// heartbeat never returns while the stream is live.
+// Heartbeat pings the agent once the stream has shown no progress for a whole
+// interval, until the stream ends. A stream that delivered data meanwhile (a
+// frame read from the agent, or a write to it that completed) is alive and
+// is not pinged: a ping would wait behind a paste to a slow but healthy agent
+// (review 181 F2). A pong later than within means the agent is gone although
+// its transport looks open (gateway-1): the stream ends as a disconnect
+// would. Any other failed ping ends it too, including the library's own 5 s
+// control-write timeout, which fires before within while a Write holds the
+// socket (review 178 F1); the heartbeat never returns while the stream is
+// live.
 //
 // The pong is read only while the bridge's output loop waits in Read. While
 // that loop is busy writing to a slow browser nothing reads this socket, so
 // no ping is sent; and a late pong with output read meanwhile proves the agent
 // alive.
 func (s *Stream) Heartbeat(ping func(context.Context) error, every, within time.Duration) {
-	tick := time.NewTicker(every)
-	defer tick.Stop()
 	for {
-		select {
-		case <-s.done:
+		if !s.progress.Quiet(s.done, every) {
 			return
-		case <-tick.C:
 		}
 		// The count is taken before the flag (review 178 F4): a frame that a
 		// Read takes after the count moves it past n, so a late pong spares

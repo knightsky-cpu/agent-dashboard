@@ -95,9 +95,11 @@ func TestFix2FailedOpenNeverStrandsRotation(t *testing.T) {
 	assertOnlyAuditFiles(t, dir)
 }
 
-// The rotation's last step, naming the new file audit.log, can fail too. Lines
-// then go to the new file, audit.log.1 is not written again, and the next
-// write names it.
+// The rotation's open can fail, and then naming audit.log.1 back to
+// audit.log can fail too. Lines then go on to audit.log.1 through the same
+// handle and each write retries the open; once it opens, audit.log is named
+// again and rotation goes on. (FT1c, review 181 F1: adapted from the FT1b
+// test of naming audit.log.next, which no longer exists.)
 func TestFix2FailedNamingNeverStrandsRotation(t *testing.T) {
 	dir := privateDir(t)
 	path := filepath.Join(dir, "audit.log")
@@ -112,12 +114,19 @@ func TestFix2FailedNamingNeverStrandsRotation(t *testing.T) {
 		if n, err := file.Write([]byte(fix2Text(i))); n != fix2Line || err != nil {
 			t.Fatal(i, n, err)
 		}
-		fix2Caps(t, path, limit)
 	}
 	for i := 1; i <= 5; i++ {
 		write(i)
+		fix2Caps(t, path, limit)
 	}
-	failed := 0
+	opens, failed := 0, 0
+	file.open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		if opens < 2 {
+			opens++
+			return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EMFILE}
+		}
+		return os.OpenFile(name, flag, perm)
+	}
 	file.rename = func(from, to string) error {
 		if to == path && failed < 2 {
 			failed++
@@ -125,18 +134,26 @@ func TestFix2FailedNamingNeverStrandsRotation(t *testing.T) {
 		}
 		return os.Rename(from, to)
 	}
-	write(6) // rotates; naming fails
-	write(7) // naming fails again
+	write(6) // rotates; the open and the naming back fail
+	write(7) // the open fails again
 	if _, err := os.Stat(path); err == nil {
-		t.Fatal("the seam did not fail the naming")
+		t.Fatal("the seam did not fail the naming back")
 	}
-	write(8) // named now
-	if failed != 2 {
-		t.Fatal("naming retried", failed, "times")
+	if b, _ := os.ReadFile(path + ".1"); string(b) != fix2Text(1)+fix2Text(2)+fix2Text(3)+fix2Text(4)+fix2Text(5)+fix2Text(6)+fix2Text(7) {
+		t.Fatalf("audit.log.1: %q", b)
+	}
+	write(8) // opened now
+	if opens != 2 || failed != 1 {
+		t.Fatal("opens", opens, "renames back", failed)
 	}
 	fix2Lines(t, path, 1, 8)
+	// audit.log.1 holds more than the cap only until the next rotation
+	// replaces it, at line 13.
 	for i := 9; i <= 500; i++ {
 		write(i)
+		if i >= 13 {
+			fix2Caps(t, path, limit)
+		}
 	}
 	old, _ := os.ReadFile(path + ".1")
 	now, _ := os.ReadFile(path)

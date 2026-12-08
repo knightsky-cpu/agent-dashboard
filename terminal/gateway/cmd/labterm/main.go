@@ -271,8 +271,10 @@ type auditFile struct {
 	limit int64
 	file  *os.File
 	size  int64
-	// unnamed is set while the file a rotation opened is still audit.log.next.
-	unnamed bool
+	// orphaned is set while the handle is audit.log.1 and no audit.log
+	// exists: a rotation's open and its naming back both failed (review 181
+	// F1). Each write then retries only the open.
+	orphaned bool
 	// open and rename, test seams, are os.OpenFile and os.Rename when nil.
 	open   func(string, int, os.FileMode) (*os.File, error)
 	rename func(string, string) error
@@ -311,10 +313,9 @@ func openAuditFile(path string, limit int64) (*auditFile, error) {
 func (a *auditFile) Write(b []byte) (int, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.unnamed {
-		a.unnamed = a.renameFile(a.path+".next", a.path) != nil
-	}
-	if !a.unnamed && a.size > 0 && a.size+int64(len(b)) > a.limit {
+	if a.orphaned {
+		a.reopenLocked()
+	} else if a.size > 0 && a.size+int64(len(b)) > a.limit {
 		a.rotateLocked()
 	}
 	n, err := a.file.Write(b)
@@ -322,26 +323,42 @@ func (a *auditFile) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// rotateLocked keeps audit.log as audit.log.1 and starts a new audit.log. The
-// new file is opened first, as audit.log.next, so a failed open changes
-// nothing: the line goes to audit.log and the next line tries again (review
-// 178 F2). Only then is audit.log renamed over audit.log.1, which is never
-// written again. If naming the new file audit.log fails, lines go to it all
-// the same and each write tries to name it, with no rotation until then.
+// rotateLocked keeps audit.log as audit.log.1 and starts a new audit.log.
+// Nothing is ever truncated and no other file is used (review 181 F1): the
+// handle goes on writing to whichever file holds its lines. audit.log is
+// renamed to audit.log.1, and a new audit.log is opened for append. If that
+// open fails, audit.log.1 is named audit.log again, so nothing has changed and
+// the next line over the cap tries the whole rotation again. If naming it back
+// fails too, lines go on to audit.log.1 through the same handle and each write
+// retries only the open.
 func (a *auditFile) rotateLocked() {
-	next := a.path + ".next"
-	f, err := a.openFile(next, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
+	if a.renameFile(a.path, a.path+".1") != nil {
 		return
 	}
-	if a.renameFile(a.path, a.path+".1") != nil {
-		f.Close()
-		os.Remove(next)
+	if a.openLocked() {
 		return
+	}
+	a.orphaned = a.renameFile(a.path+".1", a.path) != nil
+}
+
+// reopenLocked retries the open of a rotation whose naming back failed.
+func (a *auditFile) reopenLocked() {
+	a.orphaned = !a.openLocked()
+}
+
+// openLocked opens a new audit.log for append and makes it the handle.
+func (a *auditFile) openLocked() bool {
+	f, err := a.openFile(a.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return false
+	}
+	var size int64
+	if info, err := f.Stat(); err == nil {
+		size = info.Size()
 	}
 	a.file.Close()
-	a.file, a.size = f, 0
-	a.unnamed = a.renameFile(next, a.path) != nil
+	a.file, a.size = f, size
+	return true
 }
 
 func (a *auditFile) Close() error {

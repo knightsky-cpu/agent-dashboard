@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"agentdashboard/terminal/gateway/internal/liveness"
+
 	"github.com/coder/websocket"
 )
 
@@ -210,6 +212,9 @@ type socket struct {
 	terminalDone chan struct{}
 	queue        chan inputItem // client input for writeInput, in arrival order
 	queued       atomic.Int64   // bytes in queue or being written
+	// progress is marked by each frame read from the client and each output
+	// write to it that completes (review 181 F2).
+	progress liveness.Progress
 }
 
 // inputItem is one client frame for the terminal: a resize when rows is set,
@@ -256,21 +261,21 @@ func (s *socket) allowed() bool {
 	return true
 }
 
-// heartbeat pings the client every interval until the stream stops. The pong
-// is read by readInput, which always runs. A pong later than within means the
-// client is gone although its transport looks open (gateway-1). Any failed
-// ping ends the stream the same way, which closes the terminal as a normal
-// disconnect does: that includes the library's own 5 s control-write timeout,
-// which fires before within while a write holds the socket (review 178 F1).
-// The heartbeat never returns while the socket is live.
+// heartbeat pings the client once it has shown no progress for a whole
+// interval, until the stream stops. A client that delivered data meanwhile (a
+// frame read from it, or an output write to it that completed) is alive and
+// is not pinged: a ping would wait behind a burst for a slow but healthy phone
+// (review 181 F2). The pong is read by readInput, which always runs. A pong
+// later than within means the client is gone although its transport looks
+// open (gateway-1). Any failed ping ends the stream the same way, which
+// closes the terminal as a normal disconnect does: that includes the
+// library's own 5 s control-write timeout, which fires before within while a
+// write holds the socket (review 178 F1). The heartbeat never returns while
+// the socket is live.
 func (s *socket) heartbeat(ping func(context.Context) error, every, within time.Duration) {
-	tick := time.NewTicker(every)
-	defer tick.Stop()
 	for {
-		select {
-		case <-s.stopping:
+		if !s.progress.Quiet(s.stopping, every) {
 			return
-		case <-tick.C:
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, within)
 		err := ping(ctx)
@@ -289,6 +294,7 @@ func (s *socket) readInput() {
 			s.stop(websocket.StatusNormalClosure)
 			return
 		}
+		s.progress.Mark()
 		// Read assembles a fragmented message without touching the terminal.
 		// Recheck after its final fragment, before acting on any of its bytes.
 		if !s.allowed() {
@@ -429,6 +435,7 @@ func (s *socket) writeOutput(chunks <-chan outputChunk) {
 			s.stop(websocket.StatusGoingAway)
 			return false
 		}
+		s.progress.Mark()
 		buffer = buffer[:0]
 		timer.Stop()
 		tick = nil

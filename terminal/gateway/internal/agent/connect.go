@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/liveness"
 	"agentdashboard/terminal/gateway/internal/shells"
 
 	"github.com/coder/websocket"
@@ -237,11 +238,14 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 	// a ping must never cut a close handshake short (review 152 F1). Every
 	// way out of the session runs quiet.
 	beat, stopBeat := context.WithCancel(context.Background())
+	// progress is marked by each frame read from the hub and each result
+	// written to it (review 181 F9).
+	var progress liveness.Progress
 	var beating sync.WaitGroup
 	beating.Add(1)
 	go func() {
 		defer beating.Done()
-		a.heartbeat(beat, c, raw)
+		a.heartbeat(beat, c, raw, &progress)
 		if exit := a.beatExit.Load(); exit != nil {
 			(*exit)()
 		}
@@ -267,6 +271,7 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 		if err != nil {
 			return true, err
 		}
+		progress.Mark()
 		f, derr := agentproto.Decode(b)
 		if kind != websocket.MessageText || derr != nil {
 			quiet()
@@ -286,7 +291,9 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 		default:
 			// Over the cap: answer here, so a flood never queues goroutines.
 			wctx, wcancel := context.WithTimeout(conn, writeTimeout)
-			_ = c.Write(wctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "result", ID: f.ID, Error: "limit"}))
+			if c.Write(wctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "result", ID: f.ID, Error: "limit"})) == nil {
+				progress.Mark()
+			}
 			wcancel()
 			continue
 		}
@@ -297,40 +304,44 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 			res := a.handle(conn, ctx, f)
 			wctx, wcancel := context.WithTimeout(conn, writeTimeout)
 			defer wcancel()
-			_ = c.Write(wctx, websocket.MessageText, agentproto.Encode(res))
+			if c.Write(wctx, websocket.MessageText, agentproto.Encode(res)) == nil {
+				progress.Mark()
+			}
 		}()
 	}
 }
 
-// heartbeat pings the hub every PingInterval until beat ends. A pong later
-// than PingTimeout means the link is gone even if the transport looks open
-// (a hub restarted behind a relayed path): the connection is dropped at
-// once, which ends the read loop, and Run dials again. The pong is read by
-// the session's read loop, which is always running while the session lasts.
-func (a *Agent) heartbeat(beat context.Context, c *websocket.Conn, raw *rawConns) {
-	tick := time.NewTicker(a.config.PingInterval)
-	defer tick.Stop()
+// heartbeat pings the hub once the link has shown no progress for a whole
+// PingInterval, until beat ends. A link that delivered data meanwhile (a
+// frame read from the hub, or a result written to it that completed) is alive
+// and is not pinged (review 181 F9, as the hub does). Any failed ping drops
+// the connection at once, which ends the read loop, and Run dials again: a
+// pong later than PingTimeout (a hub restarted behind a relayed path), and
+// also the library's own 5 s control-write timeout while a stalled write
+// holds the socket. The pong is read by the session's read loop, which is
+// always running while the session lasts. Stopping cancels beat before any
+// close begins, and a ping that fails for that reason drops nothing: the
+// close handshake is the session's own (review 152 F1).
+func (a *Agent) heartbeat(beat context.Context, c *websocket.Conn, raw *rawConns, progress *liveness.Progress) {
 	for {
-		select {
-		case <-beat.Done():
+		if !progress.Quiet(beat.Done(), a.config.PingInterval) {
 			return
-		case <-tick.C:
 		}
 		ctx, cancel := context.WithTimeout(beat, a.config.PingTimeout)
 		err := c.Ping(ctx)
-		late := errors.Is(ctx.Err(), context.DeadlineExceeded)
 		cancel()
 		if err == nil {
 			continue
 		}
-		// Only a pong later than PingTimeout is a silent hub. Any other
-		// failure is the connection already ending (a clean close from the
-		// hub, or this agent stopping, which cancels beat first), and the
-		// read loop sees that itself.
-		if late {
-			a.config.Log("the hub did not answer a ping")
-			drop(c, raw)
+		if beat.Err() != nil {
+			return
 		}
+		// A connection the hub already closed cleanly is not a silent hub;
+		// dropping what is left of it changes nothing.
+		if !errors.Is(err, net.ErrClosed) {
+			a.config.Log("the hub did not answer a ping")
+		}
+		drop(c, raw)
 		return
 	}
 }

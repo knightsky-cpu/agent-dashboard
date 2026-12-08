@@ -15,6 +15,7 @@ import (
 	"agentdashboard/terminal/gateway/internal/agents"
 	"agentdashboard/terminal/gateway/internal/audit"
 	"agentdashboard/terminal/gateway/internal/gate"
+	"agentdashboard/terminal/gateway/internal/liveness"
 	"agentdashboard/terminal/gateway/internal/shells"
 
 	"github.com/coder/websocket"
@@ -336,21 +337,19 @@ func (a *API) untilKilled(done <-chan struct{}, stop func()) {
 	}
 }
 
-// beat pings an agent's link every interval until done. The pong is read by
-// the link's read loop, which always runs. A pong later than within means the
-// agent is gone although its transport looks open (gateway-1). Any failed
-// ping drops the link the same way, as a disconnect does: that includes the
-// library's own 5 s control-write timeout, which fires before within while a
-// request's write holds the socket (review 178 F1). beat never returns while
-// the link is live.
-func beat(ctx context.Context, done <-chan struct{}, every, within time.Duration, ping func(context.Context) error, drop func()) {
-	tick := time.NewTicker(every)
-	defer tick.Stop()
+// beat pings an agent's link once it has shown no progress for a whole
+// interval, until done. A link that delivered data meanwhile (a frame read
+// from the agent, or a request written to it that completed) is alive and is
+// not pinged (review 181 F2). The pong is read by the link's read loop, which
+// always runs. A pong later than within means the agent is gone although its
+// transport looks open (gateway-1). Any failed ping drops the link the same
+// way, as a disconnect does: that includes the library's own 5 s
+// control-write timeout, which fires before within while a request's write
+// holds the socket (review 178 F1). beat never returns while the link is live.
+func beat(ctx context.Context, done <-chan struct{}, every, within time.Duration, progress *liveness.Progress, ping func(context.Context) error, drop func()) {
 	for {
-		select {
-		case <-done:
+		if !progress.Quiet(done, every) {
 			return
-		case <-tick.C:
 		}
 		pctx, cancel := context.WithTimeout(ctx, within)
 		err := ping(pctx)
@@ -378,6 +377,9 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	// The kill switch and shutdown (Agents.CloseAll) cancel this context.
 	ctx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
+	// progress is marked by each frame read from the agent and each request
+	// written to it (review 181 F2).
+	var progress liveness.Progress
 	hello, ch, sig, ok := a.handshake(ctx, c, agentproto.Connect)
 	if !ok {
 		c.fail()
@@ -391,7 +393,11 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		return c.Write(ctx, websocket.MessageText, b)
+		if err := c.Write(ctx, websocket.MessageText, b); err != nil {
+			return err
+		}
+		progress.Mark()
+		return nil
 	}, func() { _ = c.CloseNow() })
 	if err != nil {
 		if a.config.Audit != nil {
@@ -415,12 +421,13 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	c.done()
 	go a.untilKilled(link.Done(), link.Close)
 	every, within := a.heartbeat()
-	go beat(ctx, link.Done(), every, within, c.Conn.Ping, link.Close)
+	go beat(ctx, link.Done(), every, within, &progress, c.Conn.Ping, link.Close)
 	for {
 		kind, data, err := c.Read(ctx)
 		if err != nil || kind != websocket.MessageText {
 			return
 		}
+		progress.Mark()
 		f, err := agentproto.Decode(data)
 		if err != nil || !link.Deliver(f) {
 			return
