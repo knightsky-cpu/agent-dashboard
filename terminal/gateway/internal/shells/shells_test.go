@@ -14,7 +14,7 @@ import (
 // Wrong argv, unmanaged names, or removing the cap fails these lifecycle checks.
 func TestLifecycle(t *testing.T) {
 	var calls [][]string
-	existing := "unrelated\nlab-term-1\nlab-term-BAD\n"
+	existing := "1 unrelated\n0 lab-term-1\n0 lab-term-BAD\n"
 	run := func(ctx context.Context, argv []string, dir string) ([]byte, error) {
 		if _, ok := ctx.Deadline(); !ok {
 			t.Fatal("no command deadline")
@@ -70,7 +70,7 @@ func TestLifecycle(t *testing.T) {
 	}
 	existing = ""
 	for i := 1; i <= 8; i++ {
-		existing += "lab-term-" + strings.Repeat("a", i) + "\n"
+		existing += "0 lab-term-" + strings.Repeat("a", i) + "\n"
 	}
 	if _, err := m.Create(context.Background(), ""); !errors.Is(err, ErrLimit) {
 		t.Fatal("ninth shell", err)
@@ -105,7 +105,7 @@ func TestConcurrentCreateCap(t *testing.T) {
 	var names []string
 	m, _ := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: func(_ context.Context, a []string, _ string) ([]byte, error) {
 		if a[1] == "list-sessions" {
-			return []byte(strings.Join(names, "\n")), nil
+			return []byte("0 " + strings.Join(names, "\n0 ")), nil
 		}
 		if a[1] == "new-session" {
 			names = append(names, a[4])
@@ -134,7 +134,7 @@ func TestListReportsAttached(t *testing.T) {
 	var lastArgs []string
 	run := func(_ context.Context, argv []string, _ string) ([]byte, error) {
 		lastArgs = append([]string(nil), argv...)
-		return []byte("1 lab-term-1\n0 lab-term-2\n2 lab-term-3\n1 unrelated\nx lab-term-4\n"), nil
+		return []byte("1 lab-term-1\n0 lab-term-2\n2 lab-term-3\n1 unrelated\n0 lab-term-4\n"), nil
 	}
 	m, err := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: run})
 	if err != nil {

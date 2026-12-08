@@ -76,15 +76,16 @@ func (m *Manager) list(ctx context.Context) ([]Shell, error) {
 	// Only line breaks are trimmed: a name is the rest of its line exactly, so a
 	// session called "lab-term-1 " (trailing space) never lists as lab-term-1.
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		attached, name, ok := strings.Cut(line, " ")
-		if !ok {
-			attached, name = "", line
-		}
-		if !Valid(name) {
+		// Only a line in the format asked for, "<count> <name>" with a decimal
+		// count, is placed. Anything else (under tmux 3.6, the rest of a name
+		// that holds a line break) is dropped (review 155 F3).
+		// A line with no space leaves name empty, which is never valid.
+		attached, name, _ := strings.Cut(line, " ")
+		count, err := strconv.ParseUint(attached, 10, 32)
+		if err != nil || !Valid(name) {
 			continue
 		}
-		count, err := strconv.Atoi(attached)
-		result = append(result, Shell{Name: name, Attached: err == nil && count > 0})
+		result = append(result, Shell{Name: name, Attached: count > 0})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result, nil

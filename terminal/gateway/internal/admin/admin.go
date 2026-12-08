@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/agents"
 )
 
 // Commands are the only actions the socket can run.
@@ -53,8 +55,19 @@ var errNoPeerCredentials = errors.New("peer credentials unavailable")
 
 func allowed(peer, self uint32) bool { return peer == self }
 
-// readPeer is peerUID; tests replace it to prove refusals.
-var readPeer = peerUID
+// readPeer is peerUID and adminOwner is os.Getuid; tests replace them to
+// prove refusals.
+var (
+	readPeer   = peerUID
+	adminOwner = os.Getuid
+)
+
+// ownedByMe reports whether info belongs to this user (the gateway runs on
+// Linux and macOS; both have Stat_t).
+func ownedByMe(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == uint32(adminOwner())
+}
 
 // Serve listens on path. Its folder must be owned by this user and closed to
 // everyone else (0700), and an existing file there is replaced only if it is a
@@ -183,10 +196,18 @@ func run(commands Commands, command string) string {
 		if commands.AgentRemove == nil {
 			return "error unavailable"
 		}
-		if commands.AgentRemove(name) != nil {
+		// Only an agent the registry does not know is "not found"; a removal
+		// that could not be saved (the agent stays) is "unavailable".
+		switch err := commands.AgentRemove(name); {
+		case err == nil:
+			return "ok"
+		case errors.Is(err, agents.ErrNotFound):
 			return "error not found"
+		case errors.Is(err, agents.ErrBadRequest):
+			return "error bad request"
+		default:
+			return "error unavailable"
 		}
-		return "ok"
 	}
 	return "error unknown command"
 }
@@ -208,6 +229,12 @@ func Client(path, command string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return readReply(data)
+}
+
+// readReply checks a whole reply. Only an exact error reply is a failure: a
+// listing line that merely starts with "error" (an agent named so) is not.
+func readReply(data []byte) (string, error) {
 	if len(data) > maxReply || len(data) == 0 || data[len(data)-1] != '\n' {
 		return "", errors.New("admin: bad reply")
 	}

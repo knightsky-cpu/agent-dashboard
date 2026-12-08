@@ -90,6 +90,18 @@ func listen(t *testing.T) net.Listener {
 
 func startHub(t *testing.T) *fakeHub {
 	t.Helper()
+	return startHubWith(t, hubOpts{})
+}
+
+// hubOpts change a fake hub before it starts, so no handler races the change.
+type hubOpts struct {
+	origin string                          // the hub's origin, when not its own URL
+	wrap   func(http.Handler) http.Handler // wraps the hub's routes
+	h2     bool                            // serve HTTP/2 as well
+}
+
+func startHubWith(t *testing.T, o hubOpts) *fakeHub {
+	t.Helper()
 	h := &fakeHub{t: t, code: "12345678", machine: "alpha", pending: map[string]*ecdsa.PublicKey{},
 		controls: make(chan *hubConn, 8), hellos: make(chan agentproto.Frame, 8), streams: make(chan *hubStream, 8), done: make(chan struct{})}
 	mux := http.NewServeMux()
@@ -97,9 +109,17 @@ func startHub(t *testing.T) *fakeHub {
 	mux.HandleFunc("POST /agent/enroll/finish", h.finish)
 	mux.HandleFunc("GET /agent/connect", h.connect)
 	mux.HandleFunc("GET /agent/stream", h.stream)
-	h.server = &httptest.Server{Listener: listen(t), Config: &http.Server{Handler: mux}}
+	var handler http.Handler = mux
+	if o.wrap != nil {
+		handler = o.wrap(mux)
+	}
+	l := listen(t)
+	h.origin = "https://" + l.Addr().String()
+	if o.origin != "" {
+		h.origin = o.origin
+	}
+	h.server = &httptest.Server{Listener: l, Config: &http.Server{Handler: handler}, EnableHTTP2: o.h2}
 	h.server.StartTLS()
-	h.origin = h.server.URL
 	t.Cleanup(h.server.Close)
 	t.Cleanup(func() { close(h.done) }) // runs first: handlers return, then the server closes
 	return h

@@ -39,6 +39,14 @@ type ticket struct {
 
 const maxOutstandingTickets = 4
 
+// MintTicket's refusals that callers tell apart: the session is gone (expired,
+// rotated, revoked or killed), or it already holds its outstanding tickets.
+// Any other error is a server failure.
+var (
+	ErrSessionUnavailable = errors.New("session unavailable")
+	ErrTicketLimit        = errors.New("outstanding ticket limit")
+)
+
 type bootstrap struct {
 	digest    [32]byte
 	expires   time.Time
@@ -374,7 +382,7 @@ func (s *tableState) rotate(t *Table, id string, reason Rotation, ended *endings
 	now := t.config.Now()
 	old := s.validLocked(t, id, now, ended)
 	if old == nil {
-		return Session{}, errors.New("session unavailable")
+		return Session{}, ErrSessionUnavailable
 	}
 	nextID, err := s.tokenLocked(t)
 	if err != nil {
@@ -440,7 +448,7 @@ func (s *tableState) mintTicket(t *Table, id string, ended *endings) (string, er
 	now := t.config.Now()
 	item := s.validLocked(t, id, now, ended)
 	if item == nil {
-		return "", errors.New("session unavailable")
+		return "", ErrSessionUnavailable
 	}
 	outstanding := 0
 	for value, grant := range s.tickets {
@@ -451,7 +459,7 @@ func (s *tableState) mintTicket(t *Table, id string, ended *endings) (string, er
 		}
 	}
 	if outstanding >= maxOutstandingTickets {
-		return "", errors.New("outstanding ticket limit")
+		return "", ErrTicketLimit
 	}
 	value, err := s.tokenLocked(t)
 	if err != nil {

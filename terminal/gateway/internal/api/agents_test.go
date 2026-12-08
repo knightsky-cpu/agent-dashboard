@@ -213,12 +213,13 @@ type fakeAgent struct {
 	mu      sync.Mutex
 	shells  []agentproto.Shell
 	resizes chan [2]uint16
+	inputs  chan []byte // input bytes the agent's PTY received, as far as the buffer holds
 	streams chan *websocket.Conn
 	closed  chan struct{}
 }
 
 func newFakeAgent(t *testing.T, server *httptest.Server, machine string, k *ecdsa.PrivateKey) *fakeAgent {
-	return &fakeAgent{t: t, server: server, machine: machine, key: k, resizes: make(chan [2]uint16, 8), streams: make(chan *websocket.Conn, 8), closed: make(chan struct{})}
+	return &fakeAgent{t: t, server: server, machine: machine, key: k, resizes: make(chan [2]uint16, 8), inputs: make(chan []byte, 64), streams: make(chan *websocket.Conn, 8), closed: make(chan struct{})}
 }
 
 // handshake answers the hub's challenge; sign lets a test send a bad signature.
@@ -343,6 +344,10 @@ func (a *fakeAgent) echo(ctx context.Context, s *websocket.Conn) {
 			}
 			a.resizes <- [2]uint16{f.Rows, f.Cols}
 			continue
+		}
+		select {
+		case a.inputs <- data:
+		default:
 		}
 		if s.Write(ctx, websocket.MessageBinary, data) != nil {
 			return

@@ -19,7 +19,12 @@ const keyFile = "agent.key"
 
 // PrepareStateDir creates the folder 0700, or accepts an existing one only if
 // it is a real directory owned by this user and closed to everyone else.
-func PrepareStateDir(dir string) error {
+func PrepareStateDir(dir string) error { return stateDir(dir, true) }
+
+// stateDir checks the state folder; create makes a missing one (enroll only).
+// Without create a missing folder is ErrNoKey: the machine is not enrolled,
+// and run leaves the folder missing (review 147 F12).
+func stateDir(dir string, create bool) error {
 	if !filepath.IsAbs(dir) {
 		return errors.New("state folder must be an absolute path")
 	}
@@ -27,6 +32,9 @@ func PrepareStateDir(dir string) error {
 	dir = filepath.Clean(dir)
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
+		if !create {
+			return ErrNoKey
+		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
@@ -45,11 +53,12 @@ func PrepareStateDir(dir string) error {
 	return nil
 }
 
-// LoadKey reads the agent key: ErrNoKey when there is none, an error unless it
-// is a non-empty regular 0600 file owned by this user holding a P-256 key. The
-// file is opened without following a symlink and checked on the open handle.
+// LoadKey reads the agent key: ErrNoKey when there is none (or no state
+// folder), an error unless it is a non-empty regular 0600 file owned by this
+// user holding a P-256 key. The file is opened without following a symlink
+// and checked on the open handle. It never creates the folder.
 func LoadKey(dir string) (*ecdsa.PrivateKey, error) {
-	if err := PrepareStateDir(dir); err != nil {
+	if err := stateDir(dir, false); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(filepath.Clean(dir), keyFile)
@@ -87,6 +96,9 @@ func LoadKey(dir string) (*ecdsa.PrivateKey, error) {
 // LoadOrCreateKey returns the stored key, or makes and stores one when the
 // folder has none. A refused key file is never replaced.
 func LoadOrCreateKey(dir string) (*ecdsa.PrivateKey, error) {
+	if err := PrepareStateDir(dir); err != nil {
+		return nil, err
+	}
 	k, err := LoadKey(dir)
 	if !errors.Is(err, ErrNoKey) {
 		return k, err

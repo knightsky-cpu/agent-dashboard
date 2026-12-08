@@ -51,7 +51,11 @@ func TestRealAgentThroughHub(t *testing.T) {
 		defer mu.Unlock()
 		switch a[1] {
 		case "list-sessions":
-			return []byte(strings.Join(names, "\n")), nil
+			lines := make([]string, len(names))
+			for i, n := range names {
+				lines[i] = "0 " + n
+			}
+			return []byte(strings.Join(lines, "\n")), nil
 		case "new-session":
 			names = append(names, a[4])
 		case "kill-session":
