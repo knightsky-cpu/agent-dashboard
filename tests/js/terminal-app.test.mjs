@@ -27,7 +27,7 @@ function button(element, text) {
   const found = descendants(element).find(child => child.tagName === 'button' && child.textContent === text);
   assert.ok(found, `missing button ${text}`); return found;
 }
-function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false } = {}) {
+function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false, hold = {} } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const rules = {};
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }),
@@ -50,13 +50,14 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
     async createShell() { calls.push(['create']); return { name: 'lab-term-8' }; },
     async endShell(name) { calls.push(['end', name]); },
     async enroll(code, label) { calls.push(['enroll', code, label]); error = null; fresh = false; },
-    async unlock() { calls.push(['unlock']); fresh = true; },
+    async unlock() { calls.push(['unlock']); if (hold.unlock) await hold.unlock; fresh = true; },
     async devices() { return { devices: [{ id: 'device-a', label: 'Browser', self: true, passkeys: 1 },
       { id: 'device-b', label: '<fake label>', self: false, passkeys: 1 }] }; },
     async revoke(target) { calls.push(['revoke', target]); },
     async pair(code, label) { calls.push(['pair', code, label]); error = null; fresh = false; },
     async mintPairing() {
       calls.push(['mint']);
+      if (hold.mint && calls.filter(c => c[0] === 'mint').length === 1) await hold.mint;
       if (mintNeedsUnlock && !calls.some(c => c[0] === 'unlock')) throw { code: 'stepup_required' };
       return { code: '123456', expiresAt: clock.now + 120000 };
     },
@@ -132,7 +133,7 @@ test('picker lists machine shells, disconnected machines, creates a shell and co
   assert.equal(refused.calls.some(c => c[0] === 'end'), false);
 });
 
-test('device screen marks self, renders labels as text, pairs by placeholder and confirms revocation', async () => {
+test('device screen marks self, renders labels as text, offers pairing and confirms revocation', async () => {
   const f = fixture(); await f.app.start(); await f.app.devices();
   const text = descendants(f.nodes['panel-body']).map(c => c.textContent).join(' ');
   assert.match(text, /this device/i); assert.match(text, /<fake label>/); assert.match(text, /Pair a device/);
@@ -269,4 +270,73 @@ test('a stale unlock asks for Touch ID in place and keeps the open terminals', a
   assert.equal(f.paneOptions.length, 1);
   assert.equal(f.connections[0].stopped, undefined);
   assert.match(descendants(f.nodes['panel-body']).map(c => c.textContent).join(' '), /123 456/);
+});
+
+// Review 134 fixes.
+function later() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
+const settle = () => new Promise(r => setImmediate(r));
+
+test('closing or switching panels during the in-place unlock mints nothing more and starts no countdown', async () => {
+  for (const leave of ['close', 'switch']) {
+    const unlock = later();
+    const f = fixture({ mintNeedsUnlock: true, hold: { unlock: unlock.promise } }); await f.app.start(); await f.app.devices();
+    const pending = button(f.nodes['panel-body'], 'Show pairing code').click();
+    await settle();
+    if (leave === 'close') f.app.closePanel(); else await f.app.picker();
+    unlock.resolve(); await pending;
+    assert.equal(f.calls.filter(c => c[0] === 'mint').length, 1, leave);
+    assert.equal(f.timers.size, 0, leave);
+  }
+});
+
+test('a code that arrives after the panel closed starts no countdown and leaves a newer panel alone', async () => {
+  const mint = later();
+  const f = fixture({ hold: { mint: mint.promise } }); await f.app.start(); await f.app.devices();
+  const first = f.nodes['panel-body'];
+  const pending = button(first, 'Show pairing code').click();
+  await settle();
+  f.app.closePanel();
+  mint.resolve(); await pending;
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.nodes.panel.hidden, true);
+});
+
+test('leaving the page stops the countdown', async () => {
+  const f = fixture(); await f.app.start(); await f.app.devices();
+  await button(f.nodes['panel-body'], 'Show pairing code').click();
+  assert.equal(f.timers.size, 1);
+  f.events.pagehide();
+  assert.equal(f.timers.size, 0);
+});
+
+test('switching away from the setup code clears what was typed before the field becomes visible', async () => {
+  const f = fixture({ error: 'unauthorized' }); await f.app.start();
+  f.nodes['kind-pair'].checked = false; f.nodes['kind-setup'].checked = true; f.nodes['kind-setup'].onchange();
+  f.nodes.code.value = 'fake-setup-secret';
+  f.nodes['kind-setup'].checked = false; f.nodes['kind-pair'].checked = true; f.nodes['kind-pair'].onchange();
+  assert.equal(f.nodes.code.type, 'text');
+  assert.equal(f.nodes.code.value, '');
+  f.nodes['kind-pair'].checked = false; f.nodes['kind-setup'].checked = true; f.nodes['kind-setup'].onchange();
+  f.nodes.code.value = 'fake-setup-secret';
+  f.app.signin('enroll');
+  assert.equal(f.nodes.code.value, '');
+});
+
+test('a code expiring between render and timer start still shows as expired', async () => {
+  const f = fixture(); await f.app.start(); await f.app.devices();
+  let reads = 0; const base = f.clock.now;
+  // The mint reads now once for expiresAt; then the page reads it on render and on scheduling.
+  Object.defineProperty(f.clock, 'now', { get: () => (reads++ < 2 ? base : base + 120000) });
+  await button(f.nodes['panel-body'], 'Show pairing code').click();
+  const text = descendants(f.nodes['panel-body']).map(c => c.textContent).join(' ');
+  assert.ok(/Code expired/.test(text) || f.timers.size === 1, 'stuck code with no countdown');
+});
+
+test('a double tap requests one pairing code', async () => {
+  const mint = later();
+  const f = fixture({ hold: { mint: mint.promise } }); await f.app.start(); await f.app.devices();
+  const show = button(f.nodes['panel-body'], 'Show pairing code');
+  const first = show.click(); const second = show.click();
+  mint.resolve(); await first; await second;
+  assert.equal(f.calls.filter(c => c[0] === 'mint').length, 1);
 });

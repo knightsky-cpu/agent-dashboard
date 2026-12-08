@@ -9,6 +9,8 @@ export class TerminalApp {
     createPane, makeConnection = options => new Connection(options), now = () => Date.now() }) {
     Object.assign(this, { document, window, api, storage, confirm, createPane, makeConnection, now });
     this.pairTimer = null;
+    this.panelGen = 0;
+    this.minting = false;
     this.tabs = new Tabs();
     this.panes = new Map();
     this.saved = readTabs(storage);
@@ -78,6 +80,8 @@ export class TerminalApp {
   }
   stopPanes() {
     this.epoch++;
+    this.panelGen++;
+    this.stopPairTimer();
     this.mode = 'suspended';
     for (const { pane, host } of this.panes.values()) { pane.dispose(); host.remove(); }
     this.panes.clear();
@@ -105,6 +109,8 @@ export class TerminalApp {
   codeKind() {
     const setup = this.$('kind-setup').checked;
     const code = this.$('code');
+    // Never let a typed setup code become visible: switching clears the field.
+    code.value = '';
     this.$('code-label').textContent = setup ? 'First-time setup code' : 'Pairing code from another device';
     code.type = setup ? 'password' : 'text';
     code.setAttribute('inputmode', setup ? 'text' : 'numeric');
@@ -193,13 +199,14 @@ export class TerminalApp {
     this.renderKeys();
   }
   panel(title) {
+    this.panelGen++;
     this.stopPairTimer();
     this.$('panel-title').textContent = title;
     this.$('panel-body').replaceChildren();
     this.$('panel').hidden = false;
     return this.$('panel-body');
   }
-  closePanel() { this.stopPairTimer(); this.$('panel').hidden = true; }
+  closePanel() { this.panelGen++; this.stopPairTimer(); this.$('panel').hidden = true; }
   showTabs() {
     if (this.mode !== 'ready') return;
     const body = this.panel('Open shells');
@@ -250,28 +257,36 @@ export class TerminalApp {
     body.append(this.element('h3', 'Pair a device'), pairing);
   }
   async pairCode(pairing) {
-    const epoch = this.epoch;
+    if (this.minting) return;
+    this.minting = true;
+    try { await this.showPairCode(pairing); } finally { this.minting = false; }
+  }
+  async showPairCode(pairing) {
+    const epoch = this.epoch, gen = this.panelGen;
+    // The panel this code belongs to is still the one on screen.
+    const current = () => epoch === this.epoch && gen === this.panelGen && this.mode === 'ready';
     let minted;
     try { minted = await this.api.mintPairing(); } catch (error) {
       if (error?.code !== 'stepup_required') throw error;
       // Unlock in place so the open terminals stay attached.
       await this.api.unlock();
-      if (epoch !== this.epoch || this.mode !== 'ready') return;
+      if (!current()) return;
       minted = await this.api.mintPairing();
     }
-    if (epoch !== this.epoch || this.mode !== 'ready') return;
+    if (!current()) return;
     this.stopPairTimer();
     const code = this.element('p', `${minted.code.slice(0, 3)} ${minted.code.slice(3)}`, 'pair-code');
     const left = this.element('p', '', 'muted');
     pairing.replaceChildren(code, left);
+    // Returns whether the code is still live, from a single reading of the clock.
     const update = () => {
       const seconds = Math.max(0, Math.ceil((minted.expiresAt - this.now()) / 1000));
-      if (seconds > 0) { left.textContent = `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; return; }
+      if (seconds > 0) { left.textContent = `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; return true; }
       this.stopPairTimer();
       pairing.replaceChildren(this.element('p', 'Code expired.', 'muted'), this.button('Show a new code', () => this.pairCode(pairing)));
+      return false;
     };
-    update();
-    if (minted.expiresAt > this.now()) this.pairTimer = this.window.setInterval(update, 1000);
+    if (update()) this.pairTimer = this.window.setInterval(update, 1000);
   }
   stopPairTimer() {
     if (this.pairTimer !== null) this.window.clearInterval(this.pairTimer);
