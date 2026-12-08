@@ -26,6 +26,7 @@ func (f *fixture) fromPeer(t *testing.T, peer, method, path string, body any) *h
 	r.Header.Set("Origin", origin)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Forwarded-For", peer)
+	r.RemoteAddr = "127.0.0.1:5000" // tailscale serve connects from loopback (review 178 F9)
 	w := httptest.NewRecorder()
 	f.api.ServeHTTP(w, r)
 	return w

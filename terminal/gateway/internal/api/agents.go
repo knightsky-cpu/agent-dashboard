@@ -280,7 +280,9 @@ func (a *API) acceptAgent(w http.ResponseWriter, r *http.Request) *agentConn {
 
 // handshake sends a fresh challenge and reads the agent's signed answer:
 // "hello" (purpose connect, checked by Agents.Connect as it connects) or
-// "stream" (purpose stream, with its stream id, checked here).
+// "stream" (purpose stream, with its stream id, checked by agentStream). It
+// checks the answer's shape only, so each caller can write a refused
+// signature to the audit log (review 178 F3).
 func (a *API) handshake(ctx context.Context, c *agentConn, purpose agentproto.Purpose) (agentproto.Frame, []byte, []byte, bool) {
 	ch, err := agents.Challenge()
 	if err != nil {
@@ -305,7 +307,7 @@ func (a *API) handshake(ctx context.Context, c *agentConn, purpose agentproto.Pu
 	}
 	switch {
 	case purpose == agentproto.Connect && f.Type == "hello" && f.Stream == "":
-	case purpose == agentproto.Stream && f.Type == "stream" && a.config.Agents.Verify(purpose, f.Machine, ch, f.Stream, sig):
+	case purpose == agentproto.Stream && f.Type == "stream":
 	default:
 		return agentproto.Frame{}, nil, nil, false
 	}
@@ -336,8 +338,11 @@ func (a *API) untilKilled(done <-chan struct{}, stop func()) {
 
 // beat pings an agent's link every interval until done. The pong is read by
 // the link's read loop, which always runs. A pong later than within means the
-// agent is gone although its transport looks open (gateway-1): drop ends the
-// link as a disconnect does. Any other failure is the link already ending.
+// agent is gone although its transport looks open (gateway-1). Any failed
+// ping drops the link the same way, as a disconnect does: that includes the
+// library's own 5 s control-write timeout, which fires before within while a
+// request's write holds the socket (review 178 F1). beat never returns while
+// the link is live.
 func beat(ctx context.Context, done <-chan struct{}, every, within time.Duration, ping func(context.Context) error, drop func()) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
@@ -349,15 +354,11 @@ func beat(ctx context.Context, done <-chan struct{}, every, within time.Duration
 		}
 		pctx, cancel := context.WithTimeout(ctx, within)
 		err := ping(pctx)
-		late := errors.Is(pctx.Err(), context.DeadlineExceeded)
 		cancel()
-		if err == nil {
-			continue
-		}
-		if late {
+		if err != nil {
 			drop()
+			return
 		}
-		return
 	}
 }
 
@@ -434,8 +435,16 @@ func (a *API) agentStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.done()
 	defer c.CloseNow()
-	f, _, _, ok := a.handshake(c.ctx, c, agentproto.Stream)
+	f, ch, sig, ok := a.handshake(c.ctx, c, agentproto.Stream)
 	if !ok {
+		c.fail()
+		return
+	}
+	if !a.config.Agents.Verify(agentproto.Stream, f.Machine, ch, f.Stream, sig) {
+		if a.config.Audit != nil {
+			// Unauthenticated: within the source's budget, as on /agent/connect.
+			_ = a.config.Audit.RecordAgentFrom(gate.Source(r), audit.AgentRefused, f.Machine, audit.AgentStreamRoute, audit.NoReason)
+		}
 		c.fail()
 		return
 	}

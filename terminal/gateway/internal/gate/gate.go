@@ -163,18 +163,31 @@ func New(config Config, next http.Handler) (http.Handler, error) {
 }
 
 // Source names the peer a request came from, for the per-source limits
-// (gateway-2, gateway-3). `tailscale serve`, the only way in, puts the tailnet
-// peer's address in X-Forwarded-For; the last address there is the one the
-// nearest proxy added, so a client cannot choose it. A request without one
-// came straight to the loopback listener, from this machine. Never "".
+// (gateway-2, gateway-3). `tailscale serve`, the only way in, connects from
+// loopback and puts the tailnet peer's address in X-Forwarded-For; the last
+// address there is the one the nearest proxy added, so a client cannot choose
+// it. The header is trusted only on a loopback connection (review 178 F9): a
+// client that reaches the listener from anywhere else is named by its own
+// address. A request from loopback without the header came straight from
+// this machine. Never "".
+//
+// Known limit: a local process on this machine that connects to the loopback
+// listener directly, past tailscale serve, can forge the header and so pick
+// its source. That is accepted: such a process already runs on the hub.
 func Source(r *http.Request) string {
-	if values := r.Header.Values("X-Forwarded-For"); len(values) > 0 {
-		parts := strings.Split(values[len(values)-1], ",")
-		if addr, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1])); err == nil {
-			return addr.Unmap().String()
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = ""
+	}
+	if remote, err := netip.ParseAddr(host); err == nil && remote.Unmap().IsLoopback() {
+		if values := r.Header.Values("X-Forwarded-For"); len(values) > 0 {
+			parts := strings.Split(values[len(values)-1], ",")
+			if addr, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1])); err == nil {
+				return addr.Unmap().String()
+			}
 		}
 	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+	if host != "" {
 		return host
 	}
 	return "local"

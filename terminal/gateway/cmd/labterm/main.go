@@ -271,6 +271,25 @@ type auditFile struct {
 	limit int64
 	file  *os.File
 	size  int64
+	// unnamed is set while the file a rotation opened is still audit.log.next.
+	unnamed bool
+	// open and rename, test seams, are os.OpenFile and os.Rename when nil.
+	open   func(string, int, os.FileMode) (*os.File, error)
+	rename func(string, string) error
+}
+
+func (a *auditFile) openFile(name string, flag int, perm os.FileMode) (*os.File, error) {
+	if a.open != nil {
+		return a.open(name, flag, perm)
+	}
+	return os.OpenFile(name, flag, perm)
+}
+
+func (a *auditFile) renameFile(from, to string) error {
+	if a.rename != nil {
+		return a.rename(from, to)
+	}
+	return os.Rename(from, to)
 }
 
 func openAuditFile(path string, limit int64) (*auditFile, error) {
@@ -292,7 +311,10 @@ func openAuditFile(path string, limit int64) (*auditFile, error) {
 func (a *auditFile) Write(b []byte) (int, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.size > 0 && a.size+int64(len(b)) > a.limit {
+	if a.unnamed {
+		a.unnamed = a.renameFile(a.path+".next", a.path) != nil
+	}
+	if !a.unnamed && a.size > 0 && a.size+int64(len(b)) > a.limit {
 		a.rotateLocked()
 	}
 	n, err := a.file.Write(b)
@@ -300,17 +322,26 @@ func (a *auditFile) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// rotateLocked renames audit.log over audit.log.1 and starts a new one.
+// rotateLocked keeps audit.log as audit.log.1 and starts a new audit.log. The
+// new file is opened first, as audit.log.next, so a failed open changes
+// nothing: the line goes to audit.log and the next line tries again (review
+// 178 F2). Only then is audit.log renamed over audit.log.1, which is never
+// written again. If naming the new file audit.log fails, lines go to it all
+// the same and each write tries to name it, with no rotation until then.
 func (a *auditFile) rotateLocked() {
-	if os.Rename(a.path, a.path+".1") != nil {
+	next := a.path + ".next"
+	f, err := a.openFile(next, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
 		return
 	}
-	f, err := os.OpenFile(a.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return // keep writing to the renamed file until a new one opens
+	if a.renameFile(a.path, a.path+".1") != nil {
+		f.Close()
+		os.Remove(next)
+		return
 	}
 	a.file.Close()
 	a.file, a.size = f, 0
+	a.unnamed = a.renameFile(next, a.path) != nil
 }
 
 func (a *auditFile) Close() error {

@@ -886,10 +886,16 @@ func (s *Stream) Resize(rows, cols uint16) error {
 	return nil
 }
 
+// heartbeatGapHook, a test seam, runs in Heartbeat between its loads of the
+// frame count and the reading flag.
+var heartbeatGapHook atomic.Pointer[func()]
+
 // Heartbeat pings the agent every interval until the stream ends. A pong later
 // than within means the agent is gone although its transport looks open
-// (gateway-1): the stream ends as a disconnect would. Any other ping failure
-// is the stream already ending.
+// (gateway-1): the stream ends as a disconnect would. Any other failed ping
+// ends it too, including the library's own 5 s control-write timeout, which
+// fires before within while a Write holds the socket (review 178 F1); the
+// heartbeat never returns while the stream is live.
 //
 // The pong is read only while the bridge's output loop waits in Read. While
 // that loop is busy writing to a slow browser nothing reads this socket, so
@@ -904,10 +910,16 @@ func (s *Stream) Heartbeat(ping func(context.Context) error, every, within time.
 			return
 		case <-tick.C:
 		}
+		// The count is taken before the flag (review 178 F4): a frame that a
+		// Read takes after the count moves it past n, so a late pong spares
+		// the stream while that Read is busy writing to a slow browser.
+		n := s.frames.Load()
+		if hook := heartbeatGapHook.Load(); hook != nil {
+			(*hook)()
+		}
 		if !s.reading.Load() {
 			continue
 		}
-		n := s.frames.Load()
 		ctx, cancel := context.WithTimeout(s.ctx, within)
 		err := ping(ctx)
 		late := errors.Is(ctx.Err(), context.DeadlineExceeded)
@@ -915,9 +927,7 @@ func (s *Stream) Heartbeat(ping func(context.Context) error, every, within time.
 		if err == nil || late && s.frames.Load() != n {
 			continue
 		}
-		if late {
-			s.Close()
-		}
+		s.Close()
 		return
 	}
 }

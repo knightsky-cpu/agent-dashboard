@@ -258,9 +258,11 @@ func (s *socket) allowed() bool {
 
 // heartbeat pings the client every interval until the stream stops. The pong
 // is read by readInput, which always runs. A pong later than within means the
-// client is gone although its transport looks open (gateway-1): the stream
-// stops, which closes the terminal as a normal disconnect does. Any other
-// ping failure is the socket already ending.
+// client is gone although its transport looks open (gateway-1). Any failed
+// ping ends the stream the same way, which closes the terminal as a normal
+// disconnect does: that includes the library's own 5 s control-write timeout,
+// which fires before within while a write holds the socket (review 178 F1).
+// The heartbeat never returns while the socket is live.
 func (s *socket) heartbeat(ping func(context.Context) error, every, within time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
@@ -272,15 +274,11 @@ func (s *socket) heartbeat(ping func(context.Context) error, every, within time.
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, within)
 		err := ping(ctx)
-		late := errors.Is(ctx.Err(), context.DeadlineExceeded)
 		cancel()
-		if err == nil {
-			continue
-		}
-		if late {
+		if err != nil {
 			s.stop(websocket.StatusGoingAway)
+			return
 		}
-		return
 	}
 }
 
