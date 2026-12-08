@@ -72,3 +72,40 @@ Base PH1 as committed (`f7598da`). Files: `skill/scripts/presence.py` and `tests
 - **Tests:** RED on 3.9 first. Cover fractions of 1, 3, 6, 7 and 9 digits with `Z` and with an offset. Both interpreters must give the same epoch (to the microsecond) for each. Run the Python suite on `python3` and on a 3.9 interpreter if your machine has one; otherwise say so.
 
 Report to `.tmp/lane-ph/report-ph1b.md`.
+
+## Pass PH1c · review 110's findings (lane PH; full bar)
+
+Base PH1b as committed (`594ccb7`), rebased on main. Review 110 failed PH1 and PH1b. Its scripts are in `.tmp/lane-ph/evidence/review-110/`:
+- `run_mutants_py.py` and `run_mutants_js.mjs` hold the exact mutants;
+- `verify_findings.py` and `verify_security.py` hold the reproductions.
+
+Files: those of PH1, plus `skill/scripts/build.py` and `skill/assets/template.html` (for F6 and F7 only), and their tests. Production fixes need RED first and the six questions.
+
+**Production fixes (blocking):**
+1. **F6.** `build.py` must never write a `presence` configuration, nor the configured Tailscale name, into the HTML it builds.
+   - Strip `presence` from presence entries exactly as `live.py` does.
+   - A presence entry in a static build carries no status at all; the static page shows no phone card.
+   - Add a regression test that plants a canary name and asserts it appears in no output file.
+2. **F7.** The classic `/` page (`template.html`) must not break when `machines` holds a presence entry without `agents`.
+   - Skip presence entries everywhere the template walks machines.
+   - Test that `/` renders with a presence entry present.
+3. **F9.** In `run_status`, always close the stdout pipe, even when `kill` or the reaping `wait` raises (a nested try/finally).
+
+**Tests that must fail on the named mutants (blocking):**
+
+4. **F1 (M23).** Output of exactly 4 MiB is accepted, and one byte more raises the limit and is never silently truncated. Use a real child process writing the bytes, with a small cap through the parameter.
+5. **F2 (M28, M28b, M15, M15b).** The 5-second limit is a single total deadline across reading and waiting. A real child that writes, closes stdout and then sleeps past the remaining budget times out within the deadline plus a small margin. A budget of exactly the limit still succeeds.
+6. **F3 (M33, M19).**
+   - After a timeout or an output-limit error, the child is killed and reaped, with no zombie left behind (check with `os.waitpid`, or the child's pid no longer existing).
+   - With real selectors, an ordinary run succeeds quickly.
+7. **F4 (M53).** A valid timestamp followed by anything (`+00:00:30`, trailing text, a trailing newline) gives None.
+8. **F5 (M73b).** Deeply nested JSON under the cap gives status "unknown"; the refresh and the other machines stay intact.
+9. **F8.** The simulated 3.9 parser also refuses a trailing `Z`, so dropping the `Z` replacement fails (M59).
+10. **F10 (J09b, J16, J18, J20).** These page tests must exist:
+    - HTML-special characters in a presence id are escaped;
+    - clock skew does not show a negative age;
+    - exactly 1440 minutes shows "1 d ago";
+    - `os: null` shows "OS unknown".
+11. **F11:** cover the lowercase `t` mutant (M07), add `flush=True` to the log line, and repaint when an id switches between a lab machine and a presence entry.
+
+Re-run every mutant in review 110's scripts on scratch copies and list each as killed. Report to `.tmp/lane-ph/report-ph1c.md`.
