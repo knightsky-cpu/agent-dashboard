@@ -55,3 +55,20 @@ Required:
 3. A drag or scroll that starts outside must not close the card, and a tap outside must not also act on the control under it.
 
 Tests: RED first. Simulate the iOS behaviour in the test DOM, with no synthetic `click` for a tap on a plain element and only pointer events, and assert that the card closes. Keep HP1's tests. Lead visual check in the simulator before review. Page bar. Report to `.tmp/lane-hp/report-hp1b.md`.
+
+## Pass HP2 · no name tags in a focused machine; the Holo window leaves room to scroll (owner, 2026-12-07)
+
+Base main. Branch `p4/holo-polish-2`, lane HP. Files: `skill/assets/ops/js/holo-view.js`, `skill/assets/ops/holo.css`, and `tests/js/ops-holo-*.test.mjs`. Owner's report, from the Lab Ops app on the Duo:
+
+1. **No agent name tags on the canvas (blocking).** When the Holo is focused on a machine (FOCUS · <machine>), every agent gets a boxed name tag beside its plot (`placeLabels` in `holo-view.js`). The owner does not want them: "these tags were supposed to be removed". The all-machines view already shows none.
+   - Draw no agent name tags in any view, focused or not, selected or not. The selected plot keeps its highlight ring.
+   - Names stay in the DOM key list and in accessible names; tapping a plot still opens its card.
+   - Keep the PLAN … PERSON stage captions in the focused view. They are the axis scale, not agent tags.
+   - Remove the label-placement code that becomes dead, and its tests. Keep any part still used.
+2. **The page can always be scrolled (blocking).** In landscape (786 × 669, and the Duo's inner landscape 951 × 669) the scene's 16:10 box is nearly as tall as the screen. Once it fills the view, every touch lands on the scene (`touch-action: none`) and rotates the camera, so the page cannot be scrolled back.
+   - Cap the scene's height so that, with its top just under the strip header, at least 96 CSS px of the page outside the scene stays visible for touch. That space must not be covered by the header, the tab bar or the side rail.
+   - The scene is as tall as that limit allows. Below the limit it keeps today's aspect rule.
+   - The rule applies at every size and in the normal and maximised (⤢) views. Use the visible viewport (`dvh`, or the existing `--card-vh` style variables), not `vh`.
+   - The camera fit follows the new height: `measure()` already reads the box.
+
+Tests: RED first. For item 1, a focused draw paints no name tag, and the DOM key list still holds every name. For item 2, a geometry test at 382 × 562, 669 × 951, 786 × 669, 951 × 669 and 1440 × 900, in both normal and maximised views, asserts the 96 px of free page and that the scene equals the cap whenever its aspect height would exceed it. The exception for pure CSS geometry ("pending visual inspection") applies; the lead checks the result in the Duo simulator. Page bar. Report to `.tmp/lane-hp/report-hp2.md`.
