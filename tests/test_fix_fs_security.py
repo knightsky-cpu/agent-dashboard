@@ -1,10 +1,12 @@
 """FS1 regressions with synthetic samples and in-memory HTTP requests only."""
 import copy
+import contextlib
 import io
 import json
 from html.parser import HTMLParser
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -103,6 +105,7 @@ class ClassicPolicyTests(unittest.TestCase):
             self.assertIn("default-src 'self'", policy)
             self.assertIn("object-src 'none'", policy)
             self.assertIn("base-uri 'none'", policy)
+            self.assertIn("form-action 'none'", policy)
             scripts = [attrs for tag, attrs in Tags(page).tags if tag == 'script']
             self.assertTrue(scripts)
             nonce = scripts[0].get('nonce')
@@ -121,3 +124,24 @@ class ClassicPolicyTests(unittest.TestCase):
         self.assertFalse([a for a in links if a.get('href', '').startswith(('https:', 'http:', '//'))])
         self.assertNotIn('@import', page)
         self.assertNotIn('@font-face', page)
+
+    def test_lan_startup_does_not_advertise_removed_phone_control(self):
+        with contextlib.ExitStack() as stack:
+            folder = stack.enter_context(tempfile.TemporaryDirectory())
+            stack.enter_context(mock.patch.dict(live.STATE, clear=False))
+            stack.enter_context(mock.patch.object(live, 'EVERY', [15.0]))
+            stack.enter_context(mock.patch.object(live, 'ACCOUNTS'))
+            stack.enter_context(mock.patch.object(sys, 'argv', ['live.py', folder, '--lan']))
+            for helper, value in (('lan_ip', ''), ('tailnet_ip', ''), ('tailnet_name', ''),
+                                  ('access_key', 'invented-key')):
+                stack.enter_context(mock.patch.object(live, helper, return_value=value))
+            for helper in ('initialize_hub', 'refresh', 'QuietServer'):
+                stack.enter_context(mock.patch.object(live, helper))
+            stack.enter_context(mock.patch.object(live.threading, 'Thread'))
+            stack.enter_context(mock.patch.object(live.accounts_feed, 'Feed'))
+            stack.enter_context(mock.patch('subprocess.run', side_effect=AssertionError('real command')))
+            stack.enter_context(mock.patch('subprocess.Popen', side_effect=AssertionError('real command')))
+            output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertEqual(live.main(), 0)
+            self.assertIn('on this computer open http://127.0.0.1:', output.getvalue())
+            self.assertNotIn('Open on phone', output.getvalue())

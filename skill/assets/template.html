@@ -318,7 +318,7 @@ const procDetail = (ps, hasProcs) => {
   const head = '<h4>' + (LIVE ? 'Processes now' : 'Processes at snapshot') + '</h4>';
   if (!ps.length) return '<div class="pd">' + head + '<div class="none">No matching agent process is running on this machine.</div></div>';
   return '<div class="pd">' + head + ps.map(p =>
-    '<div class="row"><span>Tool</span><b>' + esc(p.tool) + (p.n > 1 ? ' (' + p.n + ' processes)' : '') + '</b>'
+    '<div class="row"><span>Tool</span><b>' + esc(p.tool) + (p.n > 1 ? ' (' + esc(p.n) + ' processes)' : '') + '</b>'
     + '<span>Session</span><b>' + esc(p.label) + '</b>'
     + (p.state ? '<span>State</span><b>' + esc(p.state) + '</b>' : '')
     + (p.act ? '<span>Activity</span><b>' + esc(actLabel(p, ACT)) + (p.quiet != null ? ', last active ' + esc(ago(p.quiet)) : '') + '</b>' : '')

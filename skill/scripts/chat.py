@@ -15,20 +15,31 @@ from pathlib import Path
 TAIL_BYTES = 4_000_000
 MAX_ITEMS = 40
 MAX_TEXT = 6000
-_REMINDER = re.compile(r"<system-reminder[^>]*>.*?</system-reminder>", re.S)
+_REMINDER = re.compile(r"<system-reminder(?:\s[^<>]*)?>(?:(?!</?system-reminder).)*?</system-reminder>", re.S)
 _CACHE = {}
 _MIDTURN = re.compile(r"The user sent a new message while you were working:\s*(.*?)\s*(?:This is how Claude Code surfaces|</system-reminder>|$)", re.S)
 
 
 def _midturn(raw):
     """Messages the person sent while Claude was mid-task arrive inside system notes."""
+    blocks = [raw] if isinstance(raw, str) else raw or []
+    trailing = ""
+    for block in blocks:
+        # Never pair a tool's incomplete opening with a later harness closing,
+        # even when the harness note arrives in a separate text block.
+        outside = _REMINDER.sub("", block)
+        if "<system-reminder" in outside or "</system-reminder" in outside:
+            return []
+        if block.strip():
+            trailing = block
     out = []
-    reminders = "\n".join(m.group(0) for m in _REMINDER.finditer(raw or ""))
-    for m in _MIDTURN.finditer(reminders):
-        text = _REMINDER.sub("", m.group(1)).strip()
-        text = re.sub(r"^<system-reminder>.*", "", text, flags=re.S).strip()
-        if text and _is_owner_text(text):
-            out.append(text[:MAX_TEXT])
+    for reminder in _REMINDER.finditer(trailing):
+        if trailing[reminder.end():].strip():
+            continue
+        for m in _MIDTURN.finditer(reminder.group(0)):
+            text = m.group(1).strip()
+            if text and _is_owner_text(text):
+                out.append(text[:MAX_TEXT])
     return out
 
 
@@ -56,13 +67,17 @@ def _questions(inp):
     return "\n\n".join(out)
 
 
-def _result_text(block):
+def _result_blocks(block):
     c = block.get("content")
     if isinstance(c, str):
-        return c
+        return [c]
     if isinstance(c, list):
-        return "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
-    return ""
+        return [b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text"]
+    return []
+
+
+def _result_text(block):
+    return "\n".join(_result_blocks(block))
 
 
 def read_feed(path):
@@ -100,7 +115,7 @@ def read_feed(path):
         content = (d.get("message") or {}).get("content")
         if t == "user":
             raws = [content] if isinstance(content, str) else [
-                (b.get("text") if b.get("type") == "text" else _result_text(b))
+                (b.get("text") if b.get("type") == "text" else _result_blocks(b))
                 for b in (content or []) if isinstance(b, dict) and b.get("type") in ("text", "tool_result")]
             for raw_text in raws:
                 for text in _midturn(raw_text):

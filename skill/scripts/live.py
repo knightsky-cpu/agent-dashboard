@@ -344,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
         if nonce is not None:
             self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'nonce-" + nonce +
                              "'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; "
-                             "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+                             "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -491,7 +491,7 @@ def main():
     accounts_stop = threading.Event()
     if args.lan:
         print(f"live dashboard every {args.every:g}s on the local network{'' if ip else ' (no network address found)'}; "
-              f"on this computer open http://127.0.0.1:{port}/?k=... (key in {folder.name}/.live-key) and use Open on phone", flush=True)
+              f"on this computer open http://127.0.0.1:{port}/?k=... (key in {folder.name}/.live-key)", flush=True)
     else:
         print(f"live dashboard on http://127.0.0.1:{port}/ every {args.every:g}s", flush=True)
     try:
