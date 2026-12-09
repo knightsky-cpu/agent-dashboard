@@ -721,3 +721,19 @@ Review 199 failed FC2 to FC2c (0c9733d) on three code defects, confirmed by the 
 9. F9: `_command_execution` without `PATH` refuses rather than raising; `Spool.emit` checks `provenance` is "observed" or "inferred" and `adapter` is at most 64 characters.
 
 Keep every earlier test green, keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2d.md` and repeat it as your final message.
+
+## Pass FC2e · review 200 fixes and the slower vitals feed (lane FC, owner 2026-12-09)
+
+The owner merged FC2 to FC2d after review 200 ("option 1 merge FC2 to FCd now and fix these three in FCe"). FC2e fixes review 200's three blocking findings and its cheap minor ones, and slows the vitals feed (owner decision: drop the Telemetry view, keep a slower feed). **Files:** lane FC's files and tests; new tests `tests/test_fix_fc2e_*.py`. Review 200's text: `.tmp/lane-fc/agy-200.md` in the worktree. The findings are summarised in `docs/hardening-followups.md` under "Collector structural fix, FC2 to FC2d".
+
+**Required, RED first with review 200's reproductions:**
+1. **F1:** for every privacy comparison, remove zero-width and invisible format characters first (every code point in Unicode category Cf, not only five), then NFKC, then casefold. Test the NFD + zero-width reproduction and a Cf character outside the old five.
+2. **F2:** the second filter pass never raises on `git.worktrees` (or any kind) when a user name equals a key name such as "repo" or "name"; refusal stays the only failure mode. Test with user names "repo", "name", "branch", "worktrees", "id".
+3. **F3:** an inbox reader rewinds on every failure to write the spool (`OSError`, `RuntimeError("spool damaged")`, any other exception from writing) and skips only lines refused for privacy or validity. Test the spool-damaged reproduction: no line is lost.
+4. **F4:** the "hidden" branch placeholder is itself checked; if "hidden" fails (a user named "hidden"), drop the worktree instead.
+5. **F5:** Turkish dotted capital I (U+0130) and dotless i compare equal to "i" for user names (fold both after NFKC + casefold); say what else remains out of scope (cross-script lookalikes).
+6. **F6, F7:** tests that kill M23 (version filtered before slicing, with an address spanning character 64), M13 and M14 (two-letter TLD; a leading dot).
+7. **F8:** non-string dictionary keys are refused; `inbox_refused` is validated on state load.
+8. **The vitals feed:** the collector's default `vitals_interval` becomes 10 seconds (from 2). Test the default. Keep the accepted range (1 to 60) unchanged. Nothing else about vitals changes.
+
+Keep every earlier test green, keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2e.md` and repeat it as your final message.
