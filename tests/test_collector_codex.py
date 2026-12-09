@@ -624,6 +624,7 @@ class CodexRolloutTests(CollectorCase):
                          ["collector.start", "host.sample", "session.start"])
 
     def test_poll_exception_is_sanitized_and_other_adapters_and_sampler_continue(self):
+        self.config(sample_interval=15)
         self.rollout([meta()])
         adapter_class = type(self.adapter())
         real_poll, attempts = adapter_class.poll, []

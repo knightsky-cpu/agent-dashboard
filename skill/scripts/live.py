@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live local view of an agent dashboard.
 
-Usage: python3 -I live.py DASHBOARD_DIR [--port 8790] [--every 15] [--lan]
+Usage: python3 -I live.py DASHBOARD_DIR [--port 8790] [--every 5] [--lan]
 
 Serves the dashboard on http://127.0.0.1:PORT/ (this computer only) and a live
 feed at /live.json. A background thread re-reads dashboard.json and runs the
@@ -47,7 +47,8 @@ ACCOUNTS = accounts_feed.Feed(accounts_feed.subprocess_runner, time.time, enable
 STATE = {"payload": b"{}", "page": b"", "key": None, "phone": None, "hosts": set(), "chat": None,
          "hub": None}
 LOCK = threading.Lock()
-EVERY = [15.0]
+DEFAULT_EVERY = 5.0
+EVERY = [DEFAULT_EVERY]
 SSE_POLL = 0.5
 SSE_PING = 15.0
 SSE_LOCK = threading.Lock()
@@ -463,7 +464,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("folder")
     ap.add_argument("--port", type=int, default=8790)
-    ap.add_argument("--every", type=float, default=15.0)
+    ap.add_argument("--every", type=float, default=DEFAULT_EVERY)
     ap.add_argument("--lan", action="store_true", help="also serve on the local network, with an access key")
     args = ap.parse_args()
     folder = Path(args.folder).expanduser().resolve()

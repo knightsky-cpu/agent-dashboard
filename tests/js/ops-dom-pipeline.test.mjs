@@ -207,7 +207,7 @@ test('bus: title, port count and a rate that says "No recent events" instead of 
 
 test('bus: collector off shows the contract text', () => {
   const s = reduce(live(), { type: 'collector', on: false }, deps);
-  assert.equal(busInfo(s, NOW, 15).notice, 'Event feed not enabled yet: showing 15-second snapshots');
+  assert.equal(busInfo(s, NOW, 15).notice, 'Event feed not enabled yet: showing 5-second snapshots');
   assert.equal(busInfo(live(), NOW, 0).ports, 'no ports');
 });
 

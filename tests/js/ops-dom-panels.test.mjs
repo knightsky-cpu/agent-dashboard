@@ -84,7 +84,7 @@ test('log: inferred entries are dashed and marked ≈, observed ones are not', (
 test('log: collector off shows the contract text; empty log says No recent events', () => {
   const off = run(live(), { type: 'collector', on: false });
   assert.match(logHTML(off, {}), new RegExp(emptyText.collectorOff));
-  assert.equal(emptyText.collectorOff, 'Event feed not enabled yet: showing 15-second snapshots');
+  assert.equal(emptyText.collectorOff, 'Event feed not enabled yet: showing 5-second snapshots');
   assert.match(logHTML(live(), {}), /No recent events/);
   assert.match(logHTML(run(live(), { type: 'collector', on: true }), {}), /No recent events/);
   assert.doesNotMatch(logHTML(live(), {}), /data-ev/);

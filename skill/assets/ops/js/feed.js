@@ -11,7 +11,8 @@ export const SSE_KINDS = Object.freeze(['collector.start', 'heartbeat', 'host.sa
   'adapter.unsupported', 'gap', 'collector.reset', 'tool.start', 'tool.end', 'subagent.start', 'subagent.stop',
   'message.send', 'approval.wait', 'task.create', 'task.done', 'turn.stop']);
 
-const LIVE_MS = 15000, OFF_RETRY_MS = 60000, PAGE = 1000;
+export const LIVE_MS = 5000;
+const OFF_RETRY_MS = 60000, PAGE = 1000;
 // A fresh load backfills only the newest BACKFILL ids; a reconnect further behind than FAR (the
 // hub's own SSE reset rule, P1 §7) starts over the same way, as a reset.
 const BACKFILL = 400, FAR = 10000;
@@ -20,7 +21,7 @@ const BACKOFF_S = [3, 6, 12, 24, 48, 60];
 // P1 §7 /snapshot and SSE reset: store_id is 16 hex; anything else is treated as absent.
 const storeIdOf = b => (b && typeof b.store_id === 'string' && b.store_id ? b.store_id : null);
 
-// events: false backfills /history with each 15-second snapshot cycle, without /events.
+// events: false backfills /history with each snapshot cycle, without /events.
 // This keeps passive usage available in accounts without holding a stream client.
 // pause()/resume() follow page visibility: pause closes the stream and stops polling;
 // resume reloads /snapshot, backfills from lastId and reopens only when events is true.

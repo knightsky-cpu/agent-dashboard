@@ -1424,7 +1424,7 @@ class CollectorAccountTests(CollectorCase):
                 claude_dir=self.home / "claude", codex_root=self.home / "codex", boot_id_value="boot-alpha",
                 start_key=lambda pid: "250", start_value=lambda key: 1002.5,
                 clock=self.clock.wall, mono=self.clock.mono, sleep=self.clock.sleep,
-                max_loops=17, install_signals=False)
+                max_loops=19, install_signals=False)
         self.assertEqual(result, 0)
         self.assertTrue(calls[0]["enabled"])
         self.assertIn("closed", calls)

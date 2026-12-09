@@ -94,7 +94,7 @@ class SpoolOpenTests(CollectorCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o700)
         for name in ("state.json", "lock"):
             self.assertEqual((self.home / name).stat().st_mode & 0o777, 0o600)
-        self.assertEqual(spool.config["sample_interval"], 15)
+        self.assertEqual(spool.config["sample_interval"], 5)
         self.assertEqual(spool.config["adapter_interval"], 2)
         self.assertEqual(spool.config["max_segment_bytes"], 20971520)
         self.assertEqual(spool.config["max_segments"], 5)

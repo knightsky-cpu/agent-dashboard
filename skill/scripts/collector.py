@@ -104,7 +104,7 @@ class EventRefused(ValueError):
     """Pre-write privacy or validity refusal; inbox readers consume this line."""
 
 
-DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2, "vitals_interval": 10,
+DEFAULT_CONFIG = {"sample_interval": 5, "adapter_interval": 2, "vitals_interval": 10,
                   "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False}
 DATA_KEYS = {
     "accounts.reading": {"provider", "source", "account", "meters", "read_at", "attempt_at", "error"},

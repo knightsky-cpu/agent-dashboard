@@ -1,3 +1,4 @@
+import { LIVE_MS } from './feed.js';
 import { hookMachines } from './store.js';
 import { matchProcs } from './match.js';
 // Pure selectors for the Option D page (contract §4). No DOM.
@@ -9,7 +10,7 @@ import { matchProcs } from './match.js';
 export const emptyText = Object.freeze({
   events: 'No recent events',
   p2: 'not available until P2',
-  collectorOff: 'Event feed not enabled yet: showing 15-second snapshots',
+  collectorOff: `Event feed not enabled yet: showing ${LIVE_MS / 1000}-second snapshots`,
   noCodex: 'No Codex sessions yet',
 });
 
