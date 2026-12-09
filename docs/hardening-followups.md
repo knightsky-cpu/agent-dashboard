@@ -307,3 +307,34 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
   - F7 | minor | Surviving mutant M24 (test gap): expired FinishEnroll audit event is untested 
   - F8 | minor | Surviving mutant M27 (test gap): slow request body deadline on GET requests is untested 
   - F10 | nit | ESC/CSI bypass skips latest() for hardware Escape/arrow keys and bracketed paste, but cannot fabricate keystrokes 
+
+## Machines telemetry and Network page, MV1 to MV1c (`skill/scripts/{probe,collector}.py`; full bar)
+
+- **Reviews 188 and 193.** 188 failed MV1/MV1b on five code defects (macOS page-size ABI and Mach port leak, gateway ping target, raising readers, unbounded numbers, negative readings); MV1c fixed them and 193 passed.
+- **193-F1:** `net_bytes()` returns (0, 0) on truncated `/proc/net/dev` or `netstat` output with no interface rows, so the second tick reports 0 B/s instead of a gap (pre-existing fallback).
+- **193-F2:** `_vlinux_memory()` subtracts before applying the byte ceiling, so two out-of-range values can give `used = 0` from rejected inputs.
+- **193-F3:** one out-of-range fan reading nulls the whole `fans_rpm` list instead of only that fan.
+- **193-F4:** the six RFC 1918 supernet network and broadcast endpoints can still reach the ping argv.
+- **193-F5, F6:** surviving mutants: `_vint`'s 64-character cap (the test uses a 5000-digit token that CPython rejects anyway); no 172.16.0.0/12 gateway or boundary test.
+- **193-F7 to F9 (nits):** `_vnum` accepts bool and keeps -0.0; negative hex route flags and `\s*` across newlines; enum checks without a type check; macOS swap used above total.
+
+## Hub vitals and tailnet feed, HV1 to HV1d (`skill/scripts/{hub_store,hub_pull,live,ops_routes,tailnet}.py`; full bar)
+
+- **Reviews 186, 192, 195 and 196.** 186 failed HV1 on five code defects (health text and version leaks, quadratic parsers, ping target zone IDs, serve state failing open); 192 failed HV1b on serve state staying true after a status failure; 195 failed HV1c on unserialized ticks across overlapping workers; HV1d fixed it.
+- **196-F1:** a stopped worker still runs netcheck, serve and ping in the tick it is inside (stop is checked at entry and before writing, not between commands), holding the tick lock for up to about 18 s before discarding the results.
+- **196-F2 to F5:** surviving mutants: the post-stop reset block in `Feed.tick()`'s finally; `gpu.util_pct` rejecting a bool; the machine id filter in `Feed.__init__`; the zero floor on `key_expiry_days` for an expired key.
+- **192-F2 to F12 and 195-F2 to F8** were fixed in HV1c and HV1d.
+
+## Pages, PG1 to PG1d (`skill/assets/ops/**`; page-only bar)
+
+- **Reviews 187 and 191.** 187 failed PG1 on two code defects (transmit particles leaving the canvas; a huge `last_seen` throwing); PG1b matched workshop D after the lead's visual check, PG1c fixed 187, PG1d scaled the fabric wells; 191 passed.
+- **191-F1:** `sum()` can overflow to Infinity on extreme disk rates and flatten the Disk I/O ribbon (cannot occur on real counters).
+- **191-F2 to F4:** surviving mutants: the 60 s stale-tailnet threshold; the window scroll redraw listener; a measured `key_expiry_days` of 0 rendering "0 days".
+
+## btop deep link, BT1 to BT1d (`terminal/web/{app,model}.mjs`; full bar)
+
+- **Reviews 185, 189, 190 and 194.** Three reviews failed the link lifecycle; after the third the owner chose the narrower design (take the link in the same step the page first becomes ready). 194 passed BT1d.
+- **194-F1:** the hostile-hash test does not assert `parseLink(hash) === null` or zero machine-list calls, so a `/m` flag on `LINK_MACHINE` survives (linkMachine still rejects).
+- **194-F2, F3:** no test drives `openLink` with a stale epoch while the mode is ready, or drops the mode clause from `live()` (equivalent today: every way out of ready bumps the epoch).
+- **194-F4 (nit):** pagehide while `api.me()` or `api.createShell()` is in flight is verified only in the reviewer's adversarial tests; `signin(mode)` deny-lists 'killed' rather than allow-listing the three sign-in screens.
+- Equivalent survivors noted by the builder: the ready clause in `live()`; clearing `ready` after `run`.

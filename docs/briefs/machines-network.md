@@ -26,7 +26,7 @@ The workshop canvas is the visual reference. The lead shares screenshots with PG
 
 **Rules for every lane:**
 - AGENTS.md §2, §3 and §5: RED first for every behaviour; nothing personal; Python 3.9 syntax.
-- **Test addresses:** use only `203.0.113.x`, `198.51.100.x` or `192.0.2.x`. The pre-push hook blocks `100.64.0.0/10` and `192.168.x.x`.
+- **Test addresses:** use only `203.0.113.x`, `198.51.100.x` or `192.0.2.x`. The pre-push hook blocks the CGNAT range (`100.64/10`) and `192.168.x.x`.
 - **Builders never read real data.** Never run the real probe, collector, `tailscale`, `ping`, `nvidia-smi` or any account command. Tests use patched readers and invented outputs only.
 - Report to `.tmp/<lane>/report-<lane>1.md` and repeat it as your final message.
 
