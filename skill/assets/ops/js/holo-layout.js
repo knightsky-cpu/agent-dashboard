@@ -281,8 +281,10 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
     // A pre-hide scene cannot overwrite a newer folded observation or age.
     if (cluster.stale && cluster.staleSince === null && same && prior.observed === node.observed
       && prior.lastObserved === node.lastObserved && (!foldedClock || folded.ageClock === prior.ageClock) && number(prior.distance)) {
-      node.distance = prior.distance; node.ageClock = prior.ageClock !== undefined ? prior.ageClock : node.ageClock;
+      node.distance = number(prior.ageDistance) ? prior.ageDistance : prior.distance;
+      node.ageClock = prior.ageClock !== undefined ? prior.ageClock : node.ageClock;
     }
+    node.ageDistance = node.distance; // freeze the measured channel, before planet clearance
     node.position = [cluster.centre[0] + Math.cos(node.slot) * node.distance, HEIGHT[node.stage],
       cluster.centre[2] + Math.sin(node.slot) * node.distance];
   }
@@ -307,6 +309,13 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
       fit = Math.min(fit, 0.25 * gap / (a.size + b.size));
     }
     for (const node of group) node.radius = node.size * fit;
+  }
+  // Planets use the fitted solid CPU footprints, never a camera/pixel minimum.
+  // Preserve the age channel outside a small clearance floor for each moon.
+  for (const cluster of clusters) {
+    const moons = nodes.filter(n => n.machine === cluster.id);
+    cluster.planetRadius = 1.6 * Math.max(4, ...moons.map(n => n.radius));
+    for (const node of moons) node.distance = Math.max(node.distance, cluster.planetRadius + node.radius + 4);
   }
   const edges = hookEdges(state, nodes);
   const comets = pending.flatMap(c => {

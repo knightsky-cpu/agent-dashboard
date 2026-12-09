@@ -361,6 +361,16 @@ export function mount(el, ctx) {
       line(project([-720, -160, i * 90], mem.cam, view), project([720, -160, i * 90], mem.cam, view), '#00e5ff', 0.09);
     }
     const core = project(scene.core.position, mem.cam, view);
+    // Anchor names share the core's style and reserve their actual canvas text
+    // bounds before agent labels are placed. No DOM attributes are animated.
+    const anchorName = (p, radius, name, color, alpha = 1) => {
+      const y = p.y + radius + 18;
+      paint.font = '13px system-ui'; paint.textAlign = 'center'; paint.fillStyle = color; paint.globalAlpha = alpha;
+      paint.fillText(name, p.x, y);
+      const width = paint.measureText(name).width + 8;
+      reserved.push({ x: p.x - width / 2, y: y - 14, width, height: 20 });
+      paint.textAlign = 'left';
+    };
     if (mem.axis) {
       const top = project([0, 230, 0], mem.cam, view), bottom = project([0, -160, 0], mem.cam, view);
       if (top && bottom) {
@@ -376,15 +386,7 @@ export function mount(el, ctx) {
       light.addColorStop(0, '#ffd27a80'); light.addColorStop(1, '#ffd27a00');
       paint.fillStyle = light; paint.globalAlpha = 1; paint.fillRect(core.x - glow, core.y - glow, glow * 2, glow * 2);
       circle(core, radius, scene.core.color, true);
-      paint.font = '13px system-ui'; paint.textAlign = 'center'; paint.fillStyle = '#ffe5b5';
-      paint.fillText(scene.core.name, core.x, core.y + radius + 18);
-      paint.textAlign = 'left';
-    }
-    for (const m of scene.clusters) {
-      const p = project(m.centre, mem.cam, view), col = m.stale ? '#7a83a8' : hex(m.color);
-      paint.shadowColor = col; paint.shadowBlur = m.stale ? 0 : 10;
-      circle(p, Math.max(1.5, (p?.scale || 0) * 5), col, true, m.stale ? 0.4 : 0.85);
-      paint.shadowBlur = 0;
+      anchorName(core, radius, scene.core.name, '#ffe5b5');
     }
 
     if (mem.links !== false) for (const edge of scene.edges) {
@@ -394,7 +396,24 @@ export function mount(el, ctx) {
         edge.type === 'delegate' ? '#00e5ff' : '#ffb454', stale ? .2 : .65, edge.type === 'delegate' ? 2.2 : 1.2);
     }
     projected = projectNodes(scene, mem.cam, view);
-    for (const p of projected) {
+    // Keep the agent-only projection for every existing gesture and picker.
+    // Only the painter merges planets into the same back-to-front disc order.
+    const planets = scene.clusters.flatMap(m => {
+      const p = project(m.centre, mem.cam, view);
+      return p ? [{ ...p, planet: m, radius: m.planetRadius * p.scale }] : [];
+    });
+    for (const p of [...projected, ...planets].sort((a, b) => b.depth - a.depth)) {
+      if (p.planet) {
+        const m = p.planet, col = m.stale ? '#7a83a8' : hex(m.color), glow = p.radius * 3.2;
+        const light = paint.createRadialGradient(p.x, p.y, p.radius * .3, p.x, p.y, glow);
+        const rgb = col.length === 4 ? '#' + [...col.slice(1)].map(c => c + c).join('') : col;
+        light.addColorStop(0, rgb + '80'); light.addColorStop(1, rgb + '00');
+        paint.fillStyle = light; paint.globalAlpha = m.stale ? .4 : 1;
+        paint.fillRect(p.x - glow, p.y - glow, glow * 2, glow * 2);
+        circle(p, p.radius, col, true, m.stale ? .4 : 1);
+        anchorName(p, p.radius, m.name, hex(m.color), m.stale ? .4 : 1);
+        continue;
+      }
       const n = p.node, m = scene.byMachine[n.machine], inferred = n.provenance === 'inferred';
       const col = m.stale ? (inferred ? '#aa795d' : '#7a83a8') : inferred || n.status === 'wait' ? '#ff9a5c'
         : n.status === 'off' ? '#5d678f' : n.status === 'review' ? '#ffd21f' : hex(m.color);

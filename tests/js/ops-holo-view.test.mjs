@@ -256,7 +256,7 @@ function setup({ view = 'graph', width = 382, reduced = false, initialRender = t
   win.performance = { now: () => perf + (typeof perfAhead === 'function' ? perfAhead(perf) : perfAhead) };
   win.ResizeObserver = class { constructor(fn) { this.fn = fn; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } };
   win.IntersectionObserver = class { constructor(fn) { this.fn = fn; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } };
-  const paint = new Proxy({ measureText: text => ({ width: String(text).length * 7 }), createLinearGradient: () => ({ axisBeam: true, addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) }, { get(o, k) { return k in o ? o[k] : (...args) => draws.push({ op: k, args, fill: o.fillStyle, stroke: o.strokeStyle, alpha: o.globalAlpha, width: o.lineWidth, blur: o.shadowBlur }); } });
+  const paint = new Proxy({ measureText: text => ({ width: String(text).length * 7 }), createLinearGradient: () => ({ axisBeam: true, addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) }, { get(o, k) { return k in o ? o[k] : (...args) => draws.push({ op: k, args, fill: o.fillStyle, stroke: o.strokeStyle, alpha: o.globalAlpha, width: o.lineWidth, blur: o.shadowBlur, font: o.font, align: o.textAlign }); } });
   const create = doc.createElement;
   doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.getContext = () => paint; return e; };
   // innerHTML in the synthetic DOM constructs directly, so expose canvas context on its prototype too.
@@ -1124,7 +1124,7 @@ for (const width of [382,704,786,1440]) test(`HP1 agent plates stay disjoint wit
     for(let i=0;i<plates.length;i++) for(const b of [...hud,...plates.slice(i+1)]) assert.equal(intersects(plates[i],b),false);
     const names=x.draws.filter(d=>d.op==='fillText' && /^Cloud-/.test(d.args[0]));
     const counts=x.draws.filter(d=>d.op==='fillText' && /busy · \d+ agents/.test(d.args[0]));
-    assert.equal(names.length, 0); assert.equal(counts.length, 0);
+    assert.equal(names.length, 5, 'LG5 planet names replace the absent machine names'); assert.equal(counts.length, 0);
   }
 });
 
@@ -1177,7 +1177,8 @@ for (const stale of [false, true]) test(`LH2e labels settle after one focus inpu
   assert.ok(x.draws.some(d => d.op === 'fillText' && d.args[0] === 'lane-002'), 'new focus name appears without more input');
   assert.equal(x.queue.size, 0, 'settled idle labels stop requesting frames');
   const count = x.draws.filter(d => d.op === 'clearRect').length;
-  assert.ok(count <= 8, `settling is bounded: ${count} draws`);
+  // LG5's reserved planet name may require one additional label relocation.
+  assert.ok(count <= 9, `settling is bounded: ${count} draws`);
 });
 
 test('LG4 Orbit after a manual drag preserves its zoom and angle', t => {
@@ -1287,7 +1288,7 @@ test('HP1 still overview settles without machine plates', t => {
   idleClouds(x, 12); x.render(); click(x, '[data-action="orbit"]'); settle(x);
   fire(x.q('.hv-scene'), 'keydown', { key: 'ArrowRight' }); settle(x);
   assert.equal(x.queue.size, 0);
-  const settled = lastPlates(x); assert.deepEqual(settled, []);
+  const settled = lastPlates(x); assert.equal(settled.length, 12, 'LG5 planet names settle with the frozen geometry');
   // Force four more real draws; settled rectangles must already be final.
   for (let i = 0; i < 4; i++) { x.draws.length = 0; x.render(); x.tick(20); }
   assert.deepEqual(lastPlates(x), settled);
@@ -1362,7 +1363,7 @@ test('HP1 phone overview reserves HUD space without machine plates throughout a 
       assert.ok(px - r >= 0 && px + r <= 382 && py - r >= 74 && py + r <= 562, 'occupied discs clear the reserved HUD top margin');
     }
   }
-  for (const count of visible.values()) assert.equal(count, 0);
+  for (const count of visible.values()) assert.equal(count, frames, 'LG5 keeps each planet name visible');
 });
 
 // Removing animating()'s area check must fail each case independently.
@@ -2321,7 +2322,7 @@ for (const mode of ['holo', 'ring']) test(`P2d hosts-only legend refresh preserv
 });
 
 for (const reduced of [false, true]) for (const width of [382, 669, 704, 1440])
-  test(`HP1 H-1 no machine plates or reservations at ${width}, reduced=${reduced}`, t => {
+  test(`LG5 machine names without count or stale plates at ${width}, reduced=${reduced}`, t => {
     const x = setup({ width, reduced }); t.after(() => x.handle.destroy());
     x.s.machines.push({ id: 'bravo', name: 'Bravo', color: '#ffd21f', agents: [] });
     x.s.hosts.alpha = { stale: true, staleSince: NOW / 1000 };
@@ -2329,14 +2330,14 @@ for (const reduced of [false, true]) for (const width of [382, 669, 704, 1440])
       if (focus) click(x, '[data-machine="alpha"]');
       x.draws.length = 0; x.render(); x.tick(40);
       const text = x.draws.filter(d => d.op === 'fillText').map(d => d.args[0]);
-      assert.equal(text.some(s => ['Alpha', 'Bravo'].includes(s) || /busy · \d+ agents/.test(s) || /^stale since/.test(s)), false);
+      assert.equal(text.some(s => /busy · \d+ agents/.test(s) || /^stale since/.test(s)), false);
       assert.match(x.q('.hv-machines').textContent, /Alpha.*Bravo/);
       assert.match(x.q('.hv-camera').textContent, /R /);
       if (focus) {
         const scene = layoutHolo(x.s, NOW), view = { width, height: width < 520 ? width : width * 10 / 16 };
         const points = holo.projectNodes(scene, camera({ radius: 430, elevation: .44, pan: scene.clusters[0].centre }), view);
         // The actual focused labels retain collision handling for HUD/bands;
-        // machine plates must not occupy any of those canvas rectangles.
+        // LG5 anchor names reserve their own text bounds; no count plates return.
         assert.ok(points.length > 0);
         assert.ok(text.includes('PLAN'));
       }
@@ -2709,7 +2710,7 @@ for (const focused of [true, false]) test(`HP2 names and stage captions use outl
   else fire(x.q('[data-node="one"]'), 'focusin');
   x.draws.length = 0; x.render();
   const expected = focused ? ['lane-001', 'lane-002', '≈ scratch', 'PLAN', 'BUILD', 'REVIEW', 'MERGE', 'PERSON'] : ['lane-001'];
-  const texts = x.draws.filter(d => d.op === 'fillText' && d.args[0] !== 'Lab core');
+  const texts = x.draws.filter(d => d.op === 'fillText' && !['Lab core', 'Alpha'].includes(d.args[0]));
   assert.deepEqual(texts.map(d => d.args[0]).sort(), [...expected].sort(), 'every intended label is painted');
   // Glows may still use gradient rectangles, but no solid rectangle may
   // obscure points underneath the text or the spaces between its letters.
@@ -2847,11 +2848,12 @@ for (const status of ['busy', 'wait', 'review', 'event', 'inferred'])
     click(x, '[data-action="orbit"]');
     x.tick(1200); x.render(); x.tick(20); x.draws.length = 0; x.tick(20);
     const first = halos(); assert.equal(first.length, 1, 'each active node has a halo, including inferred and event-only nodes');
-    const core = x.draws.filter(d => d.op === 'arc').at(-1).args[2];
+    const moon = () => x.draws.find(d => d.op === 'arc' && Math.abs(d.args[0] - (halos()[0].x)) < 1e-8 && Math.abs(d.args[1] - (halos()[0].y)) < 1e-8);
+    const core = moon().args[2];
     assert.ok(first[0].radius <= core * 2 && first[0].radius > core, 'halo uses the fitted solid radius');
     x.draws.length = 0; x.tick(300);
     assert.notEqual(halos()[0]?.alpha, first[0].alpha, 'the active halo breathes');
-    if (status !== 'event') assert.equal(x.draws.filter(d => d.op === 'arc').at(-1).args[2], core, 'CPU footprint stays fixed');
+    if (status !== 'event') assert.equal(moon().args[2], core, 'CPU footprint stays fixed');
     // Event age still moves its node in depth; that existing perspective change
     // can resize the projected core even with the camera stationary.
   });
@@ -3077,7 +3079,7 @@ test('LG4 focused camera follows the moving machine through periodic and data la
     x.draws.length = 0; x.tick(100);
     if (i % 5 === 0) x.render();
     const frame = x.draws.slice(x.draws.findLastIndex(d => d.op === 'clearRect'));
-    const core = frame.find(d => d.op === 'arc' && d.stroke === '#00e5ff');
+    const core = frame.find(d => d.op === 'arc' && d.stroke === '#00e5ff' && Math.abs(d.args[0] - 191) < 1e-8 && Math.abs(d.args[1] - 191) < 1e-8);
     assert.ok(core);
     assert.ok(Math.abs(core.args[0] - 191) < 1e-8, 'focused machine stays at the camera target');
     assert.ok(Math.abs(core.args[1] - 191) < 1e-8);
@@ -3135,7 +3137,7 @@ test('LG4 fixed overview contains moons as their observed idle distance grows', 
       ts: NOW / 1000, ts_ingest: NOW / 1000, joinKey: { hostId: `source-${i}`, harness: 'claude', pid: 42 } }));
     const view = { width, height: width < 520 ? width : width * 10 / 16 };
     const initialScene = layoutHolo(s, NOW), cam = holo.fitOverview(initialScene, camera(), view);
-    assert.ok(initialScene.nodes.every(n => n.distance === 18));
+    assert.ok(initialScene.nodes.every(n => n.ageDistance === 18 && n.distance >= 18));
     for (let phase = 0; phase < 90000; phase += 1500) {
       const grown = layoutHolo(s, NOW + 600000, initialScene, { orbitTime: phase });
       const points = holo.projectNodes(grown, cam, view);
@@ -3151,9 +3153,88 @@ test('LG4 picking resolves the current moving node after a manual camera input',
   click(x, '[data-action="right"]');
   for (let i = 0; i < 60; i++) x.tick(20);
   x.draws.length = 0; x.tick(20);
-  const busy = x.draws.filter(d => d.op === 'arc' && d.stroke === '#00e5ff')[1];
+  const busy = x.draws.filter(d => d.op === 'arc' && d.stroke === '#00e5ff').sort((a, b) => a.args[2] - b.args[2])[0];
   assert.ok(busy);
   tapAt(x, { x: busy.args[0], y: busy.args[1] }); x.tick(340);
   assert.equal(x.picked.at(-1)?.name, 'lane-001');
   assert.equal(x.q('[data-action="orbit"]').getAttribute('aria-pressed'), 'true');
+});
+
+// LG5 uses the canvas painter; planets never enter agent DOM or pick geometry.
+const lg5Frame = x => x.draws.slice(x.draws.findLastIndex(d => d.op === 'clearRect'));
+const lg5Discs = x => lg5Frame(x).filter(d => d.op === 'arc');
+for (const empty of [false, true]) test(`LG5 labelled glowing planet is centred and unpickable, empty=${empty}`, t => {
+  const x = setup({ reduced: true, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].color = '#cc77ee';
+  x.s.machines[0].agents = empty ? [] : [{ id: 'moon', name: 'lane-1', kind: 'review', status: 'off', procs: [{ cpu: 400 }] }];
+  x.s.machines[0].unrecorded = [];
+  x.render();
+  const scene = layoutHolo(x.s, NOW), view = { width: 382, height: 382 };
+  const cam = holo.fitOverview(scene, camera(), view), p = project(scene.clusters[0].centre, cam, view);
+  const planet = lg5Discs(x).find(d => d.stroke === '#cc77ee');
+  assert.ok(planet, 'machine has a solid planet');
+  assert.deepEqual(planet.args.slice(0, 3), [p.x, p.y, scene.clusters[0].planetRadius * p.scale]);
+  assert.ok(lg5Frame(x).some(d => d.op === 'fill' && d.fill === '#cc77ee'), 'solid body');
+  assert.ok(lg5Frame(x).some(d => d.op === 'fillRect' && typeof d.fill === 'object' && d.args[0] < p.x && d.args[1] < p.y), 'soft glow');
+  const name = lg5Frame(x).find(d => d.op === 'fillText' && d.args[0] === 'Alpha');
+  assert.ok(name, 'name painted below the planet');
+  assert.deepEqual(name.args, ['Alpha', p.x, p.y + planet.args[2] + 18]);
+  assert.equal(name.fill, '#cc77ee', 'name uses the machine colour');
+  const core = lg5Frame(x).find(d => d.op === 'fillText' && d.args[0] === 'Lab core');
+  assert.equal(name.font, core.font, 'name matches the Lab core style');
+  assert.equal(name.align, core.align);
+  assert.deepEqual(holo.projectNodes(scene, cam, view).map(n => n.id), empty ? [] : ['moon']);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, empty ? 0 : 1);
+  tapAt(x, p); x.tick(340);
+  assert.equal(x.q('.hv-pop').hidden, true);
+  assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false');
+});
+
+test('LG5 planets and moons share back-to-front disc ordering', t => {
+  const x = setup({ reduced: true, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents = Array.from({ length: 8 }, (_, i) => ({ id: `moon-${i}`, name: `lane-${i}`, kind: 'review', status: 'busy', provenance: 'reported', procs: [] }));
+  x.s.machines[0].unrecorded = []; x.render();
+  const scene = layoutHolo(x.s, NOW), view = { width: 382, height: 382 }, cam = holo.fitOverview(scene, camera(), view);
+  const m = scene.clusters[0], planet = { ...project(m.centre, cam, view), radius: 1.6 * Math.max(4, ...scene.nodes.map(n => n.radius)) * project(m.centre, cam, view).scale };
+  const moons = holo.projectNodes(scene, cam, view);
+  assert.ok(moons.some(p => p.depth > planet.depth) && moons.some(p => p.depth < planet.depth), 'moons straddle the planet depth');
+  const expected = [planet, ...moons].sort((a, b) => b.depth - a.depth).map(p => [p.x, p.y, p.radius]);
+  const actual = lg5Discs(x).filter(d => d.stroke !== '#ffd27a').map(d => d.args.slice(0, 3));
+  assert.deepEqual(actual, expected, 'far moons paint before planet; near moons paint after');
+});
+
+test('LG5 stale planets stay cold and dim but keep their names and orbit', t => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents = []; x.s.machines[0].unrecorded = [];
+  x.s.hosts.alpha = { stale: true, staleSinceMs: NOW }; x.render();
+  const planet = () => lg5Discs(x).find(d => d.stroke === '#7a83a8');
+  const first = planet(); assert.ok(first); assert.equal(first.alpha, .4);
+  const name = lg5Frame(x).find(d => d.op === 'fillText' && d.args[0] === 'Alpha');
+  assert.ok(name); assert.ok(name.alpha < 1); assert.equal(name.fill, '#00e5ff');
+  const row = x.q('[data-machine]'), cv = x.q('canvas');
+  x.tick(20); x.tick(200); const second = planet();
+  assert.notDeepEqual(second.args.slice(0, 2), first.args.slice(0, 2), 'stale planet keeps orbiting');
+  x.draws.length = 0; x.render();
+  assert.equal(x.draws.length, 0, 'refresh between frames cannot clear or reset planet pixels');
+  assert.equal(x.q('[data-machine]'), row); assert.equal(x.q('canvas'), cv);
+});
+
+test('LG5 agent label rectangles reserve planet and Lab core names', t => {
+  const x = setup({ width: 704, reduced: true, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents = Array.from({ length: 20 }, (_, i) => ({ id: `moon-${i}`, name: `lane-${i}`, kind: 'review', status: 'busy', provenance: 'reported', procs: [] }));
+  x.s.machines[0].unrecorded = []; x.render(); click(x, '[data-machine="alpha"]');
+  let checked = 0;
+  for (let turn = 0; turn < 24; turn++) {
+    x.draws.length = 0; click(x, '[data-action="right"]');
+    const texts = lg5Frame(x).filter(d => d.op === 'fillText');
+    const names = texts.filter(d => ['Alpha', 'Lab core'].includes(d.args[0]));
+    assert.ok(names.some(d => d.args[0] === 'Alpha'));
+    const reserved = names.map(d => ({ x: d.args[1] - d.args[0].length * 7 / 2 - 4, y: d.args[2] - 14, width: d.args[0].length * 7 + 8, height: 20 }));
+    for (const label of texts.filter(d => /^lane-/.test(d.args[0]))) {
+      checked++;
+      const rect = { x: label.args[1] - 7, y: label.args[2] - 15, width: label.args[0].length * 7 + 14, height: 22 };
+      assert.ok(reserved.every(r => !intersects(rect, r)), 'agent plate clears anchor names');
+    }
+  }
+  assert.ok(checked > 0, 'agent labels remain available');
 });

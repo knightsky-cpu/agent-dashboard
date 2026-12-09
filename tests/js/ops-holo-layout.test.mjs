@@ -796,7 +796,8 @@ test('LH3e a newer observation invalidates an existing unknown-boundary stale fr
   s = liveEvent(s, envelope(2, 42, NOW), NOW);
   const fresh = holo.layoutHolo(s, NOW, old);
   assert.equal(fresh.nodes[0].lastObserved, NOW);
-  assert.equal(fresh.nodes[0].distance, 18, 'new evidence cannot retain a ten-minute-old placement');
+  assert.equal(fresh.nodes[0].ageDistance, 18, 'new evidence cannot retain a ten-minute-old measured age');
+  assert.equal(fresh.nodes[0].distance, Math.max(18, fresh.clusters[0].planetRadius + fresh.nodes[0].radius + 4));
 });
 
 // These argument combinations are direct-API coverage: the view clears evidence
@@ -902,4 +903,55 @@ test('LG4 painter geometry updates comet and trace endpoints including core fall
   assert.deepEqual(a.traces[0].to, a.nodes[0].position);
   assert.deepEqual(a.traces[1].from, a.nodes[0].position);
   assert.deepEqual(a.traces[1].to, a.clusters[0].centre);
+});
+
+test('LG5 every machine has a planet sized above its fitted moons, including empty machines', () => {
+  const s = state([agent('lane-1', 'review', { procs: [{ cpu: 400 }] }), agent('lane-2')]);
+  s.machines.push({ ...machine('beta'), color: '#ff75b5' });
+  const result = scene(freeze(s));
+  assert.equal(result.clusters.length, 2);
+  for (const m of result.clusters) {
+    const moons = result.nodes.filter(n => n.machine === m.id);
+    assert.equal(m.planetRadius, 1.6 * Math.max(4, ...moons.map(n => n.radius)), 'planet radius uses fitted CPU footprints with a default floor');
+    assert.ok(!Object.values(result.byId).includes(m), 'planets are separate from agent identities');
+  }
+  assert.equal(result.byMachine.alpha.planetRadius, 20.8);
+  assert.equal(result.byMachine.beta.planetRadius, 6.4);
+  assert.equal(result.byMachine.beta.color, '#ff75b5');
+});
+
+test('LG5 moon discs clear the planet while preserving stage, ageing and refresh phase', () => {
+  const s = state(['review', 'plan', 'build', 'merge', 'human'].map(kind => agent('lane-' + kind, kind, { procs: [{ cpu: 400 }] })));
+  s.machines[0].agents.forEach((a, i) => observe(s, i + 1, a.name, NOW / 1000));
+  const fresh = scene(s);
+  assert.ok(fresh.nodes.every(n => n.distance > 18), 'large planets impose a floor on the near activity shell');
+  for (let time = 0; time <= 90000; time += 1500) {
+    holo.positionHolo(fresh, time);
+    for (const n of fresh.nodes) {
+      const m = fresh.byMachine[n.machine], radial = Math.hypot(n.position[0] - m.centre[0], n.position[2] - m.centre[2]);
+      assert.ok(radial >= m.planetRadius + n.radius + 4 - 1e-8, 'even the review moon clears the solid planet');
+      assert.equal(n.position[1], { plan: 88, build: 44, review: 0, merge: -44, human: -88 }[n.stage]);
+    }
+  }
+  const aged = holo.layoutHolo(s, NOW + 300000, fresh, { orbitTime: 90000 });
+  for (const n of aged.nodes) {
+    assert.ok(n.distance > fresh.byId[n.id].distance, 'idle growth still expands the orbit');
+    assert.equal(n.orbitAngle, fresh.byId[n.id].orbitAngle, 'refresh does not reset moon phase');
+  }
+  assert.deepEqual(aged.byMachine.alpha.centre, fresh.byMachine.alpha.centre);
+});
+
+test('LG5 stale refresh cannot feed planet clearance back into CPU fitting', () => {
+  const s = state([agent('anchor', 'plan', { procs: [{ cpu: 400 }] }),
+    ...Array.from({ length: 8 }, (_, i) => agent('lane-' + i, 'review', { procs: [{ cpu: 400 }] }))]);
+  s.machines[0].agents.forEach((a, i) => observe(s, i + 1, a.name, NOW / 1000));
+  s.hosts.alpha.stale = true; s.hosts.alpha.staleSinceMs = null; s.liveAt = NOW;
+  let prior = scene(s);
+  const snapshot = m => ({ planet: m.clusters[0].planetRadius,
+    moons: m.nodes.map(n => [n.radius, n.distance, n.position, n.orbitAngle]) });
+  const expected = snapshot(prior);
+  for (let i = 1; i <= 5; i++) {
+    prior = holo.layoutHolo(s, NOW + i * 1000, prior);
+    assert.deepEqual(snapshot(prior), expected, 'unchanged stale data keeps solid sizes, places and phases');
+  }
 });
