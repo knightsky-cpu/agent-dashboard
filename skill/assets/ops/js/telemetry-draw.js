@@ -42,8 +42,8 @@ export function sceneSVG(model, mode = 'both') {
   let h = '<div class="tn-scene-wrap"><svg class="tn-scene" viewBox="0 0 800 420" role="img" aria-label="Router and configured machines: LAN lines and tailnet paths">';
   h += '<defs><radialGradient id="tn-router-glow-fill"><stop offset="0" stop-color="#00e5ff" stop-opacity=".22"/>'
     + '<stop offset="1" stop-color="#00e5ff" stop-opacity="0"/></radialGradient></defs>'
-    + '<ellipse class="tn-router-glow" cx="400" cy="210" rx="150" ry="90" fill="url(#tn-router-glow-fill)"/>'
-    + [0, 1, 2].map(i => '<ellipse class="tn-ring" cx="400" cy="210" rx="' + (12 + i * 70) + '" ry="'
+    + '<ellipse class="tn-router-glow" data-anim="rx ry" cx="400" cy="210" rx="150" ry="90" fill="url(#tn-router-glow-fill)"/>'
+    + [0, 1, 2].map(i => '<ellipse class="tn-ring" data-anim="rx ry visibility" cx="400" cy="210" rx="' + (12 + i * 70) + '" ry="'
       + (12 + i * 70) * .55 + '" fill="none" stroke="#7ff2ff" stroke-opacity=".5" stroke-width="1.2" vector-effect="non-scaling-stroke" visibility="hidden"/>').join('');
   const edge = (x, y, rx, ry, towardX, towardY) => {
     const dx = towardX - x, dy = towardY - y, length = Math.hypot(dx / rx, dy / ry) || 1;
@@ -55,7 +55,7 @@ export function sceneSVG(model, mode = 'both') {
       + edge(400, 210, 48, 20, x, y) + 'L' + edge(x, y, 44, 34, 400, 210) + '"/>';
     if (mode !== 'lan' && n.path !== 'none') {
       const cx = (400 + x) / 2 + 36, cy = Math.min(210, y) - 65;
-      h += '<path class="tn-arc ' + n.path + '" d="M' + edge(400, 210, 48, 20, cx, cy) + 'Q'
+      h += '<path class="tn-arc ' + n.path + '" data-anim="stroke-dashoffset" d="M' + edge(400, 210, 48, 20, cx, cy) + 'Q'
         + f(cx) + ' ' + f(cy) + ' ' + edge(x, y, 44, 34, cx, cy) + '"/>';
     }
   }

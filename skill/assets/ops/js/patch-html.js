@@ -12,13 +12,16 @@ function children(parent, next) {
     const old = id ? keyed.get(id) : (!key(cursor || {}) && same(cursor, fresh) ? cursor : null);
     if (same(old, fresh)) {
       if (old.nodeType === 1) {
+        // The old declaration owns this patch; fresh defaults apply only on insertion.
+        const animated = new Set((old.getAttribute('data-anim') || '').split(/\s+/));
+        animated.delete('data-anim'); // Ownership declarations themselves always patch normally.
         // Generated markup omits styles for CSP; the painter owns CSSOM styles on reused nodes.
         // Canvas backing dimensions also belong to the painter: removing either clears its pixels.
         for (const a of [...old.attributes]) {
-          if (a.name === 'style' || (old.nodeName === 'CANVAS' && (a.name === 'width' || a.name === 'height'))) continue;
+          if (animated.has(a.name) || a.name === 'style' || (old.nodeName === 'CANVAS' && (a.name === 'width' || a.name === 'height'))) continue;
           if (!fresh.hasAttribute(a.name)) old.removeAttribute(a.name);
         }
-        for (const a of [...fresh.attributes]) if (old.getAttribute(a.name) !== a.value) old.setAttribute(a.name, a.value);
+        for (const a of [...fresh.attributes]) if (!animated.has(a.name) && old.getAttribute(a.name) !== a.value) old.setAttribute(a.name, a.value);
         children(old, fresh);
       } else if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
       if (old !== cursor) parent.insertBefore(old, cursor || null);
