@@ -73,7 +73,7 @@ test('PG1b machine nodes have workshop isometric faces, individual colours, grou
   assert.ok(machines[2].classList.contains('offline'));
   assert.match(css('network'), /\.tn-machine\.offline\s*\{opacity:\s*\.5/);
   el.innerHTML = draw.sceneSVG({ ...model, nodes: [{ ...model.nodes[0], color: '#f2d' }] });
-  assert.equal(el.querySelector('.tn-block-top').getAttribute('fill'), '#f2d', 'preserve supported short machine colours');
+  assert.equal(el.querySelector('.tn-machine .tn-block-top').getAttribute('fill'), '#f2d', 'preserve supported short machine colours');
   const hostile = { ...model, nodes: [{ ...model.nodes[0], color: '"><script>' }] };
   assert.doesNotMatch(draw.sceneSVG(hostile), /<script>/);
 });

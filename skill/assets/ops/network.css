@@ -10,8 +10,11 @@
 .tn-label b,.tn-label span{display:block}.tn-label span{font-weight:400;color:var(--dim)}
 .tn-label-above{transform:translate(-50%,-100%)}
 .tn-ground{opacity:.22}.tn-block-left{fill:#151a3a;stroke-width:1}.tn-block-right{fill:#0f1330;stroke-width:1}.tn-block-top{opacity:.85}
-.tn-machine .tn-block-stripes{fill:none;stroke-width:2;opacity:.9}.tn-router path{fill:none;stroke:#c3efff;stroke-width:1.5}
-.tn-machine.offline{opacity:.5}.tn-router ellipse{fill:#103340ee;stroke:var(--n1);stroke-width:2}
+.tn-machine .tn-block-stripes{fill:none;stroke-width:2;opacity:.9}
+.tn-machine.offline{opacity:.5}.tn-router{stroke:var(--n1);stroke-width:1}
+.tn-router .tn-block-top{fill:var(--n1)}
+.tn-router-antenna{stroke:#c3efff;stroke-width:2;stroke-linecap:round}.tn-router-tip{fill:#c3efff;stroke:none}
+.tn-router-light{fill:var(--n1);stroke:none}
 .tn-lan{fill:none;stroke:#75a78c;stroke-width:1.4;stroke-opacity:.65}.tn-arc{fill:none;stroke-width:2;stroke-dasharray:5 4}
 .tn-arc.direct{stroke:var(--n1)}.tn-arc.relay{stroke:var(--wait)}
 .tn-key{display:flex;gap:1rem;flex-wrap:wrap;font:.72rem var(--mono);color:#75a78c;justify-content:center}

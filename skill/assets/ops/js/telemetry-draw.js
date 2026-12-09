@@ -63,7 +63,16 @@ export function sceneSVG(model, mode = 'both') {
         + f(cx) + ' ' + f(cy) + ' ' + edge(x, y, 44, 34, cx, cy) + '"/>';
     }
   }
-  h += '<g class="tn-router" transform="translate(400 210)"><ellipse rx="48" ry="20"/><path d="M-22 0h44M-14 -5v-10M14 -5v-10"/>'
+  // Match the machine faces' 2:1 projection: twice the width, half the extrusion.
+  // Antennas sit on the rear edge; steady lights need no additional motion work.
+  h += '<g class="tn-router" transform="translate(400 210)">'
+    + '<line class="tn-router-antenna" x1="-18" y1="-47" x2="-26" y2="-79"/>'
+    + '<line class="tn-router-antenna" x1="48" y1="-14" x2="56" y2="-46"/>'
+    + '<circle class="tn-router-tip" cx="-26" cy="-79" r="2.5"/><circle class="tn-router-tip" cx="56" cy="-46" r="2.5"/>'
+    + '<polygon class="tn-block-left" points="-60,-38 30,7 30,20 -60,-25"/>'
+    + '<polygon class="tn-block-right" points="30,7 60,-8 60,5 30,20"/>'
+    + '<polygon class="tn-block-top" points="-30,-53 60,-8 30,7 -60,-38"/>'
+    + [-43, -31, -19, -7, 5].map(x => '<circle class="tn-router-light" cx="' + x + '" cy="' + (x * .5 - 1.5) + '" r="2"/>').join('')
     + '</g>';
   for (const [i, n] of nodes.entries()) {
     const color = hex(n.color, i);
