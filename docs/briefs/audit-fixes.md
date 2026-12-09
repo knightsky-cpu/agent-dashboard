@@ -700,3 +700,24 @@ FC2b stopped correctly on item 2: its guard contradicted FC2's rule that malform
 3. **The guard (required):** for every `DATA_KEYS` kind, take a valid event and, one field (and key) at a time, plant an address, a user name (any case) and an email; call emit; then either emit raised and nothing was written, or `read_command` plus `Store.ingest` accepts the event and no planted value appears in what the hub stored. Any third outcome fails the test.
 
 Keep every earlier test green (including FC2's refusal-before-filtering regression), keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2c.md` and repeat it as your final message.
+
+## Pass FC2d · review 199 fixes: one filter order, and refusals that never wedge (lane FC)
+
+Review 199 failed FC2 to FC2c (0c9733d) on three code defects, confirmed by the lead. All three come from where the privacy filter sits relative to the code around it, so the lead settles one order for every event, and one meaning of "refused". **Files:** lane FC's files and tests; new tests `tests/test_fix_fc2d_*.py`. Review 199's text: `.tmp/lane-fc/agy-199.md` in the worktree.
+
+**The order (required) for every emitted event:** (1) the kind's own syntax checks on the raw input, as now; (2) the privacy filter on the **full, untruncated** strings and keys; (3) truncation (`_cap_strings`); (4) the privacy filter again on the truncated result; (5) every hub rule, including size limits (for example `host.sample` <= 65,536 bytes) and required fields; (6) write, or refuse. The envelope follows the same order: filter `version` in full, then slice to 64, then filter again; a version that fails becomes `""` (never a refusal of a clean event).
+
+**What "refused" means (required):** a refused event is never retried. In every inbox reader (`ClaudeHooks`, `AccountsInbox`, and any reader sharing `_drain`), a line whose event is refused for privacy or validity is skipped: the offset moves past it, a per-reader refused count in state goes up, and the next lines are processed normally. Only I/O errors (cannot read, cannot write the spool) rewind and retry. Rejecting at the hook writers (`lab_hook.py`, `codex_hook.py`, `agy_hook.py`) with the same user-name rule is welcome as defence in depth, but the reader rule is required.
+
+**Required, RED first with review 199's reproductions:**
+1. F1: the inbox wedge (a hook event with a user name in a required field, followed by a clean one): the clean event is written, the file drains and is removed as normal, the refused count is 1. Same for `AccountsInbox`.
+2. F2: an email, IPv4 or IPv6 address spanning character 200 of a string or key: nothing private is written, and a clean 201-character string is not blanked merely because truncation left a trailing space (trim trailing whitespace after truncation).
+3. F3: a `host.sample` near 65,536 bytes whose filtered labels grow it past the limit is refused (or shrunk) and never written for the hub to reject.
+4. F4: a clean version over 64 characters is written with its first 64 characters (or blanked) and never refused; replace the email pattern with a linear one (for example `[^\s@]+@[^\s@]+\.[^\s@]{2,}` or a split-based check) and test that 2,000 `@` characters take under 50 ms.
+5. F5: compare user names after Unicode NFKC normalisation and `casefold()`, with zero-width characters (U+200B to U+200D, U+2060, U+FEFF) removed for the comparison; the same normalisation for the address and email checks. Lookalike scripts (Cyrillic for Latin) are out of scope; say so in the report.
+6. F6: a restored `state["procs"]` entry without a label gets its tool as label (or is dropped) and never crashes `sample_once`.
+7. F7: `_command_target` refuses a trailing `/` on a regular file (POSIX `ENOTDIR`).
+8. F8: tests that kill M23, M24, M25, M32, M39 and M31.
+9. F9: `_command_execution` without `PATH` refuses rather than raising; `Spool.emit` checks `provenance` is "observed" or "inferred" and `adapter` is at most 64 characters.
+
+Keep every earlier test green, keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2d.md` and repeat it as your final message.
