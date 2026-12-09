@@ -197,6 +197,7 @@ class OpsWiringTests(unittest.TestCase):
         event = {"id": 1, "kind": "heartbeat"}
         store = SimpleNamespace(
             events_since=lambda since, limit: [event] if since == 0 else [],
+            stream_events_since=lambda since, limit: [event] if since == 0 else [],
             snapshot=lambda now, interval: {"hosts": {"alpha": {"stale": False}}, "last_id": 1},
             id_range=lambda: (1, 1),
         )

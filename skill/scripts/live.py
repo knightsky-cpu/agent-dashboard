@@ -39,6 +39,7 @@ from chat import read_feed  # noqa: E402
 import accounts_feed  # noqa: E402
 import ops_routes  # noqa: E402
 import presence  # noqa: E402
+import tailnet  # noqa: E402
 
 # Importing starts no account commands or worker; main configures the approved feed.
 ACCOUNTS = accounts_feed.Feed(accounts_feed.subprocess_runner, time.time, enabled=False)
@@ -68,6 +69,7 @@ def start_hub(folder, runner, thread_factory):
     store = hub_store.Store(Path(folder) / ".state" / "hub.sqlite")
     try:
         puller = Puller(store, selected, runner)
+        puller.tailnet = tailnet.Feed(machines)
         thread_factory(target=puller.run, args=(threading.Event(),), daemon=True).start()
     except Exception:
         store.db.close()
@@ -107,7 +109,7 @@ def sse_stream(store, since, write, stopped, sleep, poll=SSE_POLL, ping=SSE_PING
             write(("id: %d\nevent: reset\ndata: " % maximum).encode("ascii") +
                   _hub_json({"store_id": store.store_id()}) + b"\n\n")
             return
-        for event in store.events_since(since, 1000):
+        for event in store.stream_events_since(since, 1000):
             if stopped():
                 return
             write(("id: %d\nevent: %s\ndata: " % (event["id"], event["kind"])).encode("ascii") +
@@ -142,8 +144,11 @@ def refresh(folder):
     machines = presence.payload(data["machines"], time.time())
     phone_ids = {m["id"] for m in data["machines"] if presence.eligible(m)}
     metrics = {key: value for key, value in metrics.items() if key not in phone_ids}
+    network = dict(data["network"]) if isinstance(data.get("network"), dict) else {}
+    feed = getattr(hub[1], "tailnet", None) if hub is not None else None
+    network["tailnet"] = feed.snapshot() if isinstance(feed, tailnet.Feed) else None
     payload = json.dumps({"updated": metrics["taken"], "metrics": metrics, "machines": machines,
-                          "network": data.get("network"), "source": data.get("source")},
+                          "network": network, "source": data.get("source")},
                          ensure_ascii=False).encode()
     page_data = dict(data, machines=machines, metrics=metrics, live=True, every=EVERY[0],
                      updated=datetime.now().astimezone().isoformat(timespec="seconds"))

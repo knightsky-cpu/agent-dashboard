@@ -37,7 +37,7 @@ ar = importlib.util.module_from_spec(_accounts_spec)
 _accounts_spec.loader.exec_module(ar)
 
 
-DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2,
+DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2, "vitals_interval": 2,
                   "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False}
 DATA_KEYS = {
     "accounts.reading": {"provider", "source", "account", "meters", "read_at", "attempt_at", "error"},
@@ -45,6 +45,7 @@ DATA_KEYS = {
     "heartbeat": set(),
     "git.worktrees": {"repos"},
     "host.sample": {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct", "mem_note", "procs", "sys"},
+    "host.vitals": {"v", "cpu", "mem", "disk", "net", "temp", "gpu", "power", "battery", "gw_ms", "uptime_s", "load"},
     "proc.start": {"pid", "start", "tool", "label"},
     "proc.exit": {"pid", "start", "tool", "label"},
     "session.start": {"harness", "session_id", "pid", "proc_start", "kind", "entrypoint", "version", "name", "status"},
@@ -226,6 +227,8 @@ def _finite_number(value):
 
 
 def _clean_data(kind, data, adapter=None):
+    if kind == "host.vitals":
+        return _vitals_data(data)
     if kind == "accounts.reading":
         return ar.af.clean_account_reading(data)
     if kind == "git.worktrees":
@@ -296,6 +299,56 @@ def _clean_data(kind, data, adapter=None):
         if _depth(cleaned) > 6 or len(_json_line(cleaned).rstrip("\n").encode("utf-8")) > 65536:
             raise ValueError("sample limit exceeded")
     return cleaned
+
+
+def _vitals_data(data):
+    """Closed, numeric-only MV1 schema. Invalid fields never reach the spool."""
+    if not isinstance(data, dict):
+        raise ValueError("invalid vitals")
+
+    # Inclusive physical ceilings, deliberately above plausible machines:
+    # bytes and B/s 2**60; MHz 20,000; C -50..150; fans 30,000 RPM;
+    # watts 5,000; gateway 60,000 ms; uptime 100 Julian years; load 10,000.
+    def number(value, maximum, integer=False, minimum=0):
+        return (_finite_number(value) and minimum <= value <= maximum and
+                (not integer or type(value) is int))
+
+    integer = lambda x: number(x, 2**60, integer=True)
+    percent = lambda x: number(x, 100)
+    temperature = lambda x: number(x, 150, minimum=-50)
+    def array(value, cap, check, exact=False):
+        return (isinstance(value, list) and (len(value) == cap if exact else len(value) <= cap)
+                and all(check(item) for item in value))
+
+    schema = {
+        "cpu": {"pct": percent, "cores": lambda x: array(x, 256, percent), "mhz": lambda x: number(x, 20000, integer=True)},
+        "mem": dict.fromkeys(("used", "total", "swap_used", "swap_total"), integer),
+        "disk": dict.fromkeys(("used", "total", "read_bps", "write_bps"), integer),
+        "net": dict.fromkeys(("rx_bps", "tx_bps"), integer),
+        "temp": {"cpu_c": temperature, "gpu_c": temperature, "fans_rpm": lambda x: array(x, 8, lambda n: number(n, 30000, integer=True))},
+        "gpu": {"kind": lambda x: x in ("nvidia", "amd", "none"),
+                "util_pct": lambda x: integer(x) and x <= 100, "vram_used": integer, "vram_total": integer},
+        "power": {"w": lambda x: number(x, 5000), "source": lambda x: x in ("gpu", "package", "battery")},
+        "battery": {"pct": percent, "charging": lambda x: type(x) is bool},
+    }
+    schema["mem"]["pressure"] = lambda x: x in ("normal", "warn", "critical")
+    result = {}
+    for key, value in data.items():
+        if key == "v":
+            if type(value) is int and value == 1:
+                result[key] = value
+        elif key in schema:
+            if value is None:
+                result[key] = None
+            elif isinstance(value, dict):
+                result[key] = {k: v for k, v in value.items() if k in schema[key]
+                               and (v is None or schema[key][k](v))}
+        elif key in ("gw_ms", "uptime_s", "load"):
+            check = {"gw_ms": lambda x: number(x, 60000), "uptime_s": lambda x: number(x, 3155760000, integer=True),
+                     "load": lambda x: array(x, 3, lambda n: number(n, 10000), exact=True)}[key]
+            if value is None or check(value):
+                result[key] = value
+    return result
 
 
 def _json_line(value):
@@ -500,6 +553,9 @@ class Spool:
             interval = self.config["sample_interval"]
             if type(interval) not in (int, float) or not 1 <= interval <= 3600 or not math.isfinite(interval):
                 raise ValueError("invalid config limit")
+            interval = self.config["vitals_interval"]
+            if not _finite_number(interval) or not 1 <= interval <= 60:
+                raise ValueError("invalid vitals_interval")
             state_path = self.home / "state.json"
             try:
                 self.state = _validate_state(_load_json(state_path))
@@ -540,6 +596,9 @@ class Spool:
             raise RuntimeError("spool damaged")
         if kind not in DATA_KEYS:
             raise ValueError("invalid collector kind")
+        cleaned = _clean_data(kind, data, adapter=adapter)
+        if kind == "host.vitals" and cleaned != data:
+            raise ValueError("invalid vitals sample")
         if adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"):
             version = ""
         sequence = self.state["host_seq"] + 1
@@ -547,7 +606,7 @@ class Spool:
                  "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],
                  "host_seq": sequence, "ts": float(round(now, 3)), "mono": float(round(mono, 3)),
                  "provenance": provenance, "source": {"adapter": adapter, "version": version[:64]},
-                 "data": _clean_data(kind, data, adapter=adapter)}
+                 "data": cleaned}
         line = _json_line(event).encode("utf-8")
         if len(line) > 262144:
             raise ValueError("event line too long")
@@ -794,6 +853,17 @@ def start_epoch(key, darwin, read_file, clk_tck):
 
 def _report_error(adapter, exc):
     sys.stderr.write("%s %s\n" % (adapter, type(exc).__name__))
+
+
+def vitals_once(spool, probe_mod, darwin, now, mono):
+    try:
+        data = probe_mod.vitals(darwin)
+        cleaned = _clean_data("host.vitals", data)
+        if cleaned != data:
+            raise ValueError("invalid vitals sample")
+        spool.emit("host.vitals", cleaned, now, mono, adapter="sampler")
+    except Exception as exc:
+        _report_error("vitals", exc)
 
 
 def sample_once(spool, probe_mod, darwin, start_key, start_value, now, mono, ignored=lambda pid: False):
@@ -1344,6 +1414,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
         agy_hooks = ClaudeHooks(Path(home) / "inbox", mono=mono, harness="agy")
         account_inbox = AccountsInbox(Path(home) / "inbox", mono=mono)
         next_sample = mono()
+        next_vitals = next_sample
         next_adapter = next_sample
         next_heartbeat = next_sample + 30
         loops = 0
@@ -1357,6 +1428,11 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                 except Exception as exc:
                     _report_error("sampler", exc)
                 next_sample = mono() + spool.config["sample_interval"]
+            if mono() >= next_vitals:
+                # Permit a rolling upgrade with a probe that predates vitals.
+                if callable(getattr(probe_mod, "vitals", None)):
+                    vitals_once(spool, probe_mod, darwin, clock(), mono())
+                next_vitals = mono() + spool.config["vitals_interval"]
             if mono() >= next_adapter:
                 for adapter, name in ((claude, "claude-register"), (codex, "codex-rollout"),
                                       (hooks, "claude-hook"), (codex_hooks, "codex-hook"),
@@ -1383,7 +1459,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
             loops += 1
             if stopped or (max_loops is not None and loops >= max_loops):
                 break
-            delay = min(next_sample, next_adapter, next_heartbeat) - mono()
+            delay = min(next_sample, next_vitals, next_adapter, next_heartbeat) - mono()
             if delay > 0:
                 sleep(delay)
         return 0

@@ -147,7 +147,7 @@ class ConnectionLimitTests(unittest.TestCase):
         connection = MemoryConnection()
         store = mock.Mock()
         store.id_range.return_value = (0, 0)
-        store.events_since.return_value = []
+        store.stream_events_since.return_value = []
         with mock.patch.dict(live.STATE, dict(hosts={'alpha'}, key=None, hub=(store, None))), \
                 mock.patch.object(live, 'SSE_CLIENTS', 0), \
                 mock.patch.object(live.time, 'monotonic', side_effect=lambda: clock[0]), \
