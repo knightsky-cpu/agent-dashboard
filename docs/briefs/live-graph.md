@@ -34,6 +34,18 @@ Failing tests first (invented machines and labels only, for example `alpha`, `la
 
 The lead checks visually on the live dashboard with a small burst of agents before merge.
 
+## Pass LG1b: active nodes twinkle (page-only, after LG1)
+
+Owner, 2026-12-09: "can we make it so lit up nodes sort of flicker like stars radiating its light? not obscurely across the whole graph but enough to notice its active".
+
+1. Every **active** node (LG1's definition) on the holo graph shows a soft radiant halo around the node itself, whose brightness and size breathe gently and a little irregularly, like a star twinkling. Each node has its own phase and rhythm (derived from its id, so it is stable and nodes do not pulse in unison). Period roughly 1.5 to 3 seconds; brightness never drops to nothing and never flashes.
+2. The halo stays local: at most about twice the node's radius, no rays across the graph, no change to the camera, the background, edges or other nodes. Idle nodes do not twinkle. The halo fades in and out with the node's LG1 fade.
+3. This is animation, not re-render: the per-frame values are set by the painter only, listed in `data-anim` where the markup is patchHTML-managed (PG4c rule), and a data refresh never restarts or resets a node's twinkle (no-flicker rule; test it the PG4c way).
+4. `prefers-reduced-motion: reduce` shows a steady halo with no twinkle.
+5. The renderer animates only while at least one node twinkles or fades; with none, it stops repainting per frame.
+
+Failing tests first: active vs idle halo; stable per-node phase from the id; a refresh does not reset the twinkle; reduced motion gives a steady halo; no per-frame repaint with no active node. The look itself is visual-only; the lead checks it and the owner inspects it in the app.
+
 ## Pass LG2: faster arrival (collector and server; security bar)
 
 Today a new agent process reaches the page through four 15-second steps in a row: the collector's process scan (`sample_interval` 15, `skill/scripts/collector.py` `DEFAULT_CONFIG`), the hub pull (every 3 s, unchanged), the dashboard's refresh (`EVERY = [15.0]` in `skill/scripts/live.py`, the Delta unit passes no `--every`) and the page's poll (`LIVE_MS = 15000` in `skill/assets/ops/js/feed.js`). A short-lived agent can live and die between scans.
