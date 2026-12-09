@@ -2,9 +2,12 @@ package shells
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -46,6 +49,23 @@ func newRealTmux(t *testing.T) *realTmux {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// serverGone waits until the private tmux server with this pid has exited
+// (FT2d): ending its last session makes it exit, a moment later. Signal 0
+// only asks whether the process is there.
+func serverGone(t *testing.T, server string) {
+	t.Helper()
+	pid, err := strconv.Atoi(server)
+	if err != nil || pid <= 1 {
+		t.Fatal("server pid", server)
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return
+		}
+	}
+	t.Fatal("the tmux server did not exit after its last session ended")
 }
 
 // raw runs tmux on the private server; the output's final newline is cut.
@@ -109,6 +129,7 @@ func TestFT2cRealRestartIsNotTheSameShell(t *testing.T) {
 	if err := r.m.End(context.Background(), "lab-term-1"); err != nil {
 		t.Fatal(err)
 	}
+	serverGone(t, bound.Server) // the race itself is TestFT2dRealCreateRightAfterTheLastShellEnds
 	if _, err := r.m.CreateShell(context.Background(), "lab-term-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +149,7 @@ func TestFT2cRealRestartIsNotTheSameShell(t *testing.T) {
 	if err := r.m.End(context.Background(), "lab-term-1"); err != nil {
 		t.Fatal(err)
 	}
+	serverGone(t, second.Server)
 	r.raw(t, "new-session", "-d", "-s", "private", "--", "/bin/sh")
 	if r.m.Verify(context.Background(), second) || r.m.Verify(context.Background(), bound) {
 		t.Fatal("a binding passed for a session that is not a lab shell")
@@ -149,5 +171,20 @@ func TestFT2cRealIDWithSpacesIsReplaced(t *testing.T) {
 	}
 	if stored := r.raw(t, "show-options", "-t", s.Session, "-qv", "@lab-term-id"); stored != got.ID {
 		t.Fatal("stored", stored)
+	}
+}
+
+// FT2d: a shell made the moment the last one ended, while tmux's old server
+// may still be exiting, is made all the same (CreateShell tries again when
+// tmux reports that it reached a server as it exited).
+func TestFT2dRealCreateRightAfterTheLastShellEnds(t *testing.T) {
+	r := newRealTmux(t)
+	for i := range 20 {
+		if _, err := r.m.CreateShell(context.Background(), "lab-term-1"); err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+		if err := r.m.End(context.Background(), "lab-term-1"); err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
 	}
 }

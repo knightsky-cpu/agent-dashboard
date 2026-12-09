@@ -545,7 +545,10 @@ func shellError(w http.ResponseWriter, e error) {
 	case errors.Is(e, shells.ErrNotFound):
 		refuse(w, 404, "not_found")
 	default:
-		refuse(w, 403, "forbidden")
+		// tmux itself failed: the server's own trouble, not a refusal. It
+		// answers as the same failure on an agent's machine does (FT2d; it
+		// was 403 "forbidden", which made the page give up).
+		refuse(w, 503, "unavailable")
 	}
 }
 func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item session.Session) {

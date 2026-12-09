@@ -66,6 +66,39 @@ type NoServerError struct{}
 
 func (*NoServerError) Error() string { return "tmux server unavailable" }
 
+// errServerExited is a tmux command that reached a server as it exited
+// (FT2d). When the last session ends, tmux's server exits; a command started
+// in that moment can connect to the old server, which then goes. The client
+// fails with exit status 1 and its whole output is one of its two messages
+// for that: "server exited unexpectedly" (it lost the server) or "server
+// exited" (the server shut it down). The command was never run.
+var errServerExited = errors.New("tmux server exited")
+
+// serverRetries and serverRetryGap bound the retries after errServerExited.
+const (
+	serverRetries  = 3
+	serverRetryGap = 100 * time.Millisecond
+)
+
+// retrying runs a command that is safe to run again (it changed nothing)
+// and tries it again, up to serverRetries times, serverRetryGap apart, only
+// while it reached a server as it exited. Every other answer is final.
+func (m *Manager) retrying(ctx context.Context, args ...string) ([]byte, error) {
+	for try := 0; ; try++ {
+		out, err := m.command(ctx, args...)
+		if !errors.Is(err, errServerExited) || try == serverRetries {
+			return out, err
+		}
+		timer := time.NewTimer(serverRetryGap)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func New(c Config) (*Manager, error) {
 	if !filepath.IsAbs(c.Tmux) || !filepath.IsAbs(c.Home) || !filepath.IsAbs(c.LoginShell) {
 		return nil, errors.New("absolute command and home paths required")
@@ -132,7 +165,7 @@ func (m *Manager) list(ctx context.Context) ([]Shell, error) {
 	// must be a lab name exactly (FT2c, review 201 F3: tmux allows spaces,
 	// ':', '.' and "$N" in names, so nothing may follow the name). tmux 3.8
 	// prints control characters such as a tab as "_".
-	out, err := m.command(ctx, "list-sessions", "-F", "#{session_attached} #{session_id} #{pid} #{session_name}")
+	out, err := m.retrying(ctx, "list-sessions", "-F", "#{session_attached} #{session_id} #{pid} #{session_name}")
 	var absent *NoServerError
 	if errors.As(err, &absent) {
 		return []Shell{}, nil
@@ -225,7 +258,7 @@ func (m *Manager) CreateShell(ctx context.Context, name string) (Shell, error) {
 	}
 	// tmux prints the new session's own id and its server's pid (FT2c):
 	// from here on the session is named by its id, never by its name.
-	out, err := m.command(ctx, "new-session", "-d", "-s", name, "-c", m.config.Home, "-P", "-F", "#{session_id} #{pid}", "--", m.config.LoginShell, "-l")
+	out, err := m.retrying(ctx, "new-session", "-d", "-s", name, "-c", m.config.Home, "-P", "-F", "#{session_id} #{pid}", "--", m.config.LoginShell, "-l")
 	if err != nil {
 		return Shell{Name: name}, err
 	}
@@ -351,6 +384,9 @@ func run(ctx context.Context, argv []string, dir string) ([]byte, error) {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 && (strings.HasPrefix(out.String(), "no server running on ") || strings.HasPrefix(out.String(), "error connecting to ") && strings.Contains(out.String(), "No such file or directory")) {
 		return nil, &NoServerError{}
+	}
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && (out.String() == "server exited unexpectedly\n" || out.String() == "server exited\n") {
+		return nil, errServerExited
 	}
 	if err != nil {
 		return nil, errors.New("tmux command failed")
