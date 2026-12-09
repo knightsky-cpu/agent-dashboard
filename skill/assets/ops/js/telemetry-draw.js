@@ -38,13 +38,13 @@ export function sceneNodes(nodes) {
   });
 }
 export function sceneWells(nodes, rect, width, height) {
-  const points = [{ x: .5, y: .5 }, ...sceneNodes(nodes)];
+  const points = [{ x: .5, y: .5 }, ...sceneNodes(nodes)].map(p => ({ ...p, scale: 1 }));
   if (!rect?.width || !rect?.height) return points;
   // Match the SVG's default xMidYMid meet projection, including any letterbox.
   const scale = Math.min(rect.width / 800, rect.height / 420);
   const left = rect.left + (rect.width - 800 * scale) / 2;
   const top = rect.top + (rect.height - 420 * scale) / 2;
-  return points.map(p => ({ x: (left + p.x * 800 * scale) / width, y: (top + p.y * 420 * scale) / height }));
+  return points.map(p => ({ x: (left + p.x * 800 * scale) / width, y: (top + p.y * 420 * scale) / height, scale }));
 }
 export function sceneSVG(model, mode = 'both') {
   const nodes = sceneNodes(model.nodes);
@@ -112,12 +112,14 @@ export function fabricGrid(width, height, wells, time, reduced) {
   const point = (col, row) => {
     let x = -30 + col / cols * (w + 60), y = -30 + row / rows * (h + 60), sag = 0, ripple = 0;
     wells.forEach((well, i) => {
-      const mass = i === 0 ? 1 : .45, dx = well.x * w - x, dy = well.y * h - y;
+      const mass = i === 0 ? 1 : .45, scale = well.scale ?? 1, dx = well.x * w - x, dy = well.y * h - y;
       const d2 = dx * dx + dy * dy, d = Math.sqrt(d2) + .001;
-      const pull = mass * 2400 / (d2 / 900 + 40);
-      x += dx / d * pull * .9; y += dy / d * pull * .9;
-      sag += mass * 46 / (1 + d2 / 5200);
-      if (!reduced) ripple += mass * Math.sin(d / 26 - time * 2.4) * Math.exp(-d / 260) * 3.2;
+      // Use the blocks' projected scale for all amplitudes. Keep each inward
+      // step short of the centre, even when a grid point almost hits a well.
+      const pull = Math.min(mass * 2400 / (d2 / 900 + 40) * .9 * scale, .8 * Math.sqrt(d2));
+      x += dx / d * pull; y += dy / d * pull;
+      sag += mass * 46 / (1 + d2 / 5200) * scale;
+      if (!reduced) ripple += mass * Math.sin(d / 26 - time * 2.4) * Math.exp(-d / 260) * 3.2 * scale;
     });
     return { x, y: y + sag + ripple };
   };

@@ -89,9 +89,9 @@ test('PG1 fabric wells align with SVG viewBox coordinates, including letterboxin
   const n = networkModel(fixture(), NOW);
   const wells = draw.sceneWells(n.nodes, { left: 10, top: 20, width: 600, height: 500 }, 786, 669);
   assert.equal(wells.length, 4);
-  assert.deepEqual(wells[0], { x: 310 / 786, y: 270 / 669 });
+  assert.deepEqual(wells[0], { x: 310 / 786, y: 270 / 669, scale: .75 });
   assert.equal(wells[1].x, 310 / 786);
   assert.ok(Math.abs(wells[1].y - (20 + 92.5 + .18 * 315) / 669) < 1e-10);
   const fallback = draw.sceneWells(n.nodes, null, 382, 562);
-  assert.deepEqual(fallback[0], { x: .5, y: .5 });
+  assert.deepEqual(fallback[0], { x: .5, y: .5, scale: 1 });
 });

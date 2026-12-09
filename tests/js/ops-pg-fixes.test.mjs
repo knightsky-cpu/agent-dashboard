@@ -17,15 +17,15 @@ function recordingContext() {
   return { ctx, calls };
 }
 
-test('PG1b fabric uses workshop pull and sag, with a deeper router and full-window overscan', () => {
+test('PG1b fabric keeps workshop sag, a deeper router and full-window overscan, with PG1d bounded pull', () => {
   const grid = draw.fabricGrid(786, 669, [{ x: 443 / 786, y: .5 }], 0, true);
   assert.equal(grid.length, 80, '35 rows plus 45 columns');
   const p = grid[17][22]; // Grid centre, 50 px left of the router well.
-  assert.ok(Math.abs(p.x - (393 + 50 / 50.001 * 2400 / (2500 / 900 + 40) * .9)) < 1e-8, 'workshop horizontal pull');
+  assert.ok(Math.abs(p.x - (393 + 50 / 50.001 * .8 * 50)) < 1e-8, 'horizontal pull stops short of centre');
   assert.ok(Math.abs(p.y - (334.5 + 46 / (1 + 2500 / 5200))) < 1e-8, 'workshop vertical sag');
   // A distant router contributes less than 0.01 px here; the machine uses mass .45.
   const smaller = draw.fabricGrid(786, 669, [{ x: -1000, y: -1000 }, { x: 443 / 786, y: .5 }], 0, true)[17][22];
-  assert.ok(Math.abs((smaller.x - 393) / (p.x - 393) - .45) < .001);
+  assert.ok(Math.abs(smaller.x - (393 + 50 / 50.001 * 2400 / (2500 / 900 + 40) * .9 * .45)) < .001);
   assert.ok(Math.abs((smaller.y - 334.5) / (p.y - 334.5) - .45) < .001);
   for (const [w, h] of [[1440, 900], [786, 669], [669, 951], [382, 562]]) {
     const flat = draw.fabricGrid(w, h, [], 0, true).flat();
