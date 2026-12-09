@@ -61,6 +61,18 @@ Files: `skill/scripts/collector.py`, `skill/scripts/live.py`, `skill/scripts/sna
 
 Failing tests first: the three defaults; header wording from the constant; freshness boundary at 5 s and the unchanged stale bound; probe fallback throttled to 15 s with reuse; a pinned `sample_interval` honoured.
 
+## Pass LG2c: review 205 fixes (after LG2)
+
+Review 205 (FAIL on eff26bf) found one code defect and three test gaps. Files: as LG2, plus `skill/assets/ops/js/store.js`, `skill/SKILL.md` (its "15 seconds" wording only) and their tests.
+
+1. **F1 (defect):** `store.js` hardcodes `OFF = 'Event feed not enabled yet: showing 15-second snapshots'` and writes it to `state.notice` when the collector is off; the dock and ring readout then show 15 seconds while the header says 5. Every user-visible cadence wording must come from the one `LIVE_MS` constant. Update the tests that still assert "15-second".
+2. **F2 (surviving mutant):** dropping `key[0] == folder` from the probe-cache eviction survives. Add a test that collecting one dashboard folder leaves another folder's cached entries intact.
+3. **F3:** add a test where `snapshot.probe` raises during in-flight sharing and during an expired-entry refresh: the lock is released, the entry is not stamped, the next caller probes again.
+4. **F4 (surviving mutant):** a cache **hit** must also return a detached copy; add a test that mutates a hit's result and reads again.
+5. **F5:** reset `snapshot._PROBE_CACHE` in the tests' setUp; `skill/SKILL.md` wording follows the 5-second default.
+
+Failing tests first for F1 to F4 (F2 and F4 are mutants that must die).
+
 ## Pass LG3: hand-off traces (collector, hub and page; security bar)
 
 To be briefed after LG1: a new `handoff` event that an orchestrator records through the collector inbox (sending agent, target machine and session label, nothing else), carried by the hub, and drawn as a trace from the sending agent to the receiving agent across machines when it arrives; existing subagent and message links animate the same way.
