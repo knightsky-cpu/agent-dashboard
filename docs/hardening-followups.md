@@ -346,3 +346,13 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
 - **PG2-F2:** canvases are matched by position, so a future state-dependent node before a canvas would replace it and blank it for up to 200 ms (today only the "No machines configured" transition).
 - **PG2-F3 to F5 (nits):** an unknown fragment shows Overview but stays in the address bar (/view/pipeline rewrites it); a canvas whose markup once set a size keeps it after dropping it (none does); the machines-view header comment lists only two views.
 - **Open:** the terminal's `#open=…&run=btop` handling and the iOS app's btop routing are now unused; remove both in a later pass.
+
+## Network fabric removed and cards paired, PG4 and PG4c (`skill/assets/ops/**`; page-only bar)
+
+- **Lead reviews (Claude).** The first review FAILED PG4 (b454307) on a code defect: data re-renders reset the scene's rings, glow and arcs for up to 200 ms (the same class as PG2). PG4c fixed the class: elements list painter-owned attributes in `data-anim`, and `patchHTML` leaves those alone on reused nodes; a guard test requires every attribute `animateScene` sets to be listed. The second review PASSED 10494b9. In a browser, 12 s of live updates blinked in 24 of 548 samples on b454307 and none on 10494b9.
+- **PG4-F1 (nit):** removing `animated.delete('data-anim')` in `patch-html.js` survives; no test declares the token `data-anim` itself.
+- **PG4-F2 (nit):** reading the old and fresh `data-anim` lists as one combined list survives; it only protects a newly declared attribute one render early.
+- **PG4-F3 (nit):** splitting `data-anim` on a single space instead of `/\s+/` survives; only tabs or newlines would differ.
+- **PG4-F4 (minor, not a regression):** the scene's LAN lines and arcs are unkeyed `<path>` nodes matched by position. When a node's LAN or path state changes, an arc can reuse a LAN node and lack its dash offset until the next frame (dashes may jump for up to 200 ms, no blink). Hardening: key scene paths by node id.
+- **PG4-F5 (nit):** at 600 to 1000 px the visual order (Latency before Peers) differs from the DOM and screen-reader order.
+- **PG4-F6 (nit):** the rings sit in an SVG with `overflow:visible` and spread past the scene on phones, under the next panels; the old full-window canvas reached as far.
