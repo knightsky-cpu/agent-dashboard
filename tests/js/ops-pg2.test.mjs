@@ -4,7 +4,6 @@ import { dom, fire } from './ops-fix-dom.mjs';
 import { fixture, NOW } from './ops-pg-fixture.mjs';
 import { patchHTML } from '../../skill/assets/ops/js/patch-html.js';
 import { mount as mountNetwork } from '../../skill/assets/ops/js/network.js';
-import { mount as mountTelemetry } from '../../skill/assets/ops/js/telemetry.js';
 import { mount as mountMachines } from '../../skill/assets/ops/js/machines-view.js';
 
 // Reflect canvas dimensions into attributes and model the destructive browser
@@ -85,70 +84,42 @@ test('PG2 explicit canvas dimensions still apply and equal attributes do not res
 });
 
 for (const [name, mount, selector, control, label = name] of [
-  ['Network', mountNetwork, '.tn-fabric', '[data-network-mode="lan"]'],
+  ['Network', mountNetwork, '.tn-scene', '[data-network-mode="lan"]'],
   ['Network', (el, ctx) => {
     const handle = mountMachines(el, ctx);
     const button = el.querySelector('[data-machines-view="network"]');
     assert.ok(button, 'Machines includes Network');
     fire(button, 'click');
     return handle;
-  }, '.tn-fabric', '[data-network-mode="lan"]', 'Machines Network'],
-  ['Telemetry', mountTelemetry, '.pg-wave', '[data-machine-tab="beta"]'],
+  }, '.tn-scene', '[data-network-mode="lan"]', 'Machines Network'],
 ]) for (const reduced of [false, true]) {
-  test(`PG2 mounted ${label} preserves its drawn canvas across renders and controls (reduced=${reduced})`, () => {
-    const p = canvasDOM(); let dpr = 1.5;
-    const handle = mount(p.el, { now: () => NOW, reducedMotion: () => reduced, dpr: () => dpr });
+  test(`PG2 mounted ${label} preserves its scene across renders and controls (reduced=${reduced})`, () => {
+    const p = canvasDOM(), handle = mount(p.el, { now: () => NOW, reducedMotion: () => reduced });
     try {
       handle.render(fixture()); p.advance(200);
-      const canvas = p.el.querySelector(selector);
-      assert.ok(canvas.canvasLog.clears > 0, 'first canvas draw occurred');
-      if (!reduced || name === 'Network') assert.ok(canvas.canvasLog.pixels.some(Boolean), 'drawing painted pixels');
-      const preserved = () => {
-        assert.equal(p.el.querySelector(selector), canvas, 'render must not replace or rekey canvas');
-        assert.deepEqual(snapshot(canvas), before, 'no dimension writes or clears while redraw is gated');
+      const scene = p.el.querySelector(selector);
+      assert.ok(scene);
+      const rendered = () => {
+        const current = p.el.querySelector(selector);
+        assert.ok(current);
+        assert.equal(!!p.el.querySelector('canvas'), false);
+        assert.equal(current.querySelectorAll('.tn-router-light').length, 5);
       };
-      p.advance(17);
-      let before = snapshot(canvas);
       for (const flag of ['machines', 'hosts', 'ui']) {
-        const s = fixture(); s.machines[0].name = 'Updated';
-        s.vitals['wire-a'].at(-1).data.net.rx_bps = 3456;
-        handle.render(s, new Set([flag])); preserved();
+        const changed = fixture(); changed.machines[0].name = 'Updated';
+        handle.render(changed, new Set([flag])); rendered();
+        assert.equal(p.el.querySelector(selector) === scene, true);
+        assert.match(p.el.textContent, /Updated/);
       }
-      fire(p.el.querySelector(control), 'click'); preserved();
-      if (name === 'Telemetry') {
-        fire(p.el.querySelector('[data-machine-tab="alpha"]'), 'click'); preserved();
-        const reordered = fixture(); reordered.machines.reverse();
-        handle.render(reordered); preserved();
-        const removed = fixture(); removed.machines = removed.machines.filter(m => m.id !== 'alpha');
-        handle.render(removed); preserved();
-        handle.render(fixture()); preserved();
-        fire(p.el.querySelector('[data-machine-tab="alpha"]'), 'click'); preserved();
-      }
+      fire(p.el.querySelector(control), 'click'); rendered();
+      assert.equal(scene.querySelectorAll('.tn-arc').length, 0);
       const absent = fixture(); absent.network = null;
-      handle.render(absent); preserved();
+      handle.render(absent); rendered();
       const empty = fixture(); empty.machines = [];
-      // Network always has its fabric, even as peers disappear and return.
-      if (name === 'Network') { handle.render(empty); preserved(); }
-      handle.render(fixture()); preserved();
-      handle.resize(); preserved();
-      p.advance(183);
-      assert.equal(canvas.canvasLog.resets, before.resets, 'same-size draw never assigns dimensions');
-      assert.equal(canvas.canvasLog.clears, before.clears + 1, 'next draw clears and repaints in one callback');
-
-      // A real CSS/viewport change waits for the draw, then resizes and paints.
-      before = snapshot(canvas);
+      handle.render(empty); rendered();
+      handle.render(fixture()); rendered();
       p.doc.defaultView.innerWidth = 786; p.doc.defaultView.innerHeight = 669;
-      p.box.width = 629.625; p.box.height = 110.375; dpr = 1;
-      p.advance(21); handle.resize(); preserved(); p.advance(179);
-      assert.equal(p.el.querySelector(selector), canvas);
-      assert.equal(canvas.width, Math.round(name === 'Network' ? 786 : p.box.width));
-      assert.equal(canvas.height, Math.round(name === 'Network' ? 669 : p.box.height));
-      assert.equal(canvas.canvasLog.resets, before.resets + 2);
-      assert.equal(canvas.canvasLog.clears, before.clears + 1);
-      if (!reduced || name === 'Network') assert.ok(canvas.canvasLog.pixels.some(Boolean));
-      before = snapshot(canvas); handle.render(fixture()); preserved();
-      p.advance(200);
-      assert.equal(canvas.canvasLog.resets, before.resets, 'resized canvas survives later patch and draw');
+      handle.resize(); p.advance(200); rendered();
     } finally { handle.destroy(); }
     assert.equal(p.timers.size, 0);
   });

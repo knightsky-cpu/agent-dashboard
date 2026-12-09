@@ -239,17 +239,12 @@ function serverCard(p, now) {
   };
 }
 
-function codexWindow(w, fallback) {
-  const mins = num(w && w.window_minutes);
-  if (mins === null || mins <= 0) return { label: `${fallback} window`, window: null };
-  if (mins === 10080) return { label: 'Weekly window', window: 'wk' };
-  if (mins % 1440 === 0) return { label: `${mins / 1440} d window`, window: null };
-  if (mins % 60 === 0) return { label: `${mins / 60} h window`, window: mins === 300 ? '5h' : null };
-  return { label: `${mins} min window`, window: null };
+function codexWindow(r) {
+  return [r.primary, r.secondary].find(w => w && w.window_minutes === 10080);
 }
 
 function codexCard(state, now) {
-  const r = codexLimits(state)[0];
+  const r = codexLimits(state).find(r => codexWindow(r));
   const card = {
     provider: 'codex',
     name: NAMES.codex,
@@ -258,20 +253,17 @@ function codexCard(state, now) {
     status: r ? 'ok' : 'none',
     asOf: r ? r.ts : null,
     asOfText: r ? `from the last Codex turn on ${r.machine}, ${ago(r.ts, now)}` : '',
-    note: r ? '' : 'No Codex turn seen yet',
+    note: r ? '' : 'No weekly Codex reading yet',
   };
   if (!r) return card;
-  for (const [w, fallback] of [[r.primary, 'Primary'], [r.secondary, 'Secondary']]) {
-    if (!w) continue;
-    const win = codexWindow(w, fallback);
-    card.meters.push(meter({
-      label: win.label,
-      percent: w.used_percent,
-      resetsAt: w.resets_at,
-      active: true,
-      window: win.window, // no severity: thresholds only outside Claude
-    }, now));
-  }
+  const w = codexWindow(r);
+  card.meters.push(meter({
+    label: 'Weekly window',
+    percent: w.used_percent,
+    resetsAt: w.resets_at,
+    active: true,
+    window: 'wk', // no severity: thresholds only outside Claude
+  }, now));
   return card;
 }
 

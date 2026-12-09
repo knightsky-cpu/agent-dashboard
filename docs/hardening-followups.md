@@ -346,3 +346,30 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
 - **PG2-F2:** canvases are matched by position, so a future state-dependent node before a canvas would replace it and blank it for up to 200 ms (today only the "No machines configured" transition).
 - **PG2-F3 to F5 (nits):** an unknown fragment shows Overview but stays in the address bar (/view/pipeline rewrites it); a canvas whose markup once set a size keeps it after dropping it (none does); the machines-view header comment lists only two views.
 - **Open:** the terminal's `#open=…&run=btop` handling and the iOS app's btop routing are now unused; remove both in a later pass.
+
+## Network fabric removed and cards paired, PG4 and PG4c (`skill/assets/ops/**`; page-only bar)
+
+- **Lead reviews (Claude).** The first review FAILED PG4 (b454307) on a code defect: data re-renders reset the scene's rings, glow and arcs for up to 200 ms (the same class as PG2). PG4c fixed the class: elements list painter-owned attributes in `data-anim`, and `patchHTML` leaves those alone on reused nodes; a guard test requires every attribute `animateScene` sets to be listed. The second review PASSED 10494b9. In a browser, 12 s of live updates blinked in 24 of 548 samples on b454307 and none on 10494b9.
+- **PG4-F1 (nit):** removing `animated.delete('data-anim')` in `patch-html.js` survives; no test declares the token `data-anim` itself.
+- **PG4-F2 (nit):** reading the old and fresh `data-anim` lists as one combined list survives; it only protects a newly declared attribute one render early.
+- **PG4-F3 (nit):** splitting `data-anim` on a single space instead of `/\s+/` survives; only tabs or newlines would differ.
+- **PG4-F4 (minor, not a regression):** the scene's LAN lines and arcs are unkeyed `<path>` nodes matched by position. When a node's LAN or path state changes, an arc can reuse a LAN node and lack its dash offset until the next frame (dashes may jump for up to 200 ms, no blink). Hardening: key scene paths by node id.
+- **PG4-F5 (nit):** at 600 to 1000 px the visual order (Latency before Peers) differs from the DOM and screen-reader order.
+- **PG4-F6 (nit):** the rings sit in an SVG with `overflow:visible` and spread past the scene on phones, under the next panels; the old full-window canvas reached as far.
+
+## Star Systems removed and Codex weekly only, PG5 (`skill/assets/ops/**`; page-only bar)
+
+- **Lead review (Claude), PASS on 3353483.** Pipeline keeps Board, Circuit and Run Log (`#systems` opens Board); the Codex card shows only the 10080-minute window (owner: no 5-hour window on the Codex plan).
+- **PG5-F1 (minor, test gap):** when both windows are 10080 minutes the primary wins; swapping the order survives every test. No known reading has that shape.
+- **PG5-F2 (minor, wording):** when the card falls back to an older weekly reading it still says "from the last Codex turn on X"; machine and age are right, but "last weekly Codex reading" would be exact. The header chip shows no age (as before).
+- **PG5-F3 (minor, test gap, pre-existing):** the Codex meter's `active: true` can be flipped without a failing test.
+
+## Telemetry view removed, health warnings on Overview, PG6 (`skill/assets/ops/**`; page-only bar)
+
+- **Lead review (Claude), PASS on cca6a65.** Machines is Overview | Network (`#telemetry` opens Overview); Overview cards warn on disk >= 90%, CPU >= 85 °C, memory pressure and vitals older than 30 s; the router reading stays fresh for 30 s. Owner decision: keep a slower vitals feed (10 s, collector change after FC2).
+- **PG6-F1 (minor):** `Math.round` vs `Math.floor` for the disk percentage is untested (99.6% could read 99%).
+- **PG6-F2 (minor):** no test asserts the warning line does not animate.
+- **PG6-F3 (nit):** the hub does not enforce disk used <= total, so a corrupt reading prints an absurd percentage; capping it is optional.
+- **PG6-F4 (nit):** any pressure value other than "normal" warns; the hub only accepts normal, warn or critical, so this cannot happen today.
+- **PG6-F5 (nit):** staleness compares the hub's timestamp to the browser clock (as before); a device clock off by more than 30 s shows "Vitals stale" falsely or late.
+- **Behaviour note:** a machine that stops sending shows "Vitals stale" 30 to about 45 s after its last reading (the page re-checks on each 15 s `/live.json` poll).

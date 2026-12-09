@@ -1,8 +1,8 @@
 import { esc } from './fmt.js';
 import { patchHTML } from './patch-html.js';
 import { networkModel, number, rate, reading } from './telemetry-model.js';
-import { panel, row } from './telemetry.js';
-import { sceneSVG, sceneWells, positionSceneLabels, ribbonSVG, animateScene, createMotion, canvasSize, drawFabric } from './telemetry-draw.js';
+import { panel, row } from './network-panels.js';
+import { sceneSVG, positionSceneLabels, ribbonSVG, animateScene, createMotion } from './telemetry-draw.js';
 const modes = ['lan', 'tailnet', 'both'];
 const bool = value => value === true ? 'yes' : value === false ? 'no' : '—';
 const lastSeen = seconds => {
@@ -37,7 +37,7 @@ function peerHTML(n) {
 }
 export function networkHTML(state, mode = 'both', now = Date.now()) {
   const n = networkModel(state, now), t = n.tailnet;
-  let h = '<canvas class="tn-fabric" aria-hidden="true"></canvas><div class="tn-content"><div class="pg-toolbar"><div class="tn-title"><h2>Network</h2>'
+  let h = '<div class="tn-content"><div class="pg-toolbar"><div class="tn-title"><h2>Network</h2>'
     + '<p class="pg-sub">Router / LAN / Tailnet</p></div><nav class="pg-switch" aria-label="Network layers">'
     + modes.map(m => '<button type="button" data-act="network-' + m + '" data-network-mode="' + m + '" aria-pressed="' + (m === mode) + '">'
       + { lan: 'LAN', tailnet: 'Tailnet', both: 'Both' }[m] + '</button>').join('') + '</nav></div>';
@@ -71,11 +71,6 @@ export function mount(el, ctx = {}) {
   el.classList.add('pg-network');
   const motion = createMotion({ doc, win, reducedMotion: () => !!ctx.reducedMotion?.(), draw(time, reduced) {
     animateScene(el, time, reduced);
-    const canvas = el.querySelector('.tn-fabric'), size = canvasSize(canvas, win?.innerWidth || 800, win?.innerHeight || 600, ctx.dpr?.());
-    if (!size) return;
-    const scene = el.querySelector('.tn-scene'), rect = scene?.getBoundingClientRect();
-    const wells = sceneWells(networkModel(state, now()).nodes, rect, size.w, size.h);
-    drawFabric(size.ctx, size.w, size.h, wells, time, reduced);
   } });
   const render = () => { if (state) { patchHTML(el, networkHTML(state, mode, now())); positionSceneLabels(el); motion.redraw(); } };
   const click = e => {
@@ -84,14 +79,10 @@ export function mount(el, ctx = {}) {
     mode = b.dataset.networkMode; render();
   };
   el.addEventListener('click', click);
-  // Scroll moves the scene relative to the fixed fabric. In reduced motion this
-  // only repositions the static wells, without introducing ripples or particles.
-  const redraw = () => motion.redraw();
-  win?.addEventListener?.('scroll', redraw, { passive: true });
   return { render(s, dirty) {
     const first = state === null; state = s;
     if (first || !(dirty instanceof Set) || ['machines', 'hosts', 'ui'].some(k => dirty.has(k))) render();
-  }, resize() { positionSceneLabels(el); redraw(); }, destroy() {
-    motion.destroy(); win?.removeEventListener?.('scroll', redraw); el.removeEventListener('click', click); el.classList.remove('pg-network'); el.innerHTML = '';
+  }, resize() { positionSceneLabels(el); motion.redraw(); }, destroy() {
+    motion.destroy(); el.removeEventListener('click', click); el.classList.remove('pg-network'); el.innerHTML = '';
   } };
 }

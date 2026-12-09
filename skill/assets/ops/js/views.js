@@ -22,7 +22,7 @@ const PLANS = {
   ops: { header: 'full', fit: null, legend: true, inspector: true, feed: true, events: true,
     regions: [R('machines', 'machines'), R('pipeline', 'pipeline'), R('panels', 'panels'), R('dock', 'dock')] },
   machines: { header: 'strip', fit: 'machines', legend: false, inspector: true, feed: true, events: true,
-    regions: [R('machines', 'machines-view', null, 'telemetry')] },
+    regions: [R('machines', 'machines-view', null, 'network')] },
   network: { header: 'strip', fit: 'network', legend: false, inspector: false, feed: true, events: true,
     regions: [R('area', 'network')] },
   pipeline: { header: 'strip', fit: 'pipeline', legend: false, inspector: true, feed: true, events: true,
@@ -44,9 +44,9 @@ export function planFor(view) {
     scroll: v !== 'ops' && v !== 'pipeline' && v !== 'terminal' && v !== 'runlog', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
 }
 
-// PW4: the Pipeline's drawn views, chosen by the URL hash (#board, #systems or #circuit). Board is the default.
-export const PIPELINE_VIEWS = Object.freeze(['board', 'systems', 'circuit']);
-const VIEW_NAMES = Object.freeze({ board: 'Board', systems: 'Systems', circuit: 'Circuit' });
+// PW4: the Pipeline's drawn views, chosen by the URL hash (#board or #circuit). Board is the default.
+export const PIPELINE_VIEWS = Object.freeze(['board', 'circuit']);
+const VIEW_NAMES = Object.freeze({ board: 'Board', circuit: 'Circuit' });
 export function pipelineViewOf(hash) {
   const v = typeof hash === 'string' && hash[0] === '#' ? hash.slice(1) : '';
   return PIPELINE_VIEWS.includes(v) ? v : 'board';
