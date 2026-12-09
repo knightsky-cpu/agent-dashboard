@@ -338,3 +338,11 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
 - **194-F2, F3:** no test drives `openLink` with a stale epoch while the mode is ready, or drops the mode clause from `live()` (equivalent today: every way out of ready bumps the epoch).
 - **194-F4 (nit):** pagehide while `api.me()` or `api.createShell()` is in flight is verified only in the reviewer's adversarial tests; `signin(mode)` deny-lists 'killed' rather than allow-listing the three sign-in screens.
 - Equivalent survivors noted by the builder: the ready clause in `live()`; clearing `ready` after `run`.
+
+## Machines page fixes after the owner's phone check, PG2 to PG3b (`skill/assets/ops/**`; page-only bar)
+
+- **Lead review (Claude), PASS on 18740e5.** PG2 stopped re-renders from clearing canvases (patchHTML keeps a canvas's width and height) and removed the btop button (owner); PG3 made Network the third Machines view chosen by the URL fragment; PG3b redrew the router.
+- **PG2-F1:** the Machines view click guard has no test (a surviving mutant; unreachable today).
+- **PG2-F2:** canvases are matched by position, so a future state-dependent node before a canvas would replace it and blank it for up to 200 ms (today only the "No machines configured" transition).
+- **PG2-F3 to F5 (nits):** an unknown fragment shows Overview but stays in the address bar (/view/pipeline rewrites it); a canvas whose markup once set a size keeps it after dropping it (none does); the machines-view header comment lists only two views.
+- **Open:** the terminal's `#open=…&run=btop` handling and the iOS app's btop routing are now unused; remove both in a later pass.
