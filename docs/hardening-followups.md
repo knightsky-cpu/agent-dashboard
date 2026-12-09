@@ -408,3 +408,13 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
 - **Review 204 minor findings:** closed in 2cfca58 (exact-match and single-run tests, the caller's error on cancellation, the shellError comment).
 - **Design limits:** a phone draining slower than about 8.7 KB/s while the 256 KiB window is full can miss the pong deadline and reconnect; the page's "unavailable" wording says the machine is offline, which is a little off for the hub's own machine.
 - **Pre-existing on Linux:** `internal/term` `TestLeadRunCloseParallelSameGroupLeaderDiesOnHUP` fails on the Bravo on main as well (untouched by FT2).
+
+## Live graph, LG1 to LG1d and LG2 to LG2c (reviews 205 to 209)
+
+Merged under "use first, harden later"; all code defects were fixed before merge. Remaining test gaps and nits:
+
+- Review 208 N15 (`leavingAt = active ? Infinity`, near-equivalent) and N16, review 209 O4 and O7: the zero-clamps on fade opacity in `graph-live.js` are not pinned by a test; they matter only when a render gap is longer than the fade. Reproduction: review 209 `mutate209.py O4 O7`.
+- Review 209 F2: the graph's status rule keeps an empty `act` and does not map an unknown `act` to idle as `liveStatus` does; the hub sample path does not validate `act`. Reproduction: an exact group with act `zzz` gives idle in `liveStatus` and the recorded status on the graph.
+- Review 209 F3: the holo machine chip reads "1 agents"; the LG1 test asserts that wording.
+- Review 209 F4 (note): a record whose process is gone but has a recent event twinkles while labelled "not running" (codex: "idle"), matching `liveStatus`.
+- LG1b look: halo brightness varies about 4 to 10 per cent on large nodes and about 60 per cent on small ones (lead canvas measurement); tune after the owner's inspection if large nodes read as too steady.
