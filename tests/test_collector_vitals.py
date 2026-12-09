@@ -161,7 +161,7 @@ class ContractTests(VitalsCollectorCase):
     def test_invalid_interval_is_rejected_and_default_and_bounds_work(self):
         self.config()
         writer = self.spool()
-        self.assertEqual(writer.config["vitals_interval"], 2)
+        self.assertEqual(writer.config["vitals_interval"], 10)
         writer.close()
         for interval in (1, 1.5, 60):
             self.config(vitals_interval=interval)
@@ -212,6 +212,7 @@ class VitalsTimerTests(VitalsCollectorCase):
         self.assertEqual(probe.vitals.call_count, 31)
 
     def test_failing_vitals_does_not_stop_other_timers_or_recovery(self):
+        self.config(vitals_interval=2)
         probe = fake_probe()
         probe.vitals = Mock(side_effect=[OSError("private-sentinel"), READING, READING])
         err = io.StringIO()

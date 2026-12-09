@@ -18,7 +18,7 @@ const deps = { liveStatus, liveBasis, badgeParts };
 const doc = document, root = doc.documentElement, search = location.search;
 const app = doc.getElementById('app');
 const plan = planFor(doc.body.dataset.view);
-// PW4: /view/pipeline keeps a valid view hash (#board, #systems, #circuit) and replaces anything else with
+// PW4: /view/pipeline keeps a valid view hash (#board, #circuit) and replaces anything else with
 // #board. Once the header and loop exist, pipelineViewChange re-marks the switch and redraws the region.
 let pipelineViewChange = null;
 function boardHash() {

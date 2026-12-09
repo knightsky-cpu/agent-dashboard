@@ -21,6 +21,6 @@ export function fixture() {
       { machine: 'gamma', online: false, last_seen: NOW / 1000 - 600, path: 'none', relay: null, ms: null, rx_bps: 0, tx_bps: 0, key_expiry_days: 2, version: '1.2' },
     ] } } } }, {});
   return reduce(s, { type: 'snapshot', now: NOW, body: { store_id: 'fixture-store', last_id: 100,
-    hosts: { 'wire-a': { machine_id: 'alpha', stale: false, vitals: Array.from({ length: 31 }, (_, i) => envelope(i + 1, NOW / 1000 - 60 + i * 2, vitals(30 + i))) },
+    hosts: { 'wire-a': { machine_id: 'alpha', stale: false, vitals: Array.from({ length: 7 }, (_, i) => envelope(i + 1, NOW / 1000 - 60 + i * 10, vitals(30 + i * 5))) },
       'wire-b': { machine_id: 'beta', stale: false, vitals: [envelope(80, NOW / 1000, { v: 1, gw_ms: 8 }, 'wire-b')] } } } }, {});
 }

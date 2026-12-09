@@ -6,7 +6,7 @@ import { mount } from '../../skill/assets/ops/js/machines-view.js';
 import { networkHTML } from '../../skill/assets/ops/js/network.js';
 import { headerHTML } from '../../skill/assets/ops/js/header.js';
 
-const names = ['overview', 'telemetry', 'network'];
+const names = ['overview', 'network'];
 const ctx = { view: 'machines', now: () => NOW, reducedMotion: () => false, dpr: () => 1 };
 function page(hash = '') {
   const p = dom(), win = p.doc.defaultView, calls = [], timers = new Map(), observers = new Set();
@@ -44,11 +44,11 @@ function active(p, view) {
   }
 }
 
-test('PG3 Machines has Overview | Telemetry | Network, reuses the Network content and modes', () => {
+test('PG3 Machines has Overview | Network, reuses the Network content and modes', () => {
   const p = page(), h = mount(p.el, ctx), s = fixture();
   try {
     h.render(s);
-    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Telemetry', 'Network']);
+    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network']);
     active(p, 'overview');
     select(p, 'network'); active(p, 'network');
     const expected = p.doc.createElement('div'); expected.innerHTML = networkHTML(s, 'both', NOW);
@@ -60,7 +60,6 @@ test('PG3 Machines has Overview | Telemetry | Network, reuses the Network conten
     const changed = fixture(); changed.machines[0].name = 'Changed';
     h.render(changed, new Set(['machines']));
     assert.match(panel(p, 'network').textContent, /Changed/);
-    select(p, 'telemetry'); active(p, 'telemetry'); assert.ok(panel(p, 'telemetry').querySelector('.pg-wave'));
     select(p, 'overview'); active(p, 'overview'); assert.ok(panel(p, 'overview').querySelector('.mc'));
   } finally { h.destroy(); }
 });
@@ -75,11 +74,11 @@ test('PG3 hashchange switches all views using the latest state without writing h
   const p = page(), h = mount(p.el, ctx);
   try {
     h.render(fixture());
-    for (const view of ['network', 'telemetry', 'overview', 'network']) {
+    for (const view of ['network', 'overview', 'network']) {
       const changed = fixture(); changed.machines[0].name = 'Latest';
       h.render(changed, new Set(['hosts']));
       p.hash('#' + view); active(p, view);
-      assert.ok(panel(p, view).querySelector({ overview: '.mc', telemetry: '.pg-wave', network: '.tn-scene' }[view]));
+      assert.ok(panel(p, view).querySelector({ overview: '.mc', network: '.tn-scene' }[view]));
       assert.match(panel(p, view).textContent, /Latest/);
     }
     assert.equal(p.calls.length, 0);
@@ -90,7 +89,7 @@ test('PG3 buttons replace only the fragment, retaining the exact path, query and
   const p = page(), h = mount(p.el, ctx), state = p.win.history.state;
   try {
     h.render(fixture());
-    for (const view of ['telemetry', 'network', 'overview', 'overview']) {
+    for (const view of ['network', 'overview', 'network', 'overview']) {
       select(p, view);
       assert.deepEqual(p.calls.at(-1), { state, title: '', url: '/view/machines?k=fixture%2Bkey&extra=keep%20me#' + view });
       assert.equal(p.win.location.hash, '#' + view); active(p, view);
@@ -104,7 +103,7 @@ test('PG3 empty or unknown fragments mean Overview on load and hashchange, with 
     const p = page(hash), h = mount(p.el, ctx);
     try {
       h.render(fixture()); active(p, 'overview');
-      p.hash('#telemetry'); active(p, 'telemetry');
+      p.hash('#network'); active(p, 'network');
       p.hash(hash); active(p, 'overview');
       assert.equal(p.calls.length, 0);
       assert.equal(p.el.querySelector('img'), null);
@@ -119,17 +118,11 @@ test('PG3 switching destroys previous view listeners, observers and animation; d
   assert.equal(count('hashchange'), 1);
   assert.equal(p.observers.size, 1);
   for (let i = 0; i < 2; i++) {
-    select(p, 'telemetry');
+    select(p, 'network');
     assert.equal(p.observers.size, 0, 'Overview observer disconnected');
     assert.equal(panel(p, 'overview').innerHTML, '');
     assert.equal(panel(p, 'overview').handlers.click.size, 0);
     assert.equal(panel(p, 'overview').handlers.keydown.size, 0);
-    assert.equal(p.timers.size, 1); assert.equal(count('visibilitychange'), 1);
-    const oldTimer = [...p.timers.keys()][0];
-    select(p, 'network');
-    assert.equal(panel(p, 'telemetry').innerHTML, '');
-    assert.equal(panel(p, 'telemetry').handlers.click.size, 0);
-    assert.equal(p.timers.has(oldTimer), false, 'Telemetry timer cancelled');
     assert.equal(p.timers.size, 1); assert.equal(count('visibilitychange'), 1); assert.equal(count('scroll'), 0);
     p.hash('#overview');
     assert.equal(panel(p, 'network').innerHTML, '');

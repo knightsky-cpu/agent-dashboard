@@ -255,7 +255,7 @@ class ReaderTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.temp = Path(os.path.realpath(self.stack.enter_context(tempfile.TemporaryDirectory())))
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.stack.enter_context(patch.dict(os.environ, {"HOME": str(self.temp), "PATH": str(self.temp)}))
         for name in ("claude", "agy"):
@@ -688,8 +688,8 @@ class ReaderTests(unittest.TestCase):
                 patch.object(subprocess, "Popen", return_value=process) as popen:
             self.assertEqual(runner(list(self.af.CLAUDE_ACCOUNT_ARGV), 30, self.temp), (0, b"{}"))
         args, options = popen.call_args
-        self.assertEqual(args[0], list(self.af.CLAUDE_ACCOUNT_ARGV))
-        self.assertEqual(options["executable"], str(self.temp / "claude"))
+        self.assertEqual(args[0], [str(Path("/bin/sh").resolve()), str(self.temp / "claude")] + list(self.af.CLAUDE_ACCOUNT_ARGV[1:]))
+        self.assertEqual(options["executable"], str(Path("/bin/sh").resolve()))
         self.assertEqual(options["stdin"], subprocess.DEVNULL)
         self.assertEqual(options["stderr"], subprocess.DEVNULL)
         self.assertFalse(options["shell"])
@@ -747,7 +747,7 @@ class ObserverTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.home = Path(self.temp.name) / "home"
+        self.home = Path(os.path.realpath(self.temp.name)) / "home"
         self.module = load("statusline_observer")
         # These tests isolate metadata and append/rotation mechanics. The FC
         # regressions exercise the real persistent deduplication policy.
@@ -1197,6 +1197,7 @@ class CollectorAccountTests(CollectorCase):
 
     def setUp(self):
         super().setUp()
+        self.home = Path(os.path.realpath(self.home))
         self.config()
         self.home.chmod(0o700)
         self.clock = FakeClock()
@@ -1774,7 +1775,7 @@ class CommandLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.temp = Path(os.path.realpath(self.stack.enter_context(tempfile.TemporaryDirectory())))
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.stack.enter_context(patch.dict(os.environ, {"HOME": str(self.temp), "PATH": str(self.temp)}))
         for name in ("claude", "agy"):

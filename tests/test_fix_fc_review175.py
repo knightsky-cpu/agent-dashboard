@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,7 +19,7 @@ class TrustReviewTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.temp = Path(os.path.realpath(self.stack.enter_context(tempfile.TemporaryDirectory())))
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.ar = load("account_reader")
         self.af = self.ar.af
@@ -51,19 +52,19 @@ class TrustReviewTests(unittest.TestCase):
             self.assertEqual(self.af.command_environment()["PATH"], "")
 
     def test_f2_env_multicall_alias_checks_selected_interpreter(self):
-        # A non-script fixture stands in for a multicall binary. Never execute it.
-        self.executable("multicall", b"fixture-binary\n")
+        # A copied native fixture stands in for a multicall binary.
+        self.executable("multicall", Path(sys.executable).read_bytes())
         (self.bin / "env").symlink_to("multicall")
-        node = self.executable("node", b"fixture-node\n", 0o777)
+        node = self.executable("node", Path(sys.executable).read_bytes(), 0o777)
         for args in ("node", "-S node --fixture"):
             script = self.executable("claude", ("#!" + str(self.bin / "env") + " " + args + "\n").encode())
             with self.subTest(args=args):
-                self.assertFalse(self.af._trusted_interpreter(script, self.af.command_environment()))
+                self.assertFalse(self.af._command_execution(str(script), self.af.CLAUDE_ACCOUNT_ARGV, self.af.command_environment()))
                 for runner in (self.af.subprocess_runner, self.ar.CommandRunner()):
                     with patch.object(subprocess, "Popen", side_effect=AssertionError("unsafe interpreter spawned")):
                         self.assertEqual(runner(self.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp / "work"), (127, b""))
                 node.chmod(0o700)
-                self.assertEqual(self.af._trusted_interpreter(script, self.af.command_environment()), args == "node")
+                self.assertEqual(bool(self.af._command_execution(str(script), self.af.CLAUDE_ACCOUNT_ARGV, self.af.command_environment())), args == "node")
                 node.chmod(0o777)
 
     def test_f19_injected_shared_runner_still_excludes_own_processes(self):
@@ -78,6 +79,7 @@ class TrustReviewTests(unittest.TestCase):
 class ObserverReviewTests(CollectorCase):
     def setUp(self):
         super().setUp()
+        self.home = Path(os.path.realpath(self.home))
         self.observer = load("statusline_observer")
 
     def invoke(self, percent, now):
@@ -184,7 +186,8 @@ class StateReviewTests(CollectorCase):
         self.config()
         writer = self.spool()
         for kind in ("session.start", "turn.start", "token.usage", "compaction"):
-            data = dict(harness="codex", session_id="session-a", turn_id="turn-a", total_tokens=12, window_number=1)
+            data = dict(harness="codex", session_id="session-a", turn_id="turn-a", version="1.0",
+                        total_tokens=12, window_number=1)
             writer.emit(kind, data, 100, 1, adapter="codex-rollout", version="deploy 192.0.2.9")
         self.assertNotIn("192.0.2.9", json.dumps(self.events()))
         for kind in ("token.usage", "compaction"):
@@ -214,6 +217,10 @@ class StateReviewTests(CollectorCase):
 
 
 class ProbeReviewTests(CollectorCase):
+    def setUp(self):
+        super().setUp()
+        self.home = Path(os.path.realpath(self.home))
+
     def test_f15_padded_user_name_is_not_a_worktree_name(self):
         probe = load("probe")
         root = self.home / " fixture-user "

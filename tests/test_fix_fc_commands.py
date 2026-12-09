@@ -28,7 +28,7 @@ class CommandFixTests(unittest.TestCase):
 
     def script(self, code):
         path = self.bin / "fixture"
-        path.write_text("#!" + sys.executable + " -I\n" + code + "\n")
+        path.write_text("#!" + sys.executable + "\n" + code + "\n")
         path.chmod(0o700)
         return path
 

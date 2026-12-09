@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -37,7 +38,73 @@ ar = importlib.util.module_from_spec(_accounts_spec)
 _accounts_spec.loader.exec_module(ar)
 
 
-DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2, "vitals_interval": 2,
+# The sole privacy exception is exact event/path plus exact wire-mask syntax.
+PRIVACY_EXCEPTIONS = {("accounts.reading", ("account", "email_masked")): ar.af.MASK_RE}
+
+
+def _has_email(value):
+    # Splitting once per delimiter bounds work even for long @ runs or tokens
+    # with no @. Searching an unanchored greedy pattern can be quadratic/cubic.
+    for token in value.split():
+        parts = token.split("@")
+        for before, after in zip(parts, parts[1:]):
+            dot = after.find(".", 1)
+            if before and dot >= 1 and len(after) - dot - 1 >= 2:
+                return True
+    return False
+
+
+def _privacy_comparison(value):
+    visible = "".join(char for char in value if unicodedata.category(char) != "Cf")
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", visible).casefold())
+
+
+def _private_string_safe(value):
+    compared = _privacy_comparison(value)
+    # Username-only equivalence: Turkish dotted/dotless I also match ASCII i.
+    name_comparison = lambda text: text.replace("\u0131", "i").replace("i\u0307", "i")
+    named = name_comparison(compared)
+    return (_address_free(compared) and not _has_email(compared) and not any(
+        name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", named)
+        for name in (name_comparison(_privacy_comparison(name)) for name in USER_NAMES)))
+
+
+def _privacy_data(kind, data):
+    """Backstop every data string, including future fields and dictionary keys."""
+    def walk(value, path=(), tool=""):
+        if isinstance(value, str):
+            exception = PRIVACY_EXCEPTIONS.get((kind, path))
+            if exception is not None and exception.fullmatch(value):
+                return value
+            if _private_string_safe(value):
+                return value
+            if kind == "git.worktrees" and path and path[-1] == "branch":
+                return "hidden" if _private_string_safe("hidden") else ""
+            return tool if path and path[-1] == "label" else ""
+        if isinstance(value, dict):
+            candidate = value.get("tool", value.get("tool_name", tool))
+            tool = candidate if isinstance(candidate, str) and _private_string_safe(candidate) else ""
+            return {key: walk(item, path + (key,), tool) for key, item in value.items()
+                    if not isinstance(key, str) or _private_string_safe(key)}
+        if isinstance(value, (list, tuple)):
+            if kind == "git.worktrees" and path == ("repos",):
+                # A previous pass can remove identity keys; final validation
+                # refuses that shape after filtering, without indexing it here.
+                value = [repo for repo in value if _private_string_safe(repo.get("repo", ""))]
+            elif kind == "git.worktrees" and len(path) == 3 and path[-1] == "worktrees":
+                value = [item for item in value if _private_string_safe(item.get("name", ""))
+                         and (item.get("branch") is None or _private_string_safe(item["branch"])
+                              or _private_string_safe("hidden"))]
+            return [walk(item, path + (index,), tool) for index, item in enumerate(value)]
+        return value
+    return walk(data)
+
+
+class EventRefused(ValueError):
+    """Pre-write privacy or validity refusal; inbox readers consume this line."""
+
+
+DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2, "vitals_interval": 10,
                   "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False}
 DATA_KEYS = {
     "accounts.reading": {"provider", "source", "account", "meters", "read_at", "attempt_at", "error"},
@@ -144,12 +211,23 @@ def _hook_data(kind, data):
 
 def _cap_strings(value):
     if isinstance(value, str):
-        return value[:200]
+        return value[:200].rstrip() if len(value) > 200 else value
     if isinstance(value, dict):
         return {_cap_strings(key): _cap_strings(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_cap_strings(item) for item in value]
     return value
+
+
+def _string_keys(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("non-string dictionary key")
+            _string_keys(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _string_keys(item)
 
 
 def _depth(value):
@@ -161,7 +239,7 @@ def _depth(value):
 
 
 def _worktree_data(data):
-    """Validate the PW2 inventory shape and sanitize its display labels."""
+    """Validate the original PW2 shape before emit applies the privacy filter."""
     def name(value):
         return (isinstance(value, str) and value != "." and ".." not in value
                 and re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", value) is not None)
@@ -203,8 +281,8 @@ def _worktree_data(data):
             if not valid_mtime:
                 raise ValueError("invalid head time")
             ids.add(item["id"])
-            worktrees.append(dict(item, name=_label(item["name"], "git")))
-        result.append({"repo": _label(repo["repo"], "git"), "worktrees": worktrees})
+            worktrees.append(dict(item))
+        result.append({"repo": repo["repo"], "worktrees": worktrees})
     return {"repos": result}
 
 
@@ -294,10 +372,6 @@ def _clean_data(kind, data, adapter=None):
             for name, part in limits.items()
             if name in {"primary", "secondary"} and isinstance(part, dict)
         } if isinstance(limits, dict) else {}
-    cleaned = _cap_strings(cleaned)
-    if kind == "host.sample":
-        if _depth(cleaned) > 6 or len(_json_line(cleaned).rstrip("\n").encode("utf-8")) > 65536:
-            raise ValueError("sample limit exceeded")
     return cleaned
 
 
@@ -351,6 +425,63 @@ def _vitals_data(data):
     return result
 
 
+def _validate_filtered_data(kind, data):
+    """Refuse lost structural fields before reserving an event sequence.
+
+    Display strings may be empty. Required identifiers, types and enums must
+    still satisfy the hub boundary; fabricating identities would be misleading.
+    """
+    if kind == "git.worktrees":
+        _worktree_data({"repos": data.get("repos")})
+        return
+    if kind == "accounts.reading":
+        ar.af.clean_account_reading(data)
+        return
+    if kind == "host.sample":
+        _worktree_links(data)
+        if _depth(data) > 6 or len(_json_line(data).rstrip("\n").encode("utf-8")) > 65536:
+            raise ValueError("sample limit exceeded")
+        return
+    if kind == "host.vitals":
+        known = {key: value for key, value in data.items() if key in DATA_KEYS[kind]}
+        if _vitals_data(known) != known:
+            raise ValueError("private vitals metadata")
+        return
+    if kind in HOOK_FIELDS and (kind != "compaction" or data.get("harness") != "codex"
+                               or "window_number" not in data):
+        _hook_data(kind, data)
+        return
+
+    string = lambda value: isinstance(value, str)
+    integer = lambda value: type(value) is int
+    codex = lambda value: value == "codex"
+    fields = {}
+    if kind == "collector.start":
+        fields = {"version": string, "python": string, "os": lambda value: value in ("Linux", "Darwin")}
+    elif kind in ("proc.start", "proc.exit"):
+        fields = {"pid": integer, "start": _finite_number, "label": string,
+                  "tool": lambda value: value in ("claude", "codex", "agy")}
+    elif kind.startswith("session."):
+        if data.get("harness") == "claude":
+            fields = {"pid": integer}
+        elif kind == "session.start":
+            fields = {"harness": codex, "session_id": string, "version": string}
+        else:
+            raise ValueError("unsupported session harness")
+    elif kind in ("turn.start", "turn.end"):
+        fields = {"harness": codex, "session_id": string, "turn_id": string}
+        if kind == "turn.end":
+            fields["duration_ms"] = integer
+    elif kind == "compaction":
+        fields = {"harness": codex, "session_id": string, "window_number": integer}
+    elif kind == "adapter.unsupported":
+        fields = {"adapter": lambda value: value in ("collector", "sampler", "claude-register", "codex-rollout",
+                  "claude-hook", "codex-hook", "agy-hook", "account-reader", "account-statusline"),
+                  "reason": lambda value: value in ("missing or mistyped field", "first line not session_meta", "line too long")}
+    if any(key not in data or not check(data[key]) for key, check in fields.items()):
+        raise ValueError("invalid filtered event metadata")
+
+
 def _json_line(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
 
@@ -377,6 +508,12 @@ def _validate_state(state):
             or type(state.get("host_seq")) is not int or state["host_seq"] < 0
             or any(not isinstance(state.get(key), dict) for key in ("claude", "codex", "procs"))):
         raise ValueError("invalid state")
+    if "inbox_refused" in state:
+        refused = state["inbox_refused"]
+        if (not isinstance(refused, dict) or any(
+                not isinstance(key, str) or type(count) is not int or count < 0
+                for key, count in refused.items())):
+            raise ValueError("invalid refusal state")
     claude = {}
     for name, entry in state["claude"].items():
         if (not isinstance(entry, dict) or entry.get("harness") != "claude"
@@ -411,8 +548,10 @@ def _validate_state(state):
                 entry["pending_usage"] = cleaned
         codex[name] = entry
     state["codex"] = codex
-    state["procs"] = {name: _clean_data("proc.start", entry)
-                      for name, entry in state["procs"].items() if isinstance(entry, dict)}
+    state["procs"] = {name: _clean_data("proc.start", dict(entry, label=entry.get("label", entry["tool"])))
+                      for name, entry in state["procs"].items() if isinstance(entry, dict)
+                      and _hook_check(entry.get("pid"), "pid") and _finite_number(entry.get("start"))
+                      and entry.get("tool") in ("claude", "codex", "agy")}
     for harness in ("claude", "codex", "agy"):
         key = harness + "_hooks"
         if key in state:
@@ -594,22 +733,41 @@ class Spool:
     def emit(self, kind, data, now, mono, provenance="observed", adapter="collector", version="1"):
         if self._damaged:
             raise RuntimeError("spool damaged")
-        if kind not in DATA_KEYS:
-            raise ValueError("invalid collector kind")
-        cleaned = _clean_data(kind, data, adapter=adapter)
-        if kind == "host.vitals" and cleaned != data:
-            raise ValueError("invalid vitals sample")
-        if adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"):
-            version = ""
-        sequence = self.state["host_seq"] + 1
-        event = {"v": 1, "kind": kind, "host_id": self.config["host_id"],
-                 "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],
-                 "host_seq": sequence, "ts": float(round(now, 3)), "mono": float(round(mono, 3)),
-                 "provenance": provenance, "source": {"adapter": adapter, "version": version[:64]},
-                 "data": cleaned}
-        line = _json_line(event).encode("utf-8")
-        if len(line) > 262144:
-            raise ValueError("event line too long")
+        try:
+            _string_keys(data)
+            if kind not in DATA_KEYS:
+                raise ValueError("invalid collector kind")
+            if provenance not in ("observed", "inferred") or not isinstance(adapter, str) or len(adapter) > 64:
+                raise ValueError("invalid envelope metadata")
+            cleaned = _clean_data(kind, data, adapter=adapter)
+            if kind == "host.vitals" and cleaned != data:
+                raise ValueError("invalid vitals sample")
+            cleaned = _privacy_data(kind, cleaned)
+            cleaned = _cap_strings(cleaned)
+            cleaned = _privacy_data(kind, cleaned)
+            _validate_filtered_data(kind, cleaned)
+            if (not isinstance(version, str) or not _private_string_safe(version)
+                    or (adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"))):
+                version = ""
+            version = version[:64]
+            if not _private_string_safe(version):
+                version = ""
+            sequence = self.state["host_seq"] + 1
+            event = {"v": 1, "kind": kind, "host_id": self.config["host_id"],
+                     "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],
+                     "host_seq": sequence, "ts": float(round(now, 3)), "mono": float(round(mono, 3)),
+                     "provenance": provenance, "source": {"adapter": adapter, "version": version},
+                     "data": cleaned}
+            # Structural metadata cannot be blanked without changing its meaning
+            # or breaking the wire schema. Refuse it before reserving a sequence.
+            envelope = dict(event, data=None)
+            if _privacy_data(kind, envelope) != envelope:
+                raise ValueError("private envelope metadata")
+            line = _json_line(event).encode("utf-8")
+            if len(line) > 262144:
+                raise ValueError("event line too long")
+        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError) as exc:
+            raise EventRefused("invalid or private event") from exc
         self.state["host_seq"] = sequence
         self.save_state()
         segments = _segments(self.folder)
@@ -1186,15 +1344,23 @@ class ClaudeHooks:
                     timestamp = value["ts"]
                 except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
                     data = None
-            if data is None:
+            refused_line = data is None
+            if refused_line:
                 data = {"adapter": self.adapter, "reason": reason}
             state["offset"] = offset
             try:
                 if kind is not None:
                     spool.emit(kind, data, timestamp, self.mono(), adapter=self.adapter)
-            except Exception:
+            except EventRefused:
+                refused_line = True
+            except BaseException:
                 state["offset"] = before
                 raise
+            if refused_line:
+                # A refused line is consumed permanently. Keep the count outside
+                # per-file checkpoints so retirement cannot erase it.
+                refused = spool.state.setdefault("inbox_refused", {})
+                refused[self.state_key] = refused.get(self.state_key, 0) + 1
 
     def poll(self, spool, now):
         tracked = spool.state.setdefault(self.state_key, {})

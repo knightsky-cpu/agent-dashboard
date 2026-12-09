@@ -1,4 +1,4 @@
-// Small SVG/canvas drawings, with explicit gaps and no external graphics dependency.
+// Network SVG drawings, with explicit gaps and no external graphics dependency.
 import { esc, hex } from './fmt.js';
 import { number, reading } from './telemetry-model.js';
 const f = n => Number(n).toFixed(2);
@@ -120,34 +120,6 @@ export function animateScene(root, time, reduced) {
     const radius = ((time * 26 + i * 70) % 210) + 12;
     ring.setAttribute('rx', f(radius / scale)); ring.setAttribute('ry', f(radius * .55 / scale));
   }
-}
-export function drawWave(ctx, width, height, data, time, reduced) {
-  ctx.clearRect(0, 0, width, height);
-  if (reduced || (number(data?.rx_bps) === null && number(data?.tx_bps) === null)) return;
-  const bands = [['rx_bps', '#00e5ff', 1], ['tx_bps', '#ff2bd6', -1]];
-  for (const [key, color, direction] of bands) {
-    if (!(number(data?.[key]) > 0)) continue;
-    ctx.fillStyle = color;
-    for (let row = 0; row < 7; row++) for (let i = 0; i < 44; i++) {
-      const x = (((i / 44 + time * .035 * direction) % 1 + 1) % 1) * width;
-      const y = height / 2 + Math.sin(x / width * Math.PI * 4 + time * direction) * (10 + row * 2) + (row - 3) * 6;
-      ctx.globalAlpha = .15 + row / 14; ctx.beginPath(); ctx.arc(x, y, 1.1, 0, Math.PI * 2); ctx.fill();
-    }
-  }
-  ctx.globalAlpha = 1;
-}
-export function canvasSize(canvas, width, height, dpr = 1) {
-  const ratio = Math.max(1, Math.min(1.5, dpr || 1));
-  if (!canvas) return null;
-  const ctx = canvas.getContext?.('2d'); if (!ctx) return null;
-  const w = Math.max(1, width), h = Math.max(1, height);
-  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
-    canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
-  }
-  // Use the actual rounded backing dimensions, so the CSS box maps each drawing
-  // unit back to one CSS pixel on both axes, including fractional layout sizes.
-  ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
-  return { ctx, w, h };
 }
 // Timers, visibility and media changes share one 200 ms drawing gate. A reduced
 // motion page draws on demand only; a hidden page holds no animation timer.

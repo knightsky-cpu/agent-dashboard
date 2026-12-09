@@ -2,6 +2,8 @@
 // Option D prototype. The HTML builders are pure and exported for node tests; mount() is the thin
 // DOM part. Never renders the machine `host` field. No sparkline (no history route yet) and no
 // tailnet/RTT row (nothing measures it). All data text through esc, all colours through hex.
+import { patchHTML } from './patch-html.js';
+import { vitalsModel, number } from './telemetry-model.js';
 import { bindTapGuard } from './tap.js';
 import { esc, hex, GB, MB, RATE, dur, withKey } from './fmt.js';
 import { viewLayout } from './tiers.js';
@@ -92,8 +94,20 @@ function lastEvent(state, id) {
   return null;
 }
 
+// Latest mapped host.vitals only; absent readings never add a warning.
+export function healthWarnings(state, machine, now) {
+  const v = vitalsModel(state, machine, now);
+  if (v.at === null) return [];
+  const warnings = [], temp = number(v.data.temp?.cpu_c), pressure = v.data.mem?.pressure;
+  if (v.disk !== null && v.disk >= 90) warnings.push('Disk ' + Math.round(v.disk) + '% full');
+  if (temp !== null && temp >= 85) warnings.push('CPU ' + Math.round(temp) + ' °C');
+  if (pressure != null && pressure !== 'normal') warnings.push('Memory pressure');
+  if (v.stale) warnings.push('Vitals stale');
+  return warnings;
+}
+
 // Everything a block shows, from a store machine and the page state. `host` is never read.
-export function machineModel(m, i, state) {
+export function machineModel(m, i, state, now = Date.now()) {
   const st = isObj(state) ? state : {};
   if (isObj(m.presence)) {
     const p = m.presence, now = fin(st.liveAt) ? st.liveAt / 1000 : p.checked;
@@ -114,6 +128,7 @@ export function machineModel(m, i, state) {
     cpu: ok ? cpuGauge(x) : null, gpu: ok ? gpuGauge(S) : null, mem: ok ? memGauge(x) : null,
     net: ok && Array.isArray(S.net) ? S.net : null, temp: ok && isObj(S.cpu) && fin(S.cpu.temp) ? S.cpu.temp : null,
     cores: ok && Array.isArray(S.cores) ? S.cores.filter(fin) : [],
+    warnings: healthWarnings(st, m.id, now),
     rows: ok ? detailRows(x) : [], last: lastEvent(st, m.id),
   };
 }
@@ -163,6 +178,7 @@ export function cardParts(v, opts) {
     inner += '<p class="down">No metrics right now (machine did not answer)</p>';
   }
   inner += on ? '<div class="hd">' + detailsHTML(v) + '</div>' : '<div class="hd" hidden></div>';
+  if (v.warnings?.length) inner += '<p class="vitals-warnings">' + esc(v.warnings.join(' · ')) + '</p>';
   return { cls, c: v.color, expanded: on, label, inner };
 }
 
@@ -176,16 +192,16 @@ export function cardHTML(v, opts) {
 
 const asSet = v => (v instanceof Set ? v : new Set(Array.isArray(v) ? v : []));
 
-export function models(state) {
+export function models(state, now = Date.now()) {
   const ms = isObj(state) && Array.isArray(state.machines) ? state.machines : [];
   const phones = isObj(state) && Array.isArray(state.presenceMachines) ? state.presenceMachines : [];
-  return [...ms, ...phones].map((m, i) => machineModel(m, i, state));
+  return [...ms, ...phones].map((m, i) => machineModel(m, i, state, now));
 }
 
-// opts: {expanded: ids (array or Set), pulsing: ids (Set or array)}
+// opts: {expanded: ids (array or Set), pulsing: ids (Set or array), now: epoch milliseconds}
 export function listHTML(state, opts) {
   const o = opts || {}, ex = asSet(o.expanded), pu = asSet(o.pulsing);
-  const vs = models(state);
+  const vs = models(state, o.now);
   if (!vs.length) return '<p class="mempty">' + esc(EMPTY) + '</p>';
   return vs.map(v => cardHTML(v, { expanded: ex.has(v.id), pulse: pu.has(v.id) })).join('');
 }
@@ -224,21 +240,17 @@ export function trackCount(el) {
 // DOM and keyboard order both run down each column, then across to the next.
 export function stackColumns(el, nodes, count, positions, className) {
   if (!nodes.length) return;
-  const phones = nodes.filter(n => n.classList?.contains('presence'));
-  const regular = nodes.filter(n => !phones.includes(n));
-  for (const node of regular) {
+  for (const node of nodes) {
     const key = node.dataset.m ?? node.dataset.id ?? node.dataset.role;
     if (!positions.has(key)) positions.set(key, positions.size);
   }
   const ordinal = node => positions.get(node.dataset.m ?? node.dataset.id ?? node.dataset.role);
   const buckets = Array.from({ length: Math.max(1, count) }, () => []);
-  for (const node of regular.slice().sort((a, b) => ordinal(a) - ordinal(b))) buckets[ordinal(node) % buckets.length].push(node);
+  for (const node of nodes.slice().sort((a, b) => ordinal(a) - ordinal(b))) buckets[ordinal(node) % buckets.length].push(node);
   // Compact empty buckets after removals without splitting the surviving stacks.
   const groups = buckets.filter(group => group.length);
-  if (phones.length) groups.push(phones);
-  const columnClass = group => className + (group === phones ? ' presence-column' : '');
   const old = [...el.children];
-  if (old.length === groups.length && old.every((col, i) => col.className === columnClass(groups[i])
+  if (old.length === groups.length && old.every((col, i) => col.className === className
       && col.children.length === groups[i].length && groups[i].every((n, j) => col.children[j] === n))) return;
   const active = el.ownerDocument.activeElement;
   const restore = active && el.contains(active);
@@ -246,7 +258,7 @@ export function stackColumns(el, nodes, count, positions, className) {
   for (const col of [...el.children]) col.remove();
   for (const group of groups) {
     const col = el.ownerDocument.createElement('div');
-    col.className = columnClass(group);
+    col.className = className;
     col.append(...group);
     el.append(col);
   }
@@ -280,12 +292,12 @@ export function mount(el, ctx) {
   const cardEl = id => [...el.querySelectorAll('[data-m]')].find(n => n.dataset.m === id) || null;
   function paint(only) {
     if (!state) return;
-    const vs = models(state);
+    const vs = models(state, now());
     const key = JSON.stringify(vs.map(v => [v.id, !!v.presence]));
     if (key !== order || !vs.length) {
       order = key;
       cache.clear();
-      el.innerHTML = listHTML(state, { expanded, pulsing });
+      el.innerHTML = listHTML(state, { expanded, pulsing, now: now() });
       columns();
       return;
     }
@@ -298,7 +310,7 @@ export function mount(el, ctx) {
       if (!prev || prev.c !== p.c) node.dataset.c = p.c; // painted through the CSSOM (views.paint)
       if (!v.presence && (!prev || prev.expanded !== p.expanded)) node.setAttribute('aria-expanded', String(p.expanded));
       if (!prev || prev.label !== p.label) node.setAttribute('aria-label', p.label);
-      if (!prev || prev.inner !== p.inner) node.innerHTML = p.inner;
+      if (!prev || prev.inner !== p.inner) patchHTML(node, p.inner);
       cache.set(v.id, p);
     }
   }

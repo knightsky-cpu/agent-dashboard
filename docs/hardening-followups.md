@@ -356,3 +356,55 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
 - **PG4-F4 (minor, not a regression):** the scene's LAN lines and arcs are unkeyed `<path>` nodes matched by position. When a node's LAN or path state changes, an arc can reuse a LAN node and lack its dash offset until the next frame (dashes may jump for up to 200 ms, no blink). Hardening: key scene paths by node id.
 - **PG4-F5 (nit):** at 600 to 1000 px the visual order (Latency before Peers) differs from the DOM and screen-reader order.
 - **PG4-F6 (nit):** the rings sit in an SVG with `overflow:visible` and spread past the scene on phones, under the next panels; the old full-window canvas reached as far.
+
+## Star Systems removed and Codex weekly only, PG5 (`skill/assets/ops/**`; page-only bar)
+
+- **Lead review (Claude), PASS on 3353483.** Pipeline keeps Board, Circuit and Run Log (`#systems` opens Board); the Codex card shows only the 10080-minute window (owner: no 5-hour window on the Codex plan).
+- **PG5-F1 (minor, test gap):** when both windows are 10080 minutes the primary wins; swapping the order survives every test. No known reading has that shape.
+- **PG5-F2 (minor, wording):** when the card falls back to an older weekly reading it still says "from the last Codex turn on X"; machine and age are right, but "last weekly Codex reading" would be exact. The header chip shows no age (as before).
+- **PG5-F3 (minor, test gap, pre-existing):** the Codex meter's `active: true` can be flipped without a failing test.
+
+## Telemetry view removed, health warnings on Overview, PG6 (`skill/assets/ops/**`; page-only bar)
+
+- **Lead review (Claude), PASS on cca6a65.** Machines is Overview | Network (`#telemetry` opens Overview); Overview cards warn on disk >= 90%, CPU >= 85 °C, memory pressure and vitals older than 30 s; the router reading stays fresh for 30 s. Owner decision: keep a slower vitals feed (10 s, collector change after FC2).
+- **PG6-F1 (minor):** `Math.round` vs `Math.floor` for the disk percentage is untested (99.6% could read 99%).
+- **PG6-F2 (minor):** no test asserts the warning line does not animate.
+- **PG6-F3 (nit):** the hub does not enforce disk used <= total, so a corrupt reading prints an absurd percentage; capping it is optional.
+- **PG6-F4 (nit):** any pressure value other than "normal" warns; the hub only accepts normal, warn or critical, so this cannot happen today.
+- **PG6-F5 (nit):** staleness compares the hub's timestamp to the browser clock (as before); a device clock off by more than 30 s shows "Vitals stale" falsely or late.
+- **Behaviour note:** a machine that stops sending shows "Vitals stale" 30 to about 45 s after its last reading (the page re-checks on each 15 s `/live.json` poll).
+
+## Collector structural fix, FC2 to FC2d (`skill/scripts/{collector,accounts_feed,statusline_observer}.py`; full bar)
+
+- **Reviews 197, 199 and 200** (agy, security). 197 failed FC2 (envelope unfiltered; blanked worktree fields made the hub reject the event). 199 failed FC2b+FC2c (a refused inbox line wedged the inbox; truncation before filtering; size checked before filtering). 200 failed FC2d on three narrow defects (below).
+- **The owner merged FC2 to FC2d after review 200 (2026-12-09).** The owner's words: "option 1 merge FC2 to FCd now and fix these three in FCe". FC2 to FC2d: account commands run only as verified native binaries (a script goes to its native interpreter as an argument; the kernel never parses a shebang; env never runs); one filter order for every event (syntax checks, filter full text, truncate, filter again, every hub rule, write or refuse); a refused inbox line is skipped and counted; user names compared after NFKC and casefold; emails filtered; the observer home must be its own real path.
+- **FC2e (next pass) must fix review 200's blocking findings:**
+  - F1: `_privacy_comparison` normalises (NFKC) before removing zero-width characters, so an NFD user name with a zero-width character between base and combining mark passes; remove zero-width characters first, then normalise.
+  - F2: the second `_privacy_data` pass raises `KeyError` on `git.worktrees` when a user name equals "repo" or "name" (a key dropped in pass 1); the second pass must never crash, and refusal stays the only failure mode.
+  - F3: FC2d made `ClaudeHooks._drain` rewind only on `OSError`, so `RuntimeError("spool damaged")` skips unwritten inbox lines; rewind on every failure to write the spool, skip only privacy or validity refusals.
+- **Review 200 minor findings:** F4 the "hidden" branch placeholder is not itself checked against user names; F5 Turkish dotted capital I and other invisible format characters outside the five-codepoint list; F6 surviving mutant M23 (version filtered before slicing); F7 surviving mutants M13 and M14 (two-letter TLD boundary, leading-dot offset in `_has_email`); F8 non-string dictionary keys, `inbox_refused` unvalidated in state, `_command_target` edge.
+- **Review 199 and 197 minor findings not closed by FC2b to FC2d:** cross-script lookalikes (out of scope by design); review 197 F8 nits (`_privacy_data` tuple branch, empty user name, parent tool inheritance, makedirs intermediate modes under umask 0).
+
+## Phone card stacks into the machine columns, PG7 (`skill/assets/ops/**`; page-only bar)
+
+- **Lead review (Claude), PASS on 5368474.** Phone presence cards take the next first-seen place in the machine columns instead of an extra column that wrapped to a new row (owner report, Duo unfolded portrait).
+- **PG7-F1 (by design):** a lab machine first seen after a phone is placed after it, so in one column a new lab card can sit below the phone until the page reloads.
+- **PG7-F2 (nit):** the PH2 geometry test now compares the phone's column with itself; the guard against old `.presence-column` CSS covers the real risk.
+## Collector review 200 fixes and the 10 s vitals feed, FC2e (`skill/scripts/collector.py`; full bar)
+
+- **Review 202 (agy), PASS on a008a35.** Closes review 200 F1-F3 (format characters stripped before NFKC, the second filter pass never crashes, every spool write failure rewinds the inbox) and F4, F5, F8; vitals default 10 s (owner decision: drop the Telemetry view, keep a slower feed).
+- **FC2e-F1 (test gap):** the two-letter TLD boundary in `_has_email` (review 200 M13) is untested; the builder's fixture rule allowed only `example.invalid`. Use a non-delegated two-letter TLD such as `example.xx`.
+- **FC2e-F2 (test gap):** surviving mutants M03, M04, M29 on the Unicode normalisation controls in `_privacy_comparison` and `_private_string_safe`.
+- **FC2e-F3 (pre-existing):** a direct `Spool.emit(kind, non_dict)` raises `AttributeError` instead of `EventRefused` on 22 of 25 kinds (internal callers always pass dicts).
+- **FC2e-F4 (scope):** invisible Default_Ignorable characters outside category Cf (for example U+034F) and Cc controls are not stripped before comparison; deliberate obfuscation only.
+- **FC2e-F5 (test gap):** surviving mutants M26, M10, M22.
+- **FC2e-F6 (nits):** a dual write-and-save failure window at the pre-emit checkpoint; `host.sample` integers over 20 digits; a Pass-2 comment.
+
+## Terminal liveness, flow control and shell identity, FT2 to FT2d (`terminal/gateway/**`, `terminal/web/**`; full bar)
+
+- **Reviews 198, 201, 203 and 204** (agy, Linux). 198 failed FT2 (Linux buffers queued output ahead of the ping). 201 failed FT2b (allowance timing race, unbounded agent stream writes, name parsing, tmux restart). 203 PASSED FT2c. 204 found FT2d's production change correct and failed one test helper that waited on the old tmux server's pid (an unreaped zombie in the reviewer's sandbox); fixed in 2cfca58 to ask tmux itself, then all five real-tmux tests ran 30/30 on tmux 3.6 (Bravo) and 3.8 (Charlie). Merged under "use first, harden later" (2026-12-09).
+- **What FT2 to FT2d do:** liveness only from what the peer sent; acks every 64 KiB and at most 256 KiB in flight to the phone and from each agent; the pong allowance follows unacked output; write deadlines on agent streams; shell ids (never reattach a saved tab to a different shell); tickets bound to the tmux server pid, session and id and checked before attaching; agent streams end with their control link; `not_paired` only for unknown devices; a tmux command that reached the exiting server is retried (up to 3, 100 ms apart); a local tmux failure answers 503 `unavailable`.
+- **Review 203 minor findings:** F1 `CreateShell`'s check of `new-session -P -F` output and its orphan cleanup untested (M08, M09); F2 the agent-side stream write deadline untested (M42); F3 `Stream.write`'s default timeout fallback untested (M45); F4 constructor cleanup of pre-FT2 saved tabs untested on a locked load (M40); F5 the stale-socket guard in `ack()` untested (M37); F6 the sign-in retry banner under-asserted (M39); F7 (nit) the hub acks agent streams only every 64 KiB, with no idle flush; F8 (nit) `Wrote()` in wsterm is unused after FT2c.
+- **Review 204 minor findings:** closed in 2cfca58 (exact-match and single-run tests, the caller's error on cancellation, the shellError comment).
+- **Design limits:** a phone draining slower than about 8.7 KB/s while the 256 KiB window is full can miss the pong deadline and reconnect; the page's "unavailable" wording says the machine is offline, which is a little off for the hub's own machine.
+- **Pre-existing on Linux:** `internal/term` `TestLeadRunCloseParallelSameGroupLeaderDiesOnHUP` fails on the Bravo on main as well (untouched by FT2).

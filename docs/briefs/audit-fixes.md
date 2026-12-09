@@ -705,3 +705,66 @@ Review 201 (agy, Linux) failed FT2 + FT2b (d027b19) on four code defects, confir
 7. **Web:** nothing is required unless an item above changes the page's contract; if it does, the web agent adapts and tests it.
 
 Keep every earlier test green or change it deliberately and say why. Reports: `.tmp/lane-ft2/report-ft2c-gateway.md` and `report-ft2c-web.md` (the lead saves them).
+## Pass FC2b · review 197 fixes (lane FC)
+
+Review 197 failed FC2 (9580268) on two code defects, both confirmed by the lead. FC2's three rules stay; this pass completes rule 2 so its output is both private and valid. **Files:** lane FC's files and their tests. New tests in `tests/test_fix_fc2b_*.py`.
+
+**Required, RED first with review 197's reproductions:**
+1. **F1, the envelope.** The privacy filter covers every string the spool line carries, not only `data`: `source.version` (for every adapter, not only `claude-register` and `codex-rollout`), `source.adapter`, `provenance` and `kind` are checked too. A version that fails becomes `""`. Test both reproductions (a Claude register `version` and a Codex `cli_version` carrying a user name; a direct emit with an address as `version`) through `read_command` and `hub_store.Store.ingest`: nothing private is stored.
+2. **F2, filtered output must still be accepted by the hub.** The filter never produces a value the hub's validation rejects, so one private name can never hide a whole event. For `git.worktrees`: a repo whose `repo` fails is dropped with its worktrees; a worktree whose `name` fails is dropped; a `branch` that fails becomes `hidden` (which matches the hub's branch pattern); the clean repos and worktrees stay. Apply the same principle to every kind: where blanking a required field would make the hub reject the event, drop the smallest enclosing item instead, or use a valid placeholder, and say which per kind. **Guard test (required):** for every `DATA_KEYS` kind, take a valid event, plant an address and a user name in each string field (and key), emit it, pull it with `read_command`, and ingest it with `hub_store.Store.ingest`: the event is accepted (unless the kind is one the hub never accepts from collectors) and no planted value is stored.
+3. **F3.1, case.** User names match regardless of case (macOS home folders are case-insensitive), as whole words or path parts.
+4. **F3.2, emails.** The generic filter also rejects strings containing an email address (`\S+@\S+\.[A-Za-z]{2,}`); the only exception stays `accounts.reading` `account.email_masked` matching `MASK_RE`. CPU model strings such as "Core(TM) i9 CPU @ 3.20GHz" must still pass (test it).
+5. **F4.** In the `#!<env> <name>` PATH scan, skip directories and non-regular files, as POSIX lookup does; an untrusted `<name>` earlier in PATH is skipped in favour of a trusted one later only if that is how `_command_target` already treats PATH entries; otherwise refuse, and say which.
+6. **Tests that kill review 197's surviving mutants** on the named controls: F5 (M03, M04, M05: create real executable fixtures named with the disallowed bytes), F6 (M07, M10, M12, M13, M14, M16), F7.1 (M38, a foreign-owned home in `_open_home`). Also make the five older observer test modules use `os.path.realpath` of their temporary folders (F7.2).
+
+Keep every FC1 to FC2 test green, keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2b.md` and repeat it as your final message.
+
+## Pass FC2c · FC2b item 2, settled (lane FC)
+
+FC2b stopped correctly on item 2: its guard contradicted FC2's rule that malformed input (for example a `host.vitals` sample, or a hook field that fails its syntax check) is refused before privacy filtering. The lead settles the rule. **Files:** lane FC's files and tests; new tests in `tests/test_fix_fc2c_*.py`.
+
+**The rule:** for every planted private value, `Spool.emit` either **refuses** the event (raises; nothing written, no sequence used), or **writes** an event that `hub_store.Store.ingest` accepts and that stores no planted value. It never writes an event the hub then rejects. Refusal before filtering stays exactly as FC2 has it.
+
+**Required, RED first:**
+1. The worktree defect (review 197 F2): in `git.worktrees`, a repo whose `repo` fails the filter is dropped with its worktrees; a worktree whose `name` fails is dropped; a `branch` that fails becomes `hidden`; the clean repos and worktrees stay. Review 197's reproduction (a clean `lab` repo next to `alice-dotfiles`, and `feature/alice/wip`) ingests with `lab` kept.
+2. Every other kind where the filter's blanking would make the hub reject an event that emit would otherwise write: drop the smallest enclosing item or use a placeholder the hub accepts. Say per kind what you chose; where no kind needs it, say so.
+3. **The guard (required):** for every `DATA_KEYS` kind, take a valid event and, one field (and key) at a time, plant an address, a user name (any case) and an email; call emit; then either emit raised and nothing was written, or `read_command` plus `Store.ingest` accepts the event and no planted value appears in what the hub stored. Any third outcome fails the test.
+
+Keep every earlier test green (including FC2's refusal-before-filtering regression), keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2c.md` and repeat it as your final message.
+
+## Pass FC2d · review 199 fixes: one filter order, and refusals that never wedge (lane FC)
+
+Review 199 failed FC2 to FC2c (0c9733d) on three code defects, confirmed by the lead. All three come from where the privacy filter sits relative to the code around it, so the lead settles one order for every event, and one meaning of "refused". **Files:** lane FC's files and tests; new tests `tests/test_fix_fc2d_*.py`. Review 199's text: `.tmp/lane-fc/agy-199.md` in the worktree.
+
+**The order (required) for every emitted event:** (1) the kind's own syntax checks on the raw input, as now; (2) the privacy filter on the **full, untruncated** strings and keys; (3) truncation (`_cap_strings`); (4) the privacy filter again on the truncated result; (5) every hub rule, including size limits (for example `host.sample` <= 65,536 bytes) and required fields; (6) write, or refuse. The envelope follows the same order: filter `version` in full, then slice to 64, then filter again; a version that fails becomes `""` (never a refusal of a clean event).
+
+**What "refused" means (required):** a refused event is never retried. In every inbox reader (`ClaudeHooks`, `AccountsInbox`, and any reader sharing `_drain`), a line whose event is refused for privacy or validity is skipped: the offset moves past it, a per-reader refused count in state goes up, and the next lines are processed normally. Only I/O errors (cannot read, cannot write the spool) rewind and retry. Rejecting at the hook writers (`lab_hook.py`, `codex_hook.py`, `agy_hook.py`) with the same user-name rule is welcome as defence in depth, but the reader rule is required.
+
+**Required, RED first with review 199's reproductions:**
+1. F1: the inbox wedge (a hook event with a user name in a required field, followed by a clean one): the clean event is written, the file drains and is removed as normal, the refused count is 1. Same for `AccountsInbox`.
+2. F2: an email, IPv4 or IPv6 address spanning character 200 of a string or key: nothing private is written, and a clean 201-character string is not blanked merely because truncation left a trailing space (trim trailing whitespace after truncation).
+3. F3: a `host.sample` near 65,536 bytes whose filtered labels grow it past the limit is refused (or shrunk) and never written for the hub to reject.
+4. F4: a clean version over 64 characters is written with its first 64 characters (or blanked) and never refused; replace the email pattern with a linear one (for example `[^\s@]+@[^\s@]+\.[^\s@]{2,}` or a split-based check) and test that 2,000 `@` characters take under 50 ms.
+5. F5: compare user names after Unicode NFKC normalisation and `casefold()`, with zero-width characters (U+200B to U+200D, U+2060, U+FEFF) removed for the comparison; the same normalisation for the address and email checks. Lookalike scripts (Cyrillic for Latin) are out of scope; say so in the report.
+6. F6: a restored `state["procs"]` entry without a label gets its tool as label (or is dropped) and never crashes `sample_once`.
+7. F7: `_command_target` refuses a trailing `/` on a regular file (POSIX `ENOTDIR`).
+8. F8: tests that kill M23, M24, M25, M32, M39 and M31.
+9. F9: `_command_execution` without `PATH` refuses rather than raising; `Spool.emit` checks `provenance` is "observed" or "inferred" and `adapter` is at most 64 characters.
+
+Keep every earlier test green, keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2d.md` and repeat it as your final message.
+
+## Pass FC2e · review 200 fixes and the slower vitals feed (lane FC, owner 2026-12-09)
+
+The owner merged FC2 to FC2d after review 200 ("option 1 merge FC2 to FCd now and fix these three in FCe"). FC2e fixes review 200's three blocking findings and its cheap minor ones, and slows the vitals feed (owner decision: drop the Telemetry view, keep a slower feed). **Files:** lane FC's files and tests; new tests `tests/test_fix_fc2e_*.py`. Review 200's text: `.tmp/lane-fc/agy-200.md` in the worktree. The findings are summarised in `docs/hardening-followups.md` under "Collector structural fix, FC2 to FC2d".
+
+**Required, RED first with review 200's reproductions:**
+1. **F1:** for every privacy comparison, remove zero-width and invisible format characters first (every code point in Unicode category Cf, not only five), then NFKC, then casefold. Test the NFD + zero-width reproduction and a Cf character outside the old five.
+2. **F2:** the second filter pass never raises on `git.worktrees` (or any kind) when a user name equals a key name such as "repo" or "name"; refusal stays the only failure mode. Test with user names "repo", "name", "branch", "worktrees", "id".
+3. **F3:** an inbox reader rewinds on every failure to write the spool (`OSError`, `RuntimeError("spool damaged")`, any other exception from writing) and skips only lines refused for privacy or validity. Test the spool-damaged reproduction: no line is lost.
+4. **F4:** the "hidden" branch placeholder is itself checked; if "hidden" fails (a user named "hidden"), drop the worktree instead.
+5. **F5:** Turkish dotted capital I (U+0130) and dotless i compare equal to "i" for user names (fold both after NFKC + casefold); say what else remains out of scope (cross-script lookalikes).
+6. **F6, F7:** tests that kill M23 (version filtered before slicing, with an address spanning character 64), M13 and M14 (two-letter TLD; a leading dot).
+7. **F8:** non-string dictionary keys are refused; `inbox_refused` is validated on state load.
+8. **The vitals feed:** the collector's default `vitals_interval` becomes 10 seconds (from 2). Test the default. Keep the accepted range (1 to 60) unchanged. Nothing else about vitals changes.
+
+Keep every earlier test green, keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2e.md` and repeat it as your final message.

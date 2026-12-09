@@ -1,4 +1,4 @@
-// Shared invented state and a recording 2D context for the PW4 Systems and Circuit tests.
+// Shared invented state and a recording 2D context for the PW4 Circuit tests.
 // Every machine, repo, branch and agent name is made up; nothing is read from a real lab.
 export const NOW = 1000000;
 export const WT = { lane: 'aaaaaaaaaaaa', review: 'bbbbbbbbbbbb', main: 'cccccccccccc', parked: 'dddddddddddd', tmp: 'eeeeeeeeeeee' };

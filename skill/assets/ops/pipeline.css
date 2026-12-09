@@ -195,7 +195,7 @@
 .pw-views .view-peer{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 8px;border:1px solid var(--edge);border-radius:5px;text-decoration:none;font:600 12px var(--disp);color:var(--ink)}
 .pw-views [aria-current="page"]{color:#050608;background:var(--n1);border-color:var(--n1)}
 .pw-views a:focus-visible{outline:2px solid var(--ink);outline-offset:-3px}
-/* PW4: Board, Systems, Circuit and Run Log share the strip on the outer screen. */
+/* PW4: Board, Circuit and Run Log share the strip on the outer screen. */
 @media (max-width:519.98px){.pw-views{gap:4px}.pw-views .view-peer{padding:0 5px;font-size:11px}}
 .pw-board{position:relative;width:100%;height:100%;min-height:0;overflow:hidden;background:#0b0b0b}
 .pw-board canvas{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:manipulation}

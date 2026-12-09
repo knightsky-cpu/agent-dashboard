@@ -167,7 +167,7 @@ test('PH1c same id repaints both ways between lab and presence, including access
   assert.equal(node().getAttribute('aria-expanded'), 'true');
   api.render(presence, new Set(['machines']));
   for (const attr of ['role', 'tabindex', 'aria-expanded']) assert.equal(node().getAttribute(attr), null, attr);
-  assert.equal(node().parentElement.classList.contains('presence-column'), true);
+  assert.equal(node().parentElement.className, 'mc-column');
   fire(node(), 'keydown', { key: 'Enter' });
   assert.equal(changes, 1);
   api.render(regular, new Set(['machines']));
@@ -180,39 +180,26 @@ test('PH1c same id repaints both ways between lab and presence, including access
   assert.equal(node().getAttribute('aria-expanded'), 'false');
   api.destroy();
 });
-test('PH1 multi-column stacking places phones after lab machines including later arrivals', () => {
+test('PG7 multi-column stacking gives phones persistent ordinals before later arrivals', () => {
   const { el, doc } = dom(), positions = new Map();
   const node = (id, presence = false) => { const n = doc.createElement('section'); n.setAttribute('data-m', id); n.className = 'mc' + (presence ? ' presence' : ''); el.append(n); return n; };
   const p = node('phone', true), a = node('alpha'), b = node('bravo');
   stackColumns(el, [a, b, p], 2, positions, 'mc-column');
   const c = node('charlie');
   stackColumns(el, [a, b, c, p], 2, positions, 'mc-column');
-  const order = el.querySelectorAll('[data-m]').map(n => n.dataset.m);
-  assert.equal(order.at(-1), 'phone');
+  assert.deepEqual(el.children.map(col => col.children.map(n => n.dataset.m)), [['alpha', 'phone'], ['bravo', 'charlie']]);
+  assert.equal(positions.get('phone'), 2);
+  assert.equal(positions.get('charlie'), 3);
 });
 
 // Geometry contracts for a natural-height card: text wraps inside a shrinking track.
 // The existing CSS geometry tests cover the page grid; the lead verifies rendered pixels.
 const css = readFileSync(new URL('../../skill/assets/ops/machines.css', import.meta.url), 'utf8');
-test('PH2 presence columns inherit ordinary lab column sizing', () => {
-  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-  const sizing = ['grid-column', 'grid-column-start', 'grid-column-end', 'width', 'max-width'];
-  const declarations = body => new Map(body.split(';').filter(s => s.includes(':')).map(s => {
-    const colon = s.indexOf(':');
-    return [s.slice(0, colon).trim().toLowerCase(), s.slice(colon + 1).trim()];
-  }));
-  const ordinary = rules.find(([, selector]) => selector.trim() === '.mc-column');
-  assert.ok(ordinary, 'ordinary lab column rule exists');
-  const baseline = new Map([['grid-column', 'auto'], ['grid-column-start', 'auto'],
-    ['grid-column-end', 'auto'], ['width', 'auto'], ['max-width', 'none'], ...declarations(ordinary[2])]);
-  for (const [, selector, body] of rules.filter(([, selector]) => /\.presence-column\b/.test(selector))) {
-    for (const [property, value] of declarations(body)) {
-      if (sizing.includes(property)) assert.equal(value, baseline.get(property), `${selector.trim()} ${property} matches lab columns`);
-    }
-  }
+test('PG7 presence has no obsolete separate column CSS', () => {
+  assert.doesNotMatch(css, /\.presence-column\b/, 'no obsolete presence wrapper styling');
 });
 
-for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]]) test(`PH2 phone column follows every lab column ${width}x${height}`, () => {
+for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]]) test(`PG7 phone follows lab cards within the shared columns ${width}x${height}`, () => {
   const { el, doc } = dom();
   doc.defaultView.getComputedStyle = () => ({ gridTemplateColumns: width < 521 ? `${width - 32}px` : '260px 260px' });
   const api = mount(el, { view: 'machines', now: () => NOW });
@@ -220,15 +207,18 @@ for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]]) test(`
     api.render(live({}, { machines: [phone(), lab, { ...lab, id: 'bravo' }, { ...lab, id: 'charlie' }] }));
     const column = el.querySelector('[data-m="phone"]').parentElement;
     assert.equal(column.classList.contains('mc-column'), true);
-    assert.equal(column.classList.contains('presence-column'), true);
+    assert.equal(column.classList.contains('presence-column'), false);
     assert.equal(column.parentElement, el, 'phone column is a direct grid child');
     const columns = [...el.children];
-    assert.equal(columns.at(-1), column, 'phone column is last');
+    assert.equal(columns.length, width < 521 ? 1 : 2, 'no extra phone column');
+    assert.equal(columns.at(-1), column, 'fourth card is in the last track');
+    assert.equal(column.children.at(-1).dataset.m, 'phone');
     for (const id of ['alpha', 'bravo', 'charlie']) {
       const labColumn = el.querySelector(`[data-m="${id}"]`).parentElement;
       assert.equal(labColumn.parentElement, el, `${id} column is a direct grid child`);
-      assert.ok(columns.indexOf(labColumn) < columns.indexOf(column), `${id} precedes the phone column`);
     }
+    assert.deepEqual(columns.map(col => col.children.map(n => n.dataset.m)), width < 521
+      ? [['alpha', 'bravo', 'charlie', 'phone']] : [['alpha', 'charlie'], ['bravo', 'phone']]);
   } finally {
     api.destroy();
   }

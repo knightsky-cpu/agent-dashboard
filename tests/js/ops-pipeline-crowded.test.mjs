@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CROWDED, CROWDED_NOW, crowdedState } from './pipeline-views-fixture.mjs';
-import { viewModel } from '../../skill/assets/ops/js/systems.js';
+import { viewModel } from '../../skill/assets/ops/js/circuit.js';
 
 const here = p => fileURLToPath(new URL(p, import.meta.url));
 

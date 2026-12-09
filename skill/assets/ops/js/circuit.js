@@ -4,11 +4,163 @@
 // forking off the bus with a 45° jog; its branch sits on the trace at the left and the chip lists the repo and folder,
 // then one row per agent (LED, role letter, name, current tool or waiting or idle). Unlinked agents share one "no
 // worktree" chip; worktrees with no agent are at most three dashed rows, newest first, then "+N idle worktrees".
-// Same live data as the Board, through the shared model in systems.js. Only names, kinds, statuses, tool names and counts.
-import { viewModel, mountView, mirrorHTML, legendRows, fitText, wrapText, textWidth, FONT, BOLD, C, FAIL_MS, DASH, NO_DASH } from './systems.js';
-import { ageText } from './board.js';
+// Same live data as the Board. Only names, kinds, statuses, tool names and counts.
+import { buildBoard, ageText } from './board.js';
+import { bindTapGuard } from './tap.js';
+import { esc } from './fmt.js';
 
-export { mirrorHTML };
+const KIND_RANK = Object.freeze({ main: 0, linked: 1, clone: 2 });
+// The collector reports main, linked and clone; anything else counts as a temporary worktree.
+const rankOf = kind => typeof kind === 'string' && Object.hasOwn(KIND_RANK, kind) ? KIND_RANK[kind] : 3;
+const KIND_WORD = ['main checkout', 'lane worktree', 'clone', 'temporary worktree'];
+const FAIL_MS = 20000;
+const C = Object.freeze({ ink: '#e8ecff', dim: '#8d96bf', edge: '#1c2340', faint: '#3a4268',
+  idle: '#5d678f', wait: '#ffbd55', failure: '#ff5a6e', back: '#0b0b0b', white: '#ffffff', review: '#ffd21f' });
+// Layout measures text with the advance of an 11px monospace character, so no canvas is needed to lay out.
+const CH = 6.7;
+const FONT = '11px ui-monospace, Menlo, monospace', BOLD = '700 11px ui-monospace, Menlo, monospace';
+const textWidth = s => s.length * CH;
+function fitText(s, maxW) {
+  const str = s == null ? '' : String(s);
+  if (textWidth(str) <= maxW) return str;
+  const n = Math.floor(maxW / CH) - 1;
+  return n >= 1 ? str.slice(0, n) + '…' : '';
+}
+// A short note may take two lines on a narrow cell rather than lose its words.
+function wrapText(s, maxW) {
+  if (textWidth(s) <= maxW) return [s];
+  const cut = s.lastIndexOf(' ', Math.floor(maxW / CH));
+  return cut > 0 ? [s.slice(0, cut), fitText(s.slice(cut + 1), maxW)] : [fitText(s, maxW)];
+}
+const finite = x => typeof x === 'number' && Number.isFinite(x);
+const moodOf = status => status === 'busy' ? 'busy' : status === 'wait' ? 'wait' : status === 'off' ? 'off' : 'idle';
+const MOODS = ['busy', 'wait', 'idle', 'off'];
+
+// ---------- the Circuit model: the Board's rows regrouped by worktree link ----------
+export function viewModel(state, nowMs) {
+  const board = buildBoard(state, nowMs);
+  const counts = { machines: board.rows.length, agents: 0, busy: 0, wait: 0, idle: 0, off: 0, worktrees: 0, orphans: 0 };
+  const machines = board.rows.map(r => {
+    const c = { busy: 0, wait: 0, idle: 0, off: 0 };
+    // A failure stamped ahead of the page clock (hub clock ahead) counts from now, as the Board's age clamp does (M3).
+    const agents = r.all.map(p => {
+      const failAt = finite(p.failAt) ? Math.min(p.failAt, nowMs) : null;
+      return { ...p, failAt, mood: moodOf(p.status), wtLabel: null, failing: failAt !== null && nowMs - failAt < FAIL_MS };
+    });
+    const worktrees = r.bays.map((b, i) => ({ ...b, rank: rankOf(b.worktreeKind), order: i, linked: [] }))
+      .sort((a, b) => a.rank - b.rank || a.order - b.order);
+    const byId = new Map(worktrees.map(w => [w.id, w])), loose = [];
+    for (const a of agents) {
+      c[a.mood]++;
+      if (a.mood === 'off') continue;
+      const w = a.wt ? byId.get(a.wt) : null;
+      if (w) { w.linked.push(a); a.wtLabel = w.label; } else loose.push(a);
+    }
+    for (const k of MOODS) counts[k] += c[k];
+    counts.agents += agents.length; counts.worktrees += worktrees.length;
+    counts.orphans += worktrees.filter(w => w.orphan).length;
+    return { id: r.id, name: r.name, color: r.color, stale: r.stale, linksReported: r.linksReported,
+      hasInventory: r.hasInventory, agents, loose, worktrees, counts: c };
+  });
+  return { machines, counts, summary: counts.machines + ' machines, ' + counts.agents + ' agents: ' + counts.busy + ' busy, '
+    + counts.wait + ' waiting, ' + counts.idle + ' idle, ' + counts.off + ' off; ' + counts.worktrees + ' worktrees, '
+    + counts.orphans + ' orphaned' };
+}
+
+const STATUS_WORD = { wait: 'waiting', off: 'off' };
+const entryText = e => e.kind === 'bay'
+  ? e.repo + ' / ' + e.name + ', ' + e.label + ', ' + KIND_WORD[e.rank] + (e.missing ? ', missing' : '')
+    + (!e.linksReported ? ', links not reported' : e.orphan ? ', no agent' : ', ' + e.linked.length + ' agents') + ', ' + ageText(e.ageS)
+  : e.name + ' on ' + e.machineName + ', ' + (STATUS_WORD[e.status] || e.status) + ', ' + e.stage
+    + (e.wtLabel ? ', on ' + e.wtLabel : e.mood === 'off' ? '' : ', no worktree link') + (e.failing ? ', tool failed' : '')
+    + (e.stale ? ', stale' : '') + (e.inferred ? ', inferred, not in records' : '');
+export function mirrorHTML(model) {
+  return model.entries.map(e => '<li><button type="button" data-board-key="' + esc(e.key)
+    + '" aria-haspopup="dialog">' + esc(entryText(e)) + '</button></li>').join('');
+}
+
+// ---------- the canvas mount: one canvas, a live summary and a focusable mirror list ----------
+// The model and layout are rebuilt only on new data, a resize or once a second (ages and fades); the frame loop
+// only draws. Taps go through the shared tap guard, so a scroll never opens a card.
+function mountView(el, ctx, spec) {
+  const doc = el.ownerDocument;
+  el.setAttribute('aria-label', 'Pipeline ' + spec.name);
+  const root = doc.createElement('section'); root.className = 'pw-board pw-' + spec.id;
+  root.setAttribute('aria-label', 'Pipeline ' + spec.name + ': ' + spec.caption);
+  root.innerHTML = '<canvas aria-hidden="true"></canvas><p class="pw-summary" data-board-summary aria-live="polite" aria-atomic="true"></p>'
+    + '<ol class="pw-a11y" aria-label="' + esc(spec.name + ' cards: agents and worktrees') + '"></ol>';
+  el.append(root);
+  const canvas = root.querySelector('canvas'), mirror = root.querySelector('ol'), summary = root.querySelector('[data-board-summary]');
+  let w = el.clientWidth || 0, h = el.clientHeight || 0, state = null, model = null, geometry = null, html = '';
+  let builtAt = -Infinity, resized = true, destroyed = false;
+  const tokens = new Map();
+  const token = key => { if (!tokens.has(key)) tokens.set(key, { key }); return tokens.get(key); };
+  const resolve = e => {
+    const button = e.target?.closest?.('[data-board-key]');
+    if (button && mirror.contains(button)) return token(button.dataset.boardKey);
+    if (e.target !== canvas || !geometry) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * w / (rect.width || w), y = (e.clientY - rect.top) * h / (rect.height || h);
+    const entry = spec.hit(geometry, x, y);
+    return entry ? token(entry.key) : null;
+  };
+  const taps = bindTapGuard(root, resolve);
+  const open = (target, keyboard) => {
+    const entry = model?.entries.find(x => x.key === target?.key);
+    if (!entry) return;
+    const ref = { ...entry.ref, ...(keyboard ? { kbd: true } : {}) };
+    if (ctx.openInspector) ctx.openInspector(ref); else ctx.select?.(ref);
+  };
+  const click = e => { const target = resolve(e); if (target && taps.accept(e, target)) open(target, e.detail === 0); };
+  const key = e => {
+    if (!['Enter', ' '].includes(e.key) || !e.target.closest?.('[data-board-key]')) return;
+    e.preventDefault(); open(resolve(e), true);
+  };
+  root.addEventListener('click', click); root.addEventListener('keydown', key);
+  function rebuild(s, now) {
+    state = s; builtAt = now; resized = false;
+    model = spec.build(s, now); geometry = spec.layout(model, w, h, geometry);
+    const active = mirror.contains(doc.activeElement) ? doc.activeElement.dataset.boardKey : null;
+    const next = mirrorHTML(spec.order ? { entries: spec.order(model, geometry) } : model);
+    if (html !== next) {
+      html = next; mirror.innerHTML = next;
+      if (active) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === active)?.focus({ preventScroll: true });
+    }
+    if (summary.textContent !== model.summary) summary.textContent = model.summary;
+    const keys = new Set(model.entries.map(e => e.key));
+    for (const k of tokens.keys()) if (!keys.has(k)) tokens.delete(k);
+  }
+  function render(s) {
+    if (destroyed || !s) return;
+    const now = ctx.now ? ctx.now() : Date.now(), reduced = !!ctx.reducedMotion?.();
+    if (s !== state || !model || resized || !(now - builtAt < 1000)) rebuild(s, now);
+    const dpr = ctx.dpr ? ctx.dpr() : 1, cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    const g = canvas.getContext('2d');
+    if (g && w > 0 && h > 0) { g.setTransform(dpr, 0, 0, dpr, 0, 0); spec.draw(g, model, geometry, now, reduced); }
+    if (!doc.hidden && !reduced) ctx.invalidate?.('pulses');
+  }
+  return { render,
+    resize(width, height) { w = Math.max(0, width || 0); h = Math.max(0, height || 0); resized = true; if (state) render(state); },
+    destroy() { destroyed = true; taps.destroy(); tokens.clear(); root.removeEventListener('click', click); root.removeEventListener('keydown', key); root.remove(); },
+    model: () => model, geometry: () => geometry, state: () => state };
+}
+
+// ---------- legend layout ----------
+function legendRows(items, width) {
+  const rows = [], gap = 12, max = width - 16;
+  let row = [], x = 0;
+  for (const [icon, text] of items) {
+    const iw = 16 + textWidth(text);
+    if (x + iw > max && row.length) { rows.push({ items: row, w: x - gap }); row = []; x = 0; }
+    row.push({ icon, text, x }); x += iw + gap;
+  }
+  if (row.length) rows.push({ items: row, w: x - gap });
+  for (const r of rows) { const ox = Math.max(8, (width - r.w) / 2); for (const it of r.items) it.x += ox; }
+  return { rows, h: rows.length * 16 + 6 };
+}
+const DASH = [3, 4], NO_DASH = [];
+
 const HDR = 22, ROW0 = 4, BOT = 6, SGAP = 8, CGAP = 8, LINE_H = 14, TITLE_H = 20, MIN_COL = 300, MAX_COLS = 4, PITCH = 22;
 const PACKET_MS = 700, ARRIVE_MS = 500, MARGIN = 2, IDLE_GAP = 3;
 // The top strip (MAIN, origin/main and the operator card); tighter on the outer screen.

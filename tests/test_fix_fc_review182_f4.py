@@ -15,7 +15,7 @@ class F4Tests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.home = Path(self.temp.name) / "home"
+        self.home = Path(os.path.realpath(self.temp.name)) / "home"
         self.observer = load("statusline_observer")
 
     def invoke(self, percent, now):

@@ -177,6 +177,10 @@ class CollectorFixTests(CollectorCase):
 
 
 class ObserverFixTests(CollectorCase):
+    def setUp(self):
+        super().setUp()
+        self.home = Path(os.path.realpath(self.home))
+
     def test_unchanged_readings_wait_sixty_seconds_until_inbox_drain(self):
         payload = dict(rate_limits={"five_hour": dict(used_percentage=12)})
         def invoke(now, value=payload, provider="claude"):
@@ -220,6 +224,10 @@ class ObserverFixTests(CollectorCase):
 
 
 class ProbeFixTests(CollectorCase):
+    def setUp(self):
+        super().setUp()
+        self.home = Path(os.path.realpath(self.home))
+
     def test_home_repository_and_linked_checkout_do_not_publish_user_name(self):
         probe = load("probe")
         home = self.home / "fixture-user"

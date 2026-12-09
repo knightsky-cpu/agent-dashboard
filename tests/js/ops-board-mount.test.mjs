@@ -107,10 +107,10 @@ test('PW3c worktree card keeps every labelled value distinct from its heading an
     ['Missing', 'yes'], ['Linked agents', 'none'], ['Age', 'age unknown'],
   ]);
 });
-test('PW3 header links preserve the key, mark Board by default (PW4 adds Systems and Circuit), and pipeline stays in the viewport plan', () => {
+test('PW3 header links preserve the key, mark Board by default (PG5 keeps Board and Circuit), and pipeline stays in the viewport plan', () => {
   const html = viewLinkHTML('pipeline', path => path + '?k=demo');
   assert.match(html, /href="\/view\/pipeline\?k=demo#board"[^>]*aria-current="page"[^>]*>Board</);
-  assert.match(html, /Run Log/); assert.match(html, />Systems</); assert.match(html, />Circuit</);
+  assert.match(html, /Run Log/); assert.doesNotMatch(html, />Systems</); assert.match(html, />Circuit</);
   assert.equal((html.match(/aria-current/g) || []).length, 1);
   assert.equal(planFor('pipeline').scroll, false);
   const index = readFileSync(new URL('../../skill/assets/ops/index.html', import.meta.url), 'utf8');
@@ -132,7 +132,7 @@ test('PW3 approval hooks join by observed pid and tool failures open the same re
   assert.equal(model.tiles.some(t => t.kind === 'wait' && t.name === 'lane-1'), false);
   assert.equal(model.tiles.find(t => t.kind === 'failure').ref.name, 'lane-1');
 });
-test('PW3 default and unsupported hashes resolve to Board (PW4 keeps #systems and #circuit) without changing other pages', () => {
+test('PW3 default and unsupported hashes resolve to Board (PG5 keeps only #board and #circuit) without changing other pages', () => {
   const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
   const begin = source.indexOf('function boardHash()'), end = source.indexOf('\nboardHash();', begin);
   for (const view of ['pipeline', 'ops']) for (const hash of ['', '#board', '#systems', '#circuit', '#other']) {
@@ -141,7 +141,7 @@ test('PW3 default and unsupported hashes resolve to Board (PW4 keeps #systems an
       plan: { view }, location: { hash, pathname: '/view/' + view }, search: '?k=demo', pipelineViewOf, pipelineViewChange: null,
       history: { replaceState(state, title, url) { next = url; } },
     });
-    assert.equal(next, view === 'pipeline' && ['', '#other'].includes(hash) ? '/view/pipeline?k=demo#board' : null);
+    assert.equal(next, view === 'pipeline' && ['', '#systems', '#other'].includes(hash) ? '/view/pipeline?k=demo#board' : null);
   }
 });
 test('PW3 a reduced-motion clock tick expires failures and updates wait ages without new feed data', () => {
