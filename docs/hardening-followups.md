@@ -356,3 +356,10 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
 - **PG4-F4 (minor, not a regression):** the scene's LAN lines and arcs are unkeyed `<path>` nodes matched by position. When a node's LAN or path state changes, an arc can reuse a LAN node and lack its dash offset until the next frame (dashes may jump for up to 200 ms, no blink). Hardening: key scene paths by node id.
 - **PG4-F5 (nit):** at 600 to 1000 px the visual order (Latency before Peers) differs from the DOM and screen-reader order.
 - **PG4-F6 (nit):** the rings sit in an SVG with `overflow:visible` and spread past the scene on phones, under the next panels; the old full-window canvas reached as far.
+
+## Star Systems removed and Codex weekly only, PG5 (`skill/assets/ops/**`; page-only bar)
+
+- **Lead review (Claude), PASS on 3353483.** Pipeline keeps Board, Circuit and Run Log (`#systems` opens Board); the Codex card shows only the 10080-minute window (owner: no 5-hour window on the Codex plan).
+- **PG5-F1 (minor, test gap):** when both windows are 10080 minutes the primary wins; swapping the order survives every test. No known reading has that shape.
+- **PG5-F2 (minor, wording):** when the card falls back to an older weekly reading it still says "from the last Codex turn on X"; machine and age are right, but "last weekly Codex reading" would be exact. The header chip shows no age (as before).
+- **PG5-F3 (minor, test gap, pre-existing):** the Codex meter's `active: true` can be flipped without a failing test.
