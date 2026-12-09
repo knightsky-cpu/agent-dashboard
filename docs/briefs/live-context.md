@@ -4,7 +4,7 @@ The owner saw "not available until P2" on Accounts › Context per session for C
 
 ## Pass LC1 (status-line observer, collector, hub and page; security bar)
 
-Files: `skill/scripts/statusline_observer.py`, `skill/scripts/collector.py`, `skill/scripts/hub_store.py`, `skill/scripts/live.py` only if an event list needs it, `skill/assets/ops/js/{accounts-model,accounts-panel,derive,dock,holo-view,ring-view,store,legend,panels,inspector}.js` as needed, `skill/SKILL.md` only for wording, and their tests. No route, port, bind, Host or key change.
+Files: `skill/scripts/statusline_observer.py`, `skill/scripts/collector.py`, `skill/scripts/hub_store.py`, `skill/scripts/live.py` only if an event list needs it, `skill/assets/ops/js/{accounts-model,accounts-panel,derive,dock,holo-view,ring-view,store,legend,panels,inspector,feed}.js` as needed (feed.js: the live SSE kinds must include `context.reading`, as LG3 did for `handoff`), `skill/SKILL.md` only for wording, and their tests. No route, port, bind, Host or key change.
 
 Source (Claude Code docs, "Customize your status line", fetched 2026-12-09): the JSON Claude Code passes to the status-line command has top-level `session_id` (unique session identifier) and a `context_window` object with `used_percentage` (percent of context used; can be null early in a session; measured against the auto-compact window, or `context_window_size` when auto-compact is off), `remaining_percentage`, `context_window_size` (tokens), `total_input_tokens` (tokens from the most recent response; 0 before the first response) and `current_usage` (object or null). The observer already reads this same payload for `rate_limits`.
 
