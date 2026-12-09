@@ -55,15 +55,18 @@ def _has_email(value):
 
 
 def _privacy_comparison(value):
-    return unicodedata.normalize("NFKC", value).translate(
-        dict.fromkeys((0x200b, 0x200c, 0x200d, 0x2060, 0xfeff))).casefold()
+    visible = "".join(char for char in value if unicodedata.category(char) != "Cf")
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", visible).casefold())
 
 
 def _private_string_safe(value):
     compared = _privacy_comparison(value)
+    # Username-only equivalence: Turkish dotted/dotless I also match ASCII i.
+    name_comparison = lambda text: text.replace("\u0131", "i").replace("i\u0307", "i")
+    named = name_comparison(compared)
     return (_address_free(compared) and not _has_email(compared) and not any(
-        name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", compared)
-        for name in (_privacy_comparison(name) for name in USER_NAMES)))
+        name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", named)
+        for name in (name_comparison(_privacy_comparison(name)) for name in USER_NAMES)))
 
 
 def _privacy_data(kind, data):
@@ -76,7 +79,7 @@ def _privacy_data(kind, data):
             if _private_string_safe(value):
                 return value
             if kind == "git.worktrees" and path and path[-1] == "branch":
-                return "hidden"
+                return "hidden" if _private_string_safe("hidden") else ""
             return tool if path and path[-1] == "label" else ""
         if isinstance(value, dict):
             candidate = value.get("tool", value.get("tool_name", tool))
@@ -85,15 +88,23 @@ def _privacy_data(kind, data):
                     if not isinstance(key, str) or _private_string_safe(key)}
         if isinstance(value, (list, tuple)):
             if kind == "git.worktrees" and path == ("repos",):
-                value = [repo for repo in value if _private_string_safe(repo["repo"])]
+                # A previous pass can remove identity keys; final validation
+                # refuses that shape after filtering, without indexing it here.
+                value = [repo for repo in value if _private_string_safe(repo.get("repo", ""))]
             elif kind == "git.worktrees" and len(path) == 3 and path[-1] == "worktrees":
-                value = [item for item in value if _private_string_safe(item["name"])]
+                value = [item for item in value if _private_string_safe(item.get("name", ""))
+                         and (item.get("branch") is None or _private_string_safe(item["branch"])
+                              or _private_string_safe("hidden"))]
             return [walk(item, path + (index,), tool) for index, item in enumerate(value)]
         return value
     return walk(data)
 
 
-DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2, "vitals_interval": 2,
+class EventRefused(ValueError):
+    """Pre-write privacy or validity refusal; inbox readers consume this line."""
+
+
+DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2, "vitals_interval": 10,
                   "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False}
 DATA_KEYS = {
     "accounts.reading": {"provider", "source", "account", "meters", "read_at", "attempt_at", "error"},
@@ -206,6 +217,17 @@ def _cap_strings(value):
     if isinstance(value, (list, tuple)):
         return [_cap_strings(item) for item in value]
     return value
+
+
+def _string_keys(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("non-string dictionary key")
+            _string_keys(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _string_keys(item)
 
 
 def _depth(value):
@@ -486,6 +508,12 @@ def _validate_state(state):
             or type(state.get("host_seq")) is not int or state["host_seq"] < 0
             or any(not isinstance(state.get(key), dict) for key in ("claude", "codex", "procs"))):
         raise ValueError("invalid state")
+    if "inbox_refused" in state:
+        refused = state["inbox_refused"]
+        if (not isinstance(refused, dict) or any(
+                not isinstance(key, str) or type(count) is not int or count < 0
+                for key, count in refused.items())):
+            raise ValueError("invalid refusal state")
     claude = {}
     for name, entry in state["claude"].items():
         if (not isinstance(entry, dict) or entry.get("harness") != "claude"
@@ -705,37 +733,41 @@ class Spool:
     def emit(self, kind, data, now, mono, provenance="observed", adapter="collector", version="1"):
         if self._damaged:
             raise RuntimeError("spool damaged")
-        if kind not in DATA_KEYS:
-            raise ValueError("invalid collector kind")
-        if provenance not in ("observed", "inferred") or not isinstance(adapter, str) or len(adapter) > 64:
-            raise ValueError("invalid envelope metadata")
-        cleaned = _clean_data(kind, data, adapter=adapter)
-        if kind == "host.vitals" and cleaned != data:
-            raise ValueError("invalid vitals sample")
-        cleaned = _privacy_data(kind, cleaned)
-        cleaned = _cap_strings(cleaned)
-        cleaned = _privacy_data(kind, cleaned)
-        _validate_filtered_data(kind, cleaned)
-        if (not isinstance(version, str) or not _private_string_safe(version)
-                or (adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"))):
-            version = ""
-        version = version[:64]
-        if not _private_string_safe(version):
-            version = ""
-        sequence = self.state["host_seq"] + 1
-        event = {"v": 1, "kind": kind, "host_id": self.config["host_id"],
-                 "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],
-                 "host_seq": sequence, "ts": float(round(now, 3)), "mono": float(round(mono, 3)),
-                 "provenance": provenance, "source": {"adapter": adapter, "version": version},
-                 "data": cleaned}
-        # Structural metadata cannot be blanked without changing its meaning
-        # or breaking the wire schema. Refuse it before reserving a sequence.
-        envelope = dict(event, data=None)
-        if _privacy_data(kind, envelope) != envelope:
-            raise ValueError("private envelope metadata")
-        line = _json_line(event).encode("utf-8")
-        if len(line) > 262144:
-            raise ValueError("event line too long")
+        try:
+            _string_keys(data)
+            if kind not in DATA_KEYS:
+                raise ValueError("invalid collector kind")
+            if provenance not in ("observed", "inferred") or not isinstance(adapter, str) or len(adapter) > 64:
+                raise ValueError("invalid envelope metadata")
+            cleaned = _clean_data(kind, data, adapter=adapter)
+            if kind == "host.vitals" and cleaned != data:
+                raise ValueError("invalid vitals sample")
+            cleaned = _privacy_data(kind, cleaned)
+            cleaned = _cap_strings(cleaned)
+            cleaned = _privacy_data(kind, cleaned)
+            _validate_filtered_data(kind, cleaned)
+            if (not isinstance(version, str) or not _private_string_safe(version)
+                    or (adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"))):
+                version = ""
+            version = version[:64]
+            if not _private_string_safe(version):
+                version = ""
+            sequence = self.state["host_seq"] + 1
+            event = {"v": 1, "kind": kind, "host_id": self.config["host_id"],
+                     "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],
+                     "host_seq": sequence, "ts": float(round(now, 3)), "mono": float(round(mono, 3)),
+                     "provenance": provenance, "source": {"adapter": adapter, "version": version},
+                     "data": cleaned}
+            # Structural metadata cannot be blanked without changing its meaning
+            # or breaking the wire schema. Refuse it before reserving a sequence.
+            envelope = dict(event, data=None)
+            if _privacy_data(kind, envelope) != envelope:
+                raise ValueError("private envelope metadata")
+            line = _json_line(event).encode("utf-8")
+            if len(line) > 262144:
+                raise ValueError("event line too long")
+        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError) as exc:
+            raise EventRefused("invalid or private event") from exc
         self.state["host_seq"] = sequence
         self.save_state()
         segments = _segments(self.folder)
@@ -1319,9 +1351,9 @@ class ClaudeHooks:
             try:
                 if kind is not None:
                     spool.emit(kind, data, timestamp, self.mono(), adapter=self.adapter)
-            except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+            except EventRefused:
                 refused_line = True
-            except OSError:
+            except BaseException:
                 state["offset"] = before
                 raise
             if refused_line:
