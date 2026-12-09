@@ -41,7 +41,7 @@ class HubSampleTests(unittest.TestCase):
 
     def test_explicit_no_hub_preserves_config_and_probe_results(self):
         # Losing the optional hub=None API would break existing standalone callers.
-        with mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
+        with mock.patch.object(snapshot, "_PROBE_CACHE", {}), mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
             data, metrics = snapshot.collect(self.temp, hub=None)
         self.assertEqual(data, self.config)
         self.assertEqual(metrics["lane-1"], self.sentinel)
@@ -49,7 +49,7 @@ class HubSampleTests(unittest.TestCase):
         probe.assert_called_once_with("none", self.temp)
 
     def test_no_hub_default_keeps_old_probe_path(self):
-        with mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
+        with mock.patch.object(snapshot, "_PROBE_CACHE", {}), mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
             data, metrics = snapshot.collect(self.temp)
         self.assertEqual(data, self.config)
         self.assertEqual(metrics["lane-1"], self.sentinel)
@@ -67,7 +67,7 @@ class HubSampleTests(unittest.TestCase):
                     config = {"machines": [machine]}
                     (self.temp / "dashboard.json").write_text(json.dumps(config))
                     hub = (lambda: ({"lane-1": "alpha"}, self.hub_view(self.sample()))) if has_hub else None
-                    with mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
+                    with mock.patch.object(snapshot, "_PROBE_CACHE", {}), mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
                         data, metrics = snapshot.collect(self.temp, hub=hub)
                     self.assertEqual(data, config)
                     self.assertEqual(metrics["lane-1"], self.sentinel)
@@ -89,7 +89,7 @@ class HubSampleTests(unittest.TestCase):
         original = copy.deepcopy(sample)
         view = self.hub_view(sample)
         hub = mock.Mock(return_value=({"lane-1": "alpha"}, view))
-        with mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
+        with mock.patch.object(snapshot, "_PROBE_CACHE", {}), mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
             data, metrics = snapshot.collect(self.temp, hub=hub)
         self.assertEqual(data, self.config)
         self.assertEqual(metrics["lane-1"], dict(original, load=[0.1, 0.2, 0.3]))
@@ -125,7 +125,7 @@ class HubSampleTests(unittest.TestCase):
                 else:
                     del machine["collector"]
                 (self.temp / "dashboard.json").write_text(json.dumps({"machines": [machine]}))
-                with mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
+                with mock.patch.object(snapshot, "_PROBE_CACHE", {}), mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
                     _, metrics = snapshot.collect(self.temp, hub=lambda: (selected, view))
                 self.assertEqual(metrics["lane-1"], self.sentinel)
                 probe.assert_called_once_with("none", self.temp)
@@ -134,7 +134,7 @@ class HubSampleTests(unittest.TestCase):
         sample = self.sample()
         del sample["cores"]
         view = self.hub_view(sample)
-        with mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
+        with mock.patch.object(snapshot, "_PROBE_CACHE", {}), mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
             _, metrics = snapshot.collect(self.temp, hub=lambda: ({"lane-1": "alpha"}, view))
         self.assertEqual(metrics["lane-1"], {"ok": False, "procs": None})
         probe.assert_not_called()
@@ -144,7 +144,7 @@ class HubSampleTests(unittest.TestCase):
                     {"id": "lane-2"}, {"id": "lane-3", "host": "none"}]
         (self.temp / "dashboard.json").write_text(json.dumps({"machines": machines}))
         view = self.hub_view(self.sample())
-        with mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
+        with mock.patch.object(snapshot, "_PROBE_CACHE", {}), mock.patch.object(snapshot, "probe", return_value=self.sentinel) as probe:
             _, metrics = snapshot.collect(self.temp, hub=lambda: ({"alpha": "alpha"}, view))
         self.assertEqual(metrics["alpha"]["load"], [0.1, 0.2, 0.3])
         self.assertEqual(metrics["lane-2"], self.sentinel)
@@ -181,6 +181,7 @@ class HubSampleTests(unittest.TestCase):
                     stack.enter_context(mock.patch.dict(live.STATE, {"hub": (store, puller)}))
                     stack.enter_context(mock.patch.object(live.time, "time", return_value=now))
                     stack.enter_context(mock.patch.object(live, "render", return_value="page"))
+                    stack.enter_context(mock.patch.object(snapshot, "_PROBE_CACHE", {}))
                     probe = stack.enter_context(mock.patch.object(snapshot, "probe", return_value=self.sentinel))
                     live.refresh(self.temp)
                     payload = json.loads(live.STATE["payload"])
@@ -189,6 +190,39 @@ class HubSampleTests(unittest.TestCase):
                         probe.assert_not_called()
                     else:
                         probe.assert_called_once_with("none", self.temp)
+
+    def test_five_second_refresh_keeps_default_pull_and_sample_boundaries(self):
+        store, _ = self.running_hub()
+        puller = hub_pull.Puller(store, [{"id": "lane-1", "host_id": "alpha", "ssh": "alpha"}],
+                                mock.Mock(side_effect=AssertionError("runner used")))
+        self.assertEqual(puller.interval, 3)
+        self.assertEqual(live.EVERY, [5.0])
+        # Consecutive samples five seconds apart remain fresh and reach the page.
+        for now in (100.0, 105.0):
+            if now == 105.0:
+                event = {k: v for k, v in store.events_since(0, 1)[0].items()
+                         if k not in ("id", "ts_ingest")}
+                event.update(host_seq=2, ts=105.0, mono=25.0)
+                event["data"]["load"] = [0.4, 0.5, 0.6]
+                header = dict(v=1, host_id="alpha", epoch="a" * 32, boot_id="boot-1",
+                              first_seq=1, last_seq=2, now=105.0)
+                store.ingest("alpha", header, [json.dumps(event)], 0, 105.0)
+            store.mark_ok("alpha", now, now, now, now)
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.dict(live.STATE, {"hub": (store, puller)}))
+                stack.enter_context(mock.patch.object(live.time, "time", return_value=now + 5))
+                stack.enter_context(mock.patch.object(live, "render", return_value="page"))
+                live.refresh(self.temp)
+                self.assertEqual(json.loads(live.STATE["payload"])["metrics"]["lane-1"]["load"],
+                                 [0.1, 0.2, 0.3] if now == 100.0 else [0.4, 0.5, 0.6])
+        at_boundary = store.snapshot(114.0, puller.interval)["hosts"]["alpha"]
+        self.assertFalse(at_boundary["stale"])
+        self.assertIsNone(at_boundary["stale_since"])
+        after = store.snapshot(114.001, puller.interval)["hosts"]["alpha"]
+        self.assertTrue(after["stale"])
+        self.assertEqual(after["stale_since"], 114.0)
+        self.assertTrue(store.snapshot(195.0, puller.interval)["hosts"]["alpha"]["sample_fresh"])
+        self.assertFalse(store.snapshot(195.001, puller.interval)["hosts"]["alpha"]["sample_fresh"])
 
     def test_refresh_duplicate_host_sample_belongs_only_to_selected_machine(self):
         machines = [self.machine, dict(self.machine, id="lane-2")]
@@ -221,6 +255,7 @@ class HubSampleTests(unittest.TestCase):
                         stack.enter_context(mock.patch.object(live.time, "time", return_value=100.0))
                         stack.enter_context(mock.patch.object(live, "render", return_value="page"))
                         output = stack.enter_context(mock.patch("builtins.print"))
+                        stack.enter_context(mock.patch.object(snapshot, "_PROBE_CACHE", {}))
                         probe = stack.enter_context(mock.patch.object(snapshot, "probe", return_value=self.sentinel))
                         live.refresh(self.temp)
                         self.assertEqual(json.loads(live.STATE["payload"])["metrics"]["lane-1"], self.sentinel)

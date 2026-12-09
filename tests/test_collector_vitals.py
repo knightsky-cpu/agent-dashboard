@@ -201,7 +201,7 @@ class VitalsTimerTests(VitalsCollectorCase):
     events = run_support.RunTests.events
 
     def test_independent_timer_and_sample_cadence(self):
-        self.config(vitals_interval=1, adapter_interval=10)
+        self.config(sample_interval=15, vitals_interval=1, adapter_interval=10)
         probe = fake_probe()
         probe.vitals = Mock(return_value=READING)
         self.assertEqual(self.run_loop(probe, max_loops=31), 0)

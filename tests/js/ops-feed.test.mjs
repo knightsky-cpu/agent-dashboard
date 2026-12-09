@@ -65,18 +65,18 @@ function harness(routes = {}, opts = {}) {
 
 const LIVE = { machines: [] };
 
-test('live: polls /live.json with the key at start and every 15 s', async () => {
+test('live: polls /live.json with the key at start and every 5 s', async () => {
   const h = harness({ '/live.json': res(200, LIVE) });
   h.feed.start();
   await flush();
   assert.equal(h.calls[0], '/live.json?k=t');
   assert.deepEqual(h.actions.filter(a => a.type === 'live'), [{ type: 'live', body: LIVE, now: NOW }]);
-  await h.advance(14999);
+  await h.advance(4999);
   assert.equal(h.actions.filter(a => a.type === 'live').length, 1);
   await h.advance(1);
   const lives = h.actions.filter(a => a.type === 'live');
   assert.equal(lives.length, 2);
-  assert.equal(lives[1].now, NOW + 15000);
+  assert.equal(lives[1].now, NOW + 5000);
   h.feed.stop();
 });
 
@@ -85,13 +85,13 @@ test('live: a failed or throwing poll is an error action and polling continues',
   const h = harness({ '/live.json': () => (++n === 1 ? res(500) : n === 2 ? new Error('net') : res(200, LIVE)) });
   h.feed.start();
   await flush();
-  await h.advance(15000);
-  await h.advance(15000);
+  await h.advance(5000);
+  await h.advance(5000);
   const live = h.actions.filter(a => a.what === 'live' || a.type === 'live');
   assert.deepEqual(live, [
     { type: 'error', what: 'live', now: NOW },
-    { type: 'error', what: 'live', now: NOW + 15000 },
-    { type: 'live', body: LIVE, now: NOW + 30000 },
+    { type: 'error', what: 'live', now: NOW + 5000 },
+    { type: 'live', body: LIVE, now: NOW + 10000 },
   ]);
   h.feed.stop();
 });
@@ -401,7 +401,7 @@ test('stop then start while a poll is in flight keeps one live poll chain', asyn
   release(res(200, LIVE));
   await flush();
   const before = h.paths().filter(p => p === '/live.json').length;
-  await h.advance(15000);
+  await h.advance(5000);
   assert.equal(h.paths().filter(p => p === '/live.json').length, before + 1);
   h.feed.stop();
 });
@@ -421,7 +421,7 @@ test('a throwing onAction on a live action does not stop polling or reject', asy
   const h = harness({ '/live.json': res(200, LIVE) }, { onAction: a => { if (a.type === 'live' && ++n === 1) throw new Error('render'); } });
   h.feed.start();
   await flush();
-  await h.advance(15000);
+  await h.advance(5000);
   u.off();
   assert.equal(h.paths().filter(p => p === '/live.json').length, 2);
   assert.deepEqual(u.seen, []);
@@ -497,14 +497,14 @@ test('withKey is called as withKey(path, search): fmt.withKey puts k= on every U
 
 const snaps = h => h.actions.filter(a => a.type === 'snapshot');
 
-test('F6 /snapshot is re-polled every 15 s with /live.json once loaded; history is not re-read', async () => {
+test('F6 /snapshot is re-polled every 5 s with /live.json once loaded; history is not re-read', async () => {
   const h = await streaming();
   const hist = () => p1Paths(h).filter(p => p === '/history').length;
   const n = hist();
-  await h.advance(15000);
+  await h.advance(5000);
   assert.deepEqual(h.actions.map(a => a.type).sort(), ['live', 'snapshot']);
-  assert.deepEqual(snaps(h), [{ type: 'snapshot', body: SNAP, now: NOW + 15000, seen: 1500 }]);
-  await h.advance(15000);
+  assert.deepEqual(snaps(h), [{ type: 'snapshot', body: SNAP, now: NOW + 5000, seen: 1500 }]);
+  await h.advance(5000);
   assert.equal(snaps(h).length, 2);
   assert.equal(hist(), n);
   assert.equal(h.sources.length, 1);
@@ -516,7 +516,7 @@ test('F6 the snapshot poll carries seen = lastId when the request left, so SSE e
   let release;
   const h = await streaming({ '/snapshot': (u, hub) => (hub.max > 1500 ? new Promise(r => { release = r; }) : res(200, SNAP)) });
   es(h).emit('heartbeat', 1501, '{}');
-  await h.advance(15000);
+  await h.advance(5000);
   es(h).emit('heartbeat', 1502, '{}');
   release(res(200, { ...SNAP, last_id: 1501 }));
   await flush();
@@ -529,11 +529,11 @@ test('F6 a snapshot poll error is reported and polling goes on; a 404 there is c
   let mode = 'ok';
   const h = await streaming({ '/snapshot': () => (mode === 'ok' ? res(200, SNAP) : mode === '500' ? res(500) : res(404)) });
   mode = '500';
-  await h.advance(15000);
-  assert.deepEqual(h.actions.filter(a => a.type === 'error'), [{ type: 'error', what: 'snapshot', now: NOW + 15000 }]);
+  await h.advance(5000);
+  assert.deepEqual(h.actions.filter(a => a.type === 'error'), [{ type: 'error', what: 'snapshot', now: NOW + 5000 }]);
   assert.equal(es(h).closed, false, 'the stream stays up');
   mode = '404';
-  await h.advance(15000);
+  await h.advance(5000);
   assert.deepEqual(h.actions.filter(a => a.type === 'collector'), [{ type: 'collector', on: false }]);
   assert.equal(es(h).closed, true);
   mode = 'ok';
@@ -549,7 +549,7 @@ test('F8 a snapshot poll with a new store_id is a reset and a reload from last_i
   const first = es(h);
   id = 'fedcba9876543210';
   const before = h.calls.length;
-  await h.advance(15000);
+  await h.advance(5000);
   assert.equal(first.closed, true);
   assert.deepEqual(h.actions.filter(a => a.type !== 'live').map(a => a.type).slice(0, 4), ['reset', 'collector', 'snapshot', 'history']);
   assert.deepEqual(h.calls.slice(before).filter(c => !c.startsWith('/live.json')).slice(0, 3),
@@ -563,7 +563,7 @@ test('F8 a snapshot last_id below the last id seen is a reset (store recreated)'
   let low = false;
   const h = await streaming({ '/snapshot': () => res(200, { ...SNAP, last_id: low ? 300 : 1500 }) });
   low = true;
-  await h.advance(15000);
+  await h.advance(5000);
   assert.ok(h.actions.some(a => a.type === 'reset'));
   assert.ok(h.calls.includes('/history?since=0&limit=1000&k=t'));
   h.feed.stop();
@@ -595,11 +595,11 @@ test('F7 a reconnect more than 10000 ids behind is a reset and starts at last_id
   h.feed.stop();
 });
 
-test('LP1 accounts polls bounded history with snapshots every 15 s and never opens /events', async () => {
+test('LP1 accounts polls bounded history with snapshots every 5 s and never opens /events', async () => {
   const h = harness(p1(), planFor('accounts'));
   h.feed.start();
   await flush();
-  await h.advance(30000);
+  await h.advance(10000);
   assert.equal(h.sources.length, 0);
   assert.deepEqual(h.calls.filter(c => c.startsWith('/history')), [
     '/history?since=1100&limit=1000&k=t', '/history?since=1500&limit=1000&k=t',
@@ -639,8 +639,8 @@ test('F10 pause closes the stream and stops every poll; resume reloads /snapshot
   assert.equal(h.sources.length, 2);
   assert.equal(es(h).url, '/events?since=1511&k=t');
   assert.ok(!h.actions.some(a => a.type === 'reset'));
-  await h.advance(15000);
-  assert.equal(h.paths().filter(p => p === '/live.json').length, 2 + 1, 'live polling is back on its 15 s beat');
+  await h.advance(5000);
+  assert.equal(h.paths().filter(p => p === '/live.json').length, 2 + 1, 'live polling is back on its 5 s beat');
   h.feed.stop();
 });
 
@@ -678,7 +678,7 @@ for (const [label, topId, from] of [['small', 30, 0], ['large', 2500, 2100]]) {
     assert.equal(h.calls.find(c => c.startsWith('/history')), `/history?since=${from}&limit=1000&k=t`);
     assert.equal(h.feed.stats().lastId, topId);
     topIdNow += 10;
-    await h.advance(15000);
+    await h.advance(5000);
     assert.equal(h.feed.stats().lastId, topIdNow);
     assert.ok(h.actions.some(a => a.type === 'history' && a.body.events.some(e => e.id === topIdNow)));
     assert.equal(h.sources.length, 0);
@@ -709,7 +709,7 @@ for (const [label, newTop, newStore] of [['recreated', 300, 'fedcba9876543210'],
     } }), { events: false });
     h.feed.start(); await flush();
     snap = { ...SNAP, last_id: newTop, store_id: newStore };
-    await h.advance(15000);
+    await h.advance(5000);
     assert.equal(h.actions.filter(a => a.type === 'reset').length, 1);
     assert.ok(h.calls.includes(`/history?since=${Math.max(0, newTop - 400)}&limit=1000&k=t`));
     assert.equal(h.sources.length, 0);
@@ -722,7 +722,7 @@ test('LP1 history-only pause/stop discard late history and resume from the last 
   const h = harness(p1({ '/history': (u, hub) => pending ? new Promise(r => { release = r; }) : p1()['/history'](u, hub) }), { events: false });
   h.feed.start(); await flush();
   pending = true;
-  await h.advance(15000);
+  await h.advance(5000);
   assert.equal(typeof release, 'function', 'the polling cycle must request history');
   h.feed.pause();
   const n = h.actions.length, calls = h.calls.length;
@@ -734,7 +734,7 @@ test('LP1 history-only pause/stop discard late history and resume from the last 
   h.feed.resume(); await flush();
   assert.equal(h.calls.at(-1), '/history?since=1500&limit=1000&k=t');
   pending = true;
-  await h.advance(15000);
+  await h.advance(5000);
   h.feed.stop();
   const stopped = h.actions.length;
   release(res(200, { events: [{ id: 1501 }], next: 1501 }));
@@ -768,7 +768,7 @@ test('LP1 integration coverage: accounts feed backfills passive Codex usage into
   assert.match(cards(null, state, NOW)[0].asOfText, /on Alpha display,/);
   assert.equal(contexts(state)[0].text, '≈ 25%');
   last++;
-  await h.advance(15000);
+  await h.advance(5000);
   assert.equal(contexts(state)[0].text, '≈ 50%');
   assert.equal(state.pulses.length, 0);
   assert.equal(h.sources.length, 0);

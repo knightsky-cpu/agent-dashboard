@@ -27,8 +27,8 @@ class DefaultVitalsTests(vitals.VitalsCollectorCase):
         writer.close()
         probe = fake_probe()
         probe.vitals = Mock(return_value=vitals.READING)
-        self.assertEqual(self.run_loop(probe, max_loops=17), 0)
+        self.assertEqual(self.run_loop(probe, max_loops=19), 0)
         self.assertEqual([e["ts"] for e in self.events() if e["kind"] == "host.vitals"],
                          [1000, 1010, 1020, 1030])
         self.assertEqual([e["ts"] for e in self.events() if e["kind"] == "host.sample"],
-                         [1000, 1015, 1030])
+                         [1000, 1005, 1010, 1015, 1020, 1025, 1030])

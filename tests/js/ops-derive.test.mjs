@@ -53,7 +53,7 @@ test('rate ignores heartbeat and host.sample even if a caller passes them', () =
 test('emptyText holds the contract strings and is frozen', () => {
   assert.equal(emptyText.events, 'No recent events');
   assert.equal(emptyText.p2, 'not available until P2');
-  assert.equal(emptyText.collectorOff, 'Event feed not enabled yet: showing 15-second snapshots');
+  assert.equal(emptyText.collectorOff, 'Event feed not enabled yet: showing 5-second snapshots');
   assert.equal(emptyText.noCodex, 'No Codex sessions yet');
   assert.ok(Object.isFrozen(emptyText));
 });

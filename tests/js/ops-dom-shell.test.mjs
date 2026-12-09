@@ -197,7 +197,7 @@ test('pill: live, snapshot, collector off and stale', () => {
   assert.equal(pill({ ...s, collector: true }, NOW).id, 'live');
   const off = pill(reduce(s, { type: 'collector', on: false }, deps), NOW);
   assert.equal(off.id, 'off');
-  assert.equal(off.title, 'Event feed not enabled yet: showing 15-second snapshots');
+  assert.equal(off.title, 'Event feed not enabled yet: showing 5-second snapshots');
   const stale = pill({ ...s, collector: true, liveAt: NOW - 60000, errors: { live: NOW } }, NOW);
   assert.equal(stale.id, 'stale');
   assert.equal(pill(initial(), NOW).id, 'stale', 'no data yet is not live');
@@ -394,4 +394,36 @@ test('accounts slot: a module without the expected exports counts as not install
   const v = accounts.mount(el, { ...acctCtx(), importer: async () => ({}), addSheet() {} });
   await v.ready;
   assert.match(el.innerHTML, /Accounts panel not installed/);
+});
+
+// LG2: the actual status strip advertises the feed cadence in every state.
+test('LG2 status strip describes five-second polling with and without the collector', () => {
+  const s = { ...live(), liveAt: NOW };
+  assert.match(stripHTML({ ...s, collector: true }, NOW), /machines poll every 5 s/);
+  assert.match(stripHTML({ ...s, collector: null }, NOW), /Polling \/live.json every 5 s/);
+  assert.match(stripHTML({ ...s, collector: false }, NOW), /showing 5-second snapshots/);
+  assert.equal(pill({ ...s, collector: true }, NOW + 45000).id, 'live');
+  assert.equal(pill({ ...s, collector: true }, NOW + 45001).id, 'stale');
+});
+
+// Evaluate the real wording modules with a different feed cadence: a hard-coded
+// header or empty-state interval must not silently disagree with the poll timer.
+test('LG2 all poll wording follows the feed constant', async () => {
+  const feedURL = 'data:text/javascript,export const LIVE_MS = 7000;';
+  const moduleURL = (name, imports) => {
+    const base = new URL('../../skill/assets/ops/js/' + name, import.meta.url);
+    const source = readFileSync(base, 'utf8').replace(/from '(\.\/[^']+)'/g,
+      (_, path) => "from '" + (imports[path] || new URL(path, base).href) + "'");
+    return 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+  };
+  const storeURL = moduleURL('store.js', { './feed.js': feedURL });
+  const deriveURL = moduleURL('derive.js', { './feed.js': feedURL, './store.js': storeURL });
+  const headerURL = moduleURL('header.js', { './feed.js': feedURL, './derive.js': deriveURL });
+  const { PILLS: pills } = await import(headerURL);
+  assert.match(pills.live.title, /machines poll every 7 s/);
+  assert.match(pills.snapshot.title, /Polling \/live.json every 7 s/);
+  assert.match(pills.off.title, /showing 7-second snapshots/);
+  const { initial: start, reduce: update } = await import(storeURL);
+  const off = update(start(), { type: 'collector', on: false }, {});
+  assert.equal(off.notice, 'Event feed not enabled yet: showing 7-second snapshots');
 });

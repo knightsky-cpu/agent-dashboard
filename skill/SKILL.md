@@ -30,7 +30,7 @@ A one-page network diagram. A switch at the top links to one hub per machine, an
 
 Every build makes two outputs from one template:
 - **The published page** (a private Artifact): a snapshot the person can open anywhere, refreshed on the hour by a scheduled task. It never carries the conversation feed.
-- **The live server** (`scripts/live.py`): runs on this computer, re-probes every 15 seconds and updates in place. By default it serves the local network behind a private key, so the person's phone can open it from a QR code.
+- **The live server** (`scripts/live.py`): runs on this computer, re-probes every 5 seconds and updates in place. By default it serves the local network behind a private key, so the person's phone can open it from a QR code.
 
 The look is the owner's approved default (2026-12-04, the "Lab network" dashboard, with that day's refinements). Keep it every time unless the person asks for a change.
 
@@ -51,7 +51,7 @@ The look is the owner's approved default (2026-12-04, the "Lab network" dashboar
   - **Four machines (owner's choice, 2026-12-05):** above 1180px they sit two by two (`.cols[data-n="4"]`), with three agent cards to a row so cards stay the usual size. The backbone runs down the gap between the first row's columns and across above the second row. At 1180px and below nothing changes: machines stack one above the next on tablets and phones.
   - On the live page only, an "Open on phone" button on this computer and the conversation panel below the legend.
 - **Refresh schedule (published page):** every hour on the hour from 07:00 to 21:00 local time, cron `0 7-21 * * *`. After 21:00 the page stays static and says when the 07:00 refresh is due. The window is set in `dashboard.json` as `"window": [7, 21]`.
-- **Live server:** on by default, serving the local network with a key, re-probing every 15 seconds, with the conversation feed on.
+- **Live server:** on by default, serving the local network with a key, re-probing every 5 seconds, with the conversation feed on.
 - **Folder:** `~/agent-dashboard/<name>/` (the owner's choice, 2026-12-04), mode 700, never inside a project checkout and never a scratchpad.
 - **Source of truth:**
   - Agents come from the records this conversation keeps: coordinator reports, sessions it started, lane plans and the person's words. Never invent agents.
@@ -104,7 +104,7 @@ The look is the owner's approved default (2026-12-04, the "Lab network" dashboar
 9. **Look once** at the live page, at a phone width, at a tablet portrait width (about 820px) and at about 1440px. Fix once if anything collides. Confirm the served page still carries the viewport tag. A desktop browser at phone width cannot show iOS text enlarging, so if the person reports text changing size on their iPhone, check that tag first.
    - When the browser pane cannot resize the page (it shows local files only as snapshots), render a key-free copy with `build.render` from `live.json` into the scratchpad and screenshot it with a headless Chromium already on the computer (for example Playwright's cached `chrome-headless-shell`, `--headless --window-size=W,H --screenshot=...`). Never put the key in a browser address or a file.
    - An open dashboard tab keeps the layout it loaded with and only refreshes its data, so after a template change, tell the person to reload.
-10. **Keep it current.** Whenever the conversation learns that an agent started, changed task, passed review, waited or stopped, update that agent in `dashboard.json`. The live page shows it within 15 seconds, and the published page at the next hourly run.
+10. **Keep it current.** Whenever the conversation learns that an agent started, changed task, passed review, waited or stopped, update that agent in `dashboard.json`. The live page shows it within 5 seconds, and the published page at the next hourly run.
    - Stop the live server with `preview_stop` only when the person asks.
 
 ## From a terminal: agent-dash

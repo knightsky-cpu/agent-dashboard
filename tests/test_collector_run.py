@@ -45,7 +45,7 @@ class FakeClock:
 class RunTests(CollectorCase):
     def setUp(self):
         super().setUp()
-        self.config()
+        self.config(sample_interval=15)
         self.clock = FakeClock()
 
     def run_loop(self, probe=None, **overrides):
@@ -60,6 +60,15 @@ class RunTests(CollectorCase):
     def events(self):
         return [json.loads(line) for path in sorted((self.home / "spool").glob("seg-*.jsonl"))
                 for line in path.read_bytes().splitlines()]
+
+    def test_default_samples_arrive_every_five_seconds(self):
+        self.config()
+        self.assertEqual(self.run_loop(max_loops=11), 0)
+        self.assertEqual([e["ts"] for e in self.events() if e["kind"] == "host.sample"],
+                         [1000.0, 1005.0, 1010.0, 1015.0])
+        writer = self.spool()
+        self.assertEqual(writer.config["adapter_interval"], 2)
+        self.assertEqual(writer.config["vitals_interval"], 10)
 
     def test_three_loops_order_intervals_and_lock_released(self):
         probe = fake_probe([{"tool": "codex", "label": "lane-1", "pids": [101]}])

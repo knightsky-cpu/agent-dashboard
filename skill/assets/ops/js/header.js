@@ -2,15 +2,16 @@
 // /ops gets the full header; focused views get a one-line status strip with no navigation.
 import { esc as escDefault, ago, withKey } from './fmt.js';
 import { counters, emptyText } from './derive.js';
+import { LIVE_MS } from './feed.js';
 import { AREAS } from './tiers.js';
 
 export const PILLS = Object.freeze({
-  live: Object.freeze({ id: 'live', label: 'Live', title: 'Events stream from the collector; machines poll every 15 s.' }),
-  snapshot: Object.freeze({ id: 'snapshot', label: 'Snapshot', title: 'Polling /live.json every 15 s; the event feed has not answered yet.' }),
+  live: Object.freeze({ id: 'live', label: 'Live', title: `Events stream from the collector; machines poll every ${LIVE_MS / 1000} s.` }),
+  snapshot: Object.freeze({ id: 'snapshot', label: 'Snapshot', title: `Polling /live.json every ${LIVE_MS / 1000} s; the event feed has not answered yet.` }),
   off: Object.freeze({ id: 'off', label: 'Collector off', title: emptyText.collectorOff }),
   stale: Object.freeze({ id: 'stale', label: 'Stale', title: 'No fresh data from the server for a while.' }),
 });
-const STALE_MS = 45000; // three missed 15-second polls
+const STALE_MS = 45000; // Keep the existing server freshness grace period.
 
 export function pill(state, nowMs) {
   const s = state || {};

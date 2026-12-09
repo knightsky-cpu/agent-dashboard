@@ -17,11 +17,33 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 PROBE = Path(__file__).resolve().parent / "probe.py"
+
+PROBE_INTERVAL = 15.0
+_PROBE_CACHE = {}
+_PROBE_LOCK = threading.Lock()
+
+
+class _ProbeReading:
+    """One fallback target; its lock shares in-flight reads without serializing hosts."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.at = None
+        self.result = None
+
+    def read(self, host, folder):
+        with self.lock:
+            if self.at is None or time.monotonic() - self.at >= PROBE_INTERVAL:
+                self.result = probe(host, folder)
+                # Include slow or unsuccessful probes in the throttle.
+                self.at = time.monotonic()
+            return copy.deepcopy(self.result)
 
 
 def ssh_cmd(host, folder):
@@ -107,8 +129,16 @@ def collect(folder, hub=None):
     data = json.loads((folder / "dashboard.json").read_text())
     machines = data["machines"]
     selected, store_snapshot = hub() if hub is not None else ({}, {"hosts": {}})
+    targets = [(folder, m["id"], m.get("host", "local")) for m in machines]
+    with _PROBE_LOCK:
+        active = set(targets)
+        for key in list(_PROBE_CACHE):
+            if key[0] == folder and key not in active:
+                del _PROBE_CACHE[key]
+        probes = [_PROBE_CACHE.setdefault(key, _ProbeReading()) for key in targets]
 
-    def reading(machine):
+    def reading(pair):
+        machine, cached = pair
         collector = machine.get("collector")
         if hub is not None and isinstance(collector, dict) and collector.get("enabled") is True:
             host_id = collector.get("host_id", machine["id"])
@@ -116,10 +146,10 @@ def collect(folder, hub=None):
             if (host is not None and selected.get(machine["id"]) == host_id and not host["stale"]
                     and host["sample_fresh"] and host["latest_sample"] is not None):
                 return sane(copy.deepcopy(host["latest_sample"]))
-        return probe(machine.get("host", "local"), folder)
+        return cached.read(machine.get("host", "local"), folder)
 
     with ThreadPoolExecutor(max_workers=max(1, len(machines))) as pool:
-        results = list(pool.map(reading, machines))
+        results = list(pool.map(reading, zip(machines, probes)))
     metrics = {m["id"]: r for m, r in zip(machines, results)}
     metrics["taken"] = datetime.now().astimezone().isoformat(timespec="seconds")
     return data, metrics

@@ -62,7 +62,7 @@ Failing tests first for 1 to 4; the five mutants must die.
 
 Today a new agent process reaches the page through four 15-second steps in a row: the collector's process scan (`sample_interval` 15, `skill/scripts/collector.py` `DEFAULT_CONFIG`), the hub pull (every 3 s, unchanged), the dashboard's refresh (`EVERY = [15.0]` in `skill/scripts/live.py`, the Delta unit passes no `--every`) and the page's poll (`LIVE_MS = 15000` in `skill/assets/ops/js/feed.js`). A short-lived agent can live and die between scans.
 
-Files: `skill/scripts/collector.py`, `skill/scripts/live.py`, `skill/scripts/hub_store.py` only if freshness needs it, `skill/assets/ops/js/feed.js`, `skill/assets/ops/js/header.js` (its "every 15 s" text), their tests. No route, port, bind, Host or key change.
+Files: `skill/scripts/collector.py`, `skill/scripts/live.py`, `skill/scripts/snapshot.py` (the probe fallback in `collect`), `skill/scripts/hub_store.py` only if freshness needs it, `skill/assets/ops/js/feed.js`, `skill/assets/ops/js/header.js` and `skill/assets/ops/js/derive.js` (the "every 15 s" and "15-second snapshots" wording), their tests. No route, port, bind, Host or key change.
 
 1. Collector default `sample_interval` becomes **5** seconds. The configured bounds and validation stay; a machine whose config pins its own value keeps it. `vitals_interval` (10) and `adapter_interval` (2) are unchanged.
 2. Dashboard refresh default becomes **5** seconds (`EVERY`), still overridable with `--every`.
@@ -72,6 +72,18 @@ Files: `skill/scripts/collector.py`, `skill/scripts/live.py`, `skill/scripts/hub
 6. Collector cost: the process scan must not take longer than today per run; do not add work to it. Report how long one fixture scan takes before and after (no real probe).
 
 Failing tests first: the three defaults; header wording from the constant; freshness boundary at 5 s and the unchanged stale bound; probe fallback throttled to 15 s with reuse; a pinned `sample_interval` honoured.
+
+## Pass LG2c: review 205 fixes (after LG2)
+
+Review 205 (FAIL on eff26bf) found one code defect and three test gaps. Files: as LG2, plus `skill/assets/ops/js/store.js`, `skill/SKILL.md` (its "15 seconds" wording only) and their tests.
+
+1. **F1 (defect):** `store.js` hardcodes `OFF = 'Event feed not enabled yet: showing 15-second snapshots'` and writes it to `state.notice` when the collector is off; the dock and ring readout then show 15 seconds while the header says 5. Every user-visible cadence wording must come from the one `LIVE_MS` constant. Update the tests that still assert "15-second".
+2. **F2 (surviving mutant):** dropping `key[0] == folder` from the probe-cache eviction survives. Add a test that collecting one dashboard folder leaves another folder's cached entries intact.
+3. **F3:** add a test where `snapshot.probe` raises during in-flight sharing and during an expired-entry refresh: the lock is released, the entry is not stamped, the next caller probes again.
+4. **F4 (surviving mutant):** a cache **hit** must also return a detached copy; add a test that mutates a hit's result and reads again.
+5. **F5:** reset `snapshot._PROBE_CACHE` in the tests' setUp; `skill/SKILL.md` wording follows the 5-second default.
+
+Failing tests first for F1 to F4 (F2 and F4 are mutants that must die).
 
 ## Pass LG3: hand-off traces (collector, hub and page; security bar)
 
