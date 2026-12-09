@@ -208,13 +208,13 @@ export function mount(el, ctx) {
   function layout() {
     if (!last || !displayed()) return;
     syncEpoch();
-    mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence: !!mem.resetEvidence, evidence: mem.evidence }); lastLayout = now();
+    mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence: !!mem.resetEvidence, evidence: mem.evidence, selection: ctx.liveGraph?.() }); lastLayout = now();
     mem.evidence = mem.scene; mem.resetEvidence = false;
     if (mem.focus && !mem.scene.byMachine[mem.focus]) mem.focus = null;
     if (mem.node && !mem.scene.byId[mem.node]) mem.node = null;
     const valid = id => {
       const n = mem.scene.byId[id];
-      return n && n.provenance !== 'inferred' && !mem.scene.byMachine[n.machine].stale;
+      return n && (ctx.liveGraph?.() || n.provenance !== 'inferred') && !mem.scene.byMachine[n.machine].stale;
     };
     effects = effects.filter(e => valid(e.node) && (!e.fromNode || valid(e.fromNode)) && now() - e.at < 2400);
     for (const [id, at] of marks) if (!valid(id) || now() - at >= 5000) marks.delete(id);
@@ -245,7 +245,7 @@ export function mount(el, ctx) {
     const scene = mem.scene;
     if (!scene) return;
     const model = ctx.graph ? ctx.graph() : { agents: [] };
-    const sig = JSON.stringify([model.agents, mem.node, scene.clusters, scene.nodes.map(n => [n.id, n.name, n.stage, n.machine, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), rotating(), mem.order, mem.links, scene.edges]);
+    const sig = JSON.stringify([model.agents.map(({ opacity, phase, ...a }) => a), mem.node, scene.clusters, scene.nodes.map(n => [n.id, n.name, n.stage, n.machine, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), rotating(), mem.order, mem.links, scene.edges]);
     if (sig !== domSig) {
       domSig = sig;
       replace(bar, '<button type="button" data-action="all" aria-pressed="' + (!mem.focus) + '">0 · All machines</button>'
@@ -280,6 +280,10 @@ export function mount(el, ctx) {
         : 'Observed events send a comet from the machine core. No links between agents are recorded.')
         + (mem.order ? ' Observed event order, not a message between agents. Ribbons fade after each event.' : '')
         + ' Older state is outside the history window.';
+    }
+    for (const b of [...agents.querySelectorAll('[data-node]'), ...q('.hv-info').querySelectorAll('[data-go]')]) {
+      const n = scene.byId[b.dataset.node || b.dataset.go];
+      if (n?.opacity !== undefined) b.style.opacity = String(rm() ? 1 : n.opacity);
     }
     const degrees = v => Math.round(v * 180 / Math.PI);
     output.textContent = 'CAM θ ' + String((degrees(mem.cam.azimuth) + 360) % 360).padStart(3, '0') + '° · φ '
@@ -350,14 +354,14 @@ export function mount(el, ctx) {
         const gradient = paint.createRadialGradient(p.x, p.y, 0, p.x, p.y, glow);
         const rgb = col.length === 4 ? '#' + [...col.slice(1)].map(c => c + c).join('') : col;
         gradient.addColorStop(0, rgb + 'c0'); gradient.addColorStop(.2, rgb + '60'); gradient.addColorStop(1, rgb + '00');
-        paint.fillStyle = gradient; paint.globalAlpha = fog * (n.status === 'busy' ? .55 + .35 * breathe : n.status === 'idle' ? .26 : .65);
+        paint.fillStyle = gradient; paint.globalAlpha = (rm() ? 1 : n.opacity ?? 1) * fog * (n.status === 'busy' ? .55 + .35 * breathe : n.status === 'idle' ? .26 : .65);
         paint.fillRect(p.x - glow, p.y - glow, glow * 2, glow * 2);
       }
       paint.setLineDash(inferred ? [3, 3] : []);
-      circle(p, p.radius, col, !inferred && n.status !== 'off', fog * (m.stale || n.status === 'idle' ? 0.55 : 1));
+      circle(p, p.radius, col, !inferred && n.status !== 'off', (rm() ? 1 : n.opacity ?? 1) * fog * (m.stale || n.status === 'idle' ? 0.55 : 1));
       paint.setLineDash([]); paint.shadowBlur = 0;
       if (marks.has(n.id) || mem.node === n.id) {
-        paint.lineWidth = 1.5; circle(p, p.radius + 5, '#e8ecff', false);
+        paint.lineWidth = 1.5; circle(p, p.radius + 5, '#e8ecff', false, rm() ? 1 : n.opacity ?? 1);
       }
     }
     paint.font = '13px system-ui'; paint.textAlign = 'left';
@@ -381,7 +385,7 @@ export function mount(el, ctx) {
     paint.font = '13px system-ui'; paint.textAlign = 'left';
     const labels = placeLabels(projected, view, mem, text => paint.measureText(text).width, reserved, rm() ? null : nameSlots);
     for (const label of labels) {
-      paint.globalAlpha = 1; paint.strokeStyle = '#05070f'; paint.lineWidth = 3; paint.lineJoin = 'round';
+      paint.globalAlpha = rm() ? 1 : scene.byId[label.id]?.opacity ?? 1; paint.strokeStyle = '#05070f'; paint.lineWidth = 3; paint.lineJoin = 'round';
       paint.strokeText(label.text, label.x + 7, label.y + 15, label.width - 14);
       paint.fillStyle = '#e8ecff'; paint.fillText(label.text, label.x + 7, label.y + 15, label.width - 14);
     }
@@ -478,9 +482,11 @@ export function mount(el, ctx) {
   function cardHTML() {
     const node = mem.scene?.byId[popId];
     if (!node) { closeCard(); return; }
+    const selection = ctx.liveGraph?.();
+    const source = selection ? { ...last, machines: selection.machines, hookAgents: {} } : last;
     // Isolate the untrusted header name locally; shared inspector changes belong
     // to lane P. The renderer already escapes every header field.
-    const html = inspectorHTML(last, refOf(node), ctx)?.replace(/(<h2>)([\s\S]*?)(<\/h2>)/, '$1<bdi>$2</bdi>$3');
+    const html = inspectorHTML(source, refOf(node), ctx)?.replace(/(<h2>)([\s\S]*?)(<\/h2>)/, '$1<bdi>$2</bdi>$3');
     if (!html) { closeCard(); return; }
     if (details.innerHTML !== html) {
       const closeFocused = details.contains(doc.activeElement), top = dialog.scrollTop;
@@ -648,7 +654,7 @@ export function mount(el, ctx) {
     if (!displayed()) {
       if (last) {
         syncEpoch();
-        mem.evidence = foldHoloEvidence(last, now(), mem.evidence);
+        mem.evidence = ctx.liveGraph?.() ?? foldHoloEvidence(last, now(), mem.evidence);
       }
       cancelTap();
       if (ctx.active && !ctx.active()) closeCard(false);

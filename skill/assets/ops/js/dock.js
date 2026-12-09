@@ -13,6 +13,7 @@ import { machineOf, hostOf, graphFrame } from './views.js';
 import * as holoView from './holo-view.js';
 import * as ringView from './ring-view.js';
 import { lockCardScroll } from './inspector.js';
+import { selectGraph } from './graph-live.js';
 
 export const PULSE_LIFE = 1100; // ms an observed pulse ring animates
 export const STILL_LIFE = 1300; // ms a reduced-motion still highlight stays
@@ -63,12 +64,14 @@ export function glyph(harness, fill, inferred) {
 
 // Store state -> Ring model and shared dock header. Ports follow the pipeline's order (role, then machine, records
 // before unrecorded procs), so "port 07" is the same agent on the bus and the ring.
+// The Graph page instead retains its live order through hook-to-process joins.
 // {machines: [{id, name, os, color, stale, staleText, breaks, ids}], agents: [...], byId}
-export function graphModel(state) {
+export function graphModel(state, { live = false, now = Date.now(), previous = null, selection = null } = {}) {
   const s = state || {}, by = {}, byId = Object.create(null);
+  if (live) selection = selectGraph(s, now, previous);
   for (const r of ROLES) by[r] = [];
   const breaks = list(s.breaks);
-  const machines = hookMachines(s).filter(m => m && typeof m.id === 'string').map((m, mi) => {
+  const machines = (selection?.machines ?? hookMachines(s)).filter(m => m && typeof m.id === 'string').map((m, mi) => {
     const color = hex(m.color, mi), h = hostOf(s, m.id) || {}, stale = h.stale === true;
     const mm = { id: m.id, name: str(m.name || m.id), os: str(m.os), color, stale,
       staleText: stale ? (Number.isFinite(h.staleSince) ? 'stale since ' + hm(h.staleSince) : 'stale') : '',
@@ -79,7 +82,7 @@ export function graphModel(state) {
       const status = str(a.status) || (a.hookOnly ? 'unknown' : 'idle'), harness = harnessOf(a.kind), label = STATUS[status] || status;
       const badge = a.badge && typeof a.badge === 'object' && a.badge.text ? str(a.badge.text) : label;
       const basisInferred = !!(a.basis && typeof a.basis === 'object' && norm(a.basis.basis) === 'inferred');
-      by[roleOf(a.kind)].push({ ...base, id: agentId(m.id, a.name), name: str(a.name), kind: str(a.kind) || 'agent', harness,
+      by[roleOf(a.kind)].push({ ...base, ...(selection ? { phase: a.phase, opacity: a.opacity } : {}), id: selection ? a.id : agentId(m.id, a.name), name: str(a.name), kind: str(a.kind) || 'agent', harness,
         hookKeys: a.hookKeys,
         kindLabel: str(a.kindLabel || KIND[a.kind] || a.kind || 'Agent'), status, statusLabel: badge, basisInferred,
         provenance: a.hookOnly ? 'observed' : 'reported', inferred: false, ref: { type: 'agent', machine: mm.id, name: str(a.name) } });
@@ -89,7 +92,7 @@ export function graphModel(state) {
       const p = u.proc && typeof u.proc === 'object' ? u.proc : {}, tool = str(u.tool || p.tool);
       const harness = harnessOf(tool), act = typeof p.act === 'string' ? p.act : null;
       const status = u.hooks?.some(h => h.wait) ? 'wait' : Object.hasOwn(STATUS, act) ? act : 'idle';
-      by[harness === 'agy' ? 'review' : 'build'].push({ ...base, id: agentId(m.id, u.name, true), name: str(u.name),
+      by[harness === 'agy' ? 'review' : 'build'].push({ ...base, ...(selection ? { phase: u.phase, opacity: u.opacity } : {}), id: selection ? u.id : agentId(m.id, u.name, true), name: str(u.name),
         hookKeys: u.hookKeys,
         kind: harness === 'codex' ? 'codex' : harness === 'agy' ? 'agy' : 'build', harness, kindLabel: HARN[harness] + ' process',
         status, statusLabel: u.hooks?.some(h => h.wait) ? '≈ Waiting for approval' : '≈ ' + (act ? STATUS[status] : 'running'), basisInferred: true,
@@ -98,6 +101,7 @@ export function graphModel(state) {
     return mm;
   });
   const agents = ROLES.flatMap(r => by[r]);
+  if (selection) agents.sort((a, b) => selection.order.indexOf(a.id) - selection.order.indexOf(b.id));
   const mIndex = new Map(machines.map(m => [m.id, m]));
   agents.forEach((a, i) => {
     a.port = i; a.pn = pad2(i + 1);
@@ -106,7 +110,7 @@ export function graphModel(state) {
     byId[a.id] = a;
     const m = mIndex.get(a.machine); if (m) m.ids.push(a.id);
   });
-  return { machines, agents, byId, edges: hookEdges(s, agents) };
+  return { machines, agents, byId, edges: hookEdges(s, agents), ...(selection ? { selection } : {}) };
 }
 
 // The focused graph has no collapsed strip; max is an explicit, transient overlay.
@@ -165,7 +169,7 @@ export function pulseFx(state, model, now, rm) {
     if (own(own(s.hosts, p.host), 'stale') === true) continue;
     const mid = machineOf(s, p.host), m = model.machines.find(x => x.id === mid);
     if (!m || m.stale) continue;
-    const aid = p.agent ? agentId(mid, p.agent) : null;
+    const aid = model.selection ? own(model.selection.eventNodes, p.id) : p.agent ? agentId(mid, p.agent) : null;
     const fx = { k: rm ? 1 : Math.min(1, age / life), still: !!rm, eventId: p.id, color: m.color };
     if (aid && model.byId[aid]) out.push({ kind: 'agent', id: aid, ...fx });
     else out.push({ kind: 'machine', id: m.id, ...fx });
@@ -257,6 +261,7 @@ export function mount(el, ctx) {
 
   let model = graphModel({}), last = null, fx = [], seen = 0, size = null, applied = '', dragH = 0, drag = null, swipe = null;
   let inerted = [], blinkT = 0, stillT = 0, hdrH = -1, unlock = null;
+  let graphTimer = 0;
   const modeFocus = new Map();
   const timers = new Set();
   const later = (fn, ms) => { const t = win.setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
@@ -272,7 +277,11 @@ export function mount(el, ctx) {
   // the views share this ctx: the model, the pulses to draw, the selection and whether they are on screen
   const sub = Object.create(ctx, {
     graph: { value: () => model }, fx: { value: () => fx }, dockState: { value: state }, fill: { value: fill },
-    selId: { value: () => selectedId(ctx.selected ? ctx.selected() : null) },
+    liveGraph: { value: () => model.selection || null },
+    selId: { value: () => {
+      const ref = ctx.selected ? ctx.selected() : null;
+      return model.selection ? model.agents.find(a => a.ref.type === ref?.type && a.machine === ref.machine && a.name === ref.name)?.id ?? null : selectedId(ref);
+    } },
     pick: { value: (id, kbd) => pick(id, kbd) },
     legendShown: { value: () => ui().legend !== false },
   });
@@ -352,13 +361,28 @@ export function mount(el, ctx) {
   }
 
   /* ---- render ---- */
+  function scheduleGraph() {
+    cancel(graphTimer); graphTimer = 0;
+    if (!model.selection || !showing()) return;
+    const tick = () => { graphTimer = 0; if (last) render(last, new Set(['pulses'])); };
+    if (model.selection.fading && !rm()) graphTimer = later(tick, 16);
+    else if (Number.isFinite(model.selection.nextAt)) graphTimer = later(tick, Math.max(1, model.selection.nextAt - now()));
+  }
   function render(st, dirty) {
     const all = !dirty || !last;
     const has = k => all || dirty.has(k);
-    if (has('machines') || has('agents') || has('hosts') || has('ui') || has('log')) model = graphModel(st);
+    const before = model;
+    if (ctx.view === 'graph') model = graphModel(st, { live: true, now: now(), previous: model.selection });
+    else if (has('machines') || has('agents') || has('hosts') || has('ui') || has('log')) model = graphModel(st);
+    if (ctx.view === 'graph') ctx.setGraphSelection?.(model.selection);
+    if (model.selection && ctx.selected) {
+      const ref = ctx.selected();
+      const was = before.agents.find(a => a.ref.type === ref?.type && a.machine === ref.machine && a.name === ref.name);
+      if (was && !model.byId[was.id] && ctx.select) ctx.select(null);
+    }
     const uiChanged = applyUi();
     if (all || uiChanged || has('ui') || !size) measure();
-    const c = headerCounts(st);
+    const c = model.selection ? { busy: model.agents.filter(a => a.status === 'busy').length, waiting: model.agents.filter(a => a.status === 'wait').length } : headerCounts(st);
     if (R.bsy.textContent !== String(c.busy)) R.bsy.textContent = String(c.busy);
     if (R.wai.textContent !== String(c.waiting)) R.wai.textContent = String(c.waiting);
     const le = lastEvent(st, esc);
@@ -402,6 +426,7 @@ export function mount(el, ctx) {
     if (showing() && mode() === 'ring') {
       try { views.ring.render(st, d); } catch (e) { /* one view never stops the dock */ }
     }
+    scheduleGraph();
   }
 
   /* ---- controls ---- */
@@ -487,6 +512,7 @@ export function mount(el, ctx) {
       if (last) render(last, new Set(['ui']));
     },
     destroy() {
+      if (ctx.view === 'graph') ctx.setGraphSelection?.(null);
       for (const t of timers) win.clearTimeout(t);
       timers.clear();
       if (ro) ro.disconnect();

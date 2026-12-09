@@ -143,7 +143,7 @@ test('LH3c DOM dispatch uses window before document, registration order and imme
 // the server-generated status module are supplied here; no page wiring is cut
 // out or reconstructed. In particular, main owns the shared context and keys.
 let pageSequence = 0;
-async function mountedPage(t, { view = 'ops', width = 704, height = 786 } = {}) {
+async function mountedPage(t, { view = 'ops', width = 704, height = 786, liveData = null } = {}) {
   const { doc } = dom(), win = doc.defaultView;
   doc.head = doc.createElement('head'); doc.documentElement.append(doc.head);
   doc.body.dataset.view = view;
@@ -170,7 +170,7 @@ async function mountedPage(t, { view = 'ops', width = 704, height = 786 } = {}) 
   const oldContext = Element.prototype.getContext;
   Element.prototype.getContext = () => paint;
   t.after(() => { Element.prototype.getContext = oldContext; });
-  const live = { machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff',
+  const live = liveData || { machines: [{ id: 'alpha', name: 'Alpha', color: '#00e5ff',
     agents: [{ name: 'lane-1', kind: 'build', status: 'busy' }] }] };
   const globals = {
     window: win, document: doc, location: { search: '', hash: '#graph=holo&state=expanded' },
@@ -282,6 +282,105 @@ function setup({ view = 'graph', width = 382, reduced = false, initialRender = t
     set shown(v) { shown = v; }, set rm(v) { rm = v; }, set now(v) { now = v; },
     q: sel => el.querySelector(sel) || doc.querySelector(sel) };
 }
+// LG1 exercises the real dock and both renderers, including their own clock.
+test('LG1 mounted Graph lists only drawn nodes in both modes and clears a removed focus', () => {
+  const x = setup({ docked: true });
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 1, 'off and inactive inferred nodes are absent on load');
+  assert.match(x.q('.hv-machines').textContent, /1 agents/);
+  const row = x.q('.hv-node');
+  row.focus();
+  x.s.machines[0].agents[0].status = 'idle'; x.render();
+  x.tick(59000);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 1);
+  x.tick(1000);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 1, 'node stays through its fade');
+  x.tick(1000);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 0);
+  assert.match(x.q('.hv-machines').textContent, /0 agents/);
+  assert.equal(x.doc.activeElement, x.q('.hv-scene'), 'focus returns to the graph');
+  assert.equal(x.q('.hv-info').querySelectorAll('[data-go]').length, 0);
+  x.ctx.ui.mode = 'ring'; x.render();
+  assert.equal(x.el.querySelectorAll('.rg-n').length, 0);
+  assert.match(x.q('[data-s="arcs"]').textContent, /0 agents/);
+  x.handle.destroy();
+});
+
+test('LG1 Ring and Holo use the same live ids and writer pulse attribution', () => {
+  const x = setup({ docked: true, initialRender: false });
+  const p = { label: 'lab-term-story-1', tool: 'codex', act: 'busy', pids: [42] };
+  x.s = { ...x.s, machines: [{ ...x.s.machines[0], agents: [{ name: 'lab', kind: 'codex', status: 'busy' }], unrecorded: [] }],
+    hostMap: { 'source-1': 'alpha' }, hosts: { alpha: { sample: { procs: [p] } } },
+    log: [{ id: 1, host: 'alpha', kind: 'session.update', provenance: 'observed', ts: NOW / 1000, ts_ingest: NOW / 1000,
+      joinKey: { hostId: 'source-1', harness: 'claude', pid: 42 } }],
+    pulses: [{ id: 1, host: 'alpha', kind: 'session.update', agent: 'lab', at: NOW }], lastId: 1 };
+  x.render();
+  const ids = x.el.querySelectorAll('.hv-node').map(b => b.dataset.node).sort();
+  assert.equal(ids.length, 2);
+  assert.match(x.q('.hv-info').textContent, /lab-term-story-1/);
+  assert.match(x.q('.hv-machines').textContent, /2 agents/);
+  x.ctx.ui.mode = 'ring'; x.render();
+  assert.deepEqual(x.el.querySelectorAll('.rg-n').map(b => b.dataset.id).sort(), ids);
+  assert.match(x.q('[data-s="busy"]').textContent, /lab-term-story-1/);
+  assert.match(x.q('.rg-core').textContent, /2/);
+  x.handle.destroy();
+});
+
+test('LG1 still Graph schedules a fade without data and stops repainting after it settles', () => {
+  const x = setup({ docked: true, reduced: true });
+  x.s.machines[0].agents[0].status = 'idle'; x.render();
+  x.tick(60000); x.tick(500);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 1);
+  x.tick(500);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 0);
+  x.draws.length = 0; x.tick(1000);
+  assert.equal(x.draws.length, 0, 'no continuing redraw after removal');
+  x.handle.destroy();
+  assert.equal(x.timers.size, 0);
+  assert.equal(x.queue.size, 0);
+});
+
+test('LG1 a separately grouped writer opens its own graph card with its tool metadata', () => {
+  const x = setup({ docked: true, initialRender: false, reduced: true });
+  const p = { label: 'lab-term-story-1', tool: 'codex', act: 'busy', pids: [42] };
+  x.s = { ...x.s, machines: [{ ...x.s.machines[0], agents: [{ name: 'lab', kind: 'codex', status: 'busy' }], unrecorded: [] }],
+    hosts: { alpha: { sample: { procs: [p] } } } };
+  x.render();
+  const writer = x.el.querySelectorAll('.hv-node').find(b => b.textContent.includes('lab-term-story-1'));
+  assert.ok(writer);
+  fire(writer, 'click', { detail: 0 });
+  assert.equal(x.q('.hv-pop').hidden, false);
+  assert.match(x.q('.hv-details').textContent, /lab-term-story-1/);
+  assert.match(x.q('.hv-details').textContent, /codex/);
+  x.handle.destroy();
+});
+
+test('LG1 real Graph page Ring writer opens its own inspector', async t => {
+  const liveData = { machines: [{ id: 'alpha', name: 'Alpha', agents: [{ name: 'lab', status: 'busy', kind: 'codex' }] }],
+    metrics: { alpha: { procs: [{ label: 'lab-term-story-1', pids: [42], tool: 'codex', act: 'busy' }] } } };
+  const x = await mountedPage(t, { view: 'graph', liveData });
+  fire(x.doc.querySelector('[data-mode="ring"]'), 'click', { detail: 0 }); x.flush();
+  const writer = x.doc.querySelectorAll('.rg-n').find(b => b.getAttribute('aria-label')?.includes('lab-term-story-1'));
+  assert.ok(writer);
+  fire(writer, 'click', { detail: 0 }); x.flush();
+  assert.match(x.doc.querySelector('#insp').textContent, /lab-term-story-1/);
+});
+
+test('LG1 Ring clears a disappearing selection and keyboard target without data', () => {
+  const x = setup({ docked: true, initialRender: false, reduced: true });
+  x.ctx.ui.mode = 'ring';
+  let selected = { type: 'agent', machine: 'alpha', name: 'lane-001' };
+  x.ctx.selected = () => selected;
+  x.ctx.select = ref => { selected = ref; };
+  x.render();
+  x.q('.rg-n').focus();
+  x.s.machines[0].agents[0].status = 'idle'; x.render();
+  x.tick(60000); x.tick(1000);
+  assert.equal(x.el.querySelectorAll('.rg-n').length, 0);
+  assert.equal(selected, null);
+  assert.equal(x.doc.activeElement, x.q('.rg-nodes'));
+  x.handle.destroy();
+});
+
 const pointerClick = target => {
   const point = { pointerId: 91, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 40, clientY: 40 };
   fire(target, 'pointerdown', point); fire(target, 'pointerup', point); fire(target, 'click', { detail: 1 });
@@ -1820,8 +1919,8 @@ for (const [view, width] of [['graph', 382], ['ops', 704]])
     let measures = 0;
     x.q('.hv-scene').getBoundingClientRect = () => { measures++; throw Error('off-screen measurement'); };
     x.s.machines[0].agents[0].status = 'off';
-    x.s.machines[0].agents[0].procs = [{ cpu: 23 }];
-    x.s.machines[0].agents.splice(1, 1, { id: 'three', name: 'lane-003', kind: 'build', status: 'waiting' });
+    x.s.machines[0].agents[0].procs = [{ label: 'lane-001', cpu: 23 }];
+    x.s.machines[0].agents.splice(1, 1, { id: 'three', name: 'lane-003', kind: 'build', status: 'wait' });
     x.s.machines.push({ id: 'bravo', name: 'Bravo', agents: [] });
     x.s.hosts.alpha = { stale: true, staleSinceMs: NOW };
     x.render();
@@ -1829,7 +1928,7 @@ for (const [view, width] of [['graph', 382], ['ops', 704]])
     assert.match(x.q('[data-node="one"]').textContent, /23.0% CPU/);
     assert.match(x.q('[data-node="one"]').textContent, /stale since/);
     assert.equal(x.q('[data-node="two"]'), null, 'removed agent is no longer actionable');
-    assert.match(x.q('[data-node="three"]').textContent, /waiting/);
+    assert.match(x.q('[data-node="three"]').textContent, /wait/);
     assert.match(x.q('[data-machine="bravo"]').textContent, /Bravo/);
     x.tick(1000); x.handle.resize(); x.observers[0].fn();
     assert.equal(measures, 0); assert.equal(x.draws.length, 0); assert.equal(x.queue.size, 0);
@@ -1845,6 +1944,7 @@ for (const [view, width] of [['graph', 382], ['ops', 704]])
     assert.notEqual(x.q('.hv-details').innerHTML, before, 'card receives the new store state');
     assert.equal(x.q('.hv-details .st').textContent, 'off');
     x.s.machines[0].agents.shift(); x.render();
+    if (view === 'graph') { x.tick(60000); x.tick(1000); }
     assert.equal(x.q('.hv-pop').hidden, true);
     assert.equal(x.q('[data-node="one"]'), null);
     assert.equal(x.queue.size, 0);
@@ -1928,7 +2028,7 @@ for (const hideBy of ['page', 'stage'])
 for (const [view, width] of [['graph', 382], ['ops', 704]])
   test(`LH3f off-screen ${view} machine actions refresh the displayed roster`, t => {
     const x = setup({ view, width, docked: true }); t.after(() => x.handle.destroy());
-    x.s.machines.push({ id: 'bravo', name: 'Bravo', agents: [{ id: 'three', name: 'lane-003' }] });
+    x.s.machines.push({ id: 'bravo', name: 'Bravo', agents: [{ id: 'three', name: 'lane-003', status: 'busy' }] });
     x.render(); x.observers[1].fn([{ isIntersecting: false }]); x.draws.length = 0;
     x.q('.hv-scene').getBoundingClientRect = () => { throw Error('off-screen measurement'); };
     click(x, '[data-machine="alpha"]');
@@ -2155,14 +2255,14 @@ const ringSetup = t => {
   return x;
 };
 
-test('P2c Ring readout includes unmapped and inferred approval waits', t => {
+test('LG1 Graph Ring readout counts drawn approval waits and excludes unmapped ones', t => {
   const x = ringSetup(t); x.s = p2State(x);
   x.s = reduce(x.s, { type: 'event', id: 3, now: NOW, env: { kind: 'approval.wait', host_id: 'unmapped-1', ts: NOW / 1000, provenance: 'observed', data: { harness: 'claude', session_id: 'session-2', hook_pid: 202 } } });
   x.render();
-  assert.match(x.q('.rg-core').textContent, /01waiting/);
+  assert.match(x.q('.rg-core').textContent, /00waiting/);
   x.s = { ...x.s, machines: [{ ...x.s.machines[0], agents: [], unrecorded: [{ name: 'scratch', tool: 'claude', proc: { pids: [42] }, provenance: 'inferred' }] }] };
   x.s = reduce(x.s, { type: 'event', id: 4, now: NOW, env: { kind: 'approval.wait', host_id: 'source-1', ts: NOW / 1000, provenance: 'observed', data: { harness: 'claude', session_id: 'session-1', hook_pid: 42 } } });
-  x.render(); assert.match(x.q('.rg-core').textContent, /02waiting/);
+  x.render(); assert.match(x.q('.rg-core').textContent, /01waiting/);
 });
 
 test('P2c Ring keys link note direction arrows and stale chord alpha follow drawn edges', t => {

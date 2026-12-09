@@ -49,6 +49,7 @@ addSheet('chrome');
 
 // ---------- state ----------
 let state = initial();
+let graphSelection = null;
 // Reset and history may both arrive before a frame. Keep that boundary visible to the inner log.
 let logReplay = { generation: 0, pending: false };
 const dirty = new Set(DIRTY);
@@ -129,6 +130,7 @@ const selected = () => open;
 // ---------- the shared ctx (contract §5) ----------
 const shared = {
   esc, hex, setUi, select, selected, openInspector, view: plan.view,
+  setGraphSelection: selection => { graphSelection = selection; },
   now: () => Date.now(),
   reducedMotion: () => rm,
   pipelineView: () => pipelineViewOf(location.hash),
@@ -298,22 +300,28 @@ const loop = createLoop({
     const d = new Set(dirty);
     dirty.clear();
     const render = () => {
+      const renderRegions = () => {
+        if (d.size) for (const r of regions) {
+          try {
+            r.render(state, d);
+            if (fitGraph(r)) r.resize(r.el.clientWidth, r.el.clientHeight);
+          } catch (e) { /* one region never stops the others */ }
+        }
+      };
+      // Graph cards inspect exactly the roster that was drawn in this frame.
+      if (plan.view === 'graph') renderRegions();
       // The header redraws every frame (clock, data age: cheap text updates); everything else only when something changed.
       for (const c of chrome) {
         if (c !== hdr && !d.size) continue;
         try {
           // A held log row may outlive the store's retention window. Only its inspector gets the copy.
-          const shown = c === insp && inspectedEvent
+          let shown = c === insp && inspectedEvent
             ? { ...state, log: [inspectedEvent, ...state.log.filter(e => e.id !== inspectedEvent.id)] } : state;
+          if (c === insp && plan.view === 'graph' && graphSelection) shown = { ...shown, machines: graphSelection.machines, hookAgents: {} };
           c.render(shown, d);
         } catch (e) { /* keep drawing the rest */ }
       }
-      if (d.size) for (const r of regions) {
-        try {
-          r.render(state, d);
-          if (fitGraph(r)) r.resize(r.el.clientWidth, r.el.clientHeight);
-        } catch (e) { /* one region never stops the others */ }
-      }
+      if (plan.view !== 'graph') renderRegions();
     };
     if ([...d].some(k => k !== 'pulses')) keepPlace(render); else render();
     userRender = false;

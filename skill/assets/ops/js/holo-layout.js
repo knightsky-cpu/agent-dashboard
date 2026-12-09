@@ -41,7 +41,7 @@ function spread(nodes, previous) {
   }
   const priorOf = node => {
     const prior = own(previous?.byId, node.id);
-    return prior?.machine === node.machine && prior.name === node.name && prior.stage === node.stage
+    return prior?.machine === node.machine && (prior.name === node.name || node.hookKeys?.some(k => prior.hookKeys?.includes(k))) && prior.stage === node.stage
       && number(prior.slot) ? prior : null;
   };
   for (const group of groups.values()) {
@@ -82,13 +82,14 @@ function nodeOf(a, cluster, inferred) {
     provenance, appearance: style(provenance), lastObserved: null };
 }
 
-function observations(state, now, previous, machines, byMachine, nodes) {
+function observations(state, now, previous, machines, byMachine, nodes, graph = false) {
   // Resolve the event's structured key against today's mapping and matched sample,
-  // exactly as pulse attribution does. Codex still has no card join. No log text
+  // exactly as pulse attribution does. Legacy Codex sessions have no card join;
+  // the Graph selector can supply an explicit session-only identity. No log text
   // is parsed, and ambiguous names or pids never supply evidence for a node.
   const byName = new Map();
   for (const node of nodes) {
-    if (node.provenance === 'inferred') continue;
+    if (!graph && node.provenance === 'inferred') continue;
     const key = JSON.stringify([node.machine, node.name]);
     byName.set(key, byName.has(key) ? null : node);
   }
@@ -101,23 +102,35 @@ function observations(state, now, previous, machines, byMachine, nodes) {
   for (const event of events.values()) {
     const key = event.joinKey, host = own(state?.hostMap, key?.hostId);
     if (event.provenance !== 'observed' || typeof host !== 'string' || host !== event.host || !own(byMachine, host)) continue;
-    const hookNode = key?.hookKey ? nodes.filter(n => n.provenance !== 'inferred' && n.hookKeys?.includes(key.hookKey)) : [];
-    if (!key?.hookKey && (key?.harness !== 'claude' || !number(key.pid) || !text(event.kind).startsWith('session.'))) continue;
-    if (!key?.hookKey && !joins.has(host)) {
+    const hookKey = key?.hookKey || (graph && key?.sessionId ? JSON.stringify([key.hostId, key.harness, key.sessionId, '']) : null);
+    const hookNode = hookKey ? nodes.filter(n => (graph || n.provenance !== 'inferred') && n.hookKeys?.includes(hookKey)) : [];
+    if (!hookKey && (key?.harness !== 'claude' || !number(key.pid) || !text(event.kind).startsWith('session.'))) continue;
+    if (!hookKey && !joins.has(host)) {
       const m = machines.find(m => m.id === host), sample = own(own(state?.hosts, host), 'sample');
-      const { byAgent } = matchProcs({ agents: list(m.agents).filter(a => a && typeof a === 'object') },
-        list(sample?.procs).filter(p => p && typeof p === 'object'));
-      const pids = new Map();
-      for (const [agent, procs] of byAgent) {
-        const node = byName.get(JSON.stringify([host, agent.name]));
-        for (const pid of new Set(list(procs).flatMap(p => list(p.pids)))) {
-          pids.set(pid, pids.has(pid) ? null : node);
+      if (graph) {
+        const pids = new Map();
+        for (const agent of [...list(m.agents), ...list(m.unrecorded)]) {
+          const node = nodes.find(n => n.id === agent.id);
+          for (const pid of new Set([...(agent.proc ? [agent.proc] : list(agent.procs)).flatMap(p => list(p.pids)), ...list(agent.hookPids)])) {
+            pids.set(pid, pids.has(pid) ? null : node);
+          }
         }
+        joins.set(host, pids);
+      } else {
+        const { byAgent } = matchProcs({ agents: list(m.agents).filter(a => a && typeof a === 'object') },
+          list(sample?.procs).filter(p => p && typeof p === 'object'));
+        const pids = new Map();
+        for (const [agent, procs] of byAgent) {
+          const node = byName.get(JSON.stringify([host, agent.name]));
+          for (const pid of new Set(list(procs).flatMap(p => list(p.pids)))) {
+            pids.set(pid, pids.has(pid) ? null : node);
+          }
+        }
+        joins.set(host, pids);
       }
-      joins.set(host, pids);
     }
-    const node = key?.hookKey ? (hookNode.length === 1 ? hookNode[0] : null) : joins.get(host).get(key.pid);
-    if (!node) continue; // byName contains recorded nodes only
+    const node = hookKey ? (hookNode.length === 1 ? hookNode[0] : null) : joins.get(host).get(key.pid);
+    if (!node) continue; // no unique structured attribution
     // Observation sets age; offset is hub minus host seconds. Missing ts uses
     // ingest, and future observation clocks cap at receipt (ingest for history,
     // layout time as the last resort when neither is available).
@@ -145,11 +158,11 @@ function observations(state, now, previous, machines, byMachine, nodes) {
   }
   for (const node of nodes) {
     const cluster = byMachine[node.machine], prior = own(previous?.byId, node.id);
-    const same = prior?.machine === node.machine && prior.name === node.name;
+    const same = prior?.machine === node.machine && (prior.name === node.name || (graph && node.hookKeys?.some(k => prior.hookKeys?.includes(k))));
     // The stale boundary wins over persistence: evidence newer than that boundary
     // is inadmissible, even if this makes a previously observed node unknown.
     // Carried evidence is historical; roster/process changes do not re-resolve it.
-    if (same && node.provenance !== 'inferred' && prior.provenance !== 'inferred' && number(prior.lastObserved)
+    if (same && (graph || (node.provenance !== 'inferred' && prior.provenance !== 'inferred')) && number(prior.lastObserved)
       && (!cluster.stale || cluster.staleSince === null || prior.lastObserved <= cluster.staleSince)) {
       node.lastObserved = Math.max(node.lastObserved ?? -Infinity, prior.lastObserved);
     }
@@ -162,9 +175,9 @@ function observations(state, now, previous, machines, byMachine, nodes) {
 // This is clock bookkeeping only; no distance or geometry is computed hidden.
 // It shares the scene's identity, attribution, clock-cap and historical carry
 // rules, so observations survive the store evicting their log entries.
-export function foldHoloEvidence(state, now, previous = null, { resetEvidence = false } = {}) {
+export function foldHoloEvidence(state, now, previous = null, { resetEvidence = false, machines: supplied = null, graph = false } = {}) {
   const machines = [], merged = new Map(), nodes = [], byId = Object.create(null), byMachine = Object.create(null);
-  for (const m of hookMachines(state)) {
+  for (const m of supplied ?? hookMachines(state)) {
     if (!m || typeof m.id !== 'string') continue;
     let machine = merged.get(m.id);
     if (!machine) { machine = { id: m.id, agents: [], unrecorded: [] }; merged.set(m.id, machine); machines.push(machine); }
@@ -182,7 +195,7 @@ export function foldHoloEvidence(state, now, previous = null, { resetEvidence = 
       nodes.push(node); byId[node.id] = node;
     }
   }
-  const { clockCaps } = observations(state, now, resetEvidence ? null : previous, machines, byMachine, nodes);
+  const { clockCaps, attributed } = observations(state, now, resetEvidence ? null : previous, machines, byMachine, nodes, graph);
   for (const node of nodes) {
     const cluster = byMachine[node.machine], prior = resetEvidence ? null : own(previous?.byId, node.id);
     const same = prior?.machine === node.machine && prior.name === node.name && prior.lastObserved === node.lastObserved;
@@ -191,7 +204,7 @@ export function foldHoloEvidence(state, now, previous = null, { resetEvidence = 
       : cluster.stale && cluster.staleSince === null && same && prior.ageClock !== undefined
       ? prior.ageClock : number(clock) ? clock : null;
   }
-  return { byId, clockCaps };
+  return { byId, clockCaps, ...(graph ? { eventNodes: Object.fromEntries([...attributed].map(([id, n]) => [id, n.id])) } : {}) };
 }
 
 // Fresh output each time, no retained mutable cache or DOM dependency. byMachine
@@ -202,10 +215,10 @@ export function foldHoloEvidence(state, now, previous = null, { resetEvidence = 
 // leave no cache behind; no prior evidence creates a new animation.
 // Explicit evidence is already in the current epoch (folded while hidden).
 // resetEvidence still discards the previous scene's evidence and stale freeze.
-export function layoutHolo(state, now, previous = null, { resetEvidence = false, evidence = null } = {}) {
+export function layoutHolo(state, now, previous = null, { resetEvidence = false, evidence = null, selection = null } = {}) {
   const clusters = [], nodes = [], byMachine = Object.create(null), byId = Object.create(null);
   const merged = new Map();
-  for (const m of hookMachines(state).filter(m => m && typeof m.id === 'string')) {
+  for (const m of (selection?.machines ?? hookMachines(state)).filter(m => m && typeof m.id === 'string')) {
     const prior = merged.get(m.id);
     merged.set(m.id, prior ? { ...prior, agents: prior.agents.concat(list(m.agents)),
       unrecorded: prior.unrecorded.concat(list(m.unrecorded)) }
@@ -224,20 +237,21 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
       for (const agent of agents) {
         if (!agent || typeof agent !== 'object') continue;
         const node = nodeOf(agent, cluster, inferred);
+        if (selection) Object.assign(node, { phase: agent.phase, opacity: agent.opacity });
         if (own(byId, node.id)) continue; // first occurrence wins, like allocRing
         nodes.push(node); byId[node.id] = node;
       }
     }
   }
   const { events, attributed, eventTimes, clockCaps } = observations(state, now,
-    evidence ?? (resetEvidence ? null : previous), machines, byMachine, nodes);
+    selection ?? evidence ?? (resetEvidence ? null : previous), machines, byMachine, nodes, !!selection);
   const seen = new Set(), pending = [];
   for (const pulse of list(state?.pulses)) {
     if (!pulse || typeof pulse !== 'object') continue;
     const event = events.get(pulse.id);
     if (!event || event.host !== pulse.host || event.kind !== pulse.kind) continue;
     const node = attributed.get(event.id);
-    if (!node || (!event.joinKey?.hookKey && node.name !== pulse.agent)) continue;
+    if (!node || (!selection && !event.joinKey?.hookKey && node.name !== pulse.agent)) continue;
     const cluster = byMachine[node.machine];
     const at = eventTimes.get(event.id);
     if (!cluster.stale && number(now) && number(at) && pulse.at >= at && pulse.at - at <= 15000

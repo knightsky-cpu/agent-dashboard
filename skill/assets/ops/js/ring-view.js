@@ -91,12 +91,16 @@ export function sideFit(bw, bh, rem) {
 export const isBig = (state, W, H, u) => (state === 'max' && W >= 560 * u && H >= 480 * u) || (W >= 700 * u && H >= 620 * u);
 
 // Activity: observed pulses joined to an agent (exact pid join), remembered by pulse id, counted over the last minute.
-export function remember(seen, state) {
+export function remember(seen, state, model = null) {
   const s = state || {};
   let max = 0;
   for (const k of seen.keys()) max = Math.max(max, k);
   if (Number.isFinite(s.lastId) && s.lastId < max) seen.clear();
-  for (const p of list(s.pulses)) if (p && p.agent && Number.isInteger(p.id) && !seen.has(p.id)) seen.set(p.id, { id: aid(machineOf(s, p.host), p.agent), at: p.at });
+  for (const p of list(s.pulses)) {
+    const id = model?.selection ? model.selection.eventNodes[p?.id] : p?.agent ? aid(machineOf(s, p.host), p.agent) : null;
+    if (id && Number.isInteger(p.id) && !seen.has(p.id)) seen.set(p.id, { id, at: p.at });
+  }
+  if (model?.selection) for (const [key, p] of seen) if (!model.byId[p.id]) seen.delete(key);
   while (seen.size > 400) seen.delete(seen.keys().next().value);
   return seen;
 }
@@ -159,12 +163,18 @@ export function mount(el, ctx) {
     if (sig === nodesSig) return;
     nodesSig = sig;
     const focus = nodesEl.contains(doc.activeElement) ? doc.activeElement.dataset.id : null;
-    nodesEl.innerHTML = ids.map(id => '<button class="rg-n" type="button" data-id="' + esc(id) + '" aria-haspopup="dialog" tabindex="-1"></button>').join('');
-    NB.clear();
-    for (const b of nodesEl.querySelectorAll('.rg-n')) NB.set(b.dataset.id, b);
+    for (const [id, b] of NB) if (!ids.includes(id)) { b.remove(); NB.delete(id); }
+    for (const id of ids) if (!NB.has(id)) {
+      const b = doc.createElement('button');
+      b.className = 'rg-n'; b.setAttribute('type', 'button'); b.setAttribute('data-id', id);
+      b.setAttribute('aria-haspopup', 'dialog'); b.setAttribute('tabindex', '-1');
+      nodesEl.append(b); NB.set(id, b);
+    }
     if (!ids.includes(rove)) rove = ids[0] || null;
     setRove(rove);
     if (focus && NB.has(focus)) NB.get(focus).focus({ preventScroll: true });
+    else if (focus) { nodesEl.setAttribute('tabindex', '-1'); nodesEl.focus({ preventScroll: true }); }
+    if (hov && !NB.has(hov)) { hov = null; tip.hidden = true; }
     layoutSig = '';
   }
   const setRove = id => { rove = id; for (const [k, b] of NB) b.tabIndex = k === id ? 0 : -1; };
@@ -240,6 +250,7 @@ export function mount(el, ctx) {
     const u = g.u, { cx, cy, R, Rc, Rb, ns } = g, foc = hov || sel, fm = foc && model.byId[foc] ? model.byId[foc].machine : null;
     const P = (r, a) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
     const dimN = id => !!foc && id !== foc && model.byId[id].machine !== fm;
+    const alpha = id => ctx.reducedMotion?.() ? 1 : model.byId[id].opacity ?? 1;
     c.lineCap = 'round'; c.lineJoin = 'round';
     // scale ring: hairline with 5 degree ticks and 30 degree majors, a bezel outside the arcs, a dashed mid ring
     c.strokeStyle = '#8d96bf'; c.lineWidth = 1; c.globalAlpha = 0.18;
@@ -305,11 +316,11 @@ export function mount(el, ctx) {
       const ag = model.byId[id], a = ring.ang[id], lit = Math.round(((LV[id] || 0) / 6) * cells), d = dimN(id);
       c.beginPath();
       for (let k = 0; k < cells; k++) { const r0 = g.ti0 - k * cl, p0 = P(r0, a), p1 = P(r0 - cl * 0.64, a); c.moveTo(p0[0], p0[1]); c.lineTo(p1[0], p1[1]); }
-      c.strokeStyle = ag.inferred ? INFERRED : '#ffffff'; c.globalAlpha = (ag.inferred ? 0.25 : 0.09) * (d ? 0.5 : 1); c.stroke();
+      c.strokeStyle = ag.inferred ? INFERRED : '#ffffff'; c.globalAlpha = alpha(id) * (ag.inferred ? 0.25 : 0.09) * (d ? 0.5 : 1); c.stroke();
       if (lit) {
         c.beginPath();
         for (let k = 0; k < lit; k++) { const r0 = g.ti0 - k * cl, p0 = P(r0, a), p1 = P(r0 - cl * 0.64, a); c.moveTo(p0[0], p0[1]); c.lineTo(p1[0], p1[1]); }
-        c.strokeStyle = ag.color; c.globalAlpha = d ? 0.28 : 0.9; c.stroke();
+        c.strokeStyle = ag.color; c.globalAlpha = alpha(id) * (d ? 0.28 : 0.9); c.stroke();
       }
     }
     c.lineCap = 'round'; c.globalAlpha = 1;
@@ -317,26 +328,26 @@ export function mount(el, ctx) {
     for (const id of ids) {
       if (model.byId[id].status !== 'wait') continue;
       const a = ring.ang[id], w = ring.unit * 0.3, p0 = P(Rb + 5.5 * u, a - w), p1 = P(Rb + 5.5 * u, a + w), p2 = P(Rb - 3 * u, a);
-      c.globalAlpha = dimN(id) ? 0.4 : 1; c.fillStyle = '#ffd21f'; c.strokeStyle = '#05060c'; c.lineWidth = 0.8 * u;
+      c.globalAlpha = alpha(id) * (dimN(id) ? 0.4 : 1); c.fillStyle = '#ffd21f'; c.strokeStyle = '#05060c'; c.lineWidth = 0.8 * u;
       c.beginPath(); c.moveTo(p0[0], p0[1]); c.lineTo(p1[0], p1[1]); c.lineTo(p2[0], p2[1]); c.closePath(); c.fill(); c.stroke();
     }
     c.globalAlpha = 1;
     // nodes: shape = harness, fill = status, glow = busy in the machine colour; inferred dashed orange
     for (const id of ids) {
       const ag = model.byId[id], a = ring.ang[id], [x, y] = P(R, a), s = ag.status, d = dimN(id);
-      c.globalAlpha = (d ? 0.3 : 1) * (ag.stale ? 0.6 : 1);
+      c.globalAlpha = alpha(id) * (d ? 0.3 : 1) * (ag.stale ? 0.6 : 1);
       if (!ag.stale) {
         if (s === 'busy') { c.shadowColor = ag.color; c.shadowBlur = 12 * u; } else if (s === 'review') { c.shadowColor = '#ffd21f'; c.shadowBlur = 8 * u; } else if (s === 'wait') { c.shadowColor = '#ff7a2f'; c.shadowBlur = 7 * u; }
       }
       shapePath(c, ag.harness, x, y, ns); c.fillStyle = hex(ag.fill); c.fill(); c.shadowBlur = 0;
       c.lineWidth = (ag.inferred ? 1.4 : 1) * u; c.strokeStyle = ag.inferred ? INFERRED : '#05060c'; c.setLineDash(ag.inferred ? [2 * u, 1.6 * u] : []); c.stroke(); c.setLineDash([]);
-      if (s === 'busy' && !ag.stale) { c.globalAlpha = d ? 0.2 : 0.55; c.strokeStyle = ag.color; c.lineWidth = 0.8 * u; c.beginPath(); c.arc(x, y, ns + 3.2 * u, 0, TAU); c.stroke(); }
+      if (s === 'busy' && !ag.stale) { c.globalAlpha = alpha(id) * (d ? 0.2 : 0.55); c.strokeStyle = ag.color; c.lineWidth = 0.8 * u; c.beginPath(); c.arc(x, y, ns + 3.2 * u, 0, TAU); c.stroke(); }
     }
     c.globalAlpha = 1;
     // port numbers (compact) or radial names (large and maximised)
     for (const id of ids) {
       const ag = model.byId[id], a = ring.ang[id], d = dimN(id);
-      c.globalAlpha = d ? 0.35 : 1;
+      c.globalAlpha = alpha(id) * (d ? 0.35 : 1);
       c.fillStyle = ag.inferred ? '#ff9a5c' : id === foc ? ag.color : foc && !d ? '#e8ecff' : g.big ? '#aab2d8' : '#7a83ad';
       if (!g.big) { c.font = g.fPort; c.textAlign = 'center'; c.textBaseline = 'middle'; const [x, y] = P(g.Rp, a); c.fillText((ag.inferred ? '≈' : '') + ag.pn, x, y); }
       else {
@@ -417,9 +428,9 @@ export function mount(el, ctx) {
     const laid = layout();
     const s = ctx.selId();
     sel = s;
-    if (has('pulses') || has('log')) remember(seen, state);
+    if (has('pulses') || has('log')) remember(seen, state, model);
     LV = levels(seen, ctx.now ? ctx.now() : Date.now());
-    const counts = counters(state);
+    const counts = model.selection ? { busy: model.agents.filter(a => a.status === 'busy').length, wait: model.agents.filter(a => a.status === 'wait').length } : counters(state);
     const c = { busy: counts.busy, waiting: counts.wait };
     const notice = state && state.collector === false ? str(state.notice) || emptyText.collectorOff : null;
     const ro = readoutHTML(c, rateOf(state && state.log, ctx.now ? ctx.now() : Date.now()), notice, esc);
@@ -430,13 +441,17 @@ export function mount(el, ctx) {
     if (key && key.innerHTML !== keyHTML) key.innerHTML = keyHTML;
     q('[data-link-note]').textContent = (links ? 'Observed hand-offs only; no message content. Links leave with their start event in the retained history window.' : TALKERS)
       + ' Older state is outside the history window.';
-    const bs = [JSON.stringify(model.edges), layoutSig, model.agents.map(a => a.id + a.status + a.fill + a.stale).join(','), model.machines.map(m => m.id + m.color + m.stale + m.staleText + m.breaks + m.name).join(','),
+    const bs = [JSON.stringify(model.edges), layoutSig, model.agents.map(a => a.id + a.status + a.fill + a.stale + a.opacity).join(','), model.machines.map(m => m.id + m.color + m.stale + m.staleText + m.breaks + m.name).join(','),
       JSON.stringify(LV), hov, sel, G && G.hub].join('|');
     if (bs !== baseSig) {
       baseSig = bs; drawBase();
       for (const id of ids) { const b = NB.get(id), a = model.byId[id]; if (b && a) b.setAttribute('aria-label', nodeLabel(a)); }
     }
-    if (laid || has('agents') || has('machines') || has('hosts') || has('ui')) renderSide(state);
+    if (model.selection || laid || has('agents') || has('machines') || has('hosts') || has('ui')) renderSide(state);
+    if (model.selection) for (const b of [...NB.values(), ...side.querySelectorAll('[data-go]')]) {
+      const a = model.byId[b.dataset.id || b.dataset.go];
+      if (a) b.style.opacity = String(ctx.reducedMotion?.() ? 1 : a.opacity);
+    }
     const fx = ctx.fx();
     if (laid || fx.length || fxDrawn) drawFx(fx);
   }
