@@ -36,7 +36,18 @@ The lead checks visually on the live dashboard with a small burst of agents befo
 
 ## Pass LG2: faster arrival (collector and server; security bar)
 
-To be briefed after LG1: process scan 15 s to 5 s by default, and the `/live` refresh and page poll brought in line, without raising collector CPU noticeably.
+Today a new agent process reaches the page through four 15-second steps in a row: the collector's process scan (`sample_interval` 15, `skill/scripts/collector.py` `DEFAULT_CONFIG`), the hub pull (every 3 s, unchanged), the dashboard's refresh (`EVERY = [15.0]` in `skill/scripts/live.py`, the Delta unit passes no `--every`) and the page's poll (`LIVE_MS = 15000` in `skill/assets/ops/js/feed.js`). A short-lived agent can live and die between scans.
+
+Files: `skill/scripts/collector.py`, `skill/scripts/live.py`, `skill/scripts/hub_store.py` only if freshness needs it, `skill/assets/ops/js/feed.js`, `skill/assets/ops/js/header.js` (its "every 15 s" text), their tests. No route, port, bind, Host or key change.
+
+1. Collector default `sample_interval` becomes **5** seconds. The configured bounds and validation stay; a machine whose config pins its own value keeps it. `vitals_interval` (10) and `adapter_interval` (2) are unchanged.
+2. Dashboard refresh default becomes **5** seconds (`EVERY`), still overridable with `--every`.
+3. Page `/live.json` poll becomes **5** seconds; the header text and any other user-visible "15 s" wording follow from one constant.
+4. Hub freshness and staleness keep working at the new rate: a host is not called stale or its sample not fresh merely because samples come faster, and a stopped collector still turns stale within the same bound as today (check `hub_store.snapshot` and the puller's interval use, and test the boundary).
+5. Machines without a collector fall back to the SSH probe in `snapshot.collect`; at 5 s that would run the probe three times as often. Keep the probe fallback at no more than once per 15 seconds per machine (reuse the last probe result in between), with a test.
+6. Collector cost: the process scan must not take longer than today per run; do not add work to it. Report how long one fixture scan takes before and after (no real probe).
+
+Failing tests first: the three defaults; header wording from the constant; freshness boundary at 5 s and the unchanged stale bound; probe fallback throttled to 15 s with reuse; a pinned `sample_interval` honoured.
 
 ## Pass LG3: hand-off traces (collector, hub and page; security bar)
 
