@@ -61,7 +61,8 @@ export function mount(el, ctx = {}) {
   el.classList.add('pg-telemetry');
   const motion = createMotion({ doc, win, reducedMotion: () => !!ctx.reducedMotion?.(), draw(time, reduced) {
     const canvas = el.querySelector('.pg-wave');
-    const size = canvasSize(canvas, canvas?.clientWidth || 480, canvas?.clientHeight || 110, ctx.dpr?.());
+    const box = canvas?.getBoundingClientRect?.();
+    const size = canvasSize(canvas, box?.width || canvas?.clientWidth || 480, box?.height || canvas?.clientHeight || 110, ctx.dpr?.());
     const m = telemetryModel(state, machine, now());
     if (size) drawWave(size.ctx, size.w, size.h, m.stale ? null : m.data.net, time, reduced);
   } });

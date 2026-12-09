@@ -1,17 +1,17 @@
 // Small SVG/canvas drawings, with explicit gaps and no external graphics dependency.
-import { esc } from './fmt.js';
+import { esc, hex } from './fmt.js';
 import { number, reading } from './telemetry-model.js';
 const f = n => Number(n).toFixed(2);
 export function ribbonSVG(lanes, now, gap = 20) {
-  const height = Math.max(140, lanes.length * 64 + 45);
-  let h = '<svg class="pg-ribbons" viewBox="0 0 760 ' + height + '" role="img" aria-label="Measured history over the last 60 seconds">';
+  let h = '<div class="pg-history" role="group" aria-label="Measured history over the last 60 seconds">';
   lanes.forEach((lane, i) => {
-    const y = 62 + i * 64, max = lane.max || Math.max(1, ...lane.points.map(p => p.value || 0));
-    const x = ts => 132 + (ts - now + 60) / 60 * 590;
+    const y = 52, max = lane.max || Math.max(1, ...lane.points.map(p => p.value || 0));
+    const x = ts => 8 + (ts - now + 60) / 60 * 590;
     const valueY = v => y - Math.min(1, v / max) * 40;
-    h += '<g class="pg-lane lane-' + (i % 4) + '"><text x="8" y="' + (y - 20) + '">' + esc(lane.label)
-      + '</text><text class="pg-axis" x="8" y="' + y + '">' + esc(lane.unit || '') + '</text>'
-      + '<path class="pg-floor" d="M132 ' + y + 'L722 ' + y + 'l18 -12H150Z"/>';
+    h += '<div class="pg-ribbon-row pg-lane lane-' + (i % 4) + '"><div class="pg-ribbon-label"><b>' + esc(lane.label)
+      + '</b><span>' + esc(lane.unit || '') + '</span></div><div class="pg-ribbon-plot">'
+      + '<svg class="pg-ribbons" viewBox="0 0 628 64" preserveAspectRatio="none" role="img" aria-label="' + esc(lane.label)
+      + '"><path class="pg-floor" d="M8 ' + y + 'L598 ' + y + 'l18 -12H26Z"/>';
     let groups = [], group = [], prior = null;
     for (const p of lane.points) {
       if (number(p.value) === null || (prior !== null && p.ts - prior > gap)) { if (group.length) groups.push(group); group = []; }
@@ -27,10 +27,9 @@ export function ribbonSVG(lanes, now, gap = 20) {
         + g.map(p => '<circle cx="' + f(x(p.ts)) + '" cy="' + f(valueY(p.value)) + '" r="2"><title>'
           + esc(lane.label + ': ' + reading(p.value, ' ' + (lane.unit || ''))) + '</title></circle>').join('') + '</g>';
     }
-    if (!groups.length) h += '<text class="pg-axis" x="360" y="' + (y - 10) + '">no readings</text>';
-    h += '</g>';
+    h += '</svg>' + (!groups.length ? '<span class="pg-ribbon-empty">no readings</span>' : '') + '</div></div>';
   });
-  return h + '<text class="pg-axis" x="132" y="' + (height - 6) + '">−60 s</text><text class="pg-axis" x="700" y="' + (height - 6) + '">now</text></svg>';
+  return h + '<div class="pg-time-axis"><span>−60 s</span><span>now</span></div></div>';
 }
 export function sceneNodes(nodes) {
   return nodes.map((m, i) => {
@@ -49,21 +48,46 @@ export function sceneWells(nodes, rect, width, height) {
 }
 export function sceneSVG(model, mode = 'both') {
   const nodes = sceneNodes(model.nodes);
-  let h = '<svg class="tn-scene" viewBox="0 0 800 420" role="img" aria-label="Router and configured machines: LAN lines and tailnet paths">';
+  let h = '<div class="tn-scene-wrap"><svg class="tn-scene" viewBox="0 0 800 420" role="img" aria-label="Router and configured machines: LAN lines and tailnet paths">';
+  const edge = (x, y, rx, ry, towardX, towardY) => {
+    const dx = towardX - x, dy = towardY - y, length = Math.hypot(dx / rx, dy / ry) || 1;
+    return f(x + dx / length) + ' ' + f(y + dy / length);
+  };
   for (const n of nodes) {
-    const x = n.x * 800, y = n.y * 420;
-    if (mode !== 'tailnet' && n.lan) h += '<path class="tn-lan" data-lan="' + esc(n.id) + '" d="M400 210L' + f(x) + ' ' + f(y) + '"/>';
-    if (mode !== 'lan' && n.path !== 'none') h += '<path class="tn-arc ' + n.path + '" d="M400 210Q'
-      + f((400 + x) / 2 + 36) + ' ' + f(Math.min(210, y) - 65) + ' ' + f(x) + ' ' + f(y) + '"/>';
+    const x = n.x * 800, y = n.y * 420 - 5;
+    if (mode !== 'tailnet' && n.lan) h += '<path class="tn-lan" data-lan="' + esc(n.id) + '" d="M'
+      + edge(400, 210, 48, 20, x, y) + 'L' + edge(x, y, 44, 34, 400, 210) + '"/>';
+    if (mode !== 'lan' && n.path !== 'none') {
+      const cx = (400 + x) / 2 + 36, cy = Math.min(210, y) - 65;
+      h += '<path class="tn-arc ' + n.path + '" d="M' + edge(400, 210, 48, 20, cx, cy) + 'Q'
+        + f(cx) + ' ' + f(cy) + ' ' + edge(x, y, 44, 34, cx, cy) + '"/>';
+    }
   }
   h += '<g class="tn-router" transform="translate(400 210)"><ellipse rx="48" ry="20"/><path d="M-22 0h44M-14 -5v-10M14 -5v-10"/>'
-    + '<text y="40" text-anchor="middle">ROUTER</text><text class="tn-caption" y="57" text-anchor="middle">'
-    + esc(reading(model.routerMs, ' ms')) + '</text></g>';
-  for (const n of nodes) h += '<g class="tn-machine ' + (n.peer?.online === false ? 'offline' : '') + '" transform="translate('
-    + f(n.x * 800) + ' ' + f(n.y * 420) + ')"><circle r="21"/><path d="M-10 -8h20v14h-20ZM-5 11h10M0 6v5"/>'
-    + '<text y="38" text-anchor="middle">' + esc(n.name || n.id) + '</text><text class="tn-caption" y="55" text-anchor="middle">'
-    + esc(n.peer?.online === false ? 'offline' : n.path === 'relay' ? n.peer.relay || 'relay' : n.path === 'direct' ? 'direct' : 'no path') + '</text></g>';
-  return h + '</svg>';
+    + '</g>';
+  for (const [i, n] of nodes.entries()) {
+    const color = hex(n.color, i);
+    h += '<g class="tn-machine ' + (n.peer?.online === false ? 'offline' : '') + '" transform="translate('
+      + f(n.x * 800) + ' ' + f(n.y * 420) + ')"><ellipse class="tn-ground" cy="21" rx="44" ry="14" fill="' + color + '"/>'
+      + '<polygon class="tn-block-left" points="-30,-18 0,-3 0,23 -30,8" stroke="' + color + '"/>'
+      + '<polygon class="tn-block-right" points="0,-3 30,-18 30,8 0,23" stroke="' + color + '"/>'
+      + '<polygon class="tn-block-top" points="0,-33 30,-18 0,-3 -30,-18" fill="' + color + '"/>'
+      + '<path class="tn-block-stripes" d="M-25 -10L-4 1M-25 -3L-4 8M-25 4L-4 15" stroke="' + color + '"/></g>';
+  }
+  const label = (x, y, name, caption, cls = '') => '<div class="tn-label ' + cls + '" data-label-x="' + f(x * 100)
+    + '" data-label-y="' + f(y * 100) + '"><b>' + esc(name) + '</b><span>' + esc(caption) + '</span></div>';
+  h += '</svg>' + label(.5, .5, 'ROUTER', reading(model.routerMs, ' ms'));
+  for (const n of nodes) h += label(n.x, n.y, n.name || n.id,
+    n.peer?.online === false ? 'offline' : n.path === 'relay' ? n.peer.relay || 'relay' : n.path === 'direct' ? 'direct' : 'no path',
+    n.y < .5 ? 'tn-label-above' : '');
+  return h + '</div>';
+}
+export function positionSceneLabels(root) {
+  // CSSOM keeps generated markup free of inline styles under the page's CSP.
+  for (const label of root.querySelectorAll('.tn-label')) {
+    label.style.setProperty('left', Number(label.getAttribute('data-label-x')) + '%');
+    label.style.setProperty('top', Number(label.getAttribute('data-label-y')) + '%');
+  }
 }
 export function animateScene(root, time, reduced) {
   for (const path of root.querySelectorAll('.tn-arc')) path.setAttribute('stroke-dashoffset', String(reduced ? 0 : -Math.floor(time * 8)));
@@ -71,26 +95,49 @@ export function animateScene(root, time, reduced) {
 // A projected, full-window mesh. Each well bends the same grid; motion adds ripples,
 // never changes the telemetry or implies traffic when no reading exists.
 export function fabricGrid(width, height, wells, time, reduced) {
-  const w = Math.max(1, width), h = Math.max(1, height), cols = 32, rows = 24;
+  const w = Math.max(1, width), h = Math.max(1, height), cols = 44, rows = 34;
   const point = (col, row) => {
-    const x = col / cols * w, y = row / rows * h;
-    let dy = 0;
-    for (const well of wells) {
-      const d = Math.hypot((x / w - well.x) * 1.2, y / h - well.y);
-      dy += 28 * Math.exp(-d * d * 90);
-      if (!reduced) dy += Math.sin(d * 55 - time * 1.6) * 3 * Math.exp(-d * 5);
-    }
-    return { x, y: y + dy };
+    let x = -30 + col / cols * (w + 60), y = -30 + row / rows * (h + 60), sag = 0, ripple = 0;
+    wells.forEach((well, i) => {
+      const mass = i === 0 ? 1 : .45, dx = well.x * w - x, dy = well.y * h - y;
+      const d2 = dx * dx + dy * dy, d = Math.sqrt(d2) + .001;
+      const pull = mass * 2400 / (d2 / 900 + 40);
+      x += dx / d * pull * .9; y += dy / d * pull * .9;
+      sag += mass * 46 / (1 + d2 / 5200);
+      if (!reduced) ripple += mass * Math.sin(d / 26 - time * 2.4) * Math.exp(-d / 260) * 3.2;
+    });
+    return { x, y: y + sag + ripple };
   };
   return [...Array.from({ length: rows + 1 }, (_, row) => Array.from({ length: cols + 1 }, (_, col) => point(col, row))),
     ...Array.from({ length: cols + 1 }, (_, col) => Array.from({ length: rows + 1 }, (_, row) => point(col, row)))];
 }
 export function drawFabric(ctx, width, height, wells, time, reduced) {
   ctx.clearRect(0, 0, width, height);
-  ctx.lineWidth = .7; ctx.strokeStyle = '#21b7d732';
-  for (const line of fabricGrid(width, height, wells, time, reduced)) {
-    ctx.beginPath(); line.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke();
+  const router = wells[0], lines = fabricGrid(width, height, wells, time, reduced);
+  ctx.save(); ctx.globalAlpha = 1;
+  if (router) {
+    ctx.save(); ctx.translate(router.x * width, router.y * height); ctx.scale(1, .6);
+    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 150);
+    glow.addColorStop(0, '#00e5ff38'); glow.addColorStop(1, '#00e5ff00');
+    ctx.fillStyle = glow; ctx.fillRect(-150, -150, 300, 300); ctx.restore();
   }
+  for (const [parity, color, alpha, stroke] of [[1, '#5b3bff', .38, .9], [0, '#00b8ff', .5, 1]]) {
+    ctx.lineWidth = stroke; ctx.strokeStyle = color; ctx.globalAlpha = alpha; ctx.beginPath();
+    lines.forEach((line, index) => {
+      // Rows and columns each alternate independently (there are 35 rows).
+      if ((index < 35 ? index : index - 35) % 2 !== parity) return;
+      line.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    });
+    ctx.stroke();
+  }
+  if (router && !reduced) {
+    ctx.strokeStyle = '#7ff2ff'; ctx.globalAlpha = .5; ctx.lineWidth = 1.2;
+    for (let k = 0; k < 3; k++) {
+      const radius = ((time * 26 + k * 70) % 210) + 12;
+      ctx.beginPath(); ctx.ellipse(router.x * width, router.y * height, radius, radius * .55, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+  ctx.restore();
 }
 export function drawWave(ctx, width, height, data, time, reduced) {
   ctx.clearRect(0, 0, width, height);
@@ -111,11 +158,13 @@ export function canvasSize(canvas, width, height, dpr = 1) {
   const ratio = Math.max(1, Math.min(1.5, dpr || 1));
   if (!canvas) return null;
   const ctx = canvas.getContext?.('2d'); if (!ctx) return null;
-  const w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height));
+  const w = Math.max(1, width), h = Math.max(1, height);
   if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
     canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
   }
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  // Use the actual rounded backing dimensions, so the CSS box maps each drawing
+  // unit back to one CSS pixel on both axes, including fractional layout sizes.
+  ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
   return { ctx, w, h };
 }
 // Timers, visibility and media changes share one 200 ms drawing gate. A reduced

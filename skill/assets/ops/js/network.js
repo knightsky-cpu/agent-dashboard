@@ -2,7 +2,7 @@ import { esc } from './fmt.js';
 import { patchHTML } from './patch-html.js';
 import { networkModel, number, rate, reading } from './telemetry-model.js';
 import { panel, row } from './telemetry.js';
-import { sceneSVG, sceneWells, ribbonSVG, animateScene, createMotion, canvasSize, drawFabric } from './telemetry-draw.js';
+import { sceneSVG, sceneWells, positionSceneLabels, ribbonSVG, animateScene, createMotion, canvasSize, drawFabric } from './telemetry-draw.js';
 const modes = ['lan', 'tailnet', 'both'];
 const bool = value => value === true ? 'yes' : value === false ? 'no' : '—';
 function trafficSVG(nodes) {
@@ -72,7 +72,7 @@ export function mount(el, ctx = {}) {
     const wells = sceneWells(networkModel(state, now()).nodes, rect, size.w, size.h);
     drawFabric(size.ctx, size.w, size.h, wells, time, reduced);
   } });
-  const render = () => { if (state) { patchHTML(el, networkHTML(state, mode, now())); motion.redraw(); } };
+  const render = () => { if (state) { patchHTML(el, networkHTML(state, mode, now())); positionSceneLabels(el); motion.redraw(); } };
   const click = e => {
     const b = e.target.closest('[data-network-mode]');
     if (!b || !el.contains(b) || !modes.includes(b.dataset.networkMode)) return;
