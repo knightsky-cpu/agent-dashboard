@@ -2921,3 +2921,48 @@ for (const dirty of ['machines', 'hosts', 'ui']) test(`LG1b ${dirty} refresh bet
   };
   assert.deepEqual(run(true), run(false), 'refresh does not restart or reset id-derived motion');
 });
+
+test('LG1c reduced-motion fade schedules only its end without repeated dock renders', t => {
+  const x = setup({ docked: true, reduced: true }); t.after(() => x.handle.destroy());
+  let renders = 0;
+  x.ctx.setGraphSelection = () => { renders++; };
+  x.s.machines[0].agents[0].status = 'idle'; x.render();
+  x.tick(60000);
+  const before = renders;
+  for (let i = 0; i < 99; i++) x.tick(10);
+  assert.equal(renders, before, 'no dock render before the fade-end deadline');
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 1);
+  x.tick(10);
+  assert.equal(renders, before + 1);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 0);
+});
+
+test('LG1c a mounted fade-in advances on the page clock without data or refresh', t => {
+  const x = setup({ docked: true, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents = [x.s.machines[0].agents[0]]; x.s.machines[0].unrecorded = [];
+  x.render();
+  assert.equal(Number(x.q('.hv-node').style.opacity), 0);
+  x.tick(500);
+  assert.equal(Number(x.q('.hv-node').style.opacity), .5);
+  x.tick(500);
+  assert.equal(Number(x.q('.hv-node').style.opacity), 1);
+});
+
+test('LG1c reduced-motion list rows stay fully visible during entry and exit fades', t => {
+  const x = setup({ docked: true, initialRender: false, reduced: true }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents = [x.s.machines[0].agents[0]]; x.s.machines[0].unrecorded = [];
+  x.render();
+  assert.equal(Number(x.q('.hv-node').style.opacity), 1, 'entering row is immediately visible');
+  x.s.machines[0].agents[0].status = 'idle'; x.render();
+  x.tick(60000); x.tick(500); x.render();
+  assert.equal(Number(x.q('.hv-node').style.opacity), 1, 'leaving row stays visible until removal');
+  x.tick(500);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 0);
+});
+
+test('LG1c halo phase varies by id even at clock zero where period has no effect', () => {
+  const a = holo.haloFor({ id: 'lane-1', active: true }, 0);
+  const b = holo.haloFor({ id: 'lane-2', active: true }, 0);
+  assert.notDeepEqual(a, b, 'independent starting phases, not just different periods');
+  assert.deepEqual(holo.haloFor({ id: 'lane-1', active: true }, 0), a);
+});

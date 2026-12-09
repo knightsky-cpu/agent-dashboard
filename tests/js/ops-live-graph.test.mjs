@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { graphModel } from '../../skill/assets/ops/js/dock.js';
 import { layoutHolo } from '../../skill/assets/ops/js/holo-layout.js';
 import { matchProcs } from '../../skill/assets/ops/js/match.js';
@@ -125,6 +127,7 @@ test('LG1 a busy status outlasting an event starts its idle grace at the status 
   event(s);
   const first = live(s);
   s.machines[0].agents[0].status = 'idle';
+  s.hosts.alpha.sample.procs[0].act = 'idle';
   let next = live(s, NOW + 100000, first.selection);
   next = live(s, NOW + 159000, next.selection);
   assert.equal(next.agents.length, 1);
@@ -147,5 +150,164 @@ test('LG1b Holo carries selector activity separately from status and fade phase'
   assert.equal(scene.nodes[0].active, true, 'recent event makes an idle-status node twinkle');
   const next = live(s, NOW + 60000, first.selection);
   assert.equal(layoutHolo(s, NOW + 60000, scene, { selection: next.selection }).nodes[0].active, false,
-    'retained idle grace is drawn without twinkling');
+    'the event deadline ends twinkling');
+});
+
+test('LG1c prefix-derived busy status cannot activate a recorded idle graph node', () => {
+  const ps = Array.from({ length: 5 }, (_, i) => proc('lab-term-story-' + (i + 1), 40 + i));
+  const s = freeze(state([record('lab', 'busy', { record: 'idle', procs: ps })], ps));
+  const model = live(s);
+  assert.equal(model.agents.length, 5);
+  assert.ok(model.agents.every(a => a.inferred));
+  assert.equal(graphModel(s).agents[0].status, 'busy', 'legacy cards keep the store status');
+});
+
+for (const [recorded, inherited, acts, want] of [
+  ['idle', 'busy', ['idle'], 'idle'],
+  ['idle', 'idle', ['busy'], 'busy'],
+  ['review', 'idle', ['busy'], 'review'],
+  ['review', 'busy', ['wait', 'idle'], 'wait'],
+  ['wait', 'busy', ['idle'], 'wait'],
+  ['review', 'busy', ['idle'], 'idle'],
+  ['review', 'busy', [null], 'review'],
+  ['idle', 'idle', [null], 'busy'],
+]) test(`LG1c exact groups use liveStatus precedence: ${recorded}/${inherited}/${acts}`, () => {
+  const s = state([record('lane-1', inherited, { record: recorded })], acts.map((act, i) => proc('lane-1', 40 + i, act)));
+  const model = live(s);
+  const node = Object.values(model.selection.byId)[0];
+  if (['busy', 'wait', 'review'].includes(want)) assert.equal(node?.status, want);
+  else assert.equal(node, undefined, 'inactive exact group does not appear on load');
+});
+
+test('LG1c no exact groups use recorded status, including excluded and unavailable processes', () => {
+  for (const extra of [{}, { match: false }]) {
+    const s = state([record('lane-1', 'idle', { record: 'review', ...extra })]);
+    assert.equal(live(s).agents[0]?.status, 'review');
+  }
+});
+
+test('LG1c graph-exact status agrees with the store liveStatus rule across kinds and activity', () => {
+  // The existing status tests use this same server-generated module source.
+  const template = readFileSync(new URL('../../skill/assets/template.html', import.meta.url), 'utf8');
+  const begin = '// @pure:status begin', end = '// @pure:status end';
+  const { liveStatus } = vm.runInNewContext(template.slice(template.indexOf(begin) + begin.length, template.indexOf(end))
+    + '\n;({ liveStatus })', { LIVE: true });
+  for (const kind of ['codex', 'build', 'agy']) for (const recorded of ['busy', 'review', 'wait', 'idle', 'off', 'check']) {
+    for (const acts of [[null], ['busy'], ['idle'], ['wait'], ['wait', 'busy'], ['idle', 'wait']]) {
+      const ps = acts.map((act, i) => proc('lane-1', 42 + i, act));
+      const s = state([record('lane-1', 'check', { record: recorded, kind, badge: { text: 'check' } })], ps);
+      event(s);
+      const model = live(s), want = liveStatus({ kind, status: recorded }, ps, true);
+      assert.equal(model.agents[0]?.status, want, JSON.stringify({ kind, recorded, acts }));
+      assert.equal(model.agents[0]?.statusLabel, want === 'review' ? 'in review' : want === 'wait' ? 'waiting' : want === 'off' ? 'not running' : want);
+    }
+  }
+});
+
+test('LG1c event-only activity fades at event plus 60 seconds without a second grace', () => {
+  const s = state([record('lab', 'idle')], [proc('lab', 42, 'idle')]); event(s);
+  let model = live(s);
+  model = live(s, NOW + 59999, model.selection);
+  assert.equal(Object.values(model.selection.byId)[0].active, true);
+  assert.equal(model.agents[0].phase, 'steady');
+  model = live(s, NOW + 60000, model.selection);
+  assert.equal(model.agents[0].phase, 'leaving');
+  assert.equal(model.agents[0].opacity, 1);
+  model = live(s, NOW + 60500, model.selection);
+  assert.equal(model.agents[0].opacity, .5);
+  model = live(s, NOW + 61000, model.selection);
+  assert.equal(model.agents.length, 0);
+  assert.equal(Object.keys(model.selection.byId).length, 0);
+});
+
+test('LG1c overlapping status and event grace ends 60 seconds after the later activity', () => {
+  const s = state([record('lab')], [proc('lab', 42)]);
+  let model = live(s);
+  s.machines[0].agents[0].status = 'idle'; s.hosts.alpha.sample.procs[0].act = 'idle';
+  model = live(s, NOW + 2000, model.selection);
+  event(s, { ts: (NOW + 30000) / 1000 });
+  s.pulses[0].at = NOW + 30000;
+  model = live(s, NOW + 30000, model.selection);
+  model = live(s, NOW + 90000, model.selection);
+  assert.equal(model.agents[0].phase, 'leaving');
+});
+
+test('LG1c an event deadline still stops twinkling before a later status-grace deadline', () => {
+  const s = state([record('lab')], [proc('lab', 42)]); event(s);
+  let model = live(s);
+  model = live(s, NOW + 2000, model.selection);
+  s.machines[0].agents[0].status = 'idle'; s.hosts.alpha.sample.procs[0].act = 'idle';
+  model = live(s, NOW + 30000, model.selection);
+  assert.equal(model.selection.nextAt, NOW + 60000, 'event expiry needs a clock tick even during status grace');
+  model = live(s, NOW + 60000, model.selection);
+  assert.equal(Object.values(model.selection.byId)[0].active, false);
+  assert.equal(model.agents[0].phase, 'steady');
+  assert.equal(model.selection.nextAt, NOW + 90000);
+});
+
+for (const source of ['status', 'event']) test(`LG1c ${source} returning mid-fade reverses from current opacity`, () => {
+  const s = state([record('lab')], [proc('lab', 42)]);
+  let model = live(s);
+  s.machines[0].agents[0].status = 'idle'; s.hosts.alpha.sample.procs[0].act = 'idle';
+  model = live(s, NOW + 2000, model.selection);
+  model = live(s, NOW + 62500, model.selection);
+  assert.equal(model.agents[0].opacity, .5);
+  if (source === 'status') {
+    s.machines[0].agents[0].status = 'busy'; s.hosts.alpha.sample.procs[0].act = 'busy';
+  } else {
+    event(s, { ts: (NOW + 62600) / 1000 }); s.pulses[0].at = NOW + 62600;
+  }
+  // No render at the intervening 100 ms: reversal uses current fade opacity.
+  model = live(s, NOW + 62600, model.selection);
+  assert.equal(model.agents[0].phase, 'entering');
+  assert.ok(Math.abs(model.agents[0].opacity - .4) < 1e-9, 'no dip or jump at reversal');
+  model = live(s, NOW + 62900, model.selection);
+  assert.ok(Math.abs(model.agents[0].opacity - .7) < 1e-9);
+  model = live(s, NOW + 63200, model.selection);
+  assert.equal(model.agents[0].phase, 'steady');
+  assert.equal(model.agents[0].opacity, 1);
+});
+
+test('LG1c leaving nextAt points to the fade end, never an expired deadline', () => {
+  const s = state([record('lab')]);
+  let model = live(s);
+  s.machines[0].agents[0].status = 'idle';
+  model = live(s, NOW + 2000, model.selection);
+  model = live(s, NOW + 62000, model.selection);
+  assert.equal(model.selection.nextAt, NOW + 63000);
+  model = live(s, NOW + 62500, model.selection);
+  assert.equal(model.selection.nextAt, NOW + 63000);
+});
+
+test('LG1c hook-to-process Holo slot carry preserves a displaced slot among multiple nodes', () => {
+  const s = state([record('other', 'busy', { id: 'other' })]);
+  s.hookAgents['hook-1'] = { key: 'hook-1', hostId: 'source-1', harness: 'codex', pid: 42, firstId: 1, wait: true };
+  event(s, { key: 'hook-1', kind: 'tool.start' });
+  let model = live(s), scene = layoutHolo(s, NOW, null, { selection: model.selection });
+  const preferred = scene.byId['hook-1'].slot;
+  let collider;
+  for (let i = 0; i < 10000 && !collider; i++) {
+    const a = record('collision', 'busy', { id: '!collision-' + i });
+    const probe = layoutHolo(state([a]), NOW);
+    if (probe.nodes[0].slot === preferred) collider = a;
+  }
+  assert.ok(collider, 'invented collision found');
+  s.machines[0].agents.push(collider);
+  model = live(s);
+  scene = layoutHolo(s, NOW, null, { selection: model.selection });
+  const displaced = scene.byId['hook-1'].slot;
+  assert.notEqual(displaced, preferred, 'hook actually occupies a displaced slot');
+  // Let the collider depart before the hook is renamed by the process scan.
+  s.machines[0].agents.pop();
+  for (const dt of [2000, 63000]) {
+    model = live(s, NOW + dt, model.selection);
+    scene = layoutHolo(s, NOW + dt, scene, { selection: model.selection });
+  }
+  assert.equal(scene.nodes.length, 2);
+  s.hosts.alpha.sample.procs = [proc('writer', 42)];
+  model = live(s, NOW + 64000, model.selection);
+  scene = layoutHolo(s, NOW + 64000, scene, { selection: model.selection });
+  assert.equal(scene.nodes.length, 2);
+  assert.equal(scene.byId['hook-1'].name, 'writer');
+  assert.equal(scene.byId['hook-1'].slot, displaced, 'identity join preserves its actual slot');
 });

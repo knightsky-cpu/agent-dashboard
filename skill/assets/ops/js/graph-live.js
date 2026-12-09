@@ -11,6 +11,18 @@ const sameNode = (prior, a) => prior?.machine === a.machine
 const statuses = new Set(['busy', 'wait', 'review', 'idle', 'off', 'check']);
 const IDLE = 60000, FADE = 1000;
 
+// The liveStatus precedence, applied only to this graph's exact groups. With no
+// group the graph uses the record, never the store's prefix-derived status.
+function graphStatus(a, procs) {
+  const recorded = Object.hasOwn(a, 'record') ? a.record : a.status;
+  if (!procs.length) return recorded;
+  const acts = procs.map(p => p.act);
+  if (acts.includes('busy')) return recorded === 'review' ? 'review' : 'busy';
+  if (acts.includes('wait')) return 'wait';
+  if (acts.includes('idle')) return recorded === 'wait' ? 'wait' : 'idle';
+  return a.kind === 'codex' ? recorded === 'review' ? 'review' : 'busy' : recorded;
+}
+
 function groups(state) {
   return list(state?.machines).filter(m => m && typeof m.id === 'string').map(m => {
     const sample = own(state?.hosts, m.id)?.sample;
@@ -22,7 +34,8 @@ function groups(state) {
       const keys = a.match === false ? [] : [...list(a.match), ...(typeof a.match === 'string' ? [a.match] : []), a.name].map(norm).filter(k => k.length >= 3);
       const mine = procs.filter(p => left.has(p) && keys.includes(norm(p.label)));
       mine.forEach(p => left.delete(p));
-      return { ...a, procs: mine };
+      const status = graphStatus(a, mine);
+      return { ...a, procs: mine, status, badge: status === a.status ? a.badge : null };
     });
     const unrecorded = [...left].map(p => ({ name: String(p.label || ''), tool: p.tool, proc: p,
       status: statuses.has(p.act) ? p.act : null, provenance: 'inferred' }));
@@ -89,18 +102,24 @@ export function selectGraph(state, now, previous = null) {
     const prior = sameNode(priorNode, a) ? priorNode : null;
     const lastObserved = observed?.lastObserved ?? null;
     const eventActive = lastObserved !== null && now - lastObserved < IDLE;
-    const active = activeStatus(a.status) || eventActive;
+    const statusActive = activeStatus(a.status);
+    const active = statusActive || eventActive;
     if (!prior && !active) continue;
-    const idleSince = active ? null : prior.idleSince ?? (prior.eventActive && !activeStatus(prior.status) ? prior.lastObserved + IDLE : now);
-    const leavingAt = idleSince === null ? Infinity : idleSince + IDLE;
+    // Status grace starts when the status stops, even while events are active.
+    // Events supply their own deadline; they never start another idle grace.
+    const idleSince = statusActive ? null : prior?.idleSince ?? (activeStatus(prior?.status) ? now : null);
+    const leavingAt = statusActive ? Infinity : Math.max(idleSince === null ? -Infinity : idleSince + IDLE,
+      lastObserved === null ? -Infinity : lastObserved + IDLE);
     if (now >= leavingAt + FADE) continue;
-    const born = !prior || (active && prior.phase === 'leaving') ? now : prior.born;
+    const returning = active && prior?.phase === 'leaving';
+    const currentOpacity = returning ? Math.max(0, 1 - (now - prior.leavingAt) / FADE) : 0;
+    const born = !prior ? now : returning ? now - currentOpacity * FADE : prior.born;
     const phase = now >= leavingAt ? 'leaving' : now < born + FADE ? 'entering' : 'steady';
     const opacity = phase === 'leaving' ? 1 - (now - leavingAt) / FADE : Math.min(1, Math.max(0, (now - born) / FADE));
-    Object.assign(a, observed, { id: a.id, lastObserved, active, eventActive, idleSince, born, phase, opacity });
+    Object.assign(a, observed, { id: a.id, lastObserved, active, eventActive, idleSince, leavingAt, born, phase, opacity });
     byId[a.id] = a;
     fading ||= phase !== 'steady';
-    nextAt = Math.min(nextAt, activeStatus(a.status) ? Infinity : eventActive ? lastObserved + IDLE : leavingAt,
+    nextAt = Math.min(nextAt, phase === 'leaving' ? leavingAt + FADE : eventActive && !statusActive ? lastObserved + IDLE : leavingAt,
       phase === 'entering' ? born + FADE : phase === 'leaving' ? leavingAt + FADE : Infinity);
   }
   for (const m of machines) for (const key of ['agents', 'unrecorded']) m[key] = m[key].filter(a => byId[a.id] === a);
