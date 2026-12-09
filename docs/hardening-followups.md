@@ -384,3 +384,9 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
   - F3: FC2d made `ClaudeHooks._drain` rewind only on `OSError`, so `RuntimeError("spool damaged")` skips unwritten inbox lines; rewind on every failure to write the spool, skip only privacy or validity refusals.
 - **Review 200 minor findings:** F4 the "hidden" branch placeholder is not itself checked against user names; F5 Turkish dotted capital I and other invisible format characters outside the five-codepoint list; F6 surviving mutant M23 (version filtered before slicing); F7 surviving mutants M13 and M14 (two-letter TLD boundary, leading-dot offset in `_has_email`); F8 non-string dictionary keys, `inbox_refused` unvalidated in state, `_command_target` edge.
 - **Review 199 and 197 minor findings not closed by FC2b to FC2d:** cross-script lookalikes (out of scope by design); review 197 F8 nits (`_privacy_data` tuple branch, empty user name, parent tool inheritance, makedirs intermediate modes under umask 0).
+
+## Phone card stacks into the machine columns, PG7 (`skill/assets/ops/**`; page-only bar)
+
+- **Lead review (Claude), PASS on 5368474.** Phone presence cards take the next first-seen place in the machine columns instead of an extra column that wrapped to a new row (owner report, Duo unfolded portrait).
+- **PG7-F1 (by design):** a lab machine first seen after a phone is placed after it, so in one column a new lab card can sit below the phone until the page reloads.
+- **PG7-F2 (nit):** the PH2 geometry test now compares the phone's column with itself; the guard against old `.presence-column` CSS covers the real risk.
