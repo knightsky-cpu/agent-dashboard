@@ -41,11 +41,11 @@ class HubTailnetTests(unittest.TestCase):
         stop = threading.Event()
         original = feed.tick
         ticks, waits = [], []
-        def tick(now):
+        def tick(now, stop=None):
             ticks.append(now)
             if len(ticks) == 1:
                 raise ValueError("invented failure")
-            original(now)
+            original(now, stop=stop)
         def wait(delay):
             waits.append(delay)
             if len(waits) == 2:
@@ -100,7 +100,7 @@ class HubTailnetTests(unittest.TestCase):
             if worker is not None:
                 worker.join(3)
         self.assertFalse(thread.is_alive())
-        self.assertIsNotNone(feed.snapshot())
+        self.assertIsNone(feed.snapshot())
 
     def test_refresh_publishes_cached_tailnet_preserves_config_and_never_runs_cli(self):
         feed = tailnet.Feed([], runner=mock.Mock(return_value=b'{"Peer":{}}'))
@@ -131,7 +131,7 @@ class HubTailnetTests(unittest.TestCase):
             workers.append(threading.current_thread())
             stops.append(stop)
             original(stop)
-        def tick(now):
+        def tick(now, stop=None):
             if threading.current_thread() is workers[0]:
                 first_entered.set()
                 if not release_first.wait(3):
@@ -167,6 +167,103 @@ class HubTailnetTests(unittest.TestCase):
             for thread in workers:
                 thread.join(3)
         self.assertTrue(all(not thread.is_alive() for thread in workers))
+
+    def test_real_feed_skips_overlapping_run_and_stopped_run_cannot_publish(self):
+        for failure in (True, False):
+            with self.subTest(status_failure=failure):
+                entered, release = threading.Event(), threading.Event()
+                stop1, stop2 = threading.Event(), threading.Event()
+                calls, errors = [], []
+                snapshots, snapshot_done = [], threading.Event()
+                clock = [2000]
+                def reader(argv, **kwargs):
+                    calls.append((threading.current_thread(), argv[1:]))
+                    if threading.current_thread() is first:
+                        if argv[1:] == ["serve", "status", "--json"]:
+                            entered.set()
+                            if not release.wait(3):
+                                raise TimeoutError("invented blocked serve")
+                            return b'{"AllowFunnel":{}}'
+                    elif argv[1:] == ["status", "--json"] and failure:
+                        raise TimeoutError("invented status failure")
+                    elif argv[1:] == ["serve", "status", "--json"]:
+                        return b'{"AllowFunnel":{"alpha.example.test:443":true}}'
+                    return b'{"Peer":{}}'
+                puller = hub_pull.Puller(mock.Mock(), [], mock.Mock(), clock=lambda: clock[0])
+                feed = tailnet.Feed([], reader)
+                puller.tailnet = feed
+                def worker(stop):
+                    try:
+                        puller._tailnet_worker(stop)
+                    except BaseException as error:
+                        errors.append(error)
+                first = threading.Thread(target=worker, args=(stop1,))
+                second = threading.Thread(target=worker, args=(stop2,))
+                def snapshot():
+                    snapshots.append(feed.snapshot())
+                    snapshot_done.set()
+                observer = threading.Thread(target=snapshot)
+                try:
+                    with mock.patch.object(stop2, "wait", side_effect=lambda _: stop2.set()):
+                        first.start()
+                        self.assertTrue(entered.wait(1))
+                        before_due = dict(feed.due)
+                        before_calls = list(calls)
+                        stop1.set()
+                        clock[0] = 2065
+                        second.start()
+                        second.join(1)
+                        self.assertFalse(second.is_alive(), "overlap queued behind the old tick")
+                        self.assertEqual(calls, before_calls, "overlap invoked a concurrent CLI read")
+                        self.assertEqual(feed.due, before_due, "skipped tick mutated timers")
+                        observer.start()
+                        self.assertTrue(snapshot_done.wait(1), "snapshot waited for blocked CLI")
+                        self.assertEqual(snapshots, [None])
+                finally:
+                    stop1.set()
+                    stop2.set()
+                    release.set()
+                    first.join(3)
+                    if second.ident is not None:
+                        second.join(3)
+                    if observer.ident is not None:
+                        observer.join(3)
+                self.assertFalse(first.is_alive())
+                self.assertFalse(observer.is_alive())
+                self.assertEqual(errors, [])
+                self.assertIsNone(feed.snapshot(), "stopped worker published its old safe reading")
+                feed.tick(2070)
+                if failure:
+                    self.assertIsNone(feed.snapshot())
+                else:
+                    self.assertEqual(feed.snapshot()["at"], 2070)
+                    self.assertFalse(feed.snapshot()["funnel_off"])
+                    self.assertFalse(feed.snapshot()["serve_tailnet_only"])
+
+    def test_stopped_worker_preserves_snapshot_on_success_and_failure_paths(self):
+        for command, failure in (("status", False), ("status", True),
+                                 ("netcheck", False), ("serve", False), ("ping", False)):
+            with self.subTest(command=command, failure=failure):
+                stop = threading.Event()
+                armed = [False]
+                def reader(argv, **kwargs):
+                    if armed[0] and argv[1] == command:
+                        stop.set()
+                        if failure:
+                            raise TimeoutError("invented stopped status failure")
+                    if argv[1] == "status":
+                        return (b'{"Peer":{"a":{"HostName":"alpha","Online":true,'
+                                b'"TailscaleIPs":["192.0.2.1"]}}}')
+                    return b'{}'
+                feed = tailnet.Feed([self.machine], reader)
+                feed.tick(2000)
+                before = feed.snapshot()
+                armed[0] = True
+                puller = hub_pull.Puller(mock.Mock(), [], mock.Mock(), clock=lambda: 2300)
+                puller.tailnet = feed
+                puller._tailnet_worker(stop)
+                self.assertTrue(stop.is_set())
+                self.assertEqual(feed.snapshot(), before, "stopped tick changed the published snapshot")
 
     def test_refresh_without_hub_has_null_tailnet(self):
         for network in (None, {"label": "synthetic"}):

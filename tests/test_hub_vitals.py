@@ -69,8 +69,8 @@ class HubVitalsTests(unittest.TestCase):
                     {"fans_rpm": [1] * 9}, {"fans_rpm": [2.5]}],
                "gpu": [{"kind": "private"}, {"util_pct": 2.5}, {"util_pct": 101}],
                "power": [{"source": "private"}, {"w": -1}],
-               "battery": [{"pct": 101}, {"charging": 1}], "gw_ms": [-1, "private"],
-               "uptime_s": [-1, 2.5, True], "load": [[1, 2], [1, 2, "private"], [-1, 0, 0]],
+               "battery": [{"pct": -1}, {"pct": 101}, {"charging": 1}], "gw_ms": [-1, "private"],
+               "uptime_s": [-1, 2.5, True], "load": [[1, 2], [1, 2, 3, 4], [1, 2, "private"], [-1, 0, 0]],
                "unknown": ["private"]}
         for group, fields in (("mem", ("used", "total", "swap_used", "swap_total")),
                               ("disk", ("used", "total", "read_bps", "write_bps")),
@@ -241,6 +241,15 @@ class HubVitalsTests(unittest.TestCase):
         series = self.store.snapshot(1010, 3)["hosts"]["alpha"]["vitals"]
         self.assertEqual(len(series), 1)
         self.assertEqual(series[0]["epoch"], "b" * 32)
+
+    def test_returning_epoch_vitals_cannot_collide_with_durable_event(self):
+        self.assertEqual(self.ingest({}, kind="heartbeat")[:2], (1, 0))
+        self.assertEqual(self.ingest({}, epoch="b" * 32, since=0)[:2], (1, 0))
+        self.assertEqual(self.ingest(reading(), epoch="a" * 32, since=0)[:2], (0, 0))
+        self.assertEqual(self.store.snapshot(1010, 3)["hosts"]["alpha"]["vitals"], [])
+        stored = [event for event in self.store.events_since(0, 100)
+                  if event["epoch"] == "a" * 32 and event["host_seq"] == 1]
+        self.assertEqual([event["kind"] for event in stored], ["heartbeat"])
 
 
 if __name__ == "__main__":

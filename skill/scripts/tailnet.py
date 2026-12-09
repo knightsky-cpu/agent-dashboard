@@ -116,6 +116,7 @@ class Feed:
         self.funnel_off = self.serve_only = False
         self.value = None
         self.lock = threading.Lock()
+        self.tick_lock = threading.Lock()
 
     def snapshot(self):
         with self.lock:
@@ -149,7 +150,12 @@ class Feed:
             if len(value.lstrip("-")) > 20:
                 raise ValueError("tailnet integer limit")
             return int(value)
-        value = json.loads(self._run(args), parse_constant=finite, parse_int=integer)
+        def decimal(value):
+            number = float(value)
+            if not math.isfinite(number):
+                finite(value)
+            return number
+        value = json.loads(self._run(args), parse_constant=finite, parse_int=integer, parse_float=decimal)
         if not isinstance(value, dict):
             raise ValueError("tailnet object required")
         return value
@@ -317,14 +323,34 @@ class Feed:
                         break
             if label not in warnings:
                 warnings.append(label)
-            if len(warnings) == 8:
+            if len(warnings) == 4:
                 break
         health = warnings
         return {"at": now, "funnel_off": self.funnel_off, "serve_tailnet_only": self.serve_only,
                 "health": health, "netcheck": copy.deepcopy(self.netcheck), "peers": rows}
 
-    def tick(self, now):
-        """One bounded, sequential poll on the dedicated timer thread."""
+    def tick(self, now, stop=None):
+        """Skip overlapping polls, keeping snapshot readers independent of CLI work."""
+        if not self.tick_lock.acquire(blocking=False):
+            return
+        try:
+            if stop is not None and stop.is_set():
+                return
+            try:
+                self._tick(now, stop)
+            finally:
+                if stop is not None and stop.is_set():
+                    # An abandoned poll must not seed the next run's safety
+                    # flags, timers, rates or cached measurements.
+                    self.due = dict.fromkeys(self.due, 0)
+                    self.funnel_off = self.serve_only = False
+                    self.counters = {}
+                    self.latencies = {}
+                    self.netcheck = {"udp": None, "nat": "unknown", "relays": []}
+        finally:
+            self.tick_lock.release()
+
+    def _tick(self, now, stop):
         if now < self.due["status"]:
             return
         self.due["status"] = now + 5
@@ -334,7 +360,8 @@ class Feed:
             matches = self._matches(status)
         except (OSError, subprocess.SubprocessError, ValueError, UnicodeError, RecursionError):
             with self.lock:
-                self.value = None
+                if stop is None or not stop.is_set():
+                    self.value = None
             self.counters = {}
             self.latencies = {}
             self.netcheck = {"udp": None, "nat": "unknown", "relays": []}
@@ -366,4 +393,5 @@ class Feed:
         value = self._build(status, matches, now)
         self._prune_labels(now, matches)
         with self.lock:
-            self.value = value
+            if stop is None or not stop.is_set():
+                self.value = value

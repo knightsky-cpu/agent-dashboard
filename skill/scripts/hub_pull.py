@@ -211,7 +211,7 @@ class Puller:
         # to HTTP readers under its lock; collector cadence never waits for CLI.
         while not stop.is_set():
             try:
-                self.tailnet.tick(self.clock())
+                self.tailnet.tick(self.clock(), stop=stop)
             except Exception:
                 pass
             stop.wait(0.5)
