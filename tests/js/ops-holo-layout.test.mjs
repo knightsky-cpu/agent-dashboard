@@ -829,3 +829,77 @@ test('LH3f direct layout stale freeze carries its clock as well as its distance'
   assert.equal(resumed.nodes[0].distance, prior.nodes[0].distance);
   assert.equal(resumed.nodes[0].ageClock, NOW + 60000, 'clock must describe the frozen distance');
 });
+
+test('LG4 lab core is a separate gold anchor with no pickable or counted identity', () => {
+  const s = state([agent('lane-1')]);
+  s.machines[0].color = '#ffd27a';
+  const result = scene(s);
+  assert.deepEqual(result.core, { position: [0, 0, 0], color: '#ffd27a', name: 'Lab core' });
+  assert.ok(result.clusters.every(m => m.color.toLowerCase() !== result.core.color));
+  assert.equal(result.nodes.length, 1);
+  assert.equal(result.clusters.length, 1);
+  assert.ok(!Object.values(result.byId).includes(result.core));
+  assert.ok(!Object.values(result.byMachine).includes(result.core));
+});
+
+test('LG4 orbital time moves evenly spaced machines and id-stable moons, preserving plotting channels', () => {
+  const s = state([agent('inner', 'plan'), agent('outer', 'review')]);
+  s.machines.push(machine('beta'));
+  observe(s, 1, 'inner', NOW / 1000);
+  observe(s, 2, 'outer', (NOW - 300000) / 1000);
+  const a = holo.layoutHolo(s, NOW, null, { orbitTime: 0 });
+  const b = holo.layoutHolo(s, NOW, a, { orbitTime: 22500 });
+  const c = holo.layoutHolo(s, NOW, b, { orbitTime: 22500 });
+  assert.ok(Math.abs(b.clusters[0].centre[0] - 330) < 1e-8);
+  assert.ok(Math.abs(b.clusters[0].centre[2]) < 1e-8);
+  assert.ok(Math.abs(b.clusters[0].centre[0] + b.clusters[1].centre[0]) < 1e-8);
+  for (const n of a.nodes) {
+    const next = b.byId[n.id];
+    assert.equal(next.position[1], n.position[1]);
+    assert.equal(next.distance, n.distance);
+    assert.equal(next.size, n.size);
+    assert.equal(next.slot, n.slot);
+    assert.deepEqual(c.byId[n.id].position, next.position, 'refresh preserves phase');
+    assert.ok(Math.abs(Math.hypot(next.position[0] - b.clusters[0].centre[0], next.position[2] - b.clusters[0].centre[2]) - n.distance) < 1e-8);
+  }
+  const short = holo.layoutHolo(s, NOW, a, { orbitTime: 100 });
+  const delta = n => {
+    const p = short.byId[n.id].position, m = short.clusters[0].centre;
+    return ((Math.atan2(p[2] - m[2], p[0] - m[0]) - n.slot + Math.PI * 4) % (Math.PI * 2));
+  };
+  assert.ok(delta(a.nodes[0]) > delta(a.nodes[1]), 'inner moons move faster');
+  const reordered = structuredClone(s); reordered.machines[0].agents.reverse();
+  const d = holo.layoutHolo(reordered, NOW, b, { orbitTime: 22500 });
+  for (const n of b.nodes) assert.deepEqual(d.byId[n.id].position, n.position);
+  const revolution = holo.layoutHolo(s, NOW, null, { orbitTime: 90000 });
+  a.clusters.forEach((m, i) => m.centre.forEach((v, k) => assert.ok(Math.abs(revolution.clusters[i].centre[k] - v) < 1e-8)));
+});
+
+test('LG4 radial ageing and refresh preserve the accumulated moon angle', () => {
+  const s = state([agent('lane-1')]); observe(s, 1, 'lane-1', NOW / 1000);
+  const a = holo.layoutHolo(s, NOW, null, { orbitTime: 1200 });
+  const b = holo.layoutHolo(s, NOW + 10000, a, { orbitTime: 1200 });
+  assert.equal(b.nodes[0].orbitAngle, a.nodes[0].orbitAngle, 'radial channel changes do not reset phase');
+  assert.ok(b.nodes[0].distance > a.nodes[0].distance);
+  const c = holo.layoutHolo(s, NOW + 10000, b, { resetEvidence: true, orbitTime: 1200 });
+  assert.equal(c.nodes[0].orbitAngle, b.nodes[0].orbitAngle, 'evidence epochs do not reset motion');
+});
+
+test('LG4 painter geometry updates comet and trace endpoints including core fallbacks each frame', () => {
+  const s = state([agent('lane-1')]); observe(s, 1, 'lane-1', NOW / 1000);
+  const a = holo.layoutHolo(s, NOW);
+  const id = a.nodes[0].id;
+  a.traces = [
+    { fromMachine: 'alpha', machine: 'alpha', fromNode: null, node: id },
+    { fromMachine: 'alpha', machine: 'alpha', fromNode: id, node: null },
+  ];
+  const original = a.comets[0].from.slice();
+  holo.positionHolo(a, 400);
+  assert.notDeepEqual(a.comets[0].from, original);
+  assert.deepEqual(a.comets[0].from, a.clusters[0].centre);
+  assert.deepEqual(a.comets[0].to, a.nodes[0].position);
+  assert.deepEqual(a.traces[0].from, a.clusters[0].centre);
+  assert.deepEqual(a.traces[0].to, a.nodes[0].position);
+  assert.deepEqual(a.traces[1].from, a.nodes[0].position);
+  assert.deepEqual(a.traces[1].to, a.clusters[0].centre);
+});

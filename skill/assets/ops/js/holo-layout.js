@@ -215,7 +215,7 @@ export function foldHoloEvidence(state, now, previous = null, { resetEvidence = 
 // leave no cache behind; no prior evidence creates a new animation.
 // Explicit evidence is already in the current epoch (folded while hidden).
 // resetEvidence still discards the previous scene's evidence and stale freeze.
-export function layoutHolo(state, now, previous = null, { resetEvidence = false, evidence = null, selection = null, reducedMotion = false } = {}) {
+export function layoutHolo(state, now, previous = null, { resetEvidence = false, evidence = null, selection = null, reducedMotion = false, orbitTime = 0 } = {}) {
   const clusters = [], nodes = [], byMachine = Object.create(null), byId = Object.create(null);
   const merged = new Map();
   for (const m of (selection?.machines ?? hookMachines(state)).filter(m => m && typeof m.id === 'string')) {
@@ -229,7 +229,8 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
     const a = clusters.length * TAU / machines.length, flags = own(state?.hosts, m.id);
     // Keep neighbouring unknown-age shells plus the maximum CPU footprint apart.
     const orbitRadius = Math.max(330, 286 / (2 * Math.sin(Math.PI / Math.max(2, machines.length))));
-    const cluster = { id: m.id, name: text(m.name) || m.id, color: hex(m.color, clusters.length),
+    const cluster = { id: m.id, name: text(m.name) || m.id, color: hex(m.color, clusters.length).toLowerCase() === '#ffd27a' ? '#ff9f43' : hex(m.color, clusters.length),
+      orbitRadius, orbitPhase: a,
       centre: [orbitRadius * Math.sin(a), 0, -orbitRadius * Math.cos(a)], radius: 150,
       stale: own(flags, 'stale') === true, staleSince: number(own(flags, 'staleSinceMs')) ? flags.staleSinceMs : null };
     clusters.push(cluster); byMachine[m.id] = cluster;
@@ -323,5 +324,37 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
   const traces = travellingTraces(state, selection, now, reducedMotion).map(t => ({ ...t,
     from: (byId[t.fromNode]?.position ?? byMachine[t.fromMachine].centre).slice(),
     to: (byId[t.node]?.position ?? byMachine[t.machine].centre).slice() }));
-  return { clusters, nodes, byMachine, byId, comets, traces, edges, clockCaps };
+  const scene = { core: { position: [0, 0, 0], color: '#ffd27a', name: 'Lab core' },
+    clusters, nodes, byMachine, byId, comets, traces, edges, clockCaps, orbitTime };
+  for (const node of nodes) {
+    const prior = own(previous?.byId, node.id);
+    const same = prior?.machine === node.machine && (prior.name === node.name || node.hookKeys?.some(k => prior.hookKeys?.includes(k)));
+    node.orbitAngle = same && number(prior.orbitAngle) ? prior.orbitAngle : node.slot + orbitTime * moonSpeed(node.distance);
+    if (same && number(previous.orbitTime)) node.orbitAngle += (orbitTime - previous.orbitTime) * moonSpeed(node.distance);
+  }
+  return positionHolo(scene, orbitTime);
+}
+
+const moonSpeed = distance => .00055 * Math.sqrt(18 / distance);
+// Painter-owned scene geometry. The view supplies an elapsed *visible orbit*
+// clock, independent of the camera and activity clock. Integrate moon phases so
+// a changed idle distance changes speed without jumping the angle on refresh.
+export function positionHolo(scene, orbitTime) {
+  const dt = orbitTime - scene.orbitTime;
+  for (const m of scene.clusters) {
+    const a = m.orbitPhase + orbitTime * TAU / 90000;
+    m.centre = [m.orbitRadius * Math.sin(a), 0, -m.orbitRadius * Math.cos(a)];
+  }
+  for (const n of scene.nodes) {
+    n.orbitAngle += dt * moonSpeed(n.distance);
+    const m = scene.byMachine[n.machine];
+    n.position = [m.centre[0] + Math.cos(n.orbitAngle) * n.distance, HEIGHT[n.stage],
+      m.centre[2] + Math.sin(n.orbitAngle) * n.distance];
+  }
+  scene.orbitTime = orbitTime;
+  for (const e of [...scene.comets, ...scene.traces]) {
+    e.from = (scene.byId[e.fromNode]?.position ?? scene.byMachine[e.fromMachine ?? e.machine].centre).slice();
+    e.to = (scene.byId[e.node]?.position ?? scene.byMachine[e.machine].centre).slice();
+  }
+  return scene;
 }

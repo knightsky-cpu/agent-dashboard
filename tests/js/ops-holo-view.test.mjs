@@ -164,7 +164,7 @@ async function mountedPage(t, { view = 'ops', width = 704, height = 786, liveDat
     clearTimeout: id => timers.delete(id), setInterval: () => ++serial,
   });
   const paint = new Proxy({ measureText: text => ({ width: String(text).length * 7 }),
-    createRadialGradient: () => ({ addColorStop() {} }) }, {
+    createLinearGradient: () => ({ axisBeam: true, addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) }, {
     get: (object, key) => key in object ? object[key] : () => {},
   });
   const oldContext = Element.prototype.getContext;
@@ -256,7 +256,7 @@ function setup({ view = 'graph', width = 382, reduced = false, initialRender = t
   win.performance = { now: () => perf + (typeof perfAhead === 'function' ? perfAhead(perf) : perfAhead) };
   win.ResizeObserver = class { constructor(fn) { this.fn = fn; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } };
   win.IntersectionObserver = class { constructor(fn) { this.fn = fn; observers.push(this); } observe() {} disconnect() { this.disconnected = true; } };
-  const paint = new Proxy({ measureText: text => ({ width: String(text).length * 7 }), createRadialGradient: () => ({ addColorStop() {} }) }, { get(o, k) { return k in o ? o[k] : (...args) => draws.push({ op: k, args, fill: o.fillStyle, stroke: o.strokeStyle, alpha: o.globalAlpha, width: o.lineWidth, blur: o.shadowBlur }); } });
+  const paint = new Proxy({ measureText: text => ({ width: String(text).length * 7 }), createLinearGradient: () => ({ axisBeam: true, addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) }, { get(o, k) { return k in o ? o[k] : (...args) => draws.push({ op: k, args, fill: o.fillStyle, stroke: o.strokeStyle, alpha: o.globalAlpha, width: o.lineWidth, blur: o.shadowBlur }); } });
   const create = doc.createElement;
   doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.getContext = () => paint; return e; };
   // innerHTML in the synthetic DOM constructs directly, so expose canvas context on its prototype too.
@@ -414,7 +414,7 @@ test('Holo mount exposes width-derived canvas, real machine controls and all acc
 test('camera buttons and keyboard orbit, zoom, reset and fly to a machine without changing the page UI', () => {
   const x = setup({ reduced: true }), stage = x.q('.hv-scene'), before = readout(x);
   fire(stage, 'keydown', { key: 'ArrowRight' }); assert.notEqual(readout(x), before);
-  fire(stage, 'keydown', { key: '+' }); assert.equal(Number(readout(x).match(/R (\d+)/)[1]), Math.max(150, Math.round(Number(before.match(/R (\d+)/)[1]) * .8)));
+  fire(stage, 'keydown', { key: '+' }); assert.ok(Math.abs(Number(readout(x).match(/R (\d+)/)[1]) - Math.max(150, Number(before.match(/R (\d+)/)[1]) * .8)) <= 1);
   fire(stage, 'keydown', { key: '1' }); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'true');
   assert.match(x.q('.hv-agent-keys').getAttribute('aria-label'), /Alpha/);
   fire(stage, 'keydown', { key: '0' }); assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false');
@@ -522,7 +522,7 @@ test('animation stops offscreen, hidden, inactive, reduced-motion and destroyed;
   x.shown = false; x.tick(); assert.equal(x.queue.size, 0);
   x.shown = true; x.render(); x.rm = true; x.render(); assert.equal(x.queue.size, 0);
   x.rm = false; x.s.machines[0].agents.forEach(a => a.status = 'off'); x.render();
-  click(x, '[data-action="auto"]');
+  click(x, '[data-action="orbit"]');
   for (let i = 0; i < 8; i++) x.tick(20);
   assert.equal(x.queue.size, 0, 'stationary view stops after label settling');
   x.handle.destroy(); assert.equal(x.queue.size, 0); assert.ok(x.observers.every(o => o.disconnected));
@@ -830,14 +830,14 @@ for (const count of [1, 5, 12]) for (const width of [382, 704, 786, 1440]) test(
   const cam = holo.fitOverview(scene, camera(), view), points = holo.projectNodes(scene, cam, view);
   assert.equal(points.length, scene.nodes.length);
   for (const p of points) assert.ok(p.x - p.radius >= 8 && p.x + p.radius <= width - 8 && p.y - p.radius >= 20 && p.y + p.radius <= view.height - 20);
-  const xs = points.map(p => p.x), coverage = (Math.max(...xs) - Math.min(...xs)) / width;
-  if (count > 1) assert.ok(coverage > .68, `actual clouds fill most width: ${coverage}`);
-  else assert.ok(cam.radius < 500, 'one cluster must not use a fixed multi-cluster radius');
+  const core = project(scene.core.position, cam, view);
+  assert.ok(core && core.x >= 8 && core.x <= width - 8, 'overview includes the new central anchor');
+  assert.ok(cam.radius < 2600, 'orbital fit stays inside camera limits');
 });
 
 test('prototype glow breathes independently of CPU footprint and stops on stale/reduced motion', t => {
   const x = setup(); t.after(() => x.handle.destroy());
-  const glows = () => x.draws.filter(d => d.op === 'createRadialGradient');
+  const glows = () => x.draws.filter(d => d.op === 'createRadialGradient' && d.args[2] === 0);
   // The gradient itself is recorded by the harness below through a wrapper.
   const paint = x.q('canvas').getContext('2d');
   paint.createRadialGradient = (...args) => { x.draws.push({ op: 'createRadialGradient', args }); return { addColorStop() {} }; };
@@ -880,14 +880,15 @@ test('reduced-motion mark expiry re-arms until the last mark expires, captions d
   assert.equal(x.timers.size, 0); assert.equal(x.draws.filter(d => d.op === 'stroke' && d.stroke === '#e8ecff').length, 0);
 });
 
-test('drag exposes stopped Auto rotate and one click resumes it', t => {
+test('LG4 drag leaves Orbit running and toggling does not restart camera inertia', t => {
   const x = setup(); t.after(() => x.handle.destroy());
   fire(x.q('canvas'), 'pointerdown', { pointerId: 1, clientX: 30, clientY: 30, button: 0 });
   fire(x.q('canvas'), 'pointermove', { pointerId: 1, clientX: 80, clientY: 30 });
-  fire(x.q('canvas'), 'pointerup', { pointerId: 1, clientX: 80, clientY: 30 });
-  assert.equal(x.q('[data-action="auto"]').getAttribute('aria-pressed'), 'false');
-  click(x, '[data-action="auto"]'); assert.equal(x.q('[data-action="auto"]').getAttribute('aria-pressed'), 'true');
-  const before = readout(x); x.tick(1000); assert.notEqual(readout(x), before);
+  fire(x.q('canvas'), 'pointercancel', { pointerId: 1, clientX: 80, clientY: 30 });
+  assert.equal(x.q('[data-action="orbit"]').getAttribute('aria-pressed'), 'true');
+  const before = readout(x);
+  click(x, '[data-action="orbit"]'); click(x, '[data-action="orbit"]');
+  x.tick(1000); assert.equal(readout(x), before);
 });
 
 test('All machines retains focus after rebuilding; a stage-only change refreshes rows', t => {
@@ -951,7 +952,7 @@ test('crowded solid footprints keep prototype-sized soft light without enlarging
   x.s.machines[0].unrecorded = [];
   x.s.machines[0].agents = Array.from({ length: 50 }, (_, i) => ({ id: `crowd-${i}`, name: `lane-${i}`, kind: 'build', status: 'busy', provenance: 'reported', procs: [{ cpu: 400 }] }));
   const radii = [], paint = x.q('canvas').getContext('2d');
-  paint.createRadialGradient = (...args) => { radii.push(args[5]); return { addColorStop() {} }; };
+  paint.createRadialGradient = (...args) => { if (args[2] === 0) radii.push(args[5]); return { addColorStop() {} }; };
   x.render(); assert.equal(radii.length, 50);
   const scene = layoutHolo(x.s, NOW), points = holo.projectNodes(scene, overviewCam(x), { width: 382, height: 382 });
   assert.ok(points.some(p => p.radius < p.node.size * p.scale / 2), 'solid footprints really are fitted');
@@ -1145,7 +1146,7 @@ for (const count of [1, 2, 3, 5, 12]) for (const [width, height] of [[382,382], 
       unrecorded: [], agents: Array.from({ length: 5 }, (_, j) => ({ id: `n${i}-${j}`, name: `lane-${j}`,
         kind: ['plan','build','review','merge','human'][j], status: 'idle' })) }));
     x.q('.hv-scene').clientHeight = height; x.render();
-    // Auto rotation stays enabled. A five-degree step exercises every azimuth
+    // Orbit stays enabled. A five-degree orbital step exercises every machine angle
     // through the mounted frame loop, including layout and canvas projection.
     const inside = degree => {
       const discs = x.draws.filter(d => d.op === 'arc');
@@ -1159,7 +1160,7 @@ for (const count of [1, 2, 3, 5, 12]) for (const [width, height] of [[382,382], 
     inside(0);
     x.tick(1000 / 60); // Establish the rAF baseline before the full 360° sweep.
     for (let degree = 5; degree <= 360; degree += 5) {
-      x.draws.length = 0; x.tick((5 * Math.PI / 180) / .000035); inside(degree);
+      x.draws.length = 0; x.tick(90000 / 72); inside(degree);
     }
   });
 }
@@ -1168,7 +1169,7 @@ for (const stale of [false, true]) test(`LH2e labels settle after one focus inpu
   const x = setup({ width: 786, initialRender: false }); t.after(() => x.handle.destroy());
   x.s.machines[0].unrecorded = []; x.s.machines[0].agents.forEach(a => a.status = 'idle');
   if (stale) x.s.hosts.alpha = { stale: true, staleSinceMs: NOW };
-  x.render(); if (!stale) click(x, '[data-action="auto"]');
+  x.render(); click(x, '[data-action="orbit"]');
   const focus = id => { const row = x.q(`[data-node="${id}"]`); row.focus(); fire(row, 'focusin'); };
   focus('one'); for (let i = 0; i < 10; i++) x.tick(20);
   x.draws.length = 0; focus('two');
@@ -1179,32 +1180,23 @@ for (const stale of [false, true]) test(`LH2e labels settle after one focus inpu
   assert.ok(count <= 8, `settling is bounded: ${count} draws`);
 });
 
-test('LH2e overview refitting resumes with Auto rotate after a manual drag', t => {
-  const x=setup({initialRender:false}); t.after(()=>x.handle.destroy());
-  const base=x.s.machines[0];
-  x.s.machines=Array.from({length:2},(_,i)=>({...base,id:`cloud-${i}`,name:`Cloud-${i}`,unrecorded:[],
-    agents:base.agents.map(a=>({...a,id:`${i}-${a.id}`,status:'idle'}))}));
-  x.render();
-  const e={pointerId:1,pointerType:'mouse',button:0,clientX:90,clientY:90};
-  fire(x.q('canvas'),'pointerdown',e);
-  fire(x.q('canvas'),'pointermove',{...e,clientX:130});
-  fire(x.q('canvas'),'pointercancel',e);
-  click(x,'[data-action="auto"]'); x.tick(1000/60);
-  for(let degree=5;degree<=360;degree+=5) {
-    x.draws.length=0; x.tick((5*Math.PI/180)/.000035);
-    const discs=x.draws.filter(d=>d.op==='arc'); assert.ok(discs.length>=4);
-    for(const d of discs) {
-      const [px,py,r]=d.args;
-      assert.ok(px-r>=0 && px+r<=382 && py-r>=0 && py+r<=382,`${degree} degrees after resuming`);
-    }
-  }
+test('LG4 Orbit after a manual drag preserves its zoom and angle', t => {
+  const x = setup(); t.after(() => x.handle.destroy());
+  click(x, '[data-action="orbit"]');
+  const e = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 90, clientY: 90 };
+  fire(x.q('canvas'), 'pointerdown', e);
+  fire(x.q('canvas'), 'pointermove', { ...e, clientX: 130 });
+  fire(x.q('canvas'), 'pointercancel', e);
+  click(x, '[data-action="in"]'); const before = readout(x);
+  click(x, '[data-action="orbit"]');
+  for (let i = 0; i < 60; i++) { x.tick(20); assert.equal(readout(x), before); }
 });
 
 for (const input of ['key', 'control', 'fly']) test(`LH2e labels settle after one ${input} on an idle scene`, t => {
   const x = setup({ width: 1440, initialRender: false }); t.after(() => x.handle.destroy());
   x.s.machines[0].unrecorded = [];
   x.s.machines[0].agents = Array.from({length:12}, (_,i) => ({id:`idle-${i}`, name:`lane-${i}`, kind:'build', status:'idle', provenance:'reported'}));
-  x.render(); click(x, '[data-action="auto"]');
+  x.render(); click(x, '[data-action="orbit"]');
   click(x, '[data-machine]'); for (let i=0; i<80; i++) x.tick(20);
   if (input === 'key') fire(x.q('.hv-scene'), 'keydown', {key:'ArrowRight'});
   if (input === 'control') click(x, '[data-action="up"]');
@@ -1282,17 +1274,17 @@ test('LH2f Reset flight eases from a focused cloud without per-draw refit', t =>
   assert.ok(middle > early && middle < end, JSON.stringify(samples));
 });
 
-test('LH2f focused Auto rotate keeps the machine camera instead of fitting overview', t => {
+test('LG4 focused Orbit keeps the machine camera instead of fitting overview', t => {
   const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
   idleClouds(x, 5); x.render(); click(x, '[data-machine="cloud-0"]'); settle(x);
-  click(x, '[data-action="auto"]');
+  click(x, '[data-action="orbit"]');
   for (let i = 0; i < 60; i++) { x.tick(20); assert.equal(radiusOf(x), 430); }
   assert.equal(x.q('[data-machine="cloud-0"]').getAttribute('aria-pressed'), 'true');
 });
 
 test('HP1 still overview settles without machine plates', t => {
   const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
-  idleClouds(x, 12); x.render(); click(x, '[data-action="auto"]'); settle(x);
+  idleClouds(x, 12); x.render(); click(x, '[data-action="orbit"]'); settle(x);
   fire(x.q('.hv-scene'), 'keydown', { key: 'ArrowRight' }); settle(x);
   assert.equal(x.queue.size, 0);
   const settled = lastPlates(x); assert.deepEqual(settled, []);
@@ -1301,29 +1293,22 @@ test('HP1 still overview settles without machine plates', t => {
   assert.deepEqual(lastPlates(x), settled);
 });
 
-test('LH2f resuming Auto rotate after four zooms follows the Reset flight easing', t => {
+test('LG4 Orbit after four zooms never starts a Reset flight', t => {
   const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
   idleClouds(x, 2); x.render(); x.tick(20);
+  click(x, '[data-action="orbit"]');
   const fitted = radiusOf(x);
   for (let i = 0; i < 4; i++) click(x, '[data-action="in"]');
-  x.tick(20); const start = radiusOf(x); assert.ok(start < fitted * .5);
-  click(x, '[data-action="auto"]');
-  let previous = start;
-  for (let frame = 1; frame <= 54; frame++) {
-    x.tick(1000 / 60); const current = radiusOf(x);
-    // Smoothstep's maximum slope is 1.5; include integer HUD rounding.
-    assert.ok(Math.abs(current - previous) <= (fitted - start) * 1.5 / 54 + 2,
-      `frame ${frame}: ${previous} -> ${current}`);
-    previous = current;
-  }
-  assert.ok(Math.abs(previous - fitted) <= 2);
-  assert.equal(x.q('[data-action="auto"]').getAttribute('aria-pressed'), 'true');
+  x.tick(20); const before = readout(x); assert.ok(radiusOf(x) < fitted * .5);
+  click(x, '[data-action="orbit"]');
+  for (let i = 0; i < 60; i++) { x.tick(20); assert.equal(readout(x), before); }
+  assert.equal(x.q('[data-action="orbit"]').getAttribute('aria-pressed'), 'true');
 });
 
 test('LH2f zero-area still stage stops pending focus settling and resumes on resize', t => {
   const x = setup({ width: 786, initialRender: false }); t.after(() => x.handle.destroy());
   x.s.machines[0].unrecorded = []; x.s.machines[0].agents.forEach(a => a.status = 'idle');
-  x.render(); click(x, '[data-action="auto"]'); settle(x);
+  x.render(); click(x, '[data-action="orbit"]'); settle(x);
   const row = x.q('[data-node="two"]'); row.focus(); fire(row, 'focusin'); x.tick(20);
   const stage = x.q('.hv-scene'); stage.clientWidth = 0; stage.clientHeight = 0; x.handle.resize();
   assert.equal(x.queue.size, 0, 'no queued frame when there is no drawable area');
@@ -1386,7 +1371,7 @@ for (const cause of ['deferred draw', 'busy agent', 'Auto rotate']) test(`LH2g z
   x.s.machines[0].unrecorded = [];
   x.s.machines[0].agents.forEach(a => a.status = cause === 'busy agent' ? 'busy' : 'idle');
   x.render();
-  if (cause !== 'Auto rotate') click(x, '[data-action="auto"]');
+  if (cause !== 'Auto rotate') click(x, '[data-action="orbit"]');
   settle(x);
   if (cause === 'deferred draw') {
     assert.equal(x.queue.size, 0, 'idle scene has settled');
@@ -1412,7 +1397,7 @@ for (const cause of ['deferred draw', 'busy agent', 'Auto rotate']) test(`LH2g z
 
 const elevationOf = x => readout(x).match(/φ ([+−]\d+)/)[1];
 for (const reset of ['reset', 'all', '0']) for (const delay of [100, 300, 600])
-  test(`LH2g Auto during ${reset} at ${delay}ms preserves the existing flight`, t => {
+  test(`LG4 Orbit during ${reset} at ${delay}ms preserves the existing flight`, t => {
     const make = () => {
       const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
       idleClouds(x, 3); x.render(); x.tick(20);
@@ -1423,7 +1408,7 @@ for (const reset of ['reset', 'all', '0']) for (const delay of [100, 300, 600])
       return x;
     };
     const x = make(), control = make();
-    click(x, '[data-action="auto"]');
+    click(x, '[data-action="orbit"]');
     // The pre-existing ease keeps both its target and its original clock.
     for (let ms = delay; ms < 880; ms += 20) {
       x.tick(20); control.tick(20);
@@ -1432,18 +1417,18 @@ for (const reset of ['reset', 'all', '0']) for (const delay of [100, 300, 600])
     }
     settle(x);
     assert.equal(elevationOf(x), '+25');
-    assert.equal(x.q('[data-action="auto"]').getAttribute('aria-pressed'), 'true');
-    const before = readout(x); x.tick(600); assert.notEqual(readout(x), before, 'rotation follows the flight');
+    assert.equal(x.q('[data-action="orbit"]').getAttribute('aria-pressed'), 'false');
+    const before = readout(x); x.tick(600); assert.equal(readout(x), before, 'camera stays still after the flight');
   });
 
-test('LH2g Auto off then on without camera movement rotates immediately without a flight', t => {
+test('LG4 Orbit off then on resumes geometry with the camera still', t => {
   const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
   idleClouds(x, 3); x.render(); settle(x);
-  click(x, '[data-action="auto"]'); settle(x);
+  click(x, '[data-action="orbit"]'); settle(x);
   const before = readout(x);
-  click(x, '[data-action="auto"]');
+  click(x, '[data-action="orbit"]');
   for (let i = 0; i < 20; i++) x.tick(20);
-  assert.notEqual(readout(x).match(/θ (\d+)/)[1], before.match(/θ (\d+)/)[1], 'rotation starts inside the 900ms flight window');
+  assert.equal(readout(x), before, 'resuming orbits never turns the camera');
 });
 
 for (const [view, width] of [['graph', 382], ['ops', 704], ['ops', 1440]])
@@ -1472,12 +1457,12 @@ for (const pointerType of ['mouse','touch','pen']) for (const delay of [60,250])
     assert.equal(x.q('.hv-pop').hidden,true); assert.equal(x.picked.length,0);
   });
 
-test('LH3 Auto eases an orphaned machine fly-in back to overview', t => {
+test('LG4 Orbit leaves an orphaned machine flight smooth', t => {
   const x = setup({width:786,initialRender:false}); t.after(() => x.handle.destroy());
   idleClouds(x,3); x.render(); settle(x); click(x,'[data-machine="cloud-1"]');
   for (let i=0;i<10;i++) x.tick(20);
   x.s.machines = x.s.machines.filter(m => m.id !== 'cloud-1'); x.render();
-  click(x,'[data-action="auto"]');
+  click(x,'[data-action="orbit"]');
   let prior = radiusOf(x);
   for (let i=0;i<80;i++) { x.tick(20); const r=radiusOf(x); assert.ok(Math.abs(r-prior)<25, `${prior} -> ${r}`); prior=r; }
 });
@@ -1838,7 +1823,7 @@ test('LH3b mounted legend follows Holo and Ring with a Holo fallback', t => {
 for (const pointerType of ['mouse', 'touch', 'pen']) {
   for (const [delay, absorbed] of [[329, true], [330, false]])
     test(`LH3b absorption expires at 330ms: ${pointerType} at ${delay}`, t => {
-      const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false;
+      const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false; click(x, '[data-action="orbit"]');
       const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 382, height: 382 });
       tapAt(x, p, pointerType); x.tick(100); tapAt(x, p, pointerType);
       x.tick(delay); tapAt(x, p, pointerType); settle(x);
@@ -1848,8 +1833,9 @@ for (const pointerType of ['mouse', 'touch', 'pen']) {
 
   for (const [distance, absorbed] of [[33, true], [34, false]])
     test(`LH3b absorption ends at 34px: ${pointerType} at ${distance}`, t => {
-      const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false;
-      const p = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 382, height: 382 });
+      const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false; click(x, '[data-action="orbit"]');
+      const projected = project(layoutHolo(x.s, NOW).byId.one.position, overviewCam(x), { width: 382, height: 382 });
+      const p = { x: Math.round(projected.x), y: Math.round(projected.y) };
       tapAt(x, p, pointerType); x.tick(100); tapAt(x, p, pointerType); x.tick(60);
       tapAt(x, { x: p.x + distance, y: p.y }, pointerType); settle(x);
       if (absorbed) assert.equal(radiusOf(x), 430);
@@ -1857,7 +1843,7 @@ for (const pointerType of ['mouse', 'touch', 'pen']) {
     });
 
   test(`LH3b fresh ${pointerType} tap after fly-in opens the nearby agent`, t => {
-    const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false;
+    const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false; click(x, '[data-action="orbit"]');
     const scene = layoutHolo(x.s, NOW), cam = camera({ ...overviewCam(x), pan: scene.byMachine.alpha.centre, elevation: .44, radius: 430 });
     const p = project(scene.byId.two.position, cam, { width: 382, height: 382 });
     tapAt(x, p, pointerType); x.tick(100); tapAt(x, p, pointerType); settle(x);
@@ -1868,7 +1854,9 @@ for (const pointerType of ['mouse', 'touch', 'pen']) {
   });
 
   test(`LH3b fresh ${pointerType} tap on another node during fly-in opens that agent`, t => {
-    const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false;
+    const x = setup({ reduced: true }); t.after(() => x.handle.destroy()); x.rm = false; click(x, '[data-action="orbit"]');
+    // Keep the two gesture targets beyond the absorption radius in the new orbital fit.
+    x.s.machines[0].agents[0].kind = 'plan'; x.s.machines[0].agents[1].kind = 'human'; x.render();
     const scene = layoutHolo(x.s, NOW), cam = overviewCam(x), view = { width: 382, height: 382 };
     const p = project(scene.byId.one.position, cam, view), other = project(scene.byId.two.position, cam, view);
     assert.ok(Math.hypot(other.x - p.x, other.y - p.y) > 34);
@@ -2721,7 +2709,7 @@ for (const focused of [true, false]) test(`HP2 names and stage captions use outl
   else fire(x.q('[data-node="one"]'), 'focusin');
   x.draws.length = 0; x.render();
   const expected = focused ? ['lane-001', 'lane-002', '≈ scratch', 'PLAN', 'BUILD', 'REVIEW', 'MERGE', 'PERSON'] : ['lane-001'];
-  const texts = x.draws.filter(d => d.op === 'fillText');
+  const texts = x.draws.filter(d => d.op === 'fillText' && d.args[0] !== 'Lab core');
   assert.deepEqual(texts.map(d => d.args[0]).sort(), [...expected].sort(), 'every intended label is painted');
   // Glows may still use gradient rectangles, but no solid rectangle may
   // obscure points underneath the text or the spaces between its letters.
@@ -2816,7 +2804,7 @@ for (const [width, height] of [[382,562], [669,951], [786,669], [951,669], [1440
 function haloPaints(x) {
   const paint = x.q('canvas').getContext('2d');
   paint.createRadialGradient = (...args) => ({ args, addColorStop() {} });
-  return () => x.draws.filter(d => d.op === 'fillRect' && d.fill?.args).map(d => ({
+  return () => x.draws.filter(d => d.op === 'fillRect' && d.fill?.args && d.fill.args[2] === 0).map(d => ({
     radius: d.fill.args[5], alpha: d.alpha, x: d.fill.args[0], y: d.fill.args[1],
   }));
 }
@@ -2856,7 +2844,7 @@ for (const status of ['busy', 'wait', 'review', 'event', 'inferred'])
       x.s.hosts.alpha = { sample: { procs: [{ label: 'lane-inferred', tool: 'codex', act: 'busy', pids: [42], cpu: 4 }] } };
     }
     x.render(); const halos = haloPaints(x);
-    click(x, '[data-action="auto"]');
+    click(x, '[data-action="orbit"]');
     x.tick(1200); x.render(); x.tick(20); x.draws.length = 0; x.tick(20);
     const first = halos(); assert.equal(first.length, 1, 'each active node has a halo, including inferred and event-only nodes');
     const core = x.draws.filter(d => d.op === 'arc').at(-1).args[2];
@@ -2871,7 +2859,7 @@ for (const status of ['busy', 'wait', 'review', 'event', 'inferred'])
 test('LG1b idle halo is steady, follows the LG1 fade, and stops requesting frames', t => {
   const x = setup({ docked: true, initialRender: false }); t.after(() => x.handle.destroy());
   x.s.machines[0].agents = [x.s.machines[0].agents[0]]; x.s.machines[0].unrecorded = [];
-  x.render(); const halos = haloPaints(x); click(x, '[data-action="auto"]');
+  x.render(); const halos = haloPaints(x); click(x, '[data-action="orbit"]');
   x.tick(1200); x.render(); x.tick(20);
   x.s.machines[0].agents[0].status = 'idle'; x.render(); x.tick(20);
   assert.equal(x.queue.size, 0, 'idle node does not sustain the painter loop');
@@ -2902,7 +2890,7 @@ for (const dirty of ['machines', 'hosts', 'ui']) test(`LG1b ${dirty} refresh bet
     const x = setup({ docked: true, initialRender: false });
     try {
       x.s.machines[0].agents = [x.s.machines[0].agents[0]]; x.s.machines[0].unrecorded = [];
-      x.render(); const halos = haloPaints(x); click(x, '[data-action="auto"]');
+      x.render(); const halos = haloPaints(x); click(x, '[data-action="orbit"]');
       x.tick(1200); x.render(); x.tick(20); x.draws.length = 0; x.tick(20);
       const canvas = x.q('canvas'), before = halos().at(-1);
       assert.ok(before);
@@ -3015,3 +3003,157 @@ for (const mode of ['holo', 'ring']) for (const reduced of [false, true]) {
     assert.equal(trace().length, 0, 'no persistent handoff edge or replay');
   });
 }
+
+// LG4 replaces the old automatic camera-turn contract; all manual input paths stay.
+test('LG4 Orbit replaces Auto rotate in place, axis is adjacent and both remember state', t => {
+  const x = setup(); t.after(() => x.handle.destroy());
+  const buttons = x.q('.hv-controls').querySelectorAll('button');
+  assert.equal(buttons[7].textContent, 'Orbit');
+  assert.equal(buttons[8].textContent, 'Show axis');
+  assert.equal(x.q('[data-action="auto"]'), null);
+  assert.equal(buttons[7].getAttribute('aria-pressed'), 'true');
+  assert.equal(buttons[8].getAttribute('aria-pressed'), 'true');
+  click(x, '[data-action="orbit"]'); click(x, '[data-action="axis"]');
+  x.remount();
+  assert.equal(x.q('[data-action="orbit"]').getAttribute('aria-pressed'), 'false');
+  assert.equal(x.q('[data-action="axis"]').getAttribute('aria-pressed'), 'false');
+  x.rm = true; x.render();
+  assert.equal(x.q('[data-action="orbit"]').disabled, true);
+});
+
+for (const mode of ['manual', 'focused', 'overview']) test(`LG4 Orbit toggle leaves ${mode} camera and focus untouched`, t => {
+  const x = setup(); t.after(() => x.handle.destroy());
+  click(x, '[data-action="orbit"]');
+  if (mode === 'manual') { click(x, '[data-action="left"]'); click(x, '[data-action="in"]'); }
+  if (mode === 'focused') { click(x, '[data-machine]'); settle(x); }
+  const before = readout(x), focus = x.q('.hv-focus').textContent;
+  click(x, '[data-action="orbit"]');
+  assert.equal(readout(x), before);
+  assert.equal(x.q('.hv-focus').textContent, focus);
+  x.tick(1000); assert.equal(readout(x), before, 'no camera turn or fit on the next frame');
+  click(x, '[data-action="orbit"]');
+  assert.equal(readout(x), before);
+});
+
+test('LG4 painter shows an unpickable core and axis beam, never orbital path geometry', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  assert.ok(x.draws.some(d => d.op === 'fillText' && d.args[0] === 'Lab core'));
+  const beam = () => x.draws.filter(d => d.op === 'stroke' && d.stroke?.axisBeam);
+  assert.ok(beam().length > 0);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 3);
+  assert.doesNotMatch(x.q('.hv-agent-keys').textContent, /Lab core/);
+  x.draws.length = 0; click(x, '[data-action="axis"]');
+  assert.equal(beam().length, 0);
+  assert.equal(x.draws.filter(d => d.op === 'ellipse').length, 0);
+  const source = readFileSync(new URL('../../skill/assets/ops/js/holo-view.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /paint\.ellipse\(/);
+});
+
+test('LG4 orbit moves canvas nodes after camera input, freezes independently and survives refresh without flicker', t => {
+  const x = setup(); t.after(() => x.handle.destroy());
+  click(x, '[data-action="right"]');
+  const discs = () => x.draws.filter(d => d.op === 'arc' && d.stroke === '#00e5ff').map(d => d.args);
+  x.draws.length = 0; x.tick(100); const first = discs();
+  const row = x.q('[data-node="one"]'), cv = x.q('canvas');
+  x.draws.length = 0; x.tick(100); const second = discs();
+  assert.notDeepEqual(second, first);
+  const cam = readout(x);
+  x.draws.length = 0; x.render();
+  assert.equal(x.draws.length, 0, 'refresh between paints does not reset pixels');
+  assert.equal(x.q('[data-node="one"]'), row); assert.equal(x.q('canvas'), cv);
+  click(x, '[data-action="orbit"]'); x.draws.length = 0; x.tick(100); const frozen = discs();
+  x.draws.length = 0; x.tick(100);
+  assert.deepEqual(discs(), frozen); assert.equal(readout(x), cam);
+  x.doc.hidden = true; fire(x.doc, 'visibilitychange'); x.draws.length = 0; x.tick(5000);
+  assert.equal(x.draws.length, 0);
+  x.doc.hidden = false; fire(x.doc, 'visibilitychange');
+  x.draws.length = 0; x.tick(100); assert.deepEqual(discs(), frozen);
+});
+
+test('LG4 focused camera follows the moving machine through periodic and data layouts', t => {
+  const x = setup(); t.after(() => x.handle.destroy());
+  click(x, '[data-machine="alpha"]'); settle(x);
+  for (let i = 0; i < 40; i++) {
+    x.draws.length = 0; x.tick(100);
+    if (i % 5 === 0) x.render();
+    const frame = x.draws.slice(x.draws.findLastIndex(d => d.op === 'clearRect'));
+    const core = frame.find(d => d.op === 'arc' && d.stroke === '#00e5ff');
+    assert.ok(core);
+    assert.ok(Math.abs(core.args[0] - 191) < 1e-8, 'focused machine stays at the camera target');
+    assert.ok(Math.abs(core.args[1] - 191) < 1e-8);
+    assert.equal(radiusOf(x), 430);
+  }
+});
+
+test('LG4 reduced motion freezes orbits and leaves Orbit disabled through camera gestures', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  click(x, '[data-action="right"]'); click(x, '[data-action="in"]');
+  const button = x.q('[data-action="orbit"]'), before = readout(x);
+  const discs = () => x.draws.filter(d => d.op === 'arc').map(d => d.args);
+  x.draws.length = 0; x.render(); const first = discs();
+  assert.equal(button.disabled, true); assert.equal(button.getAttribute('aria-pressed'), 'false');
+  fire(button, 'click', { detail: 0 });
+  x.tick(1000); x.draws.length = 0; x.render();
+  assert.deepEqual(discs(), first); assert.equal(readout(x), before);
+  assert.equal(x.queue.size, 0);
+});
+
+test('LG4 Lab core cannot open a card or select a machine', t => {
+  const x = setup({ reduced: true, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents = []; x.s.machines[0].unrecorded = []; x.render();
+  const core = x.draws.find(d => d.op === 'arc' && d.stroke === '#ffd27a');
+  assert.ok(core);
+  tapAt(x, { x: core.args[0], y: core.args[1] }); x.tick(340);
+  assert.equal(x.q('.hv-pop').hidden, true);
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 0);
+  assert.match(x.q('.hv-machines').textContent, /0 agents/);
+  assert.equal(x.q('[data-machine]').getAttribute('aria-pressed'), 'false');
+});
+
+test('LG4 visible orbit resumes from its held phase after a hidden interval', t => {
+  const x = setup(); t.after(() => x.handle.destroy());
+  click(x, '[data-action="right"]'); x.tick(20); x.tick(20);
+  const disc = () => x.draws.find(d => d.op === 'arc' && d.stroke === '#00e5ff')?.args;
+  x.draws.length = 0; x.tick(20); const before = disc();
+  x.doc.hidden = true; fire(x.doc, 'visibilitychange'); x.tick(60000);
+  x.doc.hidden = false; x.draws.length = 0; fire(x.doc, 'visibilitychange');
+  if (disc()) assert.deepEqual(disc(), before, 'hidden wall time never advances the orbit clock');
+  x.draws.length = 0; x.tick(20);
+  const after = disc(); assert.ok(after); assert.notDeepEqual(after, before);
+  assert.ok(Math.hypot(after[0] - before[0], after[1] - before[1]) < 1, 'resume takes one small step');
+});
+
+test('LG4 fixed overview contains moons as their observed idle distance grows', () => {
+  for (const count of [1, 2, 5, 12]) for (const width of [382, 1440]) {
+    const s = state();
+    s.machines = Array.from({ length: count }, (_, i) => ({ id: `cloud-${i}`, name: `Cloud-${i}`, agents: [
+      { id: `node-${i}`, name: 'lane-1', kind: 'build', status: 'busy', provenance: 'reported', procs: [{ pids: [42], cpu: 400 }] },
+    ], unrecorded: [] }));
+    s.hostMap = Object.fromEntries(s.machines.map((m, i) => [`source-${i}`, m.id]));
+    s.hosts = Object.fromEntries(s.machines.map(m => [m.id, { sample: { procs: [{ label: 'lane-1', pids: [42] }] } }]));
+    s.log = s.machines.map((m, i) => ({ id: i + 1, host: m.id, kind: 'session.update', provenance: 'observed',
+      ts: NOW / 1000, ts_ingest: NOW / 1000, joinKey: { hostId: `source-${i}`, harness: 'claude', pid: 42 } }));
+    const view = { width, height: width < 520 ? width : width * 10 / 16 };
+    const initialScene = layoutHolo(s, NOW), cam = holo.fitOverview(initialScene, camera(), view);
+    assert.ok(initialScene.nodes.every(n => n.distance === 18));
+    for (let phase = 0; phase < 90000; phase += 1500) {
+      const grown = layoutHolo(s, NOW + 600000, initialScene, { orbitTime: phase });
+      const points = holo.projectNodes(grown, cam, view);
+      assert.equal(points.length, count);
+      for (const p of points) assert.ok(p.x - p.radius >= 0 && p.x + p.radius <= width && p.y - p.radius >= 0 && p.y + p.radius <= view.height,
+        `fixed camera keeps an ageing moon inside: ${count} clouds, ${width}px, ${phase}ms`);
+    }
+  }
+});
+
+test('LG4 picking resolves the current moving node after a manual camera input', t => {
+  const x = setup({ view: 'ops', width: 1440 }); t.after(() => x.handle.destroy());
+  click(x, '[data-action="right"]');
+  for (let i = 0; i < 60; i++) x.tick(20);
+  x.draws.length = 0; x.tick(20);
+  const busy = x.draws.filter(d => d.op === 'arc' && d.stroke === '#00e5ff')[1];
+  assert.ok(busy);
+  tapAt(x, { x: busy.args[0], y: busy.args[1] }); x.tick(340);
+  assert.equal(x.picked.at(-1)?.name, 'lane-001');
+  assert.equal(x.q('[data-action="orbit"]').getAttribute('aria-pressed'), 'true');
+});

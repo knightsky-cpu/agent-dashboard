@@ -1,7 +1,7 @@
 // Holo Space: machine clouds and observed delegate/message links from hook metadata.
 import { bindTapGuard } from './tap.js';
 import { esc, hex } from './fmt.js';
-import { layoutHolo, foldHoloEvidence } from './holo-layout.js';
+import { layoutHolo, foldHoloEvidence, positionHolo } from './holo-layout.js';
 import { camera, cameraMatrix, orbit, inertia, flyTo, project, hitTest } from './holo-math.js';
 import { activityHTML } from './ring-view.js';
 import { inspectorHTML, lockCardScroll, bindOutsideCard, bindCardViewport } from './inspector.js';
@@ -48,12 +48,19 @@ export function pickNode(nodes, point, minimum = 22) {
     || Math.hypot(a.x - point.x, a.y - point.y) - Math.hypot(b.x - point.x, b.y - point.y))[0] || null;
 }
 
-// Fit occupied nodes (including their solid radii) and core sparks, with a
-// margin. Empty outer shells are not occupied space. Labels fit separately.
+// Fit the orbital scene with a margin. Labels fit separately.
 export function fitOverview(scene, cam, view) {
   if (!scene?.clusters.length || !view.width || !view.height) return camera(cam);
-  const occupied = scene.nodes.map(n => ({ position: n.position, radius: n.radius + 8 }))
-    .concat(scene.clusters.map(m => ({ position: m.centre, radius: 8 })));
+  // Fit the swept orbital volume once, so the camera stays fixed while moons
+  // and machines travel. Reserve the unknown-age shell (118), so later idle
+  // growth never requires a camera refit. Core and clouds stay in view.
+  const occupied = [{ position: scene.core?.position ?? [0, 0, 0], radius: 30 }];
+  for (const item of [
+    ...scene.clusters.map(m => ({ distance: m.orbitRadius ?? Math.hypot(m.centre[0], m.centre[2]), height: 0, radius: 8 })),
+    ...scene.nodes.map(n => ({ distance: (scene.byMachine[n.machine].orbitRadius ?? 0) + Math.max(118, n.distance), height: n.position[1], radius: n.radius + 8 })),
+  ]) for (let i = 0; i < 32; i++) occupied.push({
+    position: [Math.cos(i * TAU / 32) * item.distance, item.height, Math.sin(i * TAU / 32) * item.distance], radius: item.radius,
+  });
   const matrix = cameraMatrix(cam), tangent = Math.tan(Math.PI / 6);
   const points = occupied.map(p => ({ xyz: [0, 3, 6].map(k => p.position.reduce((n, v, i) => n + v * matrix[k + i], 0)), radius: p.radius }));
   // Intersect each point's permitted camera-target interval. Solving in camera
@@ -146,7 +153,7 @@ export function mount(el, ctx) {
   el.classList.add('hv-host');
   let mem = memories.get(doc);
   if (!mem) {
-    mem = { scene: null, evidence: null, resetEvidence: false, cam: camera(), focus: null, node: null, seen: 0, lastId: null, storeId: null, auto: true, order: false, links: true, fit: true, fitKey: null };
+    mem = { scene: null, evidence: null, resetEvidence: false, cam: camera(), focus: null, node: null, seen: 0, lastId: null, storeId: null, orbit: true, orbitTime: 0, axis: true, order: false, links: true, fit: true, fitKey: null };
     memories.set(doc, mem);
   }
   el.innerHTML = '<div class="hv"><div class="hv-scene" tabindex="0" role="group" aria-label="Holo Space camera. Arrows orbit; plus and minus zoom; zero shows all; one to nine fly to machines; Enter opens an agent.">'
@@ -156,12 +163,13 @@ export function mount(el, ctx) {
     + '<div class="hv-axis" aria-label="Position axes"><span>↕ STAGE</span><span>↔ IDLE TIME</span></div></div>'
     + '<div class="hv-controls" role="group" aria-label="Camera controls">'
     + controls.map(([action, label, glyph]) => '<button type="button" data-action="' + action + '" aria-label="' + label + '">' + glyph + '</button>').join('')
-    + '<button type="button" data-action="auto" aria-pressed="false">Auto rotate</button>'
+    + '<button type="button" data-action="orbit" aria-pressed="false">Orbit</button>'
+    + '<button type="button" data-action="axis" aria-pressed="true">Show axis</button>'
     + '<button type="button" data-action="order" aria-pressed="false">Event order</button><span class="hv-links"></span></div>'
     + '<p class="hv-caption"></p><div class="hv-machines" role="group" aria-label="Fly to a machine"></div>'
     + '<section class="hv-info" aria-label="Busy and waiting agents"></section>'
     + '<section class="hv-key"><h3>Reading Holo Space</h3><p>↕ Stage from role or kind: plan, build, review, merge, person approval; role, not a live stage. ↔ Distance: time since last observed activity, capped at ten minutes. The outer shell means no observed activity. Size: CPU, or a floor with no sample; crowded bands scale together. Glow: status.</p>'
-    + '<p>Busy is bright; waiting is orange; idle is dim; not running is a wireframe point. ≈ Dashed orange means inferred. Stale clouds are cold and still.</p>'
+    + '<p>Busy is bright; waiting is orange; idle is dim; not running is a wireframe point. ≈ Dashed orange means inferred. Stale clouds are cold; their activity distance is frozen.</p>'
     + '<p>Drag to orbit. Pinch or engaged wheel to zoom. Two fingers or right drag to pan. Double-tap a cloud or choose its machine below to fly in. Reset view shows all. Tab reaches every agent name.</p></section>'
     + '<div class="hv-pop" hidden><div class="hv-backdrop"></div><section class="hv-dialog" role="dialog" aria-modal="true" aria-label="Agent details" tabindex="-1"><div class="hv-details"></div></section></div></div>';
   const q = s => el.querySelector(s), stage = q('.hv-scene'), cv = q('canvas'), paint = cv.getContext('2d');
@@ -172,7 +180,7 @@ export function mount(el, ctx) {
   let last = null, destroyed = false, visible = true, raf = 0, frameAt = null, lastLayout = 0, stillTimer = 0, tapTimer = 0;
   let velocity = {}, flight = null, projected = [], popId = null, opener = null, unlock = null, domSig = '';
   let lastDrawAt = -Infinity, drawWanted = false;
-  let width = 0, height = 0, dpr = 1, touched = false, pointers = new Map(), gesture = null, lastTap = null, absorbedTap = null;
+  let width = 0, height = 0, dpr = 1, pointers = new Map(), gesture = null, lastTap = null, absorbedTap = null;
   const bindings = [bindCardViewport(doc)], marks = new Map(), nameSlots = new Map();
   let effects = [], previousEvent = null;
   const labelsSettling = () => width > 0 && height > 0 && [...nameSlots.values()].some(p =>
@@ -203,7 +211,7 @@ export function mount(el, ctx) {
     const w = Math.round(width * dpr), h = Math.round(height * dpr);
     if (cv.width !== w) { cv.width = w; lastDrawAt = -Infinity; }
     if (cv.height !== h) { cv.height = h; lastDrawAt = -Infinity; }
-    const key = JSON.stringify([width, height, mem.scene?.clusters.map(m => m.centre), mem.scene?.nodes.map(n => [n.id, n.machine, n.stage])]);
+    const key = JSON.stringify([width, height, mem.scene?.clusters.map(m => [m.id, m.orbitRadius]), mem.scene?.nodes.map(n => [n.id, n.machine, n.stage])]);
     if (mem.fit && mem.fitKey !== key && mem.scene) {
       mem.cam = fitOverview(mem.scene, mem.cam, { width, height }); mem.fitKey = key;
     }
@@ -221,7 +229,9 @@ export function mount(el, ctx) {
   function layout() {
     if (!last || !displayed()) return;
     syncEpoch();
-    mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence: !!mem.resetEvidence, evidence: mem.evidence, selection: ctx.liveGraph?.(), reducedMotion: rm() }); lastLayout = now();
+    const focusedCentre = mem.scene?.byMachine[mem.focus]?.centre;
+    mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence: !!mem.resetEvidence, evidence: mem.evidence, selection: ctx.liveGraph?.(), reducedMotion: rm(), orbitTime: mem.orbitTime }); lastLayout = now();
+    follow(focusedCentre, mem.scene.byMachine[mem.focus]?.centre);
     mem.evidence = mem.scene; mem.resetEvidence = false;
     if (mem.focus && !mem.scene.byMachine[mem.focus]) mem.focus = null;
     if (mem.node && !mem.scene.byId[mem.node]) mem.node = null;
@@ -261,7 +271,7 @@ export function mount(el, ctx) {
     const scene = mem.scene;
     if (!scene) return;
     const model = ctx.graph ? ctx.graph() : { agents: [] };
-    const sig = JSON.stringify([model.agents.map(({ opacity, phase, ...a }) => a), mem.node, scene.clusters, scene.nodes.map(n => [n.id, n.name, n.stage, n.machine, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), rotating(), mem.order, mem.links, scene.edges]);
+    const sig = JSON.stringify([model.agents.map(({ opacity, phase, ...a }) => a), mem.node, scene.clusters.map(({ centre, ...m }) => m), scene.nodes.map(n => [n.id, n.name, n.stage, n.machine, n.status, n.cpu, n.observed, n.provenance]), mem.focus, rm(), orbiting(), mem.axis, mem.order, mem.links, scene.edges]);
     if (sig !== domSig) {
       domSig = sig;
       replace(bar, '<button type="button" data-action="all" aria-pressed="' + (!mem.focus) + '">0 · All machines</button>'
@@ -285,8 +295,9 @@ export function mount(el, ctx) {
       const info = q('.hv-info');
       replace(info, activityHTML(activity, mem.node));
       for (const b of info.querySelectorAll('[data-cc]')) b.style.setProperty('--cc', hex(b.dataset.cc));
-      q('[data-action="auto"]').setAttribute('aria-pressed', String(rotating()));
-      q('[data-action="auto"]').disabled = rm();
+      q('[data-action="orbit"]').setAttribute('aria-pressed', String(orbiting()));
+      q('[data-action="orbit"]').disabled = rm();
+      q('[data-action="axis"]').setAttribute('aria-pressed', String(mem.axis));
       q('[data-action="order"]').setAttribute('aria-pressed', String(mem.order));
       replace(q('.hv-links'), scene.edges.length ? '<button type="button" data-links data-action="links" aria-pressed="' + (mem.links !== false) + '">Links</button>' : '');
       q('.hv-caption').textContent = (scene.edges.length
@@ -317,6 +328,12 @@ export function mount(el, ctx) {
     paint.globalAlpha = alpha; paint.strokeStyle = paint.fillStyle = hex(color);
     paint.beginPath(); paint.arc(p.x, p.y, radius, 0, TAU); if (fill) paint.fill(); else paint.stroke();
   }
+  function follow(before, after) {
+    if (!before || !after) return;
+    const shift = after.map((v, i) => v - before[i]);
+    mem.cam = orbit(mem.cam, { pan: shift });
+    if (flight) for (const key of ['from', 'to']) flight[key] = orbit(flight[key], { pan: shift });
+  }
   function draw(at = lastDrawAt) {
     if (!active() || !mem.scene || !paint || !width || !height) return;
     if (!rm() && Number.isFinite(lastDrawAt) && at - lastDrawAt < 15) { drawWanted = true; request(); return; }
@@ -331,15 +348,37 @@ export function mount(el, ctx) {
       { x: 0, y: 0, width: Math.min(width, 330), height: 74 },
       { x: 0, y: height - 66, width: 158, height: 66 },
     ];
-    // The occupied silhouette changes as an overview turns or agents age.
-    // Refit each draw, including resumed auto rotation, but leave manual camera
-    // choices and the in-progress flight to their own camera paths.
-    if (!flight && !mem.focus && (mem.fit || (mem.auto && !touched))) mem.cam = fitOverview(scene, mem.cam, view);
+    // Advance geometry before projecting labels, picks, edges and traces. A
+    // focused camera follows the cloud by translation, preserving manual offset.
+    const before = scene.byMachine[mem.focus]?.centre;
+    positionHolo(scene, mem.orbitTime);
+    const after = scene.byMachine[mem.focus]?.centre;
+    follow(before, after);
     paint.setTransform(dpr, 0, 0, dpr, 0, 0); paint.clearRect(0, 0, width, height);
     // Faint shared holographic floor; never rings or decks around a cluster.
     for (let i = -8; i <= 8; i++) {
       line(project([i * 90, -160, -720], mem.cam, view), project([i * 90, -160, 720], mem.cam, view), '#00e5ff', 0.09);
       line(project([-720, -160, i * 90], mem.cam, view), project([720, -160, i * 90], mem.cam, view), '#00e5ff', 0.09);
+    }
+    const core = project(scene.core.position, mem.cam, view);
+    if (mem.axis) {
+      const top = project([0, 230, 0], mem.cam, view), bottom = project([0, -160, 0], mem.cam, view);
+      if (top && bottom) {
+        const beam = paint.createLinearGradient(top.x, top.y, bottom.x, bottom.y);
+        beam.addColorStop(0, '#ffd27a00'); beam.addColorStop(.5, '#ffd27a59'); beam.addColorStop(1, '#ffd27a00');
+        paint.strokeStyle = beam; paint.globalAlpha = 1; paint.lineWidth = 1.4;
+        paint.beginPath(); paint.moveTo(top.x, top.y); paint.lineTo(bottom.x, bottom.y); paint.stroke();
+      }
+    }
+    if (core) {
+      const radius = 9 * core.scale, glow = radius * 3.2;
+      const light = paint.createRadialGradient(core.x, core.y, radius * .3, core.x, core.y, glow);
+      light.addColorStop(0, '#ffd27a80'); light.addColorStop(1, '#ffd27a00');
+      paint.fillStyle = light; paint.globalAlpha = 1; paint.fillRect(core.x - glow, core.y - glow, glow * 2, glow * 2);
+      circle(core, radius, scene.core.color, true);
+      paint.font = '13px system-ui'; paint.textAlign = 'center'; paint.fillStyle = '#ffe5b5';
+      paint.fillText(scene.core.name, core.x, core.y + radius + 18);
+      paint.textAlign = 'left';
     }
     for (const m of scene.clusters) {
       const p = project(m.centre, mem.cam, view), col = m.stale ? '#7a83a8' : hex(m.color);
@@ -438,7 +477,7 @@ export function mount(el, ctx) {
   function animating() {
     if (!width || !height) return false;
     return drawWanted || labelsSettling() || !!flight || Math.abs(velocity.azimuth || 0) + Math.abs(velocity.elevation || 0) > 1e-7 || effects.length
-      || (mem.auto && !touched && mem.scene?.clusters.some(m => !m.stale))
+      || (orbiting() && mem.scene?.clusters.length)
       || mem.scene?.nodes.some(n => (n.active ?? (n.status === 'busy')) && !mem.scene.byMachine[n.machine].stale);
   }
   function frame(at) {
@@ -447,12 +486,12 @@ export function mount(el, ctx) {
     const dt = frameAt === null ? 1000 / 60 : at - frameAt;
     if (at - lastDrawAt < 15) { request(); return; }
     frameAt = at;
+    if (orbiting()) mem.orbitTime += dt;
     if (flight) {
       const k = Math.min(1, (perf() - flight.at) / 900);
       mem.cam = flyTo(flight.from, flight.to, k); if (k >= 1) flight = null;
     } else if (!pointers.size) {
       const glide = inertia(mem.cam, velocity, Math.min(dt, 64)); mem.cam = glide.camera; velocity = glide.velocity;
-      if (mem.auto && !touched && mem.scene?.clusters.some(m => !m.stale)) mem.cam = orbit(mem.cam, { azimuth: dt * 0.000035 });
     }
     if (now() - lastLayout >= 400 || effects.length) layout();
     draw(at); if (animating()) request();
@@ -462,8 +501,8 @@ export function mount(el, ctx) {
     if (!active()) { dom(); stop(); return; }
     dom(); draw(); if (!rm() && animating()) request(); else stop();
   }
-  function interact() { touched = true; mem.fit = false; flight = null; velocity = {}; }
-  const rotating = () => mem.auto && !touched && !rm() && !!mem.scene?.clusters.some(m => !m.stale);
+  function interact() { mem.fit = false; flight = null; velocity = {}; }
+  const orbiting = () => mem.orbit && !rm();
   function move(target, overview = false) {
     interact();
     if (rm()) mem.cam = camera(target);
@@ -485,13 +524,11 @@ export function mount(el, ctx) {
   function action(name) {
     cancelTap();
     if (name === 'reset' || name === 'all') { overview(name === 'reset'); return; }
-    if (name === 'auto') {
-      mem.auto = !rotating();
-      // Keep an overview flight's target and easing clock. Otherwise ease back
-      // from a manual camera; focused rotation keeps its target and radius.
-      if (mem.auto && touched && !mem.focus && !flight?.overview) move(fitOverview(mem.scene, mem.cam, viewport()), true);
-      touched = false; refresh(); return;
+    if (name === 'orbit') {
+      if (!rm()) mem.orbit = !mem.orbit;
+      refresh(); return;
     }
+    if (name === 'axis') { mem.axis = !mem.axis; refresh(); return; }
     if (name === 'links' && mem.scene?.edges.length) { mem.links = mem.links === false; refresh(); return; }
     if (name === 'order') { mem.order = !mem.order; effects = []; previousEvent = null; refresh(); return; }
     const delta = { left: { azimuth: 0.26 }, right: { azimuth: -0.26 }, up: { elevation: 0.16 }, down: { elevation: -0.16 },
