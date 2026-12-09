@@ -14,6 +14,7 @@ MAX_BYTES = 4 * 1024 * 1024
 MAX_LINE = 2048
 MAX_LABELS = 128
 LABEL_AGE = 600
+MAX_MS = 86400000
 
 
 def _number(value):
@@ -31,7 +32,7 @@ def _milliseconds(text):
     if len(parts) > 2 or not all(part and part.isascii() and part.isdigit() for part in parts):
         return None
     value = float(text[:-2])
-    return value if _number(value) else None
+    return value if _number(value) and value <= MAX_MS else None
 
 
 def _ping_address(value):
@@ -93,7 +94,7 @@ def _names(machine):
     if isinstance(collector, dict):
         values.extend((collector.get("host_id"), collector.get("ssh")))
     return {value.lower() for value in values if isinstance(value, str)
-            and value not in ("none", "local", "localhost")
+            and value.lower() not in ("none", "local", "localhost")
             and re.fullmatch(r"[A-Za-z0-9-]{1,63}", value)}
 
 
@@ -144,7 +145,11 @@ class Feed:
     def _json(self, args):
         def finite(value):
             raise ValueError("non-finite tailnet value")
-        value = json.loads(self._run(args), parse_constant=finite)
+        def integer(value):
+            if len(value.lstrip("-")) > 20:
+                raise ValueError("tailnet integer limit")
+            return int(value)
+        value = json.loads(self._run(args), parse_constant=finite, parse_int=integer)
         if not isinstance(value, dict):
             raise ValueError("tailnet object required")
         return value
@@ -186,11 +191,11 @@ class Feed:
             latencies = data.get("DERPLatency", {})
             latencies = [(name, ms / 1000000) for name, ms in latencies.items()
                          if isinstance(name, str) and 1 <= len(name) <= 128
-                         and _number(ms)] if isinstance(latencies, dict) else []
+                         and _number(ms) and ms <= MAX_MS * 1000000] if isinstance(latencies, dict) else []
         except subprocess.CalledProcessError:
             text = self._run(["netcheck"]).decode("utf-8", errors="replace")
             udp = mapping = None
-            latencies = []
+            best = {}
             for line in text.splitlines():
                 if len(line) > MAX_LINE:
                     continue
@@ -208,7 +213,8 @@ class Feed:
                 tokens = value.split()
                 ms = _milliseconds(tokens[0]) if tokens else None
                 if re.fullmatch(r"[A-Za-z0-9-]{1,128}", name) and ms is not None:
-                    latencies.append((name, ms))
+                    best[name] = min(best.get(name, ms), ms)
+            latencies = best.items()
         result["udp"] = udp if type(udp) is bool else None
         result["nat"] = ("hard" if mapping else "easy") if type(mapping) is bool else "unknown"
         for name, ms in heapq.nsmallest(3, latencies, key=lambda row: row[1]):
@@ -332,6 +338,8 @@ class Feed:
             self.counters = {}
             self.latencies = {}
             self.netcheck = {"udp": None, "nat": "unknown", "relays": []}
+            self.funnel_off = self.serve_only = False
+            self.due["serve"] = self.due["netcheck"] = 0
             self._prune_labels(now, [])
             return
         self._prune_labels(now, matches)

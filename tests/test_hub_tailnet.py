@@ -121,6 +121,53 @@ class HubTailnetTests(unittest.TestCase):
         self.assertEqual(value["tailnet"], feed.snapshot())
         self.assertEqual(network, {"label": "synthetic"})
 
+    def test_each_run_starts_worker_bound_to_its_stop_while_previous_worker_exits(self):
+        puller = hub_pull.Puller(mock.Mock(), [], mock.Mock(), clock=lambda: 1000)
+        first_entered, second_entered, release_first = (threading.Event() for _ in range(3))
+        stop1, stop2 = threading.Event(), threading.Event()
+        workers, stops = [], []
+        original = puller._tailnet_worker
+        def worker(stop):
+            workers.append(threading.current_thread())
+            stops.append(stop)
+            original(stop)
+        def tick(now):
+            if threading.current_thread() is workers[0]:
+                first_entered.set()
+                if not release_first.wait(3):
+                    raise TimeoutError("invented slow tick")
+            else:
+                second_entered.set()
+        puller.tailnet = mock.Mock(tick=tick)
+        def finish_first(delay):
+            self.assertTrue(first_entered.wait(1))
+            stop1.set()
+        def finish_second(delay):
+            started = second_entered.wait(1)
+            stop2.set()
+            self.assertTrue(started, "new run has no tailnet worker")
+        try:
+            with mock.patch.object(puller, "_tailnet_worker", side_effect=worker):
+                with mock.patch.object(puller.wake, "wait", side_effect=finish_first):
+                    puller.run(stop1)
+                self.assertTrue(workers[0].is_alive())
+                with mock.patch.object(puller.wake, "wait", side_effect=finish_second):
+                    puller.run(stop2)
+            self.assertEqual(stops, [stop1, stop2])
+            self.assertEqual(len(workers), 2)
+            self.assertIsNot(workers[0], workers[1])
+            workers[1].join(1)
+            self.assertFalse(workers[1].is_alive())
+            self.assertTrue(workers[0].is_alive(), "old worker did not remain blocked")
+            self.assertIs(puller.tailnet_thread, workers[1])
+        finally:
+            stop1.set()
+            stop2.set()
+            release_first.set()
+            for thread in workers:
+                thread.join(3)
+        self.assertTrue(all(not thread.is_alive() for thread in workers))
+
     def test_refresh_without_hub_has_null_tailnet(self):
         for network in (None, {"label": "synthetic"}):
             with self.subTest(network=network):

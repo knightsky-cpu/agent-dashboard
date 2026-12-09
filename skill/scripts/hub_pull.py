@@ -217,7 +217,8 @@ class Puller:
             stop.wait(0.5)
 
     def run(self, stop):
-        if self.tailnet is not None and (self.tailnet_thread is None or not self.tailnet_thread.is_alive()):
+        # Each run owns a worker and stop event, even while an old poll exits.
+        if self.tailnet is not None:
             self.tailnet_thread = threading.Thread(target=self._tailnet_worker, args=(stop,), daemon=True)
             self.tailnet_thread.start()
         while not stop.is_set():

@@ -126,6 +126,81 @@ class TailnetTests(unittest.TestCase):
                 self.assertIsNone(feed.snapshot())
                 self.assertLessEqual(runner.call_count, 2)
 
+    def test_json_integer_tokens_have_twenty_digit_limit_for_every_command(self):
+        for args in (["status", "--json"], ["netcheck", "--json"], ["serve", "status", "--json"]):
+            for sign in (b"", b"-"):
+                with self.subTest(args=args, negative=bool(sign)):
+                    raw = b'{"Peer":{},"ignored":' + sign + b"9" * 20 + b"}"
+                    feed = self.feed(mock.Mock(return_value=raw))
+                    self.assertEqual(feed._json(args)["ignored"], int(sign + b"9" * 20))
+                    feed.runner = mock.Mock(return_value=raw[:-1] + b"9}")
+                    with self.assertRaises(ValueError):
+                        feed._json(args)
+
+    def test_json_huge_integer_uses_bounded_hook_before_integer_conversion(self):
+        raw = b'{"Peer":{},"ignored":' + b"9" * (self.module.MAX_BYTES - 100) + b"}"
+        feed = self.feed(mock.Mock(return_value=raw))
+        with mock.patch.object(self.module.json, "loads", wraps=json.loads) as loads:
+            with self.assertRaises(ValueError):
+                feed._json(["status", "--json"])
+        hook = loads.call_args.kwargs.get("parse_int")
+        self.assertTrue(callable(hook), "integer bound must not depend on interpreter limits")
+        self.assertEqual(hook("9" * 20), int("9" * 20))
+        for token in ("9" * 21, "-" + "9" * 21, "9" * (self.module.MAX_BYTES - 100)):
+            with self.assertRaises(ValueError):
+                hook(token)
+
+    def status_failures(self):
+        return (FileNotFoundError(), OSError(), subprocess.TimeoutExpired("tailscale", 5),
+                subprocess.CalledProcessError(1, "tailscale"), ValueError("invalid"),
+                UnicodeError("invalid"), RecursionError(), self.module.presence.OutputLimit(),
+                b"no json", b"[]", b'{"Peer": []}', b'{"Peer":{"x":null}}')
+
+    def test_status_failures_clear_safety_flags_immediately(self):
+        for failure in self.status_failures():
+            with self.subTest(failure=type(failure).__name__):
+                feed = self.feed()
+                feed.tick(NOW)
+                self.assertEqual((feed.funnel_off, feed.serve_only), (True, True))
+                feed.runner = (mock.Mock(side_effect=failure) if isinstance(failure, Exception)
+                               else mock.Mock(return_value=failure))
+                feed.tick(NOW + 5)
+                self.assertIsNone(feed.snapshot())
+                self.assertEqual((feed.funnel_off, feed.serve_only), (False, False))
+                self.assertEqual((feed.due["serve"], feed.due["netcheck"]), (0, 0))
+                self.assertEqual((feed.counters, feed.latencies), ({}, {}))
+                self.assertEqual(feed.netcheck, {"udp": None, "nat": "unknown", "relays": []})
+
+    def test_status_recovery_refreshes_serve_before_publishing(self):
+        feed = self.feed()
+        feed.tick(NOW)
+        feed.runner = mock.Mock(side_effect=subprocess.TimeoutExpired("tailscale", 5))
+        feed.tick(NOW + 5)
+        feed.tick(NOW + 10)
+        self.serve["AllowFunnel"] = {"alpha.example.test:443": True}
+        feed.runner = self.runner
+        feed.tick(NOW + 15)
+        value = feed.snapshot()
+        self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (False, False))
+        self.assertEqual(sum(argv[1] == "serve" for argv, _, _ in self.calls), 2)
+
+    def test_status_recovery_refreshes_netcheck_without_waiting_for_timer(self):
+        for failure in self.status_failures():
+            with self.subTest(failure=type(failure).__name__):
+                feed = self.feed()
+                feed.tick(NOW)
+                feed.runner = (mock.Mock(side_effect=failure) if isinstance(failure, Exception)
+                               else mock.Mock(return_value=failure))
+                feed.tick(NOW + 5)
+                feed.runner = self.runner
+                feed.tick(NOW + 10)
+                value = feed.snapshot()
+                self.assertEqual(value["netcheck"]["udp"], True)
+                self.assertEqual([row["ms"] for row in value["netcheck"]["relays"]], [10, 20, 30])
+                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (True, True))
+                self.assertEqual((feed.due["serve"], feed.due["netcheck"]), (NOW + 70, NOW + 310))
+                self.assertEqual(value["peers"][0]["rx_bps"], 0)
+
     def test_netcheck_text_fallback_and_unknown_sensor_values(self):
         def runner(argv, **kwargs):
             if argv[1:] == ["netcheck", "--json"]:
@@ -142,6 +217,25 @@ class TailnetTests(unittest.TestCase):
         self.assertIsNone(value["peers"][0]["version"])
         self.assertIsNone(value["peers"][0]["key_expiry_days"])
         self.assertIsNone(value["peers"][0]["last_seen"])
+
+    def test_netcheck_text_selects_best_latency_per_unique_region(self):
+        text = (b"- region-a: 9ms\n- region-b: 6ms\n- region-c: 4ms\n"
+                b"- region-a: 1ms\n" * 1000 +
+                b"- region-a: 8ms\n- region-d: 3ms\n- region-b: 2ms\n")
+        def runner(argv, **kwargs):
+            if argv[1:] == ["netcheck", "--json"]:
+                raise subprocess.CalledProcessError(1, argv)
+            if argv[1:] == ["netcheck"]:
+                return text
+            return self.runner(argv, **kwargs)
+        feed = self.feed(runner)
+        feed.tick(NOW)
+        rows = feed.snapshot()["netcheck"]["relays"]
+        self.assertEqual(rows, [{"label": "Relay 1", "ms": 1.0},
+                                {"label": "Relay 2", "ms": 2.0},
+                                {"label": "Relay 3", "ms": 3.0}])
+        self.assertEqual([feed.labels[name] for name in ("region-a", "region-b", "region-d")],
+                         [row["label"] for row in rows])
 
     def test_ambiguous_mapping_is_dropped_and_self_is_a_configured_peer(self):
         self.status["Self"] = self.status["Peer"].pop("a")
@@ -184,6 +278,36 @@ class TailnetTests(unittest.TestCase):
         feed.tick(NOW)
         self.assertEqual(feed.snapshot()["netcheck"]["relays"], [
             {"label": "Relay 1", "ms": 15.0}, {"label": "Relay 2", "ms": 30.0}])
+
+    def test_json_netcheck_latency_cannot_exceed_gateway_ms_ceiling(self):
+        self.netcheck["DERPLatency"] = {"region-a": 86400000 * 1000000,
+            "region-b": 86400000 * 1000000 + 1, "region-c": 1e308, "region-d": 0}
+        feed = self.feed()
+        feed.tick(NOW)
+        self.assertEqual(feed.snapshot()["netcheck"]["relays"], [
+            {"label": "Relay 1", "ms": 0.0}, {"label": "Relay 2", "ms": 86400000.0}])
+
+    def test_text_netcheck_latency_cannot_exceed_gateway_ms_ceiling(self):
+        def runner(argv, **kwargs):
+            if argv[1:] == ["netcheck", "--json"]:
+                raise subprocess.CalledProcessError(1, argv)
+            if argv[1:] == ["netcheck"]:
+                return (b"- region-a: 86400000ms\n- region-b: 86400000.1ms\n"
+                        b"- region-c: 99999999999999999999ms\n- region-d: 0ms\n")
+            return self.runner(argv, **kwargs)
+        feed = self.feed(runner)
+        feed.tick(NOW)
+        self.assertEqual(feed.snapshot()["netcheck"]["relays"], [
+            {"label": "Relay 1", "ms": 0.0}, {"label": "Relay 2", "ms": 86400000.0}])
+
+    def test_ping_latency_cannot_exceed_gateway_ms_ceiling(self):
+        for duration, expected in (("0", 0), ("2.5", 2.5), ("86400000", 86400000),
+                                   ("86400000.1", None), ("9" * 100, None)):
+            with self.subTest(duration=duration):
+                self.pong = ("pong from alpha via direct in " + duration + "ms\n").encode()
+                feed = self.feed()
+                feed.tick(NOW)
+                self.assertEqual(feed.snapshot()["peers"][0]["ms"], expected)
 
     def test_runner_output_limit_discards_cached_value(self):
         feed = self.feed()
@@ -331,6 +455,97 @@ class TailnetTests(unittest.TestCase):
         self.assertEqual((feed.snapshot()["funnel_off"], feed.snapshot()["serve_tailnet_only"]),
                          (False, False))
 
+    def test_serve_foreground_depth_is_bounded(self):
+        for depth, safe in ((8, True), (9, False), (10, False)):
+            with self.subTest(depth=depth):
+                config = {}
+                for _ in range(depth):
+                    config = {"Foreground": {"task": config}}
+                self.serve = config
+                feed = self.feed()
+                feed.tick(NOW)
+                value = feed.snapshot()
+                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (safe, safe))
+
+    def test_serve_tcp_ports_require_ascii_digits_and_valid_range(self):
+        for port in ("0", "70000", "https", "-1", "１", "000001"):
+            with self.subTest(port=port):
+                self.serve = {"TCP": {port: {"HTTPS": True}}}
+                feed = self.feed()
+                feed.tick(NOW)
+                value = feed.snapshot()
+                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (False, False))
+        for port in ("1", "443", "65535"):
+            self.serve = {"TCP": {port: {"HTTPS": True}}}
+            feed = self.feed()
+            feed.tick(NOW)
+            self.assertTrue(feed.snapshot()["funnel_off"])
+
+    def test_serve_web_handlers_reject_unknown_and_mistyped_fields(self):
+        handlers = [({"AllowFunnel": True}, False), ({"unknown": "text"}, False),
+                    ({"Proxy": True}, False), ({"Path": 1}, False), ({"Text": []}, False),
+                    ({"Proxy": "http://localhost:8080"}, True), ({"Path": "/synthetic"}, True),
+                    ({"Text": "invented"}, True), ({}, True)]
+        for handler, safe in handlers:
+            with self.subTest(handler=handler):
+                self.serve = {"Web": {"alpha.example.test:443": {"Handlers": {"/": handler}}}}
+                feed = self.feed()
+                feed.tick(NOW)
+                value = feed.snapshot()
+                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (safe, safe))
+
+    def test_json_nonfinite_constants_rejected_for_every_command(self):
+        commands = (["status", "--json"], ["netcheck", "--json"], ["serve", "status", "--json"])
+        for args in commands:
+            for token in (b"NaN", b"Infinity", b"-Infinity"):
+                with self.subTest(args=args, token=token):
+                    raw = b'{"Peer":{},"ignored":' + token + b"}"
+                    def runner(argv, **kwargs):
+                        return raw if argv[1:] == args else self.runner(argv, **kwargs)
+                    feed = self.feed(runner)
+                    with self.assertRaises(ValueError):
+                        feed._json(args)
+                    feed.tick(NOW)
+                    value = feed.snapshot()
+                    if args[0] == "status":
+                        self.assertIsNone(value)
+                    elif args[0] == "netcheck":
+                        self.assertEqual(value["netcheck"], {"udp": None, "nat": "unknown", "relays": []})
+                    else:
+                        self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (False, False))
+
+    def test_counter_upper_bound_cannot_create_rates_or_poison_next_sample(self):
+        self.assertEqual(self.module._counter(2 ** 63 - 1), 2 ** 63 - 1)
+        self.assertIsNone(self.module._counter(2 ** 63))
+        for field, rate in (("RxBytes", "rx_bps"), ("TxBytes", "tx_bps")):
+            with self.subTest(field=field):
+                self.status["Peer"] = {"a": peer("alpha")}
+                feed = self.feed()
+                feed.tick(NOW)
+                self.status["Peer"]["a"][field] = 2 ** 63
+                feed.tick(NOW + 5)
+                self.assertEqual(feed.snapshot()["peers"][0][rate], 0)
+                self.status["Peer"]["a"][field] = 2 ** 63 - 11
+                feed.tick(NOW + 10)
+                self.assertEqual(feed.snapshot()["peers"][0][rate], 0)
+                self.status["Peer"]["a"][field] = 2 ** 63 - 1
+                feed.tick(NOW + 15)
+                self.assertEqual(feed.snapshot()["peers"][0][rate], 2)
+
+    def test_peer_ping_latency_expires_after_sixty_seconds_without_new_ping(self):
+        self.status["Peer"] = {"a": peer("alpha")}
+        feed = self.feed()
+        feed.tick(NOW)
+        self.assertEqual(feed.snapshot()["peers"][0]["ms"], 2.5)
+        self.status["Peer"]["a"]["TailscaleIPs"] = []
+        feed.tick(NOW + 60)
+        self.assertEqual(feed.snapshot()["peers"][0]["ms"], 2.5)
+        feed.tick(NOW + 65)
+        self.assertIsNone(feed.snapshot()["peers"][0]["ms"])
+        matches = feed._matches(self.status)
+        self.assertIsNone(feed._build(self.status, matches, NOW - 1)["peers"][0]["ms"])
+        self.assertEqual(sum(argv[1] == "ping" for argv, _, _ in self.calls), 1)
+
     def test_relay_cache_is_bounded_expires_and_keeps_active_labels_stable(self):
         self.netcheck["DERPLatency"] = {}
         self.status["Peer"] = {"a": peer("alpha", CurAddr="", Relay="steady"),
@@ -360,6 +575,24 @@ class TailnetTests(unittest.TestCase):
         feed.tick(NOW)
         self.assertEqual(feed.snapshot()["peers"], [])
         self.assertFalse(any(argv[1] == "ping" for argv, _, _ in self.calls))
+
+    def test_implicit_reserved_names_are_excluded_case_insensitively(self):
+        for reserved in ("none", "None", "NONE", "local", "LOCAL", "LocalHost", "LOCALHOST"):
+            for field in ("id", "host", "host_id", "ssh"):
+                with self.subTest(reserved=reserved, field=field):
+                    machine = {"id": "lane-1", "host": "alpha", "collector": {"host_id": "beta", "ssh": "gamma"}}
+                    if field in ("host_id", "ssh"):
+                        machine["collector"][field] = reserved
+                    else:
+                        machine[field] = reserved
+                    names = self.module._names(machine)
+                    self.assertNotIn(reserved.lower(), names)
+                    self.assertIn("alpha" if field != "host" else "lane-1", names)
+        self.assertEqual(self.module._names({"id": "lane-1", "host": "AlPhA"}), {"lane-1", "alpha"})
+        feed = self.module.Feed([{"id": "lane-1", "host": "LOCAL", "collector": {"ssh": "BeTa"}}], self.runner)
+        self.status["Peer"] = {"a": peer("local"), "b": peer("BETA")}
+        feed.tick(NOW)
+        self.assertEqual([row["machine"] for row in feed.snapshot()["peers"]], ["lane-1"])
 
     def test_valid_json_over_byte_limit_never_reaches_parser(self):
         raw = b'{"Peer":{}}' + b" " * (4 * 1024 * 1024)
