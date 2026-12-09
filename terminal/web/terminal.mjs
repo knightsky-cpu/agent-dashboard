@@ -1,5 +1,5 @@
 import { KeyMap, hardwareKey, scrollKey, touchKeyboard } from './keys.mjs';
-import { scrollDecision, parseTab } from './model.mjs';
+import { scrollDecision, parseTab, tabKey, validShellId } from './model.mjs';
 
 export const OPTIONS = {
   cursorBlink: true, customGlyphs: true,
@@ -116,14 +116,19 @@ export function viewportBox(viewport, height) {
   return { height: viewport?.height ?? height, top: viewport?.offsetTop ?? 0,
     left: viewport?.offsetLeft ?? 0, width: viewport?.width ?? null };
 }
-// Saved tabs are "<machine>/<shell>" keys; plain shell names saved before T4 are
-// kept so the page can reopen them as the hub's own shells.
-function validTabs(names) {
+// A saved tab is { machine, id, name }: the shell's id decides what it reattaches to,
+// the name is for display (FT2, audit terminal-web-5). Entries saved before FT2 were
+// names with no id; they never fit here, so they are dropped. One entry per shell id, six at most.
+function validTabs(entries) {
   const out = [];
-  if (Array.isArray(names)) {
-    for (const name of names) {
-      if (typeof name !== 'string' || out.includes(name) || out.length === 6) continue;
-      if (parseTab(name) || /^lab-term-[a-z0-9-]{1,32}$/.test(name)) out.push(name);
+  if (Array.isArray(entries)) {
+    for (const entry of entries) {
+      if (out.length === 6 || entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const { machine, id, name } = entry;
+      if (typeof machine !== 'string' || typeof name !== 'string' || !validShellId(id)) continue;
+      if (!parseTab(tabKey(machine, name))) continue;
+      if (out.some(other => other.machine === machine && other.id === id)) continue;
+      out.push({ machine, id, name });
     }
   }
   return out;

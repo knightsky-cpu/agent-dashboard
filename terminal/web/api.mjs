@@ -18,6 +18,7 @@ const messages = {
   limit: 'The limit has been reached. Close a shell or remove a device first.',
   killed: 'The terminal is switched off. Contact the owner.',
   key_reset: "This phone's Touch ID key was reset. Pair it again with a code from another device.",
+  not_paired: 'This device is not paired any more. Pair it again with a code from another device.',
   unavailable: 'That machine is offline. Try again when its agent is running.',
   passkeys_unavailable: 'This browser cannot use passkeys. Open this page in a browser that supports them.',
 };
@@ -135,5 +136,6 @@ export class Api {
   shells(machine) { return this.request(machine ? `/api/shells?machine=${encodeURIComponent(machine)}` : '/api/shells'); }
   createShell(machine) { return this.request('/api/shells', machine ? { machine } : {}); }
   endShell(name, machine) { return this.request('/api/shells/end', machine ? { machine, name } : { name }); }
-  ticket(shell, machine) { return this.request('/api/ticket', machine ? { machine, shell } : { shell }); }
+  // FT2: the ticket names the shell's id too; the gateway refuses a shell whose id differs.
+  ticket(shell, machine, id) { return this.request('/api/ticket', machine ? { machine, shell, id } : { shell, id }); }
 }

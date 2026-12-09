@@ -681,7 +681,7 @@ func setupCustom(t *testing.T, saved []byte, out *[]byte, gate wsterm.Gate) *fix
 	}
 	manager, err := shells.New(shells.Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: func(_ context.Context, a []string, _ string) ([]byte, error) {
 		if a[1] == "list-sessions" {
-			return []byte("0 lab-term-1\n"), nil
+			return []byte("0 id-of-lab-term-1 lab-term-1\n"), nil
 		}
 		return nil, nil
 	}})

@@ -58,9 +58,9 @@ type Bridge struct {
 	stopped  bool
 	sockets  map[*socket]struct{}
 	requests sync.WaitGroup
-	// pingEvery and pongWithin, guarded by mu, pace the heartbeat; a test
-	// may shorten them.
-	pingEvery, pongWithin time.Duration
+	// pingEvery, pongWithin and pongAllowance, guarded by mu, pace the
+	// heartbeat; a test may shorten them.
+	pingEvery, pongWithin, pongAllowance time.Duration
 }
 
 func New(origin string, gate Gate) (*Bridge, error) {
@@ -72,7 +72,7 @@ func New(origin string, gate Gate) (*Bridge, error) {
 	// them a character class. The exact header check below is also required:
 	// the library allows a matching request Host regardless of the scheme.
 	pattern := strings.NewReplacer("[", "\\[", "]", "\\]").Replace(origin)
-	return &Bridge{origin: origin, pattern: pattern, gate: gate, sockets: make(map[*socket]struct{}), pingEvery: PingInterval, pongWithin: PingTimeout}, nil
+	return &Bridge{origin: origin, pattern: pattern, gate: gate, sockets: make(map[*socket]struct{}), pingEvery: PingInterval, pongWithin: PingTimeout, pongAllowance: liveness.Allowance}, nil
 }
 
 // Handler binds one terminal to one accepted socket. The caller retains the
@@ -111,7 +111,7 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		b.mu.Lock()
 		b.sockets[s] = struct{}{}
 		stopped := b.stopped
-		every, within := b.pingEvery, b.pongWithin
+		every, within, allowance := b.pingEvery, b.pongWithin, b.pongAllowance
 		b.mu.Unlock()
 		defer func() { b.mu.Lock(); delete(b.sockets, s); b.mu.Unlock() }()
 		if stopped {
@@ -122,7 +122,7 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		chunks := make(chan outputChunk) // No unbounded application output queue.
 		var workers sync.WaitGroup
 		workers.Add(6)
-		go func() { defer workers.Done(); s.heartbeat(conn.Ping, every, within) }()
+		go func() { defer workers.Done(); s.heartbeat(conn.Ping, every, within, allowance) }()
 		go func() { defer workers.Done(); s.readInput() }()
 		go func() { defer workers.Done(); s.writeInput() }()
 		go func() { defer workers.Done(); s.readOutput(chunks) }()
@@ -212,8 +212,9 @@ type socket struct {
 	terminalDone chan struct{}
 	queue        chan inputItem // client input for writeInput, in arrival order
 	queued       atomic.Int64   // bytes in queue or being written
-	// progress is marked by each frame read from the client and each output
-	// write to it that completes (review 181 F2).
+	// progress is marked by each frame read from the client and each pong
+	// (review 184 F1); each output write that completes is recorded as
+	// flowing output, which is not progress.
 	progress liveness.Progress
 }
 
@@ -261,26 +262,23 @@ func (s *socket) allowed() bool {
 	return true
 }
 
-// heartbeat pings the client once it has shown no progress for a whole
-// interval, until the stream stops. A client that delivered data meanwhile (a
-// frame read from it, or an output write to it that completed) is alive and
-// is not pinged: a ping would wait behind a burst for a slow but healthy phone
-// (review 181 F2). The pong is read by readInput, which always runs. A pong
-// later than within means the client is gone although its transport looks
-// open (gateway-1). Any failed ping ends the stream the same way, which
-// closes the terminal as a normal disconnect does: that includes the
-// library's own 5 s control-write timeout, which fires before within while a
-// write holds the socket (review 178 F1). The heartbeat never returns while
-// the socket is live.
-func (s *socket) heartbeat(ping func(context.Context) error, every, within time.Duration) {
+// heartbeat pings the client once it has sent nothing (no frame, no pong)
+// for a whole interval, until the stream stops. Output writes that complete
+// are not proof the phone is there: the kernel or the tailscale serve proxy
+// takes them (review 184 F1). The pong is read by readInput, which always
+// runs. A pong later than within means the client is gone although its
+// transport looks open (gateway-1); while output is flowing to it, the pong
+// may take up to allowance, since the ping waits behind that output for a
+// slow but healthy phone (review 184 F2, liveness.Progress.Ping). A failed
+// ping ends the stream, which closes the terminal as a normal disconnect
+// does; the browser reconnects to the same tmux session. The heartbeat never
+// returns while the socket is live.
+func (s *socket) heartbeat(ping func(context.Context) error, every, within, allowance time.Duration) {
 	for {
 		if !s.progress.Quiet(s.stopping, every) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(s.ctx, within)
-		err := ping(ctx)
-		cancel()
-		if err != nil {
+		if _, err := s.progress.Ping(s.ctx, ping, every, within, allowance); err != nil {
 			s.stop(websocket.StatusGoingAway)
 			return
 		}
@@ -435,7 +433,7 @@ func (s *socket) writeOutput(chunks <-chan outputChunk) {
 			s.stop(websocket.StatusGoingAway)
 			return false
 		}
-		s.progress.Mark()
+		s.progress.Wrote()
 		buffer = buffer[:0]
 		timer.Stop()
 		tick = nil

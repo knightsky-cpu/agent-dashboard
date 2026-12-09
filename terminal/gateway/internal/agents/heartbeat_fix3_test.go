@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"agentdashboard/terminal/gateway/internal/liveness"
+
 	"github.com/coder/websocket"
 )
 
@@ -117,10 +119,14 @@ func TestFix3SlowSteadyAgentKeepsItsStream(t *testing.T) {
 
 // Review 181 repro 1 on a stream: the agent's terminal stops reading for
 // 5.5 s, then reads on. The heartbeat's tick falls just after the pause
-// begins.
+// begins. FT2 (review 184 F2) changes the interval from 2 s to 7 s: the ping
+// now waits on the paused agent too, and it is retried past the library's
+// 5 s lock timeout only while an input write completed within the last
+// interval. A pause shorter than the interval (15 s in production) keeps the
+// stream.
 func TestFix3PausedAgentKeepsItsStream(t *testing.T) {
 	s, agent, c := fix3Stream(t)
-	const every = 2 * time.Second
+	const every = 7 * time.Second
 	go fix3Paste(s)
 	go s.Heartbeat(c.Ping, every, 10*time.Second)
 	time.Sleep(2*every - 200*time.Millisecond)
@@ -138,7 +144,9 @@ func TestFix3PausedAgentKeepsItsStream(t *testing.T) {
 }
 
 // An agent that stops reading entirely still loses the stream, within one
-// interval plus the pong timeout of its last progress.
+// interval plus the pong timeout of its last progress. FT2 (review 184 F2)
+// changes the bound: input was flowing when the ping began, so its pong may
+// take up to liveness.Allowance.
 func TestFix3StoppedAgentLosesItsStream(t *testing.T) {
 	s, agent, c := fix3Stream(t)
 	const every, within = 500 * time.Millisecond, 500 * time.Millisecond
@@ -146,7 +154,7 @@ func TestFix3StoppedAgentLosesItsStream(t *testing.T) {
 	go s.Heartbeat(c.Ping, every, within)
 	time.Sleep(300 * time.Millisecond)
 	agent.stop.Store(true)
-	if !ended(s, every+within+time.Second) {
+	if !ended(s, every+liveness.Allowance+time.Second) {
 		t.Fatal("a stream whose agent stopped reading stayed open")
 	}
 }

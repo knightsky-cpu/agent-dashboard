@@ -33,7 +33,7 @@ func TestFix2EarlyPingFailureEndsTheSocket(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s, _, _, codes := unitSocket(t, funcGate(func(string) bool { return true }))
 			done := make(chan struct{})
-			go func() { defer close(done); s.heartbeat(c.ping, 10*time.Millisecond, 10*time.Second) }()
+			go func() { defer close(done); s.heartbeat(c.ping, 10*time.Millisecond, 10*time.Second, 30*time.Second) }()
 			select {
 			case <-s.stopping:
 			case <-time.After(2 * time.Second):
@@ -66,7 +66,7 @@ func TestFix2AnsweredPingsKeepTheSocket(t *testing.T) {
 		default:
 		}
 		return nil
-	}, 5*time.Millisecond, time.Second)
+	}, 5*time.Millisecond, time.Second, 30*time.Second)
 	for i := 0; i < 5; i++ {
 		select {
 		case <-pings:

@@ -93,8 +93,12 @@ func Verify(pub *ecdsa.PublicKey, msg, sig []byte) bool {
 	return ecdsa.VerifyASN1(pub, h[:], sig)
 }
 
+// Shell is one shell on an agent's machine. ID is the shell's id (FT2): 16
+// to 64 characters from [A-Za-z0-9_-], made by the agent when the shell is
+// made, never reused.
 type Shell struct {
 	Name     string `json:"name"`
+	ID       string `json:"id"`
 	Attached bool   `json:"attached"`
 }
 
@@ -110,6 +114,7 @@ type Frame struct {
 	Stream    string  `json:"stream,omitempty"`
 	Error     string  `json:"error,omitempty"`
 	Shells    []Shell `json:"shells,omitempty"`
+	ShellID   string  `json:"shellId,omitempty"` // a create result's new shell id (FT2)
 	Rows      uint16  `json:"rows,omitempty"`
 	Cols      uint16  `json:"cols,omitempty"`
 }

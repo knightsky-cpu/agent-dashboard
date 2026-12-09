@@ -79,10 +79,11 @@ func setupWeb(t *testing.T, web string) *fixture {
 		f.commands = append(f.commands, append([]string(nil), a...))
 		switch a[1] {
 		case "list-sessions":
-			// tmux's "<attached> <name>" lines (internal/shells).
+			// tmux's "<attached> <id> <name>" lines (internal/shells; FT2
+			// added the id, fixed per name here).
 			var lines []string
 			for _, n := range f.names {
-				lines = append(lines, "0 "+n)
+				lines = append(lines, "0 id-of-"+n+" "+n)
 			}
 			return []byte(strings.Join(lines, "\n")), nil
 		case "new-session":

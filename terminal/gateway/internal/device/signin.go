@@ -2,6 +2,7 @@ package device
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -110,7 +111,7 @@ func (r *Registry) SignInWithKeyFrom(source string, ch, pub, sig []byte) (device
 				}
 			}
 		}
-		err = errors.New("device: key")
+		err = notPaired("device: key")
 	})
 	return
 }
@@ -155,9 +156,50 @@ func (r *Registry) SignInWithPasskeyFrom(source string, ch, credentialID, cd, ad
 				return
 			}
 		}
-		err = errors.New("device: credential")
+		err = notPaired("device: credential")
 	})
 	return
+}
+
+// ErrNotPaired matches a refusal made because the requesting device's key or
+// passkey is held by no live device: removed, reset or never paired (FT2,
+// terminal-web-2). Its text stays the registry's usual one, so audit reasons
+// do not change.
+var ErrNotPaired = errors.New("device: not paired")
+
+type notPaired string
+
+func (e notPaired) Error() string        { return string(e) }
+func (e notPaired) Is(target error) bool { return target == ErrNotPaired }
+
+// liveKey reports whether a live device holds k.
+func (s *registryState) liveKey(k *ecdsa.PublicKey) bool {
+	for _, d := range s.devices {
+		if d.Revoked {
+			continue
+		}
+		for _, old := range d.DeviceKeys {
+			if old.Equal(k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// liveCredential reports whether a live device holds the passkey id.
+func (s *registryState) liveCredential(id []byte) bool {
+	for _, d := range s.devices {
+		if d.Revoked {
+			continue
+		}
+		for _, c := range d.Passkeys {
+			if bytes.Equal(c.ID, id) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // openStepped opens a session for the device and steps it up at once.

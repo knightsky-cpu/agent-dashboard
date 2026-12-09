@@ -238,8 +238,8 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 	// a ping must never cut a close handshake short (review 152 F1). Every
 	// way out of the session runs quiet.
 	beat, stopBeat := context.WithCancel(context.Background())
-	// progress is marked by each frame read from the hub and each result
-	// written to it (review 181 F9).
+	// progress is marked by each frame read from the hub and each pong
+	// (review 184 F1); each result written to it is flowing output only.
 	var progress liveness.Progress
 	var beating sync.WaitGroup
 	beating.Add(1)
@@ -292,7 +292,7 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 			// Over the cap: answer here, so a flood never queues goroutines.
 			wctx, wcancel := context.WithTimeout(conn, writeTimeout)
 			if c.Write(wctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "result", ID: f.ID, Error: "limit"})) == nil {
-				progress.Mark()
+				progress.Wrote()
 			}
 			wcancel()
 			continue
@@ -305,31 +305,30 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 			wctx, wcancel := context.WithTimeout(conn, writeTimeout)
 			defer wcancel()
 			if c.Write(wctx, websocket.MessageText, agentproto.Encode(res)) == nil {
-				progress.Mark()
+				progress.Wrote()
 			}
 		}()
 	}
 }
 
-// heartbeat pings the hub once the link has shown no progress for a whole
-// PingInterval, until beat ends. A link that delivered data meanwhile (a
-// frame read from the hub, or a result written to it that completed) is alive
-// and is not pinged (review 181 F9, as the hub does). Any failed ping drops
-// the connection at once, which ends the read loop, and Run dials again: a
-// pong later than PingTimeout (a hub restarted behind a relayed path), and
-// also the library's own 5 s control-write timeout while a stalled write
-// holds the socket. The pong is read by the session's read loop, which is
-// always running while the session lasts. Stopping cancels beat before any
-// close begins, and a ping that fails for that reason drops nothing: the
-// close handshake is the session's own (review 152 F1).
+// heartbeat pings the hub once it has sent nothing (no frame, no pong) for a
+// whole PingInterval, until beat ends. A result written to it that completed
+// is not proof the hub is there (review 184 F1, as the hub does). Any failed
+// ping drops the connection at once, which ends the read loop, and Run dials
+// again: a pong later than PingTimeout (a hub restarted behind a relayed
+// path), or than PingAllowance while results are flowing to the hub (review
+// 184 F2, liveness.Progress.Ping), and also the library's own 5 s
+// control-write timeout while a stalled write holds the socket and no result
+// has completed for an interval. The pong is read by the session's read loop,
+// which is always running while the session lasts. Stopping cancels beat
+// before any close begins, and a ping that fails for that reason drops
+// nothing: the close handshake is the session's own (review 152 F1).
 func (a *Agent) heartbeat(beat context.Context, c *websocket.Conn, raw *rawConns, progress *liveness.Progress) {
 	for {
 		if !progress.Quiet(beat.Done(), a.config.PingInterval) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(beat, a.config.PingTimeout)
-		err := c.Ping(ctx)
-		cancel()
+		_, err := progress.Ping(beat, c.Ping, a.config.PingInterval, a.config.PingTimeout, a.config.PingAllowance)
 		if err == nil {
 			continue
 		}
@@ -362,18 +361,18 @@ func (a *Agent) handle(conn, run context.Context, f agentproto.Frame) agentproto
 			return fail(code(err))
 		}
 		for _, s := range list {
-			res.Shells = append(res.Shells, agentproto.Shell{Name: s.Name, Attached: s.Attached})
+			res.Shells = append(res.Shells, agentproto.Shell{Name: s.Name, ID: s.ID, Attached: s.Attached})
 		}
 		return res
 	case "create":
 		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name}) || (f.Name != "" && !shells.Valid(f.Name)) {
 			return fail("bad_request")
 		}
-		name, err := m.Create(conn, f.Name)
+		s, err := m.CreateShell(conn, f.Name)
 		if err != nil {
 			return fail(code(err))
 		}
-		res.Name = name
+		res.Name, res.ShellID = s.Name, s.ID
 		return res
 	case "end":
 		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name}) || !shells.Valid(f.Name) {

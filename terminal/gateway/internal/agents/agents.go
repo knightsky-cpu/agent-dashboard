@@ -677,7 +677,8 @@ func (r *Registry) request(ctx context.Context, machine string, f agentproto.Fra
 	}
 }
 
-// List returns the machine's lab-term shells; any other name is dropped.
+// List returns the machine's lab-term shells; any other name, and any shell
+// without a valid id (FT2), is dropped.
 func (r *Registry) List(ctx context.Context, machine string) ([]agentproto.Shell, error) {
 	res, err := r.request(ctx, machine, agentproto.Frame{Type: "list"})
 	if err != nil {
@@ -685,7 +686,7 @@ func (r *Registry) List(ctx context.Context, machine string) ([]agentproto.Shell
 	}
 	out := make([]agentproto.Shell, 0, len(res.Shells))
 	for _, s := range res.Shells {
-		if shells.Valid(s.Name) {
+		if shells.Valid(s.Name) && shells.ValidID(s.ID) {
 			out = append(out, s)
 		}
 	}
@@ -693,18 +694,26 @@ func (r *Registry) List(ctx context.Context, machine string) ([]agentproto.Shell
 	return out, nil
 }
 
+// Create makes a shell on the machine and returns its name.
 func (r *Registry) Create(ctx context.Context, machine, name string) (string, error) {
+	s, err := r.CreateShell(ctx, machine, name)
+	return s.Name, err
+}
+
+// CreateShell makes a shell on the machine and returns its name and id. A
+// result without a valid id is not a shell the hub can hand on (FT2).
+func (r *Registry) CreateShell(ctx context.Context, machine, name string) (agentproto.Shell, error) {
 	if name != "" && !shells.Valid(name) {
-		return "", ErrBadRequest
+		return agentproto.Shell{}, ErrBadRequest
 	}
 	res, err := r.request(ctx, machine, agentproto.Frame{Type: "create", Name: name})
 	if err != nil {
-		return "", err
+		return agentproto.Shell{}, err
 	}
-	if !shells.Valid(res.Name) || name != "" && res.Name != name {
-		return "", ErrOffline
+	if !shells.Valid(res.Name) || name != "" && res.Name != name || !shells.ValidID(res.ShellID) {
+		return agentproto.Shell{}, ErrOffline
 	}
-	return res.Name, nil
+	return agentproto.Shell{Name: res.Name, ID: res.ShellID}, nil
 }
 
 func (r *Registry) End(ctx context.Context, machine, name string) error {
@@ -716,19 +725,25 @@ func (r *Registry) End(ctx context.Context, machine, name string) error {
 }
 
 func (r *Registry) Exists(ctx context.Context, machine, name string) (bool, error) {
+	_, ok, err := r.Lookup(ctx, machine, name)
+	return ok, err
+}
+
+// Lookup returns the named shell on the machine, with its id.
+func (r *Registry) Lookup(ctx context.Context, machine, name string) (agentproto.Shell, bool, error) {
 	if !shells.Valid(name) {
-		return false, ErrBadRequest
+		return agentproto.Shell{}, false, ErrBadRequest
 	}
 	list, err := r.List(ctx, machine)
 	if err != nil {
-		return false, err
+		return agentproto.Shell{}, false, err
 	}
 	for _, s := range list {
 		if s.Name == name {
-			return true, nil
+			return s, true, nil
 		}
 	}
-	return false, nil
+	return agentproto.Shell{}, false, nil
 }
 
 // StreamConn is the agent's /agent/stream WebSocket, as the hub holds it.
@@ -830,9 +845,12 @@ type Stream struct {
 	// read; frames counts what the agent has sent (gateway-1).
 	reading atomic.Bool
 	frames  atomic.Uint64
-	// progress is marked by each frame read from the agent and each write to
-	// it that completes (review 181 F2).
-	progress liveness.Progress
+	// progress is marked by each frame read from the agent and each pong
+	// (review 184 F1); each input or resize write that completes is recorded
+	// as flowing output, which is not progress. allowance, when set (tests),
+	// replaces liveness.Allowance.
+	progress  liveness.Progress
+	allowance time.Duration
 }
 
 func (s *Stream) Done() <-chan struct{} { return s.done }
@@ -877,7 +895,7 @@ func (s *Stream) Write(b []byte) (int, error) {
 		s.Close()
 		return 0, err
 	}
-	s.progress.Mark()
+	s.progress.Wrote()
 	return len(b), nil
 }
 
@@ -889,7 +907,7 @@ func (s *Stream) Resize(rows, cols uint16) error {
 		s.Close()
 		return err
 	}
-	s.progress.Mark()
+	s.progress.Wrote()
 	return nil
 }
 
@@ -897,16 +915,15 @@ func (s *Stream) Resize(rows, cols uint16) error {
 // frame count and the reading flag.
 var heartbeatGapHook atomic.Pointer[func()]
 
-// Heartbeat pings the agent once the stream has shown no progress for a whole
-// interval, until the stream ends. A stream that delivered data meanwhile (a
-// frame read from the agent, or a write to it that completed) is alive and
-// is not pinged: a ping would wait behind a paste to a slow but healthy agent
-// (review 181 F2). A pong later than within means the agent is gone although
-// its transport looks open (gateway-1): the stream ends as a disconnect
-// would. Any other failed ping ends it too, including the library's own 5 s
-// control-write timeout, which fires before within while a Write holds the
-// socket (review 178 F1); the heartbeat never returns while the stream is
-// live.
+// Heartbeat pings the agent once it has sent nothing (no frame, no pong) for
+// a whole interval, until the stream ends. Input and resize writes that
+// complete are not proof the agent is there (review 184 F1). A pong later
+// than within means the agent is gone although its transport looks open
+// (gateway-1): the stream ends as a disconnect would. While input is flowing
+// to the agent the pong may take up to the allowance, since the ping waits
+// behind a paste to a slow but healthy agent (review 184 F2,
+// liveness.Progress.Ping). Any other failed ping ends the stream too; the
+// heartbeat never returns while the stream is live.
 //
 // The pong is read only while the bridge's output loop waits in Read. While
 // that loop is busy writing to a slow browser nothing reads this socket, so
@@ -927,10 +944,11 @@ func (s *Stream) Heartbeat(ping func(context.Context) error, every, within time.
 		if !s.reading.Load() {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(s.ctx, within)
-		err := ping(ctx)
-		late := errors.Is(ctx.Err(), context.DeadlineExceeded)
-		cancel()
+		allowance := s.allowance
+		if allowance == 0 {
+			allowance = liveness.Allowance
+		}
+		late, err := s.progress.Ping(s.ctx, ping, every, within, allowance)
 		if err == nil || late && s.frames.Load() != n {
 			continue
 		}

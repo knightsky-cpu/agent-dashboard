@@ -24,6 +24,7 @@ import (
 type fakeTmux struct {
 	mu       sync.Mutex
 	sessions map[string]bool
+	ids      map[string]string // FT2: @lab-term-id options set; else "id-of-<name>"
 	fail     bool
 	calls    [][]string
 	// gate, when set before a request, holds every tmux call until it closes.
@@ -51,21 +52,33 @@ func (f *fakeTmux) run(_ context.Context, argv []string, dir string) ([]byte, er
 			if attached {
 				n = "1"
 			}
-			lines = append(lines, format(argv, name, n))
+			id := f.ids[name]
+			if id == "" {
+				id = "id-of-" + name
+			}
+			lines = append(lines, format(argv, name, n, id))
 		}
 		sort.Strings(lines)
-		return []byte(strings.Join(append(lines, format(argv, "unrelated", "1")), "\n")), nil
+		return []byte(strings.Join(append(lines, format(argv, "unrelated", "1", "id-of-unrelated")), "\n")), nil
 	case "new-session":
 		f.sessions[argv[4]] = false
+		delete(f.ids, argv[4])
 	case "kill-session":
 		delete(f.sessions, strings.TrimPrefix(argv[3], "="))
+	case "set-option":
+		if argv[4] == "@lab-term-id" {
+			if f.ids == nil {
+				f.ids = map[string]string{}
+			}
+			f.ids[strings.TrimSuffix(strings.TrimPrefix(argv[3], "="), ":")] = argv[5]
+		}
 	}
 	return nil, nil
 }
 
 // format answers list-sessions in exactly the -F format the shells package asked for.
-func format(argv []string, name, attached string) string {
-	return strings.NewReplacer("#{session_name}", name, "#{session_attached}", attached).Replace(argv[len(argv)-1])
+func format(argv []string, name, attached, id string) string {
+	return strings.NewReplacer("#{session_name}", name, "#{session_attached}", attached, "#{@lab-term-id}", id).Replace(argv[len(argv)-1])
 }
 
 func newShells(t *testing.T, f *fakeTmux) *shells.Manager {
@@ -261,7 +274,7 @@ func TestRequests(t *testing.T) {
 		}
 		return got
 	}
-	if got := ask(agentproto.Frame{Type: "list", ID: "a1"}); !reflect.DeepEqual(got.Shells, []agentproto.Shell{{Name: "lab-term-1", Attached: true}}) || got.Error != "" {
+	if got := ask(agentproto.Frame{Type: "list", ID: "a1"}); !reflect.DeepEqual(got.Shells, []agentproto.Shell{{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true}}) || got.Error != "" {
 		t.Fatalf("list %+v", got)
 	}
 	if got := ask(agentproto.Frame{Type: "create", ID: "a2"}); got.Name != "lab-term-2" || got.Error != "" {

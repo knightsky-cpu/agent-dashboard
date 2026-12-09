@@ -35,7 +35,7 @@ func TestFix2EarlyPingFailureDropsTheLink(t *testing.T) {
 			returned := make(chan struct{})
 			go func() {
 				defer close(returned)
-				beat(context.Background(), live, 10*time.Millisecond, 10*time.Second, &liveness.Progress{}, c.ping, func() { dropped <- struct{}{} })
+				beat(context.Background(), live, 10*time.Millisecond, 10*time.Second, liveness.Allowance, &liveness.Progress{}, c.ping, func() { dropped <- struct{}{} })
 			}()
 			select {
 			case <-dropped:
@@ -58,7 +58,7 @@ func TestFix2AnsweredPingsKeepTheLink(t *testing.T) {
 	defer close(live)
 	pings := make(chan struct{}, 64)
 	dropped := make(chan struct{}, 1)
-	go beat(context.Background(), live, 5*time.Millisecond, time.Second, &liveness.Progress{}, func(context.Context) error {
+	go beat(context.Background(), live, 5*time.Millisecond, time.Second, liveness.Allowance, &liveness.Progress{}, func(context.Context) error {
 		select {
 		case pings <- struct{}{}:
 		default:

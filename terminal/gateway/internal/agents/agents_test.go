@@ -454,9 +454,10 @@ func TestRequests(t *testing.T) {
 	if !l.Deliver(agentproto.Frame{Type: "result", ID: "nope"}) {
 		t.Fatal("late reply ended the link")
 	}
-	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-1", Attached: true}, {Name: "other"}}})
+	// FT2: shells carry ids (shellid_ft2_test.go drops those without).
+	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true}, {Name: "other", ID: "id-of-other-shell"}}})
 	got := <-done
-	if got.err != nil || len(got.shells) != 1 || got.shells[0] != (agentproto.Shell{Name: "lab-term-1", Attached: true}) {
+	if got.err != nil || len(got.shells) != 1 || got.shells[0] != (agentproto.Shell{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true}) {
 		t.Fatal("list", got)
 	}
 	// Errors from the agent map to the contract's.
@@ -487,7 +488,7 @@ func TestRequests(t *testing.T) {
 		if req.Type != "create" || req.Name != c.ask {
 			t.Fatal(req)
 		}
-		l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Name: c.reply})
+		l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Name: c.reply, ShellID: "id-of-a-new-shell"}) // FT2
 		got := <-e
 		if c.ok != (got.err == nil) || c.ok && got.name != c.reply {
 			t.Fatal("create", c, got)
@@ -504,7 +505,7 @@ func TestRequests(t *testing.T) {
 	e := make(chan bool, 1)
 	go func() { ok, _ := r.Exists(context.Background(), "alpha", "lab-term-2"); e <- ok }()
 	req = f.next(t)
-	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-2"}}})
+	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-2", ID: "id-of-lab-term-2"}}})
 	if !<-e {
 		t.Fatal("exists")
 	}

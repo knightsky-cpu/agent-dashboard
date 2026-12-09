@@ -212,6 +212,8 @@ type fakeAgent struct {
 	conn    *websocket.Conn
 	mu      sync.Mutex
 	shells  []agentproto.Shell
+	noIDs   bool // FT2: answer as an agent that gives shells no id
+	made    int
 	resizes chan [2]uint16
 	inputs  chan []byte // input bytes the agent's PTY received, as far as the buffer holds
 	streams chan *websocket.Conn
@@ -293,6 +295,11 @@ func (a *fakeAgent) serve(ctx context.Context, c *websocket.Conn) {
 		switch f.Type {
 		case "list":
 			res.Shells = append([]agentproto.Shell{}, a.shells...)
+			if a.noIDs {
+				for i := range res.Shells {
+					res.Shells[i].ID = ""
+				}
+			}
 			if res.Shells == nil {
 				res.Shells = []agentproto.Shell{}
 			}
@@ -301,8 +308,14 @@ func (a *fakeAgent) serve(ctx context.Context, c *websocket.Conn) {
 			if name == "" {
 				name = "lab-term-" + string(rune('1'+len(a.shells)))
 			}
-			a.shells = append(a.shells, agentproto.Shell{Name: name})
-			res.Name = name
+			// FT2: each new shell gets an id, never reused.
+			a.made++
+			id := fmt.Sprintf("id-%s-%s-%04d", a.machine, name, a.made)
+			if a.noIDs {
+				id = ""
+			}
+			a.shells = append(a.shells, agentproto.Shell{Name: name, ID: id})
+			res.Name, res.ShellID = name, id
 		case "end":
 			res.Error = "not_found"
 			for i, s := range a.shells {

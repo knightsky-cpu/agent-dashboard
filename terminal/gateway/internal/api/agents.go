@@ -48,6 +48,12 @@ func (a *API) heartbeat() (time.Duration, time.Duration) {
 	return a.pingEvery, a.pongWithin
 }
 
+func (a *API) allowance() time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pongAllowance
+}
+
 // agentReadyHook, a test seam, runs after an agent's link is registered and
 // before its "ready" is written.
 var agentReadyHook atomic.Pointer[func()]
@@ -116,12 +122,12 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 			reply(w, 200, map[string]any{"machine": machine, "max": shells.Max, "shells": list})
 			return
 		}
-		name, err := a.config.Agents.Create(r.Context(), machine, p.Name)
+		s, err := a.config.Agents.CreateShell(r.Context(), machine, p.Name)
 		if err != nil {
 			agentError(w, err)
 			return
 		}
-		reply(w, 201, map[string]any{"name": name})
+		reply(w, 201, map[string]any{"name": s.Name, "id": s.ID})
 	case "/api/shells/end":
 		if err := a.config.Agents.End(r.Context(), machine, p.Name); err != nil {
 			agentError(w, err)
@@ -129,20 +135,20 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 		}
 		reply(w, 204, nil)
 	case "/api/ticket":
-		if !shells.Valid(p.Shell) {
+		if !shells.Valid(p.Shell) || p.ID != "" && !shells.ValidID(p.ID) {
 			refuse(w, 400, "bad_request")
 			return
 		}
-		ok, err := a.config.Agents.Exists(r.Context(), machine, p.Shell)
+		s, ok, err := a.config.Agents.Lookup(r.Context(), machine, p.Shell)
 		if err != nil {
 			agentError(w, err)
 			return
 		}
-		if !ok {
+		if !ok || p.ID != "" && s.ID != p.ID {
 			refuse(w, 404, "not_found")
 			return
 		}
-		a.mintTicket(w, sessionID, machine, p.Shell)
+		a.mintTicket(w, sessionID, machine, s.Name, s.ID)
 	}
 }
 
@@ -337,24 +343,20 @@ func (a *API) untilKilled(done <-chan struct{}, stop func()) {
 	}
 }
 
-// beat pings an agent's link once it has shown no progress for a whole
-// interval, until done. A link that delivered data meanwhile (a frame read
-// from the agent, or a request written to it that completed) is alive and is
-// not pinged (review 181 F2). The pong is read by the link's read loop, which
-// always runs. A pong later than within means the agent is gone although its
-// transport looks open (gateway-1). Any failed ping drops the link the same
-// way, as a disconnect does: that includes the library's own 5 s
-// control-write timeout, which fires before within while a request's write
-// holds the socket (review 178 F1). beat never returns while the link is live.
-func beat(ctx context.Context, done <-chan struct{}, every, within time.Duration, progress *liveness.Progress, ping func(context.Context) error, drop func()) {
+// beat pings an agent's link once the agent has sent nothing (no frame, no
+// pong) for a whole interval, until done. A request written to it that
+// completed is not proof the agent is there (review 184 F1). The pong is read
+// by the link's read loop, which always runs. A pong later than within means
+// the agent is gone although its transport looks open (gateway-1); while
+// requests are flowing to it, the pong may take up to allowance (review 184
+// F2, liveness.Progress.Ping). A failed ping drops the link, as a disconnect
+// does. beat never returns while the link is live.
+func beat(ctx context.Context, done <-chan struct{}, every, within, allowance time.Duration, progress *liveness.Progress, ping func(context.Context) error, drop func()) {
 	for {
 		if !progress.Quiet(done, every) {
 			return
 		}
-		pctx, cancel := context.WithTimeout(ctx, within)
-		err := ping(pctx)
-		cancel()
-		if err != nil {
+		if _, err := progress.Ping(ctx, ping, every, within, allowance); err != nil {
 			drop()
 			return
 		}
@@ -377,8 +379,8 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	// The kill switch and shutdown (Agents.CloseAll) cancel this context.
 	ctx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
-	// progress is marked by each frame read from the agent and each request
-	// written to it (review 181 F2).
+	// progress is marked by each frame read from the agent and each pong
+	// (review 184 F1); each request written to it is flowing output only.
 	var progress liveness.Progress
 	hello, ch, sig, ok := a.handshake(ctx, c, agentproto.Connect)
 	if !ok {
@@ -396,7 +398,7 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 		if err := c.Write(ctx, websocket.MessageText, b); err != nil {
 			return err
 		}
-		progress.Mark()
+		progress.Wrote()
 		return nil
 	}, func() { _ = c.CloseNow() })
 	if err != nil {
@@ -421,7 +423,7 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	c.done()
 	go a.untilKilled(link.Done(), link.Close)
 	every, within := a.heartbeat()
-	go beat(ctx, link.Done(), every, within, &progress, c.Conn.Ping, link.Close)
+	go beat(ctx, link.Done(), every, within, a.allowance(), &progress, c.Conn.Ping, link.Close)
 	for {
 		kind, data, err := c.Read(ctx)
 		if err != nil || kind != websocket.MessageText {

@@ -396,6 +396,9 @@ func (r *Registry) StepUp(id string, ch, credentialID, cd, ad, sig []byte) (next
 			return
 		}
 		err = errors.New("device: credential")
+		if !s.liveCredential(credentialID) {
+			err = notPaired("device: credential")
+		}
 		return
 	})
 	return
@@ -642,6 +645,9 @@ func (r *Registry) DeviceKeyStepUp(id string, ch, pub, sig []byte) (next session
 		}
 		if !found {
 			err = errors.New("device: key")
+			if !s.liveKey(k) {
+				err = notPaired("device: key")
+			}
 			return
 		}
 		next, e = r.config.Sessions.Rotate(id, session.StepUpRotation)

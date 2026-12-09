@@ -106,18 +106,21 @@ test('output follows newest line, keeps scrollback, latest resets and typing/key
   assert.equal(f.term.buffer.active.viewportY, f.term.buffer.active.baseY);
 });
 
-test('viewport uses visual height and offsets for keyboard; storage contains validated shell names only', () => {
+// FT2 (deliberate change): saved tabs are { machine, id, name } entries; names with no id are dropped.
+test('viewport uses visual height and offsets for keyboard; storage contains validated shell entries only', () => {
   assert.deepEqual(viewportBox({ height: 310, offsetTop: 17, offsetLeft: 0, width: 382 }, 562),
     { height: 310, top: 17, left: 0, width: 382 });
   assert.deepEqual(viewportBox(null, 562), { height: 562, top: 0, left: 0, width: null });
   let saved;
   const storage = { getItem: () => saved, setItem: (key, value) => { assert.equal(key, 'terminal-tabs'); saved = value; } };
-  saveTabs(storage, ['lab-term-1', 'invalid', 'lab-term-2']);
-  assert.deepEqual(JSON.parse(saved), ['lab-term-1', 'lab-term-2']);
-  assert.deepEqual(readTabs(storage), ['lab-term-1', 'lab-term-2']);
+  const one = { machine: 'alpha', id: 'fake-shell-id-0001', name: 'lab-term-1' };
+  const two = { machine: 'alpha', id: 'fake-shell-id-0002', name: 'lab-term-2' };
+  saveTabs(storage, [one, 'lab-term-1', 'invalid', two]);
+  assert.deepEqual(JSON.parse(saved), [one, two]);
+  assert.deepEqual(readTabs(storage), [one, two]);
   saved = '{'; assert.deepEqual(readTabs(storage), []);
   saved = 'null'; assert.deepEqual(readTabs(storage), []);
-  saved = '["lab-term-1","lab-term-1","bad"]'; assert.deepEqual(readTabs(storage), ['lab-term-1']);
+  saved = JSON.stringify([one, one, 'bad']); assert.deepEqual(readTabs(storage), [one]);
   const unavailable = { getItem() { throw new Error(); }, setItem() { throw new Error(); } };
   assert.deepEqual(readTabs(unavailable), []);
   assert.doesNotThrow(() => saveTabs(unavailable, []));
@@ -210,15 +213,19 @@ test('output that finishes after dispose neither scrolls nor reports the latest 
   assert.equal(f.latest.length, latest);
 });
 
-// Reviews 146 F3 and 153 F4: saved tabs are machine/shell keys, validated, deduplicated and capped at six.
-test('saved tabs keep machine/shell keys and plain old names, and drop anything else', () => {
+// Reviews 146 F3 and 153 F4: saved tabs are validated, deduplicated and capped at six.
+// FT2 (deliberate change): each is { machine, id, name }; machine/shell keys and plain old names
+// (which named no shell id) are dropped like anything else that does not fit.
+test('saved tabs keep machine, id and name entries, and drop anything else', () => {
   let saved;
   const storage = { getItem: () => saved, setItem: (key, value) => { assert.equal(key, 'terminal-tabs'); saved = value; } };
-  saveTabs(storage, ['alpha/lab-term-1', 'beta-2/lab-term-3', 'lab-term-4', 'al pha/lab-term-1', 'alpha/other', 'alpha/lab-term-1',
-    'a/b/lab-term-1', 7, null]);
-  assert.deepEqual(JSON.parse(saved), ['alpha/lab-term-1', 'beta-2/lab-term-3', 'lab-term-4']);
-  saved = JSON.stringify(['gamma/lab-term-1', 'alpha/lab-term-1', 'alpha/lab-term-2', 'beta/lab-term-1', 'beta/lab-term-2',
-    'lab-term-9', 'delta/lab-term-1', '/lab-term-1']);
-  assert.deepEqual(readTabs(storage), ['gamma/lab-term-1', 'alpha/lab-term-1', 'alpha/lab-term-2', 'beta/lab-term-1',
-    'beta/lab-term-2', 'lab-term-9']);
+  const entry = (machine, name, n = 1) => ({ machine, id: `fake-shell-id-${String(n).padStart(4, '0')}`, name });
+  saveTabs(storage, [entry('alpha', 'lab-term-1'), entry('beta-2', 'lab-term-3', 2), 'alpha/lab-term-1', 'lab-term-4',
+    entry('al pha', 'lab-term-1', 3), entry('alpha', 'other', 4), entry('alpha', 'lab-term-1'), entry('a/b', 'lab-term-1', 5),
+    { ...entry('alpha', 'lab-term-5', 6), extra: true }, 7, null]);
+  assert.deepEqual(JSON.parse(saved), [entry('alpha', 'lab-term-1'), entry('beta-2', 'lab-term-3', 2), entry('alpha', 'lab-term-5', 6)],
+    'one entry per shell id; extra fields are not kept');
+  const seven = ['gamma', 'alpha', 'alpha', 'beta', 'beta', 'alpha', 'delta'].map((machine, i) => entry(machine, `lab-term-${i + 1}`, i + 1));
+  saved = JSON.stringify([...seven, 'gamma/lab-term-1', 'lab-term-9']);
+  assert.deepEqual(readTabs(storage), seven.slice(0, 6));
 });

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"agentdashboard/terminal/gateway/internal/liveness"
+
 	"github.com/coder/websocket"
 )
 
@@ -102,9 +104,14 @@ func fix3Read(t *testing.T, c *websocket.Conn, until time.Time, pause time.Durat
 // then reads on. The heartbeat's tick falls just after the pause begins.
 // Fixed socket buffers (which turn off the system's autotuning) make the
 // burst fill them, so the output write waits on the paused reader.
+// FT2 (review 184 F2) changes the interval from 2 s to 7 s: the ping now
+// waits on the paused reader too, and it is retried past the library's 5 s
+// lock timeout only while an output write completed within the last
+// interval. A pause shorter than the interval (15 s in production) keeps the
+// socket.
 func TestFix3PausedReaderKeepsItsSocket(t *testing.T) {
 	terminal := &floodTerminal{total: 1 << 50}
-	const every = 2 * time.Second
+	const every = 7 * time.Second
 	c := fix3Socket(t, terminal, 128<<10, every, 10*time.Second)
 	start := time.Now()
 	fix3Read(t, c, start.Add(2*every-200*time.Millisecond), 0, "before the pause")
@@ -135,7 +142,9 @@ func TestFix3SlowSteadyReaderKeepsItsSocket(t *testing.T) {
 }
 
 // A phone that stops reading entirely is still closed within one interval
-// plus the pong timeout of its last progress.
+// plus the pong timeout of its last progress. FT2 (review 184 F2) changes the
+// bound: output was flowing when the ping began, so its pong may take up to
+// liveness.Allowance.
 func TestFix3StoppedReaderIsClosed(t *testing.T) {
 	terminal := &floodTerminal{total: 1 << 50}
 	const every, within = 500 * time.Millisecond, 500 * time.Millisecond
@@ -143,7 +152,7 @@ func TestFix3StoppedReaderIsClosed(t *testing.T) {
 	fix3Read(t, c, time.Now().Add(300*time.Millisecond), 0, "before the stop")
 	stopped := time.Now()
 	for !terminal.closed.Load() {
-		if time.Since(stopped) > every+within+time.Second {
+		if time.Since(stopped) > every+liveness.Allowance+time.Second {
 			t.Fatal("a reader that stopped was not closed")
 		}
 		time.Sleep(10 * time.Millisecond)

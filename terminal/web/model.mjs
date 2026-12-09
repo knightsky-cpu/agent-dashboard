@@ -1,6 +1,8 @@
 // A tab is one machine's shell (T4); its key is "<machine>/<shell>".
 const TAB = /^([A-Za-z0-9-]{1,24})\/(lab-term-[a-z0-9-]{1,32})$/;
 export function tabKey(machine, shell) { return `${machine}/${shell}`; }
+// FT2: the gateway's id for one shell, stable for its life and never reused (16 to 64 of [A-Za-z0-9_-]).
+export function validShellId(id) { return typeof id === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(id); }
 export function parseTab(key) {
   const m = TAB.exec(String(key));
   return m ? { machine: m[1], shell: m[2] } : null;

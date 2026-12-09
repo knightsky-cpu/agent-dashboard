@@ -26,6 +26,22 @@ const ids = ['app', 'terminal-screen', 'signin-screen', 'signin-form', 'enroll-f
 // "alpha"; it lists "beta" too, and "gamma" offline. Names are invented.
 // me: null (a fresh session), an error code /api/me refuses with, or 'stale': the
 // gateway's real answer for a session that needs Touch ID, HTTP 200 { stepUpFresh: false }.
+// FT2: every shell has a gateway id. This fake gateway gives each one a fixed, invented id from its
+// machine and name, in every list, create and ticket reply, also when a test replaces one of them
+// (an id a reply already carries is kept). Saved tabs are { machine, id, name } entries.
+const fakeId = (machine, name) => `fake-${machine}-${name}`;
+const entryOf = key => { const [machine, name] = key.split('/'); return { machine, id: fakeId(machine, name), name }; };
+function withIds(api) {
+  return new Proxy(api, { get(target, prop) {
+    const value = target[prop];
+    const then = fill => (...args) => Promise.resolve(value.apply(target, args)).then(reply => reply && fill(reply, args));
+    if (prop === 'shells') return then((reply, [machine]) => ({ ...reply,
+      shells: reply.shells?.map(s => ({ id: fakeId(reply.machine ?? machine ?? 'alpha', s.name), ...s })) }));
+    if (prop === 'createShell') return then((made, [machine]) => ({ id: fakeId(machine ?? 'alpha', made.name), ...made }));
+    if (prop === 'ticket') return then((reply, [shell, machine]) => ({ id: fakeId(machine ?? 'alpha', shell), ...reply }));
+    return value;
+  } });
+}
 function fixture({ hash = '', me = null, paired = '1', saved = [] } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }), styleSheets: [] };
@@ -36,7 +52,7 @@ function fixture({ hash = '', me = null, paired = '1', saved = [] } = {}) {
   const window = { innerHeight: 600, location, history,
     addEventListener: (type, listener) => { (listeners[type] ??= []).push(listener); },
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {} };
-  const store = { 'terminal-paired': paired, 'terminal-tabs': JSON.stringify(saved) };
+  const store = { 'terminal-paired': paired, 'terminal-tabs': JSON.stringify(saved.map(entryOf)) };
   const storage = { getItem: key => store[key] ?? null, setItem: (key, value) => { store[key] = String(value); },
     removeItem: key => { delete store[key]; } };
   let session = me, next = 1;
@@ -47,7 +63,7 @@ function fixture({ hash = '', me = null, paired = '1', saved = [] } = {}) {
     close() { this.readyState = 3; this.onclose?.(); }
     send(value) { this.sent.push(value); }
   }
-  const api = {
+  const api = withIds({
     platform: 'Browser', inApp: false,
     async me() {
       calls.push(['me']);
@@ -62,7 +78,7 @@ function fixture({ hash = '', me = null, paired = '1', saved = [] } = {}) {
     async ticket() { return { ticket: 'fake-ticket' }; },
     async signIn() { calls.push(['signIn']); session = null; },
     async unlock() { calls.push(['unlock']); session = null; },
-  };
+  });
   const app = new TerminalApp({ document, window, api, storage, confirm: () => true,
     createPane({ connection }) {
       return { connection, keys: {}, setActive() {}, dispose() { connection.stop(); }, latest() {}, key() {}, output() {} };
@@ -79,7 +95,9 @@ function fixture({ hash = '', me = null, paired = '1', saved = [] } = {}) {
   const fire = (type, event = {}) => Promise.all((listeners[type] ?? []).map(listener => listener(event)));
   // The newest socket for a shell, found by its URL.
   const socketFor = shell => sockets.filter(s => new URL(s.url).searchParams.get('shell') === shell).at(-1);
-  return { app, nodes, api, calls, sockets, connections, replaced, location, settle, typed, fire, socketFor,
+  // Opens a shell as the picker does, with the fake gateway's id for it.
+  const open = (key, options = {}) => app.open(key, { id: entryOf(key).id, ...options });
+  return { app, nodes, api, calls, sockets, connections, replaced, location, settle, typed, fire, socketFor, open,
     created: () => calls.filter(c => c[0] === 'create') };
 }
 const submit = f => f.nodes['signin-form'].onsubmit({ preventDefault() {} });
@@ -480,7 +498,7 @@ test('detaching the new tab before it connects types nothing, then or on a reope
   alpha.open();
   f.app.detach('beta/lab-term-101');
   beta.open();
-  await f.app.open('beta/lab-term-101');
+  await f.open('beta/lab-term-101');
   await f.settle();
   const again = f.socketFor('lab-term-101');
   assert.notEqual(again, beta, 'the reopen has its own socket');
@@ -511,12 +529,12 @@ test('open() with onConnected never types into a pane that is already open for t
   const f = fixture();
   await f.app.start();
   await f.settle();
-  await f.app.open('beta/lab-term-1');
+  await f.open('beta/lab-term-1');
   await f.settle();
   const first = f.socketFor('lab-term-1');
   first.open();
   let called = 0;
-  await f.app.open('beta/lab-term-1', { onConnected: connection => { called++; connection.send('btop\r'); } });
+  await f.open('beta/lab-term-1', { onConnected: connection => { called++; connection.send('btop\r'); } });
   await f.settle();
   assert.equal(f.sockets.length, 1, 'the live pane is reused');
   first.close();
@@ -927,7 +945,7 @@ test('review 190 F1: a lock while the restore waits for a slow machine loses the
   assert.equal(shells.held.length, 1, 'waiting for gamma');
   // The user opens a tab meanwhile; its ticket is refused because Touch ID is needed again.
   refuseTicket(f, 'stepup_required');
-  await f.app.open('alpha/lab-term-1');
+  await f.open('alpha/lab-term-1');
   await f.settle();
   assert.equal(f.app.mode, 'unlock');
   shells.held[0].resolve(hubShells());

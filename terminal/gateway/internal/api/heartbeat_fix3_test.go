@@ -95,7 +95,10 @@ func fix3DrainingLink(t *testing.T, ctx context.Context, a *fakeAgent) {
 }
 
 // TestFix3AgentTakingRequestsStaysOnline: requests written to the agent are
-// progress.
+// progress. FT2 (review 184 F1) changes why this holds: a completed write is
+// no longer progress, but while requests flow the ping may wait up to
+// liveness.Allowance, longer than this test runs (heartbeat_ft2_test.go
+// shows the agent dropped once the allowance runs out).
 func TestFix3AgentTakingRequestsStaysOnline(t *testing.T) {
 	f := setup(t)
 	f.api.setHeartbeat(fixPingEvery, fixPongWithin)

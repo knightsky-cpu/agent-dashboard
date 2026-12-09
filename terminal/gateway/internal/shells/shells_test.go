@@ -14,7 +14,8 @@ import (
 // Wrong argv, unmanaged names, or removing the cap fails these lifecycle checks.
 func TestLifecycle(t *testing.T) {
 	var calls [][]string
-	existing := "1 unrelated\n0 lab-term-1\n0 lab-term-BAD\n"
+	// FT2: "<attached> <id> <name>" lines (the id is the @lab-term-id option).
+	existing := "1 id-unrelated-0001 unrelated\n0 id-lab-term-1-0001 lab-term-1\n0 id-lab-term-BAD-01 lab-term-BAD\n"
 	run := func(ctx context.Context, argv []string, dir string) ([]byte, error) {
 		if _, ok := ctx.Deadline(); !ok {
 			t.Fatal("no command deadline")
@@ -33,16 +34,20 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, err := m.List(context.Background())
-	if err != nil || len(list) != 1 || list[0].Name != "lab-term-1" {
+	if err != nil || len(list) != 1 || list[0].Name != "lab-term-1" || list[0].ID != "id-lab-term-1-0001" {
 		t.Fatal("filtered list", list, err)
 	}
 	name, err := m.Create(context.Background(), "")
 	if err != nil || name != "lab-term-2" {
 		t.Fatal("next name", name, err)
 	}
+	// FT2: new-session, then the new shell's id, then its status width.
 	want := []string{"/fake/tmux", "new-session", "-d", "-s", "lab-term-2", "-c", "/fake-home", "--", "/bin/sh", "-l"}
-	if !reflect.DeepEqual(calls[len(calls)-2], want) {
-		t.Fatalf("create argv=%q", calls[len(calls)-2])
+	if !reflect.DeepEqual(calls[len(calls)-3], want) {
+		t.Fatalf("create argv=%q", calls[len(calls)-3])
+	}
+	if id := calls[len(calls)-2]; len(id) != 6 || !reflect.DeepEqual(id[:5], []string{"/fake/tmux", "set-option", "-t", "=lab-term-2:", "@lab-term-id"}) || !ValidID(id[5]) {
+		t.Fatalf("id argv=%q", id)
 	}
 	// The owner saw "[lab-term-" cut off: tmux's default status-left-length is
 	// 10. Only the session just created is widened, by exact name.
@@ -70,7 +75,7 @@ func TestLifecycle(t *testing.T) {
 	}
 	existing = ""
 	for i := 1; i <= 8; i++ {
-		existing += "0 lab-term-" + strings.Repeat("a", i) + "\n"
+		existing += "0 id-" + strings.Repeat("a", 16+i) + " lab-term-" + strings.Repeat("a", i) + "\n"
 	}
 	if _, err := m.Create(context.Background(), ""); !errors.Is(err, ErrLimit) {
 		t.Fatal("ninth shell", err)
@@ -105,7 +110,12 @@ func TestConcurrentCreateCap(t *testing.T) {
 	var names []string
 	m, _ := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: func(_ context.Context, a []string, _ string) ([]byte, error) {
 		if a[1] == "list-sessions" {
-			return []byte("0 " + strings.Join(names, "\n0 ")), nil
+			// FT2: "<attached> <id> <name>"; each name's id is fixed.
+			var lines []string
+			for _, n := range names {
+				lines = append(lines, "0 id-of-"+n+" "+n)
+			}
+			return []byte(strings.Join(lines, "\n")), nil
 		}
 		if a[1] == "new-session" {
 			names = append(names, a[4])
@@ -134,7 +144,7 @@ func TestListReportsAttached(t *testing.T) {
 	var lastArgs []string
 	run := func(_ context.Context, argv []string, _ string) ([]byte, error) {
 		lastArgs = append([]string(nil), argv...)
-		return []byte("1 lab-term-1\n0 lab-term-2\n2 lab-term-3\n1 unrelated\n0 lab-term-4\n"), nil
+		return []byte("1 id-lab-term-1-0001 lab-term-1\n0 id-lab-term-2-0001 lab-term-2\n2 id-lab-term-3-0001 lab-term-3\n1 id-unrelated-0001 unrelated\n0 id-lab-term-4-0001 lab-term-4\n"), nil
 	}
 	m, err := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: run})
 	if err != nil {
@@ -144,11 +154,11 @@ func TestListReportsAttached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Shell{{"lab-term-1", true}, {"lab-term-2", false}, {"lab-term-3", true}, {"lab-term-4", false}}
+	want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true}, {"lab-term-2", "id-lab-term-2-0001", false}, {"lab-term-3", "id-lab-term-3-0001", true}, {"lab-term-4", "id-lab-term-4-0001", false}}
 	if !reflect.DeepEqual(list, want) {
 		t.Fatalf("list=%v", list)
 	}
-	if !reflect.DeepEqual(lastArgs, []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{session_name}"}) {
+	if !reflect.DeepEqual(lastArgs, []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{@lab-term-id} #{session_name}"}) {
 		t.Fatalf("list argv=%q", lastArgs)
 	}
 }
@@ -168,7 +178,7 @@ func TestListSurvivesTmux38Formatting(t *testing.T) {
 		}
 		var out strings.Builder
 		for _, s := range sessions {
-			line := strings.NewReplacer("#{session_name}", s.name, "#{session_attached}", strconv.Itoa(s.attached)).Replace(argv[3])
+			line := strings.NewReplacer("#{session_name}", s.name, "#{session_attached}", strconv.Itoa(s.attached), "#{@lab-term-id}", "id-session-"+strconv.Itoa(len(s.name))+"-"+strconv.Itoa(s.attached)+"-0001").Replace(argv[3])
 			out.WriteString(strings.Map(func(r rune) rune {
 				if r < 0x20 {
 					return '_'
@@ -186,7 +196,7 @@ func TestListSurvivesTmux38Formatting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []Shell{{"lab-term-1", false}, {"lab-term-2", true}}; !reflect.DeepEqual(list, want) {
+	if want := []Shell{{"lab-term-1", "id-session-10-0-0001", false}, {"lab-term-2", "id-session-10-1-0001", true}}; !reflect.DeepEqual(list, want) {
 		t.Fatalf("list=%v", list)
 	}
 	if !m.Exists(context.Background(), "lab-term-2") {

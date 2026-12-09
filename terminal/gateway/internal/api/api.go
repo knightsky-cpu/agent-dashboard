@@ -19,6 +19,7 @@ import (
 	"agentdashboard/terminal/gateway/internal/audit"
 	"agentdashboard/terminal/gateway/internal/device"
 	"agentdashboard/terminal/gateway/internal/gate"
+	"agentdashboard/terminal/gateway/internal/liveness"
 	"agentdashboard/terminal/gateway/internal/session"
 	"agentdashboard/terminal/gateway/internal/shells"
 	"agentdashboard/terminal/gateway/internal/term"
@@ -44,6 +45,7 @@ type Config struct {
 }
 type ticketBinding struct {
 	session, machine, shell string // machine "" is this hub
+	id                      string // the shell's id when the ticket was minted (FT2)
 	expires                 time.Time
 }
 type API struct {
@@ -57,9 +59,10 @@ type API struct {
 	// The agent handshakes in progress, by source (maxAgentHandshakes each);
 	// guarded by mu.
 	handshakes map[string]int
-	// pingEvery and pongWithin pace the hub's heartbeat on agent sockets
-	// (gateway-1); guarded by mu, so a test can shorten them.
-	pingEvery, pongWithin time.Duration
+	// pingEvery, pongWithin and pongAllowance pace the hub's heartbeat on
+	// agent sockets (gateway-1, review 184 F2); guarded by mu, so a test can
+	// shorten them.
+	pingEvery, pongWithin, pongAllowance time.Duration
 }
 
 func New(c Config) (*API, error) {
@@ -88,7 +91,7 @@ func New(c Config) (*API, error) {
 			return term.Start(ctx, args, o)
 		}
 	}
-	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), handshakes: make(map[string]int), pingEvery: PingInterval, pongWithin: PingTimeout, routes: map[string][]string{
+	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), handshakes: make(map[string]int), pingEvery: PingInterval, pongWithin: PingTimeout, pongAllowance: liveness.Allowance, routes: map[string][]string{
 		"/": {"GET"}, "/api/enroll/begin": {"POST"}, "/api/challenge": {"POST"}, "/api/enroll/finish": {"POST"}, "/api/stepup/finish": {"POST"}, "/api/passkeys/add": {"POST"}, "/api/me": {"GET"}, "/api/devices": {"GET"}, "/api/devices/revoke": {"POST"}, "/api/shells": {"GET", "POST"}, "/api/shells/end": {"POST"}, "/api/ticket": {"POST"}, "/ws": {"GET"}, "/api/pair/mint": {"POST"}, "/api/pair/redeem": {"POST"}, "/api/pair/finish": {"POST"},
 		"/api/pair/finish-key": {"POST"}, "/api/stepup/key": {"POST"},
 		"/api/signin/challenge": {"POST"}, "/api/signin/key": {"POST"}, "/api/signin/passkey": {"POST"},
@@ -140,6 +143,10 @@ func refuse(w http.ResponseWriter, status int, code string) {
 	reply(w, status, map[string]string{"error": code})
 }
 func registryError(w http.ResponseWriter, err error) {
+	if errors.Is(err, device.ErrNotPaired) {
+		refuse(w, 403, "not_paired")
+		return
+	}
 	switch err.Error() {
 	case "device: killed":
 		refuse(w, 503, "killed")
@@ -168,6 +175,8 @@ type payload struct {
 	Name              string `json:"name"`
 	Shell             string `json:"shell"`
 	Machine           string `json:"machine"`
+	// ID asks for a ticket to the shell with this id only (FT2).
+	ID string `json:"id"`
 }
 
 func bin(s string) ([]byte, error) {
@@ -299,6 +308,11 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 204, nil)
 	case "/api/shells", "/api/shells/end", "/api/ticket":
+		// A session whose device is no longer live is not paired (FT2).
+		if d, ok := a.config.Devices.DeviceInfo(item.DeviceID); !ok || d.Revoked {
+			refuse(w, 403, "not_paired")
+			return
+		}
 		if r.Method == "POST" && !a.config.Devices.StepUpFresh(item.ID, StepWindow) {
 			refuse(w, 403, "stepup_required")
 			return
@@ -553,12 +567,12 @@ func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item
 			reply(w, 200, map[string]any{"machine": a.config.Machine, "max": shells.Max, "shells": list})
 			return
 		}
-		name, e := a.config.Shells.Create(r.Context(), p.Name)
+		s, e := a.config.Shells.CreateShell(r.Context(), p.Name)
 		if e != nil {
 			shellError(w, e)
 			return
 		}
-		reply(w, 201, map[string]any{"name": name})
+		reply(w, 201, map[string]any{"name": s.Name, "id": s.ID})
 	case "/api/shells/end":
 		if e := a.config.Shells.End(r.Context(), p.Name); e != nil {
 			shellError(w, e)
@@ -566,20 +580,22 @@ func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item
 		}
 		reply(w, 204, nil)
 	case "/api/ticket":
-		if !shells.Valid(p.Shell) {
+		if !shells.Valid(p.Shell) || p.ID != "" && !shells.ValidID(p.ID) {
 			refuse(w, 400, "bad_request")
 			return
 		}
-		if !a.config.Shells.Exists(r.Context(), p.Shell) {
+		s, ok := a.config.Shells.Lookup(r.Context(), p.Shell)
+		if !ok || p.ID != "" && s.ID != p.ID {
 			refuse(w, 404, "not_found")
 			return
 		}
-		a.mintTicket(w, item.ID, "", p.Shell)
+		a.mintTicket(w, item.ID, "", s.Name, s.ID)
 	}
 }
 
-// mintTicket binds a single-use socket ticket to the session, machine and shell.
-func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell string) {
+// mintTicket binds a single-use socket ticket to the session, machine and
+// shell, by its name and its id (FT2).
+func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell, id string) {
 	value, e := a.config.Sessions.MintTicket(sessionID)
 	switch {
 	case errors.Is(e, session.ErrSessionUnavailable):
@@ -599,9 +615,9 @@ func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell string
 			delete(a.tickets, k)
 		}
 	}
-	a.tickets[sha256.Sum256([]byte(value))] = ticketBinding{sessionID, machine, shell, expires}
+	a.tickets[sha256.Sum256([]byte(value))] = ticketBinding{sessionID, machine, shell, id, expires}
 	a.mu.Unlock()
-	reply(w, 200, map[string]any{"ticket": value, "expiresAt": expires.UnixMilli()})
+	reply(w, 200, map[string]any{"ticket": value, "expiresAt": expires.UnixMilli(), "id": id})
 }
 func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Session) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
@@ -630,11 +646,22 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Sessio
 		refuse(w, 403, "stepup_required")
 		return
 	}
+	// The ticket is for the shell it was minted for: one of the same name
+	// made since is another shell (FT2).
 	if machine != "" {
+		s, ok, err := a.config.Agents.Lookup(r.Context(), machine, name)
+		if err != nil {
+			agentError(w, err)
+			return
+		}
+		if !ok || s.ID != binding.id {
+			refuse(w, 404, "not_found")
+			return
+		}
 		a.agentSocket(w, r, item.ID, machine, name)
 		return
 	}
-	if !a.config.Shells.Exists(r.Context(), name) {
+	if s, ok := a.config.Shells.Lookup(r.Context(), name); !ok || s.ID != binding.id {
 		refuse(w, 404, "not_found")
 		return
 	}

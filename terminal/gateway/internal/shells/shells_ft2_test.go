@@ -1,0 +1,264 @@
+package shells
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// Pass FT2, terminal-web-5's gateway half: every shell carries an id, an
+// opaque string of 16 to 64 characters from [A-Za-z0-9_-], given when the
+// shell is made and stored on its tmux session as the @lab-term-id option,
+// so it lasts as long as the session and a tmux server restart never brings
+// an old one back. A shell made before FT2 gets one the first time it is
+// listed.
+
+// ft2Tmux is a stateful fake tmux: sessions, their attached count and their
+// @lab-term-id option. It answers list-sessions in whatever -F format it is
+// asked for.
+type ft2Tmux struct {
+	mu       sync.Mutex
+	sessions map[string]*ft2Session
+	calls    [][]string
+	failID   bool // set-option of @lab-term-id fails
+}
+
+type ft2Session struct {
+	attached bool
+	id       string
+}
+
+func newFT2Tmux() *ft2Tmux { return &ft2Tmux{sessions: map[string]*ft2Session{}} }
+
+func (f *ft2Tmux) run(_ context.Context, argv []string, _ string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, append([]string(nil), argv...))
+	switch argv[1] {
+	case "list-sessions":
+		format := argv[len(argv)-1]
+		var lines []string
+		for name, s := range f.sessions {
+			n := "0"
+			if s.attached {
+				n = "1"
+			}
+			lines = append(lines, strings.NewReplacer("#{session_attached}", n, "#{@lab-term-id}", s.id, "#{session_name}", name).Replace(format))
+		}
+		sort.Strings(lines)
+		return []byte(strings.Join(lines, "\n")), nil
+	case "new-session":
+		if _, taken := f.sessions[argv[4]]; taken {
+			return nil, errors.New("duplicate session")
+		}
+		f.sessions[argv[4]] = &ft2Session{}
+	case "kill-session":
+		delete(f.sessions, strings.TrimPrefix(argv[3], "="))
+	case "set-option":
+		if argv[4] != "@lab-term-id" {
+			return nil, nil
+		}
+		if f.failID {
+			return nil, errors.New("tmux command failed")
+		}
+		s := f.sessions[strings.TrimSuffix(strings.TrimPrefix(argv[3], "="), ":")]
+		if s == nil {
+			return nil, errors.New("no such session")
+		}
+		s.id = argv[5]
+	}
+	return nil, nil
+}
+
+func (f *ft2Tmux) ran(command, option string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c[1] == command && (option == "" || len(c) > 4 && c[4] == option) {
+			n++
+		}
+	}
+	return n
+}
+
+func ft2Manager(t *testing.T, f *ft2Tmux) *Manager {
+	t.Helper()
+	m, err := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: f.run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestFT2ValidID(t *testing.T) {
+	for _, id := range []string{"abcdefghijklmnop", strings.Repeat("A", 64), "a-b_c-d_e-f_g-h_"} {
+		if !ValidID(id) {
+			t.Fatal("refused", id)
+		}
+	}
+	for _, id := range []string{"", "abcdefghijklmno", strings.Repeat("A", 65), "abcdefghijklmno=", "abcdefghijklmno ", "abcdefghijklmnop\n", "ab/defghijklmnop"} {
+		if ValidID(id) {
+			t.Fatal("accepted", id)
+		}
+	}
+}
+
+// The id is made at creation, stored on the session by exact name, and the
+// same id comes back in every list after.
+func TestFT2CreateGivesAStableID(t *testing.T) {
+	f := newFT2Tmux()
+	m := ft2Manager(t, f)
+	s, err := m.CreateShell(context.Background(), "")
+	if err != nil || s.Name != "lab-term-1" || !ValidID(s.ID) {
+		t.Fatal(s, err)
+	}
+	want := []string{"/fake/tmux", "set-option", "-t", "=lab-term-1:", "@lab-term-id", s.ID}
+	found := false
+	for _, c := range f.calls {
+		found = found || reflect.DeepEqual(c, want)
+	}
+	if !found {
+		t.Fatalf("id not stored on the session: %q", f.calls)
+	}
+	for range 3 {
+		list, err := m.List(context.Background())
+		if err != nil || !reflect.DeepEqual(list, []Shell{{Name: "lab-term-1", ID: s.ID}}) {
+			t.Fatal(list, err)
+		}
+	}
+	got, ok := m.Lookup(context.Background(), "lab-term-1")
+	if !ok || got.ID != s.ID {
+		t.Fatal("lookup", got, ok)
+	}
+	if f.ran("set-option", "@lab-term-id") != 1 {
+		t.Fatal("the id was set again")
+	}
+}
+
+// The list asks tmux for the count, the id and the name, in that order.
+func TestFT2ListFormat(t *testing.T) {
+	f := newFT2Tmux()
+	if _, err := ft2Manager(t, f).List(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{@lab-term-id} #{session_name}"}
+	if !reflect.DeepEqual(f.calls[0], want) {
+		t.Fatalf("list argv %q", f.calls[0])
+	}
+}
+
+// Ids are never reused: not by a second shell, and not by a shell of the same
+// name after the first ended or the tmux server restarted.
+func TestFT2IDsAreNeverReused(t *testing.T) {
+	f := newFT2Tmux()
+	m := ft2Manager(t, f)
+	seen := map[string]bool{}
+	note := func(s Shell, err error) {
+		t.Helper()
+		if err != nil || !ValidID(s.ID) || seen[s.ID] {
+			t.Fatal("reused or bad id", s, err)
+		}
+		seen[s.ID] = true
+	}
+	note(m.CreateShell(context.Background(), ""))
+	note(m.CreateShell(context.Background(), ""))
+	if err := m.End(context.Background(), "lab-term-1"); err != nil {
+		t.Fatal(err)
+	}
+	note(m.CreateShell(context.Background(), "lab-term-1"))
+	f.mu.Lock()
+	f.sessions = map[string]*ft2Session{} // the tmux server restarted
+	f.mu.Unlock()
+	note(m.CreateShell(context.Background(), "lab-term-1"))
+	note(m.CreateShell(context.Background(), "lab-term-2"))
+}
+
+// A shell with no id (made before FT2, or by hand) gets one the first time
+// it is listed, and keeps it.
+func TestFT2ListGivesAnIDOnce(t *testing.T) {
+	f := newFT2Tmux()
+	f.sessions["lab-term-3"] = &ft2Session{attached: true}
+	m := ft2Manager(t, f)
+	list, err := m.List(context.Background())
+	if err != nil || len(list) != 1 || list[0].Name != "lab-term-3" || !list[0].Attached || !ValidID(list[0].ID) {
+		t.Fatal(list, err)
+	}
+	again, err := m.List(context.Background())
+	if err != nil || !reflect.DeepEqual(again, list) {
+		t.Fatal("the id changed", list, again, err)
+	}
+	if f.ran("set-option", "@lab-term-id") != 1 {
+		t.Fatal("set-option ran", f.ran("set-option", "@lab-term-id"), "times")
+	}
+}
+
+// An id that is not valid, or that a second session also holds (an option
+// set by hand, or a global one), is replaced; the first holder, in name
+// order, keeps its own.
+func TestFT2InvalidOrSharedIDsAreReplaced(t *testing.T) {
+	f := newFT2Tmux()
+	shared := strings.Repeat("s", 20)
+	f.sessions["lab-term-1"] = &ft2Session{id: shared}
+	f.sessions["lab-term-2"] = &ft2Session{id: shared}
+	f.sessions["lab-term-3"] = &ft2Session{id: "short"}
+	list, err := ft2Manager(t, f).List(context.Background())
+	if err != nil || len(list) != 3 {
+		t.Fatal(list, err)
+	}
+	if list[0].ID != shared || list[1].ID == shared || !ValidID(list[1].ID) || !ValidID(list[2].ID) || list[1].ID == list[2].ID {
+		t.Fatal(list)
+	}
+}
+
+// An id that cannot be stored is never made up: the shell is left out until
+// a later list can store one.
+func TestFT2ShellWithoutAStorableIDIsLeftOut(t *testing.T) {
+	f := newFT2Tmux()
+	f.sessions["lab-term-1"] = &ft2Session{}
+	f.sessions["lab-term-2"] = &ft2Session{id: strings.Repeat("k", 24)}
+	f.failID = true
+	m := ft2Manager(t, f)
+	list, err := m.List(context.Background())
+	if err != nil || !reflect.DeepEqual(list, []Shell{{Name: "lab-term-2", ID: strings.Repeat("k", 24)}}) {
+		t.Fatal(list, err)
+	}
+	if _, ok := m.Lookup(context.Background(), "lab-term-1"); ok {
+		t.Fatal("a shell with no id was found")
+	}
+	f.failID = false
+	if list, _ := m.List(context.Background()); len(list) != 2 {
+		t.Fatal(list)
+	}
+}
+
+// A new shell whose id cannot be stored is ended again and Create fails, so
+// no shell is ever answered with an id it does not hold.
+func TestFT2CreateWithoutAStorableIDFails(t *testing.T) {
+	f := newFT2Tmux()
+	f.failID = true
+	m := ft2Manager(t, f)
+	if s, err := m.CreateShell(context.Background(), ""); err == nil || s.ID != "" {
+		t.Fatal("created without an id", s, err)
+	}
+	if len(f.sessions) != 0 || f.ran("kill-session", "") != 1 {
+		t.Fatal("the shell was left behind", f.sessions)
+	}
+	if f.ran("set-option", "status-left-length") != 0 {
+		t.Fatal("a failed shell was widened")
+	}
+}
+
+// Lines in the old two-field form, or with extra fields, are not placed.
+func TestFT2ListPlacesOnlyThreeFields(t *testing.T) {
+	id := strings.Repeat("i", 20)
+	f := &h5tTmux{list: "0 lab-term-1\n1 " + id + " lab-term-2\n0 " + id + "x lab-term-3 x\n0 a b lab-term-4"}
+	list, err := h5tManager(t, f).List(context.Background())
+	if err != nil || !reflect.DeepEqual(list, []Shell{{Name: "lab-term-2", ID: id, Attached: true}}) {
+		t.Fatal(list, err)
+	}
+}

@@ -27,8 +27,29 @@ function button(element, text) {
   const found = descendants(element).find(child => child.tagName === 'button' && child.textContent === text);
   assert.ok(found, `missing button ${text}`); return found;
 }
+// FT2: every shell has a gateway id. The fixtures' fake gateway gives each one a fixed, invented id
+// from its machine and name; the saved tabs are { machine, id, name } entries.
+const fakeId = (machine, name) => `fake-${machine}-${name}`;
+const keyOf = entry => `${entry.machine}/${entry.name}`;
+const entryOf = key => {
+  const [machine, name] = key.includes('/') ? key.split('/') : ['alpha', key];
+  return { machine, id: fakeId(machine, name), name };
+};
+// The fake API, with the ids added to every shell it lists or creates, also when a test replaces
+// shells or createShell; an id the reply already carries is kept.
+function withIds(api) {
+  const listed = (machine, reply) => reply && { ...reply,
+    shells: reply.shells?.map(s => ({ id: fakeId(reply.machine ?? machine ?? 'alpha', s.name), ...s })) };
+  return new Proxy(api, { get(target, prop) {
+    const value = target[prop];
+    if (prop === 'shells') return (...args) => Promise.resolve(value.apply(target, args)).then(reply => listed(args[0], reply));
+    if (prop === 'createShell') return (...args) => Promise.resolve(value.apply(target, args))
+      .then(made => made && { id: fakeId(args[0] ?? 'alpha', made.name), ...made });
+    return value;
+  } });
+}
 function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false, hold = {}, inApp = false, unlockError = null,
-  paired = null, font = null, signInError = null, storageOverride } = {}) {
+  paired = null, font = null, signInError = null, storageOverride, rawTabs } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const rules = {};
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }),
@@ -42,11 +63,11 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
     setInterval: fn => { timers.set(++timerId, fn); return timerId; }, clearInterval: id => { timers.delete(id); },
     setTimeout: (fn, delay) => { timeouts.set(++timerId, { fn, delay }); return timerId; }, clearTimeout: id => { timeouts.delete(id); } };
   const timers = new Map(), timeouts = new Map(); let timerId = 0; const clock = { now: 1000000 };
-  const store = { 'terminal-tabs': JSON.stringify(saved), 'terminal-paired': paired, 'terminal-font': font };
+  const store = { 'terminal-tabs': rawTabs ?? JSON.stringify(saved.map(entryOf)), 'terminal-paired': paired, 'terminal-font': font };
   const storage = storageOverride !== undefined ? storageOverride : { getItem: key => store[key] ?? null,
     setItem: (key, value) => { store[key] = String(value); }, removeItem: key => { store[key] = null; } };
   const shellList = Array.from({ length: 7 }, (_, i) => ({ name: `lab-term-${i + 1}`, attached: false }));
-  const api = {
+  const api = withIds({
     platform: 'Browser', inApp,
     async me() { calls.push(['me']); if (error) throw { code: error }; return { device: { id: 'device-a' }, stepUpFresh: fresh, machine: 'alpha' }; },
     async shells(machine) { calls.push(['shells', machine]); if (machine === 'gamma') throw { code: 'unavailable' };
@@ -68,7 +89,7 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
       if (mintNeedsUnlock && !calls.some(c => c[0] === 'unlock')) throw { code: 'stepup_required' };
       return { code: '123456', expiresAt: clock.now + 120000 };
     },
-  };
+  });
   const app = new TerminalApp({ document, window, api, storage, now: () => clock.now, confirm: message => { confirms.push(message); return answer; },
     createPane(options) {
       paneOptions.push(options);
@@ -81,8 +102,14 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
       connections.push(conn); return conn;
     },
   });
+  // Opens a shell as the picker does, with the fake gateway's id for it.
+  const open = (key, options = {}) => app.open(key, { id: entryOf(key).id, ...options });
+  // The saved tabs as "<machine>/<name>" keys; each entry carries its shell's id.
+  const stored = () => JSON.parse(store['terminal-tabs']).map(entry => {
+    assert.deepEqual(entry, entryOf(keyOf(entry)), 'a saved entry is machine, id and name'); return keyOf(entry);
+  });
   return { app, nodes, api, calls, paneOptions, connections, confirms, events, viewportEvents, rules, timers, timeouts, clock,
-    store, stored: () => JSON.parse(store['terminal-tabs']), tick() { for (const fn of [...timers.values()]) fn(); } };
+    store, stored, open, tick() { for (const fn of [...timers.values()]) fn(); } };
 }
 
 test('no session enrolls with platform label then requires explicit passkey unlock; no code persists', async () => {
@@ -109,8 +136,8 @@ test('restores only available shells, switches tabs, caps six and detaches witho
   const f = fixture({ saved: ['lab-term-1', 'lab-term-gone'] }); await f.app.start();
   assert.equal(f.connections.length, 1);
   assert.equal(f.connections[0].options.host, 'terminal.example');
-  for (let i = 2; i <= 6; i++) await f.app.open(`lab-term-${i}`);
-  await f.app.open('lab-term-7');
+  for (let i = 2; i <= 6; i++) await f.open(`lab-term-${i}`);
+  await f.open('lab-term-7');
   assert.equal(f.connections.length, 6);
   assert.match(f.nodes.message.textContent, /six/i);
   f.app.select('alpha/lab-term-2');
@@ -155,7 +182,7 @@ test('device screen marks self, renders labels as text, offers pairing and confi
 });
 
 test('key bar has eight normal or symbol cells plus toggle; input and latest reach current pane', async () => {
-  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  const f = fixture(); await f.app.start(); await f.open('lab-term-1');
   assert.equal(f.nodes['key-cells'].children.length, 8);
   await button(f.nodes['key-cells'], 'ctrl').click();
   assert.deepEqual(f.calls.at(-1), ['key', 'ctrl']);
@@ -193,7 +220,7 @@ test('visual viewport changes external CSS rules; page hides secrets and has no 
 
 test('pending panels cannot reappear after the session is locked', async () => {
   for (const method of ['picker', 'devices']) {
-    const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+    const f = fixture(); await f.app.start(); await f.open('lab-term-1');
     let finish;
     const reply = method === 'picker' ? { machines: [{ name: 'alpha', online: true, local: true }] } : { devices: [] };
     f.api[method === 'picker' ? 'machines' : 'devices'] = () => new Promise(resolve => { finish = resolve; });
@@ -474,7 +501,7 @@ test('the picker lists every machine, opens another machine\'s shell and labels 
   const text = descendants(f.nodes['panel-body']).map(c => c.textContent).join(' | ');
   assert.match(text, /alpha/); assert.match(text, /beta/); assert.match(text, /gamma.*offline/);
   assert.ok(text.indexOf('alpha') < text.indexOf('beta'));
-  await f.app.open('beta/lab-term-1');
+  await f.open('beta/lab-term-1');
   const conn = f.connections.at(-1);
   assert.equal(conn.options.shell, 'lab-term-1');
   assert.equal(conn.options.machine, 'beta');
@@ -485,14 +512,16 @@ test('the picker lists every machine, opens another machine\'s shell and labels 
 
 test('the hub\'s own shells connect without naming a machine', async () => {
   const f = fixture(); await f.app.start();
-  await f.app.open('alpha/lab-term-2');
+  await f.open('alpha/lab-term-2');
   assert.equal(f.connections.at(-1).options.machine, undefined);
 });
 
-test('tabs saved before machines existed reopen as the hub\'s shells', async () => {
-  const f = fixture({ saved: ['lab-term-1'] }); await f.app.start();
-  assert.deepEqual(f.stored(), ['alpha/lab-term-1']);
-  assert.equal(f.paneOptions.length, 1);
+// FT2 (deliberate change): tabs saved before FT2 named no shell id, so they are dropped rather than
+// reattached by name: plain names from before T4 (were: reopened as the hub's) and "<machine>/<name>" keys.
+test('tabs saved before FT2, with no shell id, are dropped instead of reopening', async () => {
+  const f = fixture({ rawTabs: JSON.stringify(['lab-term-1', 'alpha/lab-term-2']) }); await f.app.start();
+  assert.deepEqual(f.stored(), []);
+  assert.equal(f.paneOptions.length, 0);
 });
 
 test('a paired device unlocking after a closed app sees no code banner', async () => {
@@ -563,7 +592,7 @@ test('the picker does not open after the page is left or the session locks', asy
   f.events.pagehide();
   await f.app.picker();
   assert.equal(f.nodes.panel.hidden, true, 'picker opened while suspended');
-  const g = fixture(); await g.app.start(); await g.app.open('lab-term-1');
+  const g = fixture(); await g.app.start(); await g.open('lab-term-1');
   g.connections[0].options.onError({ code: 'stepup_required' });
   await g.app.picker();
   assert.equal(g.nodes.panel.hidden, true, 'picker opened while locked');
@@ -571,7 +600,7 @@ test('the picker does not open after the page is left or the session locks', asy
 
 // Review 153 F2: a late answer from before a lock cannot lock the new session or banner a newer picker.
 test('late answers from before a lock and unlock are ignored', async () => {
-  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  const f = fixture(); await f.app.start(); await f.open('lab-term-1');
   let reject;
   f.api.shells = machine => machine === 'beta' ? new Promise((_, r) => { reject = r; }) : Promise.resolve({ machine: 'alpha', max: 8, shells: [] });
   const pending = f.app.run(() => f.app.picker());
@@ -596,7 +625,7 @@ test('late answers from before a lock and unlock are ignored', async () => {
 
 // Review 153 F3: a "+ new" from before a lock neither blocks new taps nor opens its shell later.
 test('a shell started before a lock does not block or open after the unlock', async () => {
-  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  const f = fixture(); await f.app.start(); await f.open('lab-term-1');
   const finish = [];
   f.api.createShell = () => { f.calls.push(['create']); return new Promise(resolve => finish.push(resolve)); };
   await f.app.picker();
@@ -613,7 +642,7 @@ test('a shell started before a lock does not block or open after the unlock', as
 
 // Review 153 F2/F3: a "+ new" from before a lock that fails later cannot lock the new session.
 test('a stale failed shell start does not lock the unlocked session', async () => {
-  const f = fixture(); await f.app.start(); await f.app.open('lab-term-1');
+  const f = fixture(); await f.app.start(); await f.open('lab-term-1');
   let fail;
   f.api.createShell = () => new Promise((_, reject) => { fail = reject; });
   await f.app.picker();
@@ -1004,7 +1033,7 @@ test('the page works with storage that throws or is missing', async () => {
     await submit(f);
     await submit(f);
     assert.equal(f.app.mode, 'ready');
-    await f.app.open('alpha/lab-term-1');
+    await f.open('alpha/lab-term-1');
     await f.app.fontPanel(); await button(f.nodes['panel-body'], 'A+').click();
     await button(f.nodes['panel-body'], 'Default for this screen').click();
     f.app.detach('alpha/lab-term-1');
@@ -1096,11 +1125,12 @@ test('an invalid tab key is ignored instead of throwing', async () => {
   await f.app.run(() => f.app.endShell('also/bad/key'));
   assert.deepEqual(f.confirms, []);
   assert.equal(f.calls.some(c => c[0] === 'end'), false);
-  await f.app.open('bad/key');
+  await f.open('bad/key');
   assert.equal(f.connections.length, 0);
   assert.equal(f.nodes.message.hidden, true, 'no six-tab message for an invalid key');
   // A hub whose name does not fit a tab key restores the other machines' tabs without an error.
-  const g = fixture({ saved: ['lab-term-1', 'beta/lab-term-2'] });
+  // (FT2: a saved tab always names its machine, so there is no hub-relative name to skip any more.)
+  const g = fixture({ saved: ['beta/lab-term-2'] });
   const me = g.api.me;
   g.api.me = async () => ({ ...(await me()), machine: 'fake.hub.name' });
   await g.app.start();
@@ -1154,7 +1184,7 @@ test('a saved tab on a machine offline at restore stays saved and reopens on a l
   await f.app.start();
   assert.deepEqual(f.app.tabs.names, ['alpha/lab-term-1']);
   assert.deepEqual(f.stored(), ['alpha/lab-term-1', 'beta/lab-term-2', 'beta/lab-term-3'], 'offline tabs kept; a gone shell dropped');
-  await f.app.open('alpha/lab-term-4');
+  await f.open('alpha/lab-term-4');
   f.app.detach('alpha/lab-term-1');
   assert.deepEqual(f.stored(), ['alpha/lab-term-4', 'beta/lab-term-2', 'beta/lab-term-3']);
   // Still offline at the next restore: still kept.
@@ -1178,7 +1208,7 @@ test('a saved tab opened by hand while its machine was offline at restore is dro
   await f.app.start();
   assert.deepEqual(f.stored(), ['beta/lab-term-2']);
   betaDown = false;
-  await f.app.open('beta/lab-term-2');
+  await f.open('beta/lab-term-2');
   f.app.detach('beta/lab-term-2');
   assert.deepEqual(f.stored(), []);
 });
@@ -1269,9 +1299,9 @@ test('saved tabs stay within six in memory, so a later restore never passes six'
   let betaDown = true; const shells = f.api.shells;
   f.api.shells = machine => machine === 'beta' && betaDown ? Promise.reject({ code: 'unavailable' }) : shells(machine);
   await f.app.start();
-  for (let i = 3; i <= 6; i++) await f.app.open(`alpha/lab-term-${i}`);
+  for (let i = 3; i <= 6; i++) await f.open(`alpha/lab-term-${i}`);
   assert.equal(f.app.saved.length, 6);
-  assert.deepEqual(f.app.saved, f.stored(), 'memory and storage agree');
+  assert.deepEqual(f.app.saved.map(keyOf), f.stored(), 'memory and storage agree');
   betaDown = false;
   f.app.handleError({ code: 'stepup_required' });
   await submit(f);
@@ -1286,8 +1316,8 @@ test('saved tabs stay within six in memory, so a later restore never passes six'
   g.api.shells = machine => machine === 'beta' && down ? Promise.reject({ code: 'unavailable' }) : gShells(machine);
   await g.app.start();
   assert.deepEqual(g.stored().length, 6);
-  for (let i = 4; i <= 6; i++) await g.app.open(`alpha/lab-term-${i}`);
-  assert.deepEqual(g.app.saved, g.stored(), 'memory and storage agree');
+  for (let i = 4; i <= 6; i++) await g.open(`alpha/lab-term-${i}`);
+  assert.deepEqual(g.app.saved.map(keyOf), g.stored(), 'memory and storage agree');
   down = false;
   g.events.pagehide(); await g.events.pageshow({ persisted: true });
   assert.equal(g.nodes.message.hidden, true, 'six-tab banner after a back-forward return');

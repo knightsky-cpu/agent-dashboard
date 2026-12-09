@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/liveness"
 	"agentdashboard/terminal/gateway/internal/shells"
 	"agentdashboard/terminal/gateway/internal/term"
 )
@@ -43,8 +44,10 @@ type Config struct {
 	// MinBackoff and MaxBackoff bound reconnect delays: 1 s and 60 s when zero.
 	MinBackoff, MaxBackoff time.Duration
 	// PingInterval and PingTimeout pace the control connection's heartbeat:
-	// a ping every 15 s, answered within 10 s, when zero.
-	PingInterval, PingTimeout time.Duration
+	// a ping every 15 s, answered within 10 s, when zero. While results are
+	// flowing to the hub, the pong may take PingAllowance: 30 s when zero
+	// (review 184 F2).
+	PingInterval, PingTimeout, PingAllowance time.Duration
 	// Jitter returns a number in [0, n); nil means math/rand/v2.
 	Jitter func(n int64) int64
 	// Log receives one plain line per connection event; nil discards.
@@ -135,6 +138,9 @@ func New(c Config) (*Agent, error) {
 	}
 	if c.PingTimeout <= 0 {
 		c.PingTimeout = 10 * time.Second
+	}
+	if c.PingAllowance <= 0 {
+		c.PingAllowance = liveness.Allowance
 	}
 	if c.Jitter == nil {
 		c.Jitter = rand.Int64N

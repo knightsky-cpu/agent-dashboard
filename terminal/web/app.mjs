@@ -1,10 +1,14 @@
 import { Api, friendlyError } from './api.mjs';
-import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, parseLink, linkMachine, machineColour } from './model.mjs';
+import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, parseLink, linkMachine, machineColour, validShellId } from './model.mjs';
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
 // Session refusals lock the page; only other failures mark a machine offline.
-const locks = error => ['unauthorized', 'stepup_required', 'killed', 'key_reset'].includes(error?.code);
+const locks = error => ['unauthorized', 'stepup_required', 'killed', 'key_reset', 'not_paired'].includes(error?.code);
+// What a tab whose shell has gone says (audit terminal-web-1; FT2).
+const ENDED = 'Shell ended · reopen it with +';
+// A saved tab is one shell: its machine and its id (FT2).
+const shellOf = entry => `${entry.machine}/${entry.id}`;
 // "+ new" gave up waiting for the shell (review 156 R4).
 const START_TIMEOUT = Symbol('start timeout');
 
@@ -18,8 +22,13 @@ export class TerminalApp {
     this.tabs = new Tabs();
     this.panes = new Map();
     this.saved = readTabs(storage);
+    // Tabs saved before FT2 named a shell with no id: they are dropped once, quietly (FT2 item 6).
+    const stored = this.read('terminal-tabs');
+    if (stored !== null && stored !== JSON.stringify(this.saved)) saveTabs(storage, this.saved);
     // The saved tabs this page instance owns: the ones it loaded, opened or kept offline (audit terminal-web-5).
-    this.owned = new Set(this.saved);
+    this.owned = new Set(this.saved.map(shellOf));
+    // The shell id of each open tab, by tab key (FT2).
+    this.ids = new Map();
     this.offline = [];
     this.fontSize = clampFontSize(this.read('terminal-font'))
       ?? defaultFontSize(window.visualViewport?.width ?? window.innerWidth ?? 1440);
@@ -43,10 +52,12 @@ export class TerminalApp {
           if (this.mode === 'unlock') await api.unlock();
           else if (this.mode === 'signin') {
             try { await api.signIn(); } catch (error) {
-              if (error?.code !== 'forbidden' && error?.code !== 'unauthorized') throw error;
-              // The gateway gives the same refusal for a device it no longer knows and for a
-              // temporary failure (an expired challenge, a full session table), so the pairing
-              // is kept: the user tries again, or pairs again with the button below the form (audit terminal-web-2).
+              // Only not_paired says the gateway no longer knows this device: handleError forgets
+              // the pairing then. A refusal with its own screen goes there too; one with no code
+              // (a network failure, a cancelled passkey) shows its own retry message.
+              if (!error?.code || ['not_paired', 'killed', 'key_reset', 'passkeys_unavailable'].includes(error.code)) throw error;
+              // Any other refusal may be temporary (an expired challenge, a full session table), so the
+              // pairing is kept: the user tries again, or pairs again with the button below the form (FT2 item 7).
               this.message('Sign-in did not go through. Try again, or choose Pair this device instead if it was removed.');
               return;
             }
@@ -122,7 +133,8 @@ export class TerminalApp {
   message(text) { this.$('message').textContent = text; this.$('message').hidden = !text; }
   handleError(error) {
     if (error?.code === 'unauthorized') this.signin(this.isPaired() ? 'signin' : 'enroll');
-    if (error?.code === 'key_reset') { this.forget(); this.signin('enroll'); }
+    // The app deleted its key, or the gateway's registry no longer has this device (FT2 item 7): pair again.
+    if (error?.code === 'key_reset' || error?.code === 'not_paired') { this.forget(); this.signin('enroll'); }
     if (error?.code === 'stepup_required') this.signin('unlock');
     if (error?.code === 'killed') this.signin('killed');
     // A paired device going back to "Unlock with Touch ID" needs no code banner.
@@ -191,25 +203,35 @@ export class TerminalApp {
       this.$('terminal-screen').hidden = false;
       this.$('add-shell').disabled = this.$('devices-button').disabled = false;
       this.colour(this.machine);
-      // Reopen saved tabs whose shells still exist; plain names saved before T4 are the hub's.
-      // A key that does not parse (say, a hub name that does not fit one) is skipped (review 146 F4).
-      const saved = this.saved.map(key => parseTab(key) ? key : tabKey(this.machine, key)).filter(key => parseTab(key));
-      const restore = [], offline = [];
-      for (const machine of [...new Set(saved.map(key => parseTab(key).machine))]) {
+      // Reopen saved tabs whose shells still exist, by id (FT2): a saved tab reattaches only to the
+      // shell with its id. One whose name now belongs to another shell (another id) is never attached:
+      // it opens as ended, so the user sees what happened. One whose name is gone is dropped.
+      const saved = this.saved;
+      const chosen = new Map(), offline = [];
+      for (const machine of [...new Set(saved.map(entry => entry.machine))]) {
         let shells;
         try { ({ shells } = await this.api.shells(this.remote(machine))); } catch (error) {
           if (this.stale(epoch, error)) return; // stale: nothing opens in the new session (review 156 R3)
           if (locks(error)) throw error;
           // An offline machine's tabs stay saved for a later restore (review 156 R7).
-          offline.push(...saved.filter(key => parseTab(key).machine === machine));
+          offline.push(...saved.filter(entry => entry.machine === machine));
           continue;
         }
         if (epoch !== this.epoch) return;
-        restore.push(...saved.filter(key => parseTab(key).machine === machine && shells.some(s => s.name === parseTab(key).shell)));
+        for (const entry of saved.filter(e => e.machine === machine)) {
+          const listed = shells.find(s => s.name === entry.name);
+          if (!listed) continue;
+          const key = tabKey(entry.machine, entry.name), ended = listed.id !== entry.id;
+          // Two saved entries for one name (two pages' shells): the live one wins, then the first.
+          if (!chosen.has(key) || (chosen.get(key).ended && !ended)) chosen.set(key, { entry, ended });
+        }
       }
       if (epoch !== this.epoch) return;
       this.offline = offline;
-      for (const key of saved) if (restore.includes(key)) await this.open(key);
+      for (const entry of saved) {
+        const pick = chosen.get(tabKey(entry.machine, entry.name));
+        if (pick?.entry === entry) await this.open(tabKey(entry.machine, entry.name), { id: entry.id, ended: pick.ended });
+      }
       this.renderTabs();
       await this.openLink(epoch, link);
     });
@@ -231,7 +253,7 @@ export class TerminalApp {
     if (this.tabs.names.length >= 6) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
     const made = await this.api.createShell(this.remote(machine));
     if (!live()) return; // a start from before a lock opens nothing later (as review 153 F3)
-    await this.open(tabKey(machine, made.name), { onConnected: connection => connection.send(link.keys) });
+    await this.open(tabKey(machine, made.name), { id: made.id, onConnected: connection => connection.send(link.keys) });
   }
   // The machine to name in requests: none for the hub's own shells.
   remote(machine) { return machine === this.machine ? undefined : machine; }
@@ -239,18 +261,24 @@ export class TerminalApp {
     const hash = machineColour(machine);
     for (let i = 0; i < 6; i++) this.$('app').classList.toggle(`machine-${i}`, i === hash);
   }
-  // onConnected runs once, the first time a connection this call starts is ready (BT1).
-  async open(name, { onConnected } = {}) {
+  // Opens the shell with this id (FT2). onConnected runs once, the first time a connection this
+  // call starts is ready (BT1). An ended tab (its name now belongs to another shell) gets a pane
+  // and never connects.
+  async open(name, { id, ended = false, onConnected } = {}) {
     if (this.mode !== 'ready') return;
     if (!parseTab(name)) name = tabKey(this.machine, name);
     if (!parseTab(name)) return; // an invalid key opens nothing (review 146 F4)
+    // A shell with no id could not be told from a later one with its name (FT2).
+    if (!validShellId(id)) { this.message('That shell cannot be opened: its machine gave no shell id. Update the terminal on that machine.'); return; }
     // An open tab is saved as open, so a later detach forgets it (review 156 R7).
-    this.offline = this.offline.filter(key => key !== name);
+    this.offline = this.offline.filter(entry => tabKey(entry.machine, entry.name) !== name);
     if (!this.tabs.open(name)) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
     // A pane whose connection stopped for good (its shell ended) is replaced, so reopening
-    // the name, or a "+ new" that gets the same name back, attaches afresh (audit terminal-web-1).
-    const dead = this.panes.get(name);
-    if (dead?.connection.stopped) { dead.pane.dispose(); dead.host.remove(); this.panes.delete(name); }
+    // the name, or a "+ new" that gets the same name back, attaches afresh (audit terminal-web-1);
+    // so is one for another shell id (FT2).
+    const old = this.panes.get(name);
+    if (old && (old.connection.stopped || this.ids.get(name) !== id)) { old.pane.dispose(); old.host.remove(); this.panes.delete(name); }
+    this.ids.set(name, id);
     if (!this.panes.has(name)) {
       const host = this.element('div', undefined, 'terminal-pane');
       this.$('terminal-stack').append(host);
@@ -262,18 +290,18 @@ export class TerminalApp {
         if (this.tabs.current === name) this.$('connection-state').textContent = state;
         if (state === 'Connected' && ready) { const run = ready; ready = null; run(connection); }
       };
-      const connection = this.makeConnection({ api: this.api, shell, machine: this.remote(machine), host: this.window.location.host,
+      const connection = this.makeConnection({ api: this.api, shell, id, machine: this.remote(machine), host: this.window.location.host,
         onData: data => this.panes.get(name)?.pane.output(data),
         onState: setState,
         // A refusal that does not lock the page ends this tab's connection: say so, so typing is not lost unseen.
-        onError: error => { if (!locks(error)) setState('Shell ended · reopen it with +'); this.handleError(error); },
+        onError: error => { if (!locks(error)) setState(ENDED); this.handleError(error); },
       });
       const pane = this.createPane({ host, connection, fontSize: this.fontSize,
         onLatest: show => { if (this.tabs.current === name) this.$('latest').hidden = !show; },
         onKeys: () => { if (this.tabs.current === name) this.renderKeys(); },
       });
-      this.panes.set(name, { host, pane, connection, state: 'Connecting…' });
-      void connection.start();
+      this.panes.set(name, { host, pane, connection, state: ended ? ENDED : 'Connecting…' });
+      if (ended) connection.stop(); else void connection.start();
     }
     this.select(name);
     this.persist();
@@ -296,11 +324,12 @@ export class TerminalApp {
   // six in all in memory as in storage, so a later restore never passes six (review 161 F1).
   persist() {
     this.offline = this.offline.slice(0, Math.max(0, 6 - this.tabs.names.length)); // open() already took out what is open
-    this.saved = [...this.tabs.names, ...this.offline];
-    // Each page instance writes only the tabs it owns; another page's saved tabs stay,
+    const open = this.tabs.names.map(key => ({ machine: parseTab(key).machine, id: this.ids.get(key), name: parseTab(key).shell }));
+    this.saved = [...open, ...this.offline];
+    // Each page instance writes only the tabs it owns, by shell id; another page's saved tabs stay,
     // after this page's own, within six (saveTabs drops repeats; audit terminal-web-5).
-    const others = readTabs(this.storage).filter(key => !this.owned.has(key));
-    this.owned = new Set(this.saved);
+    const others = readTabs(this.storage).filter(entry => !this.owned.has(shellOf(entry)));
+    this.owned = new Set(this.saved.map(shellOf));
     saveTabs(this.storage, [...this.saved, ...others]);
   }
   tabLabel(key) { const t = parseTab(key); return t ? `${t.machine} · ${t.shell}` : key; }
@@ -389,7 +418,7 @@ export class TerminalApp {
     for (const shell of result.shells) {
       const key = tabKey(m.name, shell.name);
       const row = this.element('div', undefined, 'list-row');
-      row.append(this.button(shell.name, () => this.open(key), 'row-main'),
+      row.append(this.button(shell.name, () => this.open(key, { id: shell.id }), 'row-main'),
         this.element('span', shell.attached ? 'Attached' : 'Available', 'muted'),
         this.button('End', () => this.endShell(key), 'danger'));
       section.append(row);
@@ -408,7 +437,7 @@ export class TerminalApp {
       const late = new Promise((_, reject) => { timer = this.window.setTimeout(() => reject(START_TIMEOUT), 20000); });
       try {
         const made = await Promise.race([this.api.createShell(this.remote(m.name)), late]);
-        if (epoch === this.epoch) await this.open(tabKey(m.name, made.name));
+        if (epoch === this.epoch) await this.open(tabKey(m.name, made.name), { id: made.id });
       } catch (error) {
         if (this.stale(epoch, error)) return;
         if (error !== START_TIMEOUT) throw error;

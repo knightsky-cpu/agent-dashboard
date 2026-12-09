@@ -1,8 +1,8 @@
 // A connection owns one attachment, never the tmux shell itself.
 export class Connection {
-  constructor({ api, shell, machine, host, Socket = globalThis.WebSocket, later = setTimeout, cancel = clearTimeout,
+  constructor({ api, shell, id, machine, host, Socket = globalThis.WebSocket, later = setTimeout, cancel = clearTimeout,
     onData = () => {}, onState = () => {}, onError = () => {} }) {
-    Object.assign(this, { api, shell, machine, host, Socket, later, cancel, onData, onState, onError });
+    Object.assign(this, { api, shell, id, machine, host, Socket, later, cancel, onData, onState, onError });
     this.stopped = false;
     this.attempt = 0;
     this.socket = null;
@@ -13,8 +13,12 @@ export class Connection {
     if (this.stopped) return;
     this.onState('Connecting…');
     try {
-      const { ticket } = await this.api.ticket(this.shell, this.machine);
+      const reply = await this.api.ticket(this.shell, this.machine, this.id);
       if (this.stopped) return;
+      // A ticket for another shell with this name, or one naming no shell, is never used:
+      // this tab's shell has ended (FT2, audit terminal-web-5).
+      if (reply?.id !== this.id) { this.stop(); this.onError({ code: 'not_found' }); return; }
+      const { ticket } = reply;
       const query = new URLSearchParams({ ticket, shell: this.shell, ...(this.machine ? { machine: this.machine } : {}) });
       const socket = this.socket = new this.Socket(`wss://${this.host}/ws?${query}`);
       socket.binaryType = 'arraybuffer';
@@ -37,7 +41,7 @@ export class Connection {
       socket.onerror = () => {};
     } catch (error) {
       if (this.stopped) return;
-      if (['unauthorized', 'stepup_required', 'killed', 'forbidden', 'not_found'].includes(error?.code)) {
+      if (['unauthorized', 'stepup_required', 'killed', 'forbidden', 'not_found', 'not_paired'].includes(error?.code)) {
         this.stop();
         this.onError(error);
       } else this.retry();

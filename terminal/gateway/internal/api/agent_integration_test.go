@@ -53,7 +53,7 @@ func TestRealAgentThroughHub(t *testing.T) {
 		case "list-sessions":
 			lines := make([]string, len(names))
 			for i, n := range names {
-				lines[i] = "0 " + n
+				lines[i] = "0 id-of-" + n + " " + n // FT2: "<attached> <id> <name>"
 			}
 			return []byte(strings.Join(lines, "\n")), nil
 		case "new-session":

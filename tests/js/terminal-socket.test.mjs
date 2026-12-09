@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Connection } from '../../terminal/web/socket.mjs';
 
+// FT2: the connection names its shell's id; the gateway's ticket reply carries the same id.
+const ID = 'fake-shell-id-0001';
 function fixture(ticket, machine) {
   let tickets = 0;
-  ticket ??= async () => ({ ticket: `fake-${++tickets}` });
+  ticket ??= async () => ({ ticket: `fake-${++tickets}`, id: ID });
   const sockets = [], pending = [], states = [], outputs = [], errors = [];
   class Socket {
     readyState = 0;
@@ -14,7 +16,7 @@ function fixture(ticket, machine) {
     close() { this.readyState = 3; this.onclose?.(); }
     send(value) { this.sent.push(value); }
   }
-  const connection = new Connection({ api: { ticket }, shell: 'lab-term-1', machine, host: 'terminal.example',
+  const connection = new Connection({ api: { ticket }, shell: 'lab-term-1', id: ID, machine, host: 'terminal.example',
     Socket, later: (fn, delay) => { const job = { fn, delay }; pending.push(job); return job; },
     cancel: job => { job.cancelled = true; }, onState: value => states.push(value),
     onData: value => outputs.push(value), onError: error => errors.push(error),
@@ -24,7 +26,7 @@ function fixture(ticket, machine) {
 
 test('socket uses an encoded same-host wss ticket, binary input/output and text resize first', async () => {
   const f = fixture(async shell => {
-    assert.equal(shell, 'lab-term-1'); return { ticket: 'fake+/=' };
+    assert.equal(shell, 'lab-term-1'); return { ticket: 'fake+/=', id: ID };
   });
   f.connection.resize(24, 80);
   await f.connection.start();
@@ -85,7 +87,7 @@ test('detaching closes only this socket; late tickets, messages and events canno
   const f = fixture(() => new Promise(done => { resolve = done; }));
   const start = f.connection.start();
   f.connection.stop();
-  resolve({ ticket: 'fake-late' }); await start;
+  resolve({ ticket: 'fake-late', id: ID }); await start;
   assert.equal(f.sockets.length, 0);
   const g = fixture(); await g.connection.start();
   const socket = g.sockets[0]; socket.open(); g.connection.stop();
@@ -99,7 +101,7 @@ test('detaching closes only this socket; late tickets, messages and events canno
 
 // T4: a shell on another machine names it in the ticket request and the socket URL.
 test('a shell on another machine names it in the ticket and the socket', async () => {
-  const f = fixture(async (shell, machine) => { assert.equal(shell, 'lab-term-1'); assert.equal(machine, 'beta'); return { ticket: 't' }; }, 'beta');
+  const f = fixture(async (shell, machine, id) => { assert.equal(shell, 'lab-term-1'); assert.equal(machine, 'beta'); assert.equal(id, ID); return { ticket: 't', id }; }, 'beta');
   await f.connection.start();
   assert.equal(f.sockets[0].url, 'wss://terminal.example/ws?ticket=t&shell=lab-term-1&machine=beta');
 });
