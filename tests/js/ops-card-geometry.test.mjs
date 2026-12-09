@@ -186,7 +186,7 @@ for (const width of [382,669,786]) test(`PW1 maximised dock cannot move inspecto
 for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]])
   test(`PH2 presence track and wrapping text fit the Machines grid ${width}x${height}`, async () => {
     const css = sheet('machines');
-    const chain = ['div.mcol.mgrid', 'div.mc-column.presence-column'];
+    const chain = ['div.mcol.mgrid', 'div.mc-column'];
     const column = rules(css, width, chain);
     const labColumn = rules(css, width, ['div.mcol.mgrid', 'div.mc-column']);
     const card = rules(css, width, [...chain, 'section.mc.presence']);
@@ -215,12 +215,13 @@ for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]])
       const phoneColumn = el.querySelector('[data-m="phone"]').parentElement;
       assert.equal(el.classList.contains('mgrid'), true);
       assert.equal(phoneColumn.parentElement, el, 'phone column is a direct grid child');
-      assert.equal(phoneColumn.className, 'mc-column presence-column');
-      assert.equal(el.children.at(-1), phoneColumn, 'phone follows every lab column');
+      assert.equal(phoneColumn.className, 'mc-column');
+      assert.equal(el.children.length, tracks, 'no extra presence track');
+      assert.equal(el.children[4 % tracks], phoneColumn, 'phone uses the next first-seen ordinal');
+      assert.equal(phoneColumn.children.at(-1).dataset.m, 'phone');
       for (const id of ['alpha', 'bravo', 'charlie', 'delta']) {
         const lab = el.querySelector(`[data-m="${id}"]`).parentElement;
         assert.equal(lab.parentElement, el, 'lab column is a direct grid child');
-        assert.ok([...el.children].indexOf(lab) < [...el.children].indexOf(phoneColumn));
       }
     } finally {
       api.destroy();
