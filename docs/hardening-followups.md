@@ -418,3 +418,15 @@ Merged under "use first, harden later"; all code defects were fixed before merge
 - Review 209 F3: the holo machine chip reads "1 agents"; the LG1 test asserts that wording.
 - Review 209 F4 (note): a record whose process is gone but has a recent event twinkles while labelled "not running" (codex: "idle"), matching `liveStatus`.
 - LG1b look: halo brightness varies about 4 to 10 per cent on large nodes and about 60 per cent on small ones (lead canvas measurement); tune after the owner's inspection if large nodes read as too steady.
+
+## Hand-off traces, LG3 and LG3b (reviews 210 and 211)
+
+Review 210's four defects were fixed in LG3b and review 211 passed it. Remaining:
+
+- Review 210 F5b: `lab_handoff.py` walks parents with separate `ps -p` calls and does not check parent start times, leaving a narrow pid-recycling window between hops (cycles are caught).
+- Review 211 F1: `collector._clean_data` with a non-dict `data` and a `codex-hook`/`agy-hook` adapter raises `AttributeError` instead of `ValueError` (still fails closed, unreachable from the inbox adapters). Reproduction: `collector._clean_data("handoff", None, adapter="codex-hook")`.
+- Review 211 F2: mutant N5c (hook-adapter guard placement relative to `host.vitals`, `accounts.reading`, `host.sample`) survives; no test emits those kinds with a hook adapter.
+- Review 211 F3: mutants B2 and B3 (fade reversal and wake-up recalculation when a hand-off reaches a leaving node) survive.
+- Review 211 F4: mutants B4, B6 and B8 (ring trace animation timer, Links toggle with an active hand-off, reduced-motion trace expiry) survive.
+- Review 211 F5: mutants B15, B16 and B22 (15-second trace lag cap, unreachable `p.at < e.observedAt`, `hooks.pid` fallback) survive.
+- Review 211 F6: `isdecimal` accepts non-ASCII digits (use `isascii() and isdecimal()`); `traceTime` falls back to now for synthetic events without times.
