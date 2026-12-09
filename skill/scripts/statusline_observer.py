@@ -101,19 +101,23 @@ def _metadata(provider, payload, now):
 
 def _open_home(home):
     home = os.fspath(home)
-    if not os.path.isabs(home):
+    if not os.path.isabs(home) or os.path.realpath(home) != home:
         return None
-    home = home.rstrip("/") or "/"
     os.makedirs(home, mode=0o700, exist_ok=True)
-    info = os.lstat(home)
-    if stat.S_ISLNK(info.st_mode):
-        return None
     root = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    info = os.fstat(root)
-    if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
-        os.close(root)
-        return None
-    return root
+    accepted = False
+    try:
+        info = os.fstat(root)
+        current = os.lstat(home)
+        if (os.path.realpath(home) != home or not stat.S_ISDIR(current.st_mode)
+                or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)
+                or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid()):
+            return None
+        accepted = True
+        return root
+    finally:
+        if not accepted:
+            os.close(root)
 
 
 def _append(home, provider, raw):

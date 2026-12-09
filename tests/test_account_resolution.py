@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pwd
 import stat
+import shutil
 import sys
 from types import SimpleNamespace
 import tempfile
@@ -426,6 +427,7 @@ class ResolutionTests(unittest.TestCase):
         # Catch target-path argv[0], a missing executable, or a second PATH lookup
         # at the OS boundary, independent of an interpreter's re-exec behavior.
         target = self.executable(self.brew, name="multicall")
+        shutil.copyfile(sys.executable, target)
         for name in ("claude", "agy"):
             (self.path / name).symlink_to(target)
         commands = (
@@ -495,15 +497,15 @@ class ResolutionTests(unittest.TestCase):
 
     def test_path_order_skips_relative_entries_and_launches_absolute(self):
         self.executable(self.path, output="first")
-        self.executable(self.local, output="second")
+        target = self.executable(self.local, output="second")
         relative = os.path.relpath(self.path)
         with patch.dict(os.environ, {"PATH": relative + os.pathsep + str(self.local)}), \
                 patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
             self.run_both((0, b"second"))
         self.assertEqual([call.args[0] for call in spawn.call_args_list],
-                         [["claude", "auth", "status", "--json"]] * 2)
+                         [[str(Path("/bin/sh").resolve()), str(target), "auth", "status", "--json"]] * 2)
         self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list],
-                         [str(self.local / "claude")] * 2)
+                         [str(Path("/bin/sh").resolve())] * 2)
 
     def test_local_fallback_precedes_system_fallbacks(self):
         self.executable(self.local, output="local")
@@ -521,8 +523,8 @@ class ResolutionTests(unittest.TestCase):
         with patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
             self.run_both((0, b"linked"))
         self.assertEqual([call.args[0] for call in spawn.call_args_list],
-                         [["claude", "auth", "status", "--json"]] * 2)
-        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list], [str(target)] * 2)
+                         [[str(Path("/bin/sh").resolve()), str(target), "auth", "status", "--json"]] * 2)
+        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list], [str(Path("/bin/sh").resolve())] * 2)
 
     def test_fallback_order_and_all_fixed_commands(self):
         for name in ("claude", "agy"):
@@ -531,9 +533,10 @@ class ResolutionTests(unittest.TestCase):
         for argv in self.af.FIXED_COMMANDS:
             with patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
                 self.run_both((0, b"brew"), argv)
-            self.assertEqual([call.args[0] for call in spawn.call_args_list], [list(argv)] * 2)
+            self.assertEqual([call.args[0] for call in spawn.call_args_list],
+                             [[str(Path("/bin/sh").resolve()), str(self.brew / argv[0])] + list(argv[1:])] * 2)
             self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list],
-                             [str(self.brew / argv[0])] * 2)
+                             [str(Path("/bin/sh").resolve())] * 2)
         for name in ("claude", "agy"):
             (self.brew / name).unlink()
         for argv in self.af.FIXED_COMMANDS:
@@ -696,7 +699,8 @@ class ResolutionTests(unittest.TestCase):
         for uid in (12345, 12346):
             with self.subTest(uid=uid), self.fake_owners(owners), \
                     patch.object(os, "getuid", return_value=uid), \
-                    patch.object(self.af, "_trusted_interpreter", return_value=True), \
+                    patch.object(self.af, "_command_execution", side_effect=lambda executable, argv, environment:
+                        (str(Path("/bin/sh").resolve()), [str(Path("/bin/sh").resolve()), executable] + list(argv[1:]))), \
                     patch.object(pwd, "getpwuid", side_effect=passwd.__getitem__) as lookup, \
                     patch.dict(os.environ, {"PATH": ""}):
                 self.assertEqual(self.af.resolve_command("claude"), str(targets[uid]))
@@ -826,8 +830,8 @@ class ResolutionTests(unittest.TestCase):
         with patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
             self.run_both((0, b"versioned"))
         self.assertEqual([call.args[0] for call in spawn.call_args_list],
-                         [["claude", "auth", "status", "--json"]] * 2)
-        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list], [str(target)] * 2)
+                         [[str(Path("/bin/sh").resolve()), str(target), "auth", "status", "--json"]] * 2)
+        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list], [str(Path("/bin/sh").resolve())] * 2)
 
     def test_eight_symlink_hops_allowed_but_ninth_is_refused(self):
         target = self.executable(self.brew, name="versioned", output="linked")
@@ -929,5 +933,5 @@ class ResolutionTests(unittest.TestCase):
                 patch.object(self.af.subprocess, "Popen", wraps=self.af.subprocess.Popen) as spawn:
             self.run_both((0, b"linked-directory"))
         self.assertEqual([call.args[0] for call in spawn.call_args_list],
-                         [["claude", "auth", "status", "--json"]] * 2)
-        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list], [str(target)] * 2)
+                         [[str(Path("/bin/sh").resolve()), str(target), "auth", "status", "--json"]] * 2)
+        self.assertEqual([call.kwargs["executable"] for call in spawn.call_args_list], [str(Path("/bin/sh").resolve())] * 2)

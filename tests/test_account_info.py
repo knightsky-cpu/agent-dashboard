@@ -688,8 +688,8 @@ class ReaderTests(unittest.TestCase):
                 patch.object(subprocess, "Popen", return_value=process) as popen:
             self.assertEqual(runner(list(self.af.CLAUDE_ACCOUNT_ARGV), 30, self.temp), (0, b"{}"))
         args, options = popen.call_args
-        self.assertEqual(args[0], list(self.af.CLAUDE_ACCOUNT_ARGV))
-        self.assertEqual(options["executable"], str(self.temp / "claude"))
+        self.assertEqual(args[0], [str(Path("/bin/sh").resolve()), str(self.temp / "claude")] + list(self.af.CLAUDE_ACCOUNT_ARGV[1:]))
+        self.assertEqual(options["executable"], str(Path("/bin/sh").resolve()))
         self.assertEqual(options["stdin"], subprocess.DEVNULL)
         self.assertEqual(options["stderr"], subprocess.DEVNULL)
         self.assertFalse(options["shell"])

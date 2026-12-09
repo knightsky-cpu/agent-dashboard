@@ -499,48 +499,61 @@ def command_environment():
     return child_env
 
 
-def _trusted_interpreter(executable, environment, depth=0):
-    """Allow one shebang level, with an absolute interpreter or plain env name."""
-    if depth > 1:
-        return False
+BINARY_MAGICS = frozenset((b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf",
+                           b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
+                           b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"))
+
+
+def _command_execution(executable, argv, environment):
+    """Return a native executable and argv; never let the kernel read a #!."""
     try:
         with open(executable, "rb") as stream:
-            first = stream.readline(4097)
-        if not first.startswith(b"#!"):
-            return True
-        if depth or len(first) > 4096:
-            return False
-        words = first[2:].decode("utf-8").strip().split()
-        if (not words or not words[0].startswith("/") or len(words) > 2
-                or (len(words) == 2 and re.fullmatch(r"[A-Za-z0-9_./:+-]+", words[1]) is None)):
-            return False
+            magic = stream.read(4)
+            if magic in BINARY_MAGICS:
+                return executable, list(argv)
+            if not magic.startswith(b"#!"):
+                return None
+            stream.seek(0)
+            first = stream.readline(128)
+        if len(first) > 127:
+            return None
+        line = first[:-1] if first.endswith(b"\n") else first
+        if any((byte < 0x21 and byte not in (0x20, 0x09)) or byte >= 0x7f for byte in line):
+            return None
+        words = re.split(rb"[ \t]+", line[2:].rstrip(b" \t"))
+        if not words or not words[0].startswith(b"/") or len(words) > 2:
+            return None
         uid = os.getuid()
         try:
             private_gid = _private_group(pwd.getpwuid(uid))
         except (KeyError, OSError, ValueError):
             private_gid = None
-        interpreter = _command_target(words[0], uid, private_gid)
+        interpreter = _command_target(os.fsdecode(words[0]), uid, private_gid)
         if interpreter is None:
-            return False
-        if os.path.basename(words[0]) == "env" or os.path.basename(interpreter) == "env":
-            args = words[1:]
-            if (len(args) != 1 or re.fullmatch(r"[A-Za-z0-9_.]+", args[0]) is None
-                    or args[0] in (".", "..", "env")):
-                return False
+            return None
+        if os.path.basename(words[0]) == b"env" or os.path.basename(interpreter) == "env":
+            if (len(words) != 2 or re.fullmatch(rb"[A-Za-z0-9_.+-]+", words[1]) is None
+                    or words[1].startswith(b"-") or words[1] in (b".", b"..", b"env")):
+                return None
             for folder in environment["PATH"].split(os.pathsep):
                 if not folder:
                     continue
-                candidate = os.path.join(folder, args[0])
+                candidate = os.path.join(folder, os.fsdecode(words[1]))
                 if os.access(candidate, os.X_OK):
                     interpreter = _command_target(candidate, uid, private_gid)
                     break
             else:
-                return False
-            if interpreter is not None and os.path.basename(interpreter) == "env":
-                return False
-        return interpreter is not None and _trusted_interpreter(interpreter, environment, depth + 1)
-    except (OSError, ValueError, UnicodeError, RuntimeError):
-        return False
+                return None
+            if interpreter is None or os.path.basename(interpreter) == "env":
+                return None
+        elif len(words) != 1:
+            return None
+        with open(interpreter, "rb") as stream:
+            if stream.read(4) not in BINARY_MAGICS:
+                return None
+        return interpreter, [interpreter, executable] + list(argv[1:])
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 class CommandRunner:
@@ -611,9 +624,11 @@ class CommandRunner:
             cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
             cwd.chmod(0o700)
             child_env = dict(command_environment(), LAB_ROLE="account-reader")
-            if not _trusted_interpreter(executable, child_env):
+            execution = _command_execution(executable, argv, child_env)
+            if execution is None:
                 return 127, b""
-            process = subprocess.Popen(list(argv), executable=executable, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            executable, child_argv = execution
+            process = subprocess.Popen(child_argv, executable=executable, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, shell=False, cwd=cwd, env=child_env, start_new_session=True)
             with self.lock:
                 self.active[process.pid] = process

@@ -37,6 +37,37 @@ ar = importlib.util.module_from_spec(_accounts_spec)
 _accounts_spec.loader.exec_module(ar)
 
 
+# The sole privacy exception is exact event/path plus exact wire-mask syntax.
+PRIVACY_EXCEPTIONS = {("accounts.reading", ("account", "email_masked")): ar.af.MASK_RE}
+
+
+def _private_string_safe(value):
+    return (_address_free(value) and not any(
+        name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", value)
+        for name in USER_NAMES))
+
+
+def _privacy_data(kind, data):
+    """Backstop every data string, including future fields and dictionary keys."""
+    def walk(value, path=(), tool=""):
+        if isinstance(value, str):
+            exception = PRIVACY_EXCEPTIONS.get((kind, path))
+            if exception is not None and exception.fullmatch(value):
+                return value
+            if _private_string_safe(value):
+                return value
+            return tool if path and path[-1] == "label" else ""
+        if isinstance(value, dict):
+            candidate = value.get("tool", value.get("tool_name", tool))
+            tool = candidate if isinstance(candidate, str) and _private_string_safe(candidate) else ""
+            return {key: walk(item, path + (key,), tool) for key, item in value.items()
+                    if not isinstance(key, str) or _private_string_safe(key)}
+        if isinstance(value, (list, tuple)):
+            return [walk(item, path + (index,), tool) for index, item in enumerate(value)]
+        return value
+    return walk(data)
+
+
 DEFAULT_CONFIG = {"sample_interval": 15, "adapter_interval": 2, "vitals_interval": 2,
                   "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False}
 DATA_KEYS = {
@@ -412,7 +443,9 @@ def _validate_state(state):
         codex[name] = entry
     state["codex"] = codex
     state["procs"] = {name: _clean_data("proc.start", entry)
-                      for name, entry in state["procs"].items() if isinstance(entry, dict)}
+                      for name, entry in state["procs"].items() if isinstance(entry, dict)
+                      and _hook_check(entry.get("pid"), "pid") and _finite_number(entry.get("start"))
+                      and entry.get("tool") in ("claude", "codex", "agy")}
     for harness in ("claude", "codex", "agy"):
         key = harness + "_hooks"
         if key in state:
@@ -599,6 +632,7 @@ class Spool:
         cleaned = _clean_data(kind, data, adapter=adapter)
         if kind == "host.vitals" and cleaned != data:
             raise ValueError("invalid vitals sample")
+        cleaned = _privacy_data(kind, cleaned)
         if adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"):
             version = ""
         sequence = self.state["host_seq"] + 1

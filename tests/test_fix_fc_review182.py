@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -34,13 +36,15 @@ class TrustTests(unittest.TestCase):
         return path
 
     def test_f1_refuses_env_options_assignments_chains_and_extra_words(self):
-        self.executable("env", "fixture-binary\n")
-        self.executable("node", "fixture-binary\n")
+        self.executable("env", "")
+        shutil.copyfile(sys.executable, self.bin / "env")
+        self.executable("node", "")
+        shutil.copyfile(sys.executable, self.bin / "node")
         for args in ("-S env node", "-S env PATH=evil node", "-S node", "-i node",
                      "VAR=value node", "env node", "node extra", "node-name", "node=value"):
             script = self.executable("claude", "#!%s %s\n" % (self.bin / "env", args))
             with self.subTest(args=args):
-                self.assertFalse(self.af._trusted_interpreter(script, self.af.command_environment()))
+                self.assertFalse(self.af._command_execution(str(script), self.af.CLAUDE_ACCOUNT_ARGV, self.af.command_environment()))
                 for runner in (self.af.subprocess_runner, self.ar.CommandRunner()):
                     with patch.object(subprocess, "Popen", side_effect=AssertionError("unsafe spawn")):
                         self.assertEqual(runner(self.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp / "work"), (127, b""))
@@ -50,15 +54,17 @@ class TrustTests(unittest.TestCase):
         for line in ("#!%s\n" % nested, "#!/bin/sh -e extra\n"):
             with self.subTest(line=line):
                 script = self.executable("claude", line)
-                self.assertFalse(self.af._trusted_interpreter(script, self.af.command_environment()))
+                self.assertFalse(self.af._command_execution(str(script), self.af.CLAUDE_ACCOUNT_ARGV, self.af.command_environment()))
 
     def test_f1_accepts_simple_absolute_and_env_binary_interpreters(self):
-        self.executable("env", "fixture-binary\n")
-        self.executable("node", "fixture-binary\n")
-        for line in ("#!/bin/sh\n", "#!/bin/sh -e\n", "#!%s node\n" % (self.bin / "env")):
+        self.executable("env", "")
+        shutil.copyfile(sys.executable, self.bin / "env")
+        self.executable("node", "")
+        shutil.copyfile(sys.executable, self.bin / "node")
+        for line in ("#!/bin/sh\n", "#!%s node\n" % (self.bin / "env")):
             with self.subTest(line=line):
-                self.assertTrue(self.af._trusted_interpreter(self.executable("claude", line),
-                                                           self.af.command_environment()))
+                self.assertTrue(self.af._command_execution(str(self.executable("claude", line)), self.af.CLAUDE_ACCOUNT_ARGV,
+                                                       self.af.command_environment()))
 
     def test_f2_drops_ambiguous_resolved_path_folders(self):
         for name in ("sub" + os.pathsep + "rel", "sub\nrel"):
