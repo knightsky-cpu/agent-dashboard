@@ -27,7 +27,7 @@ for timestamp in (None, 'invalid-time', '1969-12-31T23:59:59Z', '2027-01-15T07:5
         path.parent.mkdir(parents=True)
         meta = dict(type='session_meta', payload=dict(id='synthetic-a', cli_version='0.synthetic'))
         token = dict(type='event_msg', payload=dict(type='token_count', rate_limits={
-            'primary': dict(used_percent=12, window_minutes=300, resets_at=1800002000)}))
+            'primary': dict(used_percent=12, window_minutes=10080, resets_at=1800002000)}))
         if timestamp is not None:
             token['timestamp'] = timestamp
         path.write_text(json.dumps(meta) + '\\n' + json.dumps(token) + '\\n')

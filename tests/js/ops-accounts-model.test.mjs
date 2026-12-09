@@ -105,7 +105,7 @@ test('codexLimits: absent and odd shapes give []', () => {
 test('codexLimits: the old state.codex shape is no longer read', () => {
   const old = { codex: { alpha: { sessions: { a: { limits: { primary: { used_percent: 1 } }, ts: SEC(NOW) } } } } };
   assert.deepEqual(codexLimits(old), []);
-  assert.equal(cards(null, old, NOW)[0].note, 'No Codex turn seen yet');
+  assert.equal(cards(null, old, NOW)[0].note, 'No weekly Codex reading yet');
   assert.deepEqual(contexts(old).map((c) => c.provider), ['claude', 'agy']);
 });
 
@@ -133,7 +133,7 @@ test('codexLimits: usageTs in ms is accepted as-is; the session id falls back to
 
 test('machine label: an unmapped host (store host null) is "unknown machine", never the raw host_id key', () => {
   const s = { sessions: { 'h-zulu|s-z': { hostId: 'h-zulu', host: null, harness: 'codex', sessionId: 's-z',
-    usageTs: SEC(NOW - MIN), usage: { rate_limits: { primary: { used_percent: 5 } } } } } };
+    usageTs: SEC(NOW - MIN), usage: { rate_limits: { primary: { used_percent: 5, window_minutes: 10080 } } } } } };
   assert.equal(cards(null, s, NOW)[0].asOfText, 'from the last Codex turn on unknown machine, 1 min ago');
   assert.equal(contexts(s)[0].machine, 'unknown machine');
   assert.ok(!/h-zulu/.test(JSON.stringify(cards(null, s, NOW))));
@@ -142,7 +142,7 @@ test('machine label: an unmapped host (store host null) is "unknown machine", ne
 });
 
 test('machine label: the store-mapped session.machine wins over the host id', () => {
-  const s = one({ rate_limits: { primary: { used_percent: 3, window_minutes: 300 } }, last_input_tokens: 1, context_window: 4 },
+  const s = one({ rate_limits: { primary: { used_percent: 3, window_minutes: 10080 } }, last_input_tokens: 1, context_window: 4 },
     SEC(NOW - 2 * MIN), { host: 'h-golf', machine: 'golf', hostname: 'real-hostname' });
   const c = cards(null, s, NOW)[0];
   assert.equal(c.asOfText, 'from the last Codex turn on golf, 2 min ago');
@@ -162,37 +162,77 @@ test('cards: Codex card from the newest reading, labelled from the last turn, ne
   assert.ok(!/live/i.test(JSON.stringify(c)));
   assert.deepEqual(c.account, { email: null, plan: null, org: null });
   assert.deepEqual(c.meters.map((m) => [m.label, m.text, m.level, m.window]), [
-    ['5 h window', '12%', 'ok', '5h'],
     ['Weekly window', '96%', 'orange', 'wk'],
   ]);
-  assert.equal(c.meters[0].resets, 'resets in 10 min');
-  assert.equal(c.meters[1].resets, 'resets in 5 d');
+  assert.equal(c.meters[0].resets, 'resets in 5 d');
 });
 
 test('cards: a stray plan_type and resets_in_seconds are ignored (P1 never sends them)', () => {
   const c = cards(null, one({ rate_limits: { plan_type: 'plan-b',
-    primary: { used_percent: 10, window_minutes: 300, resets_in_seconds: 600 } } }), NOW)[0];
+    primary: { used_percent: 10, window_minutes: 10080, resets_in_seconds: 600 } } }), NOW)[0];
   assert.equal(c.account.plan, null);
   assert.equal(c.meters[0].resets, '');
 });
 
 test('cards: Codex severity ignores a stray severity field (thresholds only)', () => {
-  const c = cards(null, one({ rate_limits: { primary: { used_percent: 10, severity: 'critical', window_minutes: 300 } } }), NOW)[0];
+  const c = cards(null, one({ rate_limits: { primary: { used_percent: 10, severity: 'critical', window_minutes: 10080 } } }), NOW)[0];
   assert.equal(c.meters[0].level, 'ok');
 });
 
-test('cards: Codex window labels for other sizes and a missing size', () => {
-  const c = cards(null, one({ rate_limits: {
-    primary: { used_percent: 1, window_minutes: 60 },
-    secondary: { used_percent: 2, window_minutes: 2880 } } }), NOW)[0];
-  assert.deepEqual(c.meters.map((m) => [m.label, m.window]), [['1 h window', null], ['2 d window', null]]);
-  const t = cards(null, one({ rate_limits: { primary: { used_percent: 1 } } }), NOW)[0];
-  assert.deepEqual(t.meters.map((m) => m.label), ['Primary window']);
+test('PG5 Codex shows only the weekly window from primary or secondary and drives the chip', () => {
+  for (const slot of ['primary', 'secondary']) {
+    const other = slot === 'primary' ? 'secondary' : 'primary';
+    const c = cards(null, one({ rate_limits: {
+      [slot]: { used_percent: 43, window_minutes: 10080 },
+      [other]: { used_percent: 98, window_minutes: 300 },
+    } }), NOW)[0];
+    assert.deepEqual(c.meters.map(m => [m.label, m.percent, m.window]), [['Weekly window', 43, 'wk']]);
+    assert.equal(chip([c]), 'Codex 43% wk');
+  }
+});
+
+test('PG5 Codex without a weekly window shows the no-reading state', () => {
+  for (const length of [300, 60, 2880, 37, 0, -10080, null, undefined, '10080', NaN, Infinity]) {
+    const c = cards(null, one({ rate_limits: {
+      primary: { used_percent: 98, window_minutes: length }, secondary: { used_percent: 50 },
+    } }), NOW)[0];
+    assert.deepEqual(c.meters, [], String(length));
+    assert.equal(c.status, 'none');
+    assert.equal(c.asOf, null);
+    assert.equal(c.asOfText, '');
+    assert.equal(c.note, 'No weekly Codex reading yet');
+    assert.equal(chip([c]), 'Accounts');
+  }
+});
+
+test('PG5 Codex selects the newest reading containing a weekly window', () => {
+  for (const slot of ['primary', 'secondary']) {
+    const record = (minutes, percent, ts) => ({ harness: 'codex', host: 'alpha', usageTs: SEC(ts),
+      usage: { rate_limits: { [slot]: { used_percent: percent, window_minutes: minutes } } } });
+    const s = { sessions: {
+      'alpha|a': record(10080, 18, NOW - 3 * MIN),
+      'alpha|b': record(10080, 44, NOW - 2 * MIN),
+      'alpha|c': record(300, 99, NOW - MIN),
+    } };
+    const c = cards(null, s, NOW)[0];
+    assert.equal(c.asOf, NOW - 2 * MIN);
+    assert.equal(c.asOfText, 'from the last Codex turn on alpha, 2 min ago');
+    assert.equal(c.status, 'ok');
+    assert.equal(c.note, '');
+    assert.deepEqual(c.meters.map(m => m.percent), [44]);
+    assert.equal(chip([c]), 'Codex 44% wk');
+  }
+});
+
+test('PG5 Codex keeps a weekly meter with an unknown percent grey', () => {
+  const c = cards(null, one({ rate_limits: { primary: { window_minutes: 10080 } } }), NOW)[0];
+  assert.deepEqual(c.meters.map(m => [m.label, m.text, m.level]), [['Weekly window', '—', 'none']]);
+  assert.equal(chip([c]), 'Accounts');
 });
 
 test('cards: ago text in minutes, hours and days', () => {
   const at = (ago) => cards(null, { sessions: { 'z|s': { host: 'z', harness: 'codex', sessionId: 's',
-    usageTs: SEC(NOW - ago), usage: { rate_limits: { primary: { used_percent: 1 } } } } } }, NOW)[0].asOfText;
+    usageTs: SEC(NOW - ago), usage: { rate_limits: { primary: { used_percent: 1, window_minutes: 10080 } } } } } }, NOW)[0].asOfText;
   assert.equal(at(30000), 'from the last Codex turn on z, under 1 min ago');
   assert.equal(at(-5 * MIN), 'from the last Codex turn on z, under 1 min ago');
   assert.equal(at(59 * MIN), 'from the last Codex turn on z, 59 min ago');
@@ -271,7 +311,7 @@ test('cards: no Codex reading gives an empty Codex card', () => {
     assert.deepEqual(c.meters, []);
     assert.equal(c.asOf, null);
     assert.equal(c.asOfText, '');
-    assert.equal(c.note, 'No Codex turn seen yet');
+    assert.equal(c.note, 'No weekly Codex reading yet');
   }
 });
 
@@ -319,10 +359,11 @@ test('cards: meters with missing or NaN percent show a dash and level none', () 
   assert.equal(a.meters[0].resets, '');
 });
 
-test('cards: Codex meter from state-odd with null percent', () => {
+test('cards: Codex state-odd has no weekly reading', () => {
   const c = byProvider(cards(null, fx('state-odd.json'), NOW)).codex;
-  assert.equal(c.asOfText, 'from the last Codex turn on echo, 5 min ago');
-  assert.deepEqual(c.meters.map((m) => [m.label, m.text, m.level]), [['5 h window', '—', 'none']]);
+  assert.equal(c.asOfText, '');
+  assert.deepEqual(c.meters, []);
+  assert.equal(c.note, 'No weekly Codex reading yet');
 });
 
 test('cards: masked email shapes pass, anything else becomes hidden', () => {
@@ -438,7 +479,7 @@ test('cards: a Claude meter with null/NaN percent and a severity is grey (none)'
 
 
 test('LP1 account labels use the live machine display name and fall back to its id', () => {
-  const s = one({ rate_limits: { primary: { used_percent: 3 } }, last_input_tokens: 1, context_window: 4 }, SEC(NOW));
+  const s = one({ rate_limits: { primary: { used_percent: 3, window_minutes: 10080 } }, last_input_tokens: 1, context_window: 4 }, SEC(NOW));
   for (const name of ['Alpha display', '', null, undefined]) {
     s.machines = [{ id: 'alpha', name }];
     const expected = name || 'alpha';

@@ -51,7 +51,6 @@ function check(state, machine) {
   assert.equal(codex.asOfText, `from the last Codex turn on ${machine}, 12 min ago`);
   assert.deepEqual(codex.account, { email: null, plan: null, org: null });
   assert.deepEqual(codex.meters.map((m) => [m.label, m.text, m.level, m.resets]), [
-    ['5 h window', '12%', 'ok', 'resets in 10 min'],
     ['Weekly window', '96%', 'orange', 'resets in 5 d'],
   ]);
   const row = contexts(state).find((c) => c.provider === 'codex');

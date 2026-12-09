@@ -758,7 +758,7 @@ test('LP1 integration coverage: accounts feed backfills passive Codex usage into
         id: last, v: 1, kind: 'token.usage', host_id: 'h-alpha', ts: NOW / 1000, ts_ingest: NOW / 1000,
         provenance: 'observed', data: { harness: 'codex', session_id: 'session-synthetic',
           last_input_tokens: last === 1500 ? 25 : 50, context_window: 100,
-          rate_limits: { primary: { used_percent: 12, window_minutes: 300 } } },
+          rate_limits: { primary: { used_percent: 12, window_minutes: 10080 } } },
       }] });
     },
   }), { ...planFor('accounts'), onAction: a => { state = reduce(state, a, {}); } });

@@ -39,7 +39,7 @@ export function buildBoard(state, nowMs) {
         wt: agentWorktree(state, source, a, c.notInRecords),
         waitS: since.length ? Math.max(0, now - Math.min(...since)) : null,
         tool: array(c.hooks).map(h => h.currentTool).filter(Boolean).at(-1) || null, flash: false,
-        // PW4: the latest observed tool pulse (page ms) and failed tool (event ms), for Systems and Circuit.
+        // PW4: the latest observed tool pulse (page ms) and failed tool (event ms), for Circuit.
         flareAt: null, failAt: null };
     });
     const bays = worktreesOf(state, m.id).map(w => ({ ...w, kind: 'bay', worktreeKind: w.kind, key: 'bay:' + m.id + ':' + w.id,

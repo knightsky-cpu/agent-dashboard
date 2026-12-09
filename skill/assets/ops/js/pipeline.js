@@ -6,7 +6,6 @@
 // (DOM, canvas) is covered by the headless checks.
 import { bindTapGuard } from './tap.js';
 import { mount as mountBoard } from './board.js';
-import { mount as mountSystems } from './systems.js';
 import { mount as mountCircuit } from './circuit.js';
 import { esc as escape, hex, MB } from './fmt.js';
 import { ROLES, viewLayout, widthTier } from './tiers.js';
@@ -241,9 +240,9 @@ const KEY_HTML = '<div><i class="k-trunk"></i>trunk: every agent port</div>'
   + '<div><i class="k-inf"></i>≈ inferred, not in records</div>'
   + '<div><i class="k-brk"></i>break: events missing</div>';
 
-// PW4: /view/pipeline draws one of three views in the same fixed region, chosen by the page's hash (ctx.pipelineView).
+// PW4: /view/pipeline draws one of two views in the same fixed region, chosen by the page's hash (ctx.pipelineView).
 // A switch destroys the old drawing and mounts the new one at the region's current size; nothing outside is resized.
-const DRAWN = { board: mountBoard, systems: mountSystems, circuit: mountCircuit };
+const DRAWN = { board: mountBoard, circuit: mountCircuit };
 function mountDrawn(el, ctx) {
   let current = null, handle = null, size = [el.clientWidth || 0, el.clientHeight || 0];
   const swap = () => {

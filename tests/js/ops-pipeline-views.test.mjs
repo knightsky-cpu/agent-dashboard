@@ -1,8 +1,8 @@
-// PW4: the Pipeline view switch (Board, Systems, Circuit), its URL hash and the focused mount.
+// PW4: the Pipeline view switch (Board, Circuit), its URL hash and the focused mount.
 // Invented machines and names only; no network, no browser.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import vm from 'node:vm';
 import { dom } from './board-dom.mjs';
 import * as views from '../../skill/assets/ops/js/views.js';
@@ -22,24 +22,24 @@ function state() {
 }
 
 test('PW4 the hash names the Pipeline view; anything else is Board', () => {
-  assert.deepEqual(views.PIPELINE_VIEWS, ['board', 'systems', 'circuit']);
-  for (const [hash, view] of [['#board', 'board'], ['#systems', 'systems'], ['#circuit', 'circuit'], ['', 'board'],
+  assert.deepEqual(views.PIPELINE_VIEWS, ['board', 'circuit']);
+  for (const [hash, view] of [['#board', 'board'], ['#systems', 'board'], ['#circuit', 'circuit'], ['', 'board'],
     ['#', 'board'], ['#Systems', 'board'], ['#systems2', 'board'], ['#state=max', 'board'], [undefined, 'board'],
     ['#__proto__', 'board'], ['#constructor', 'board']]) assert.equal(views.pipelineViewOf(hash), view, String(hash));
 });
 
-test('PW4 header switch shows Board, Systems and Circuit beside Run Log, keyed, with the current one marked', () => {
-  for (const current of ['board', 'systems', 'circuit']) {
+test('PW4 header switch shows Board and Circuit beside Run Log, keyed, with the current one marked', () => {
+  for (const current of ['board', 'circuit']) {
     const html = views.viewLinkHTML('pipeline', keyed, current);
     const links = [...html.matchAll(/<a ([^>]*)>([^<]*)<\/a>/g)].map(([, attrs, text]) => ({ attrs, text }));
-    assert.deepEqual(links.map(l => l.text), ['Board', 'Systems', 'Circuit', 'Run Log']);
-    for (const [i, view] of ['board', 'systems', 'circuit'].entries()) {
+    assert.deepEqual(links.map(l => l.text), ['Board', 'Circuit', 'Run Log']);
+    for (const [i, view] of ['board', 'circuit'].entries()) {
       assert.match(links[i].attrs, new RegExp('href="/view/pipeline\\?k=demo#' + view + '"'));
       assert.match(links[i].attrs, new RegExp('data-pipeline-view="' + view + '"'));
       assert.equal(/aria-current="page"/.test(links[i].attrs), view === current, view + ' when ' + current);
     }
-    assert.match(links[3].attrs, /href="\/view\/runlog\?k=demo"/);
-    assert.doesNotMatch(links[3].attrs, /aria-current/);
+    assert.match(links[2].attrs, /href="\/view\/runlog\?k=demo"/);
+    assert.doesNotMatch(links[2].attrs, /aria-current/);
   }
   assert.match(views.viewLinkHTML('pipeline', keyed), /data-pipeline-view="board" aria-current="page"/, 'Board is the default');
   assert.match(views.viewLinkHTML('pipeline', keyed, 'nonsense'), /data-pipeline-view="board" aria-current="page"/);
@@ -67,7 +67,7 @@ test('PW4 load and revisit keep a valid view hash and replace anything else with
       plan: { view }, location: { hash, pathname: '/view/' + view }, search: '?k=demo', pipelineViewOf: views.pipelineViewOf,
       history: { replaceState(state, title, url) { next = url; } }, pipelineViewChange: v => { told = v; },
     });
-    const valid = ['#board', '#systems', '#circuit'].includes(hash);
+    const valid = ['#board', '#circuit'].includes(hash);
     assert.equal(next, view === 'pipeline' && !valid ? '/view/pipeline?k=demo#board' : null, view + hash);
     assert.equal(told, view === 'pipeline' ? valid ? hash.slice(1) : 'board' : null, view + hash);
   }
@@ -82,9 +82,9 @@ test('PW4 the page context reports the hash view; the hashchange path redraws an
   const fn = vm.runInNewContext('(' + main.slice(start + 'pipelineViewChange = '.length, stop) + ')', {
     markPipelineView: (el, v) => marked.push([el, v]), hdrEl, dirty, loop: { request() { requests++; } },
   });
-  fn('systems');
-  assert.deepEqual(marked, [[hdrEl, 'systems']]); assert.ok(dirty.has('ui')); assert.equal(requests, 1);
-  // A reload on #systems or #circuit marks that view in the header as soon as the switch exists.
+  fn('circuit');
+  assert.deepEqual(marked, [[hdrEl, 'circuit']]); assert.ok(dirty.has('ui')); assert.equal(requests, 1);
+  // A reload on #board or #circuit marks that view in the header as soon as the switch exists.
   assert.match(main.slice(stop), /^;\nif \(plan\.view === 'pipeline'\) markPipelineView\(hdrEl, pipelineViewOf\(location\.hash\)\);/);
   // The hashchange handler on /view/pipeline still only normalises (no dock/legend parsing there).
   assert.match(main, /if \(plan\.view === 'pipeline'\) \{ boardHash\(\); return; \}/);
@@ -104,13 +104,13 @@ function focused(view = 'board', w = 669, h = 831) {
 }
 
 test('PW4 the focused Pipeline mounts the hash view and swaps views in the same fixed region', () => {
-  const x = focused('systems');
+  const x = focused('circuit');
   try {
     const only = () => { assert.equal(x.el.children.length, 1, 'one view at a time'); return x.el.children[0]; };
-    assert.match(only().className, /pw-board/); assert.match(only().className, /pw-systems/);
-    assert.equal(x.el.dataset.pipelineView, 'systems'); assert.match(x.el.getAttribute('aria-label'), /Systems/);
+    assert.match(only().className, /pw-board/); assert.match(only().className, /pw-circuit/);
+    assert.equal(x.el.dataset.pipelineView, 'circuit'); assert.match(x.el.getAttribute('aria-label'), /Circuit/);
     const style = { ...x.el.style };
-    for (const view of ['circuit', 'board', 'systems', 'circuit']) {
+    for (const view of ['board', 'circuit', 'board', 'circuit']) {
       x.set(view); x.handle.render(state());
       const root = only();
       assert.equal(x.el.dataset.pipelineView, view);
@@ -121,8 +121,10 @@ test('PW4 the focused Pipeline mounts the hash view and swaps views in the same 
       assert.deepEqual([cv.width, cv.height], [669, 831], 'the drawing keeps the region size');
       assert.deepEqual({ ...x.el.style }, style, 'switching never sizes the region or anything outside it');
     }
-    x.set('nonsense'); x.handle.render(state());
-    assert.equal(x.el.dataset.pipelineView, 'board');
+    for (const old of ['systems', 'nonsense']) {
+      x.set(old); x.handle.render(state());
+      assert.equal(x.el.dataset.pipelineView, 'board');
+    }
   } finally { x.handle.destroy(); }
   assert.equal(x.el.children.length, 0);
   assert.equal(x.doc.captureHandlers.pointerdown.size, 0, 'the swapped-out views released their tap guards');
@@ -145,13 +147,19 @@ test('PW4 without a view source the focused Pipeline is the Board, and /ops keep
   try { assert.ok(s.el.querySelector('.pl-bus')); assert.equal(s.el.querySelector('.pw-board'), null); } finally { o.destroy(); }
 });
 
-test('PW4 index lists the two new modules', () => {
+test('PG5 index lists Board and Circuit and no Systems module', () => {
   const index = readFileSync(new URL('../../skill/assets/ops/index.html', import.meta.url), 'utf8');
   const modules = /data-modules="([^"]*)"/.exec(index)[1].split(/\s+/);
-  for (const name of ['board', 'systems', 'circuit']) assert.ok(modules.includes(name), name);
+  for (const name of ['board', 'circuit']) assert.ok(modules.includes(name), name);
+  assert.ok(!modules.includes('systems'));
+  const js = new URL('../../skill/assets/ops/js/', import.meta.url);
+  assert.equal(existsSync(new URL('systems.js', js)), false);
+  for (const name of readdirSync(js).filter(n => n.endsWith('.js'))) {
+    assert.doesNotMatch(readFileSync(new URL(name, js), 'utf8'), /from\s+['"][^'"]*systems\.js['"]/);
+  }
 });
 
-test('PW4 four header links fit the outer screen: tighter spacing, text still at least 11px and 36px tall', () => {
+test('PG5 three header links fit the outer screen: tighter spacing, text still at least 11px and 36px tall', () => {
   const css = readFileSync(new URL('../../skill/assets/ops/pipeline.css', import.meta.url), 'utf8');
   const narrow = /@media \(max-width:519\.98px\)\{([^@]*?\.pw-views[^@]*?)\}\s*(?:\n|$)/.exec(css);
   assert.ok(narrow, 'a narrow rule for the view switch');
