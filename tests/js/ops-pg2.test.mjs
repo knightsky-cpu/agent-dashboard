@@ -5,6 +5,7 @@ import { fixture, NOW } from './ops-pg-fixture.mjs';
 import { patchHTML } from '../../skill/assets/ops/js/patch-html.js';
 import { mount as mountNetwork } from '../../skill/assets/ops/js/network.js';
 import { mount as mountTelemetry } from '../../skill/assets/ops/js/telemetry.js';
+import { mount as mountMachines } from '../../skill/assets/ops/js/machines-view.js';
 
 // Reflect canvas dimensions into attributes and model the destructive browser
 // backing-store reset on EVERY dimension assignment/removal, even equal values.
@@ -83,11 +84,18 @@ test('PG2 explicit canvas dimensions still apply and equal attributes do not res
   assert.equal(canvas.canvasLog.resets, before.resets + 2);
 });
 
-for (const [name, mount, selector, control] of [
+for (const [name, mount, selector, control, label = name] of [
   ['Network', mountNetwork, '.tn-fabric', '[data-network-mode="lan"]'],
+  ['Network', (el, ctx) => {
+    const handle = mountMachines(el, ctx);
+    const button = el.querySelector('[data-machines-view="network"]');
+    assert.ok(button, 'Machines includes Network');
+    fire(button, 'click');
+    return handle;
+  }, '.tn-fabric', '[data-network-mode="lan"]', 'Machines Network'],
   ['Telemetry', mountTelemetry, '.pg-wave', '[data-machine-tab="beta"]'],
 ]) for (const reduced of [false, true]) {
-  test(`PG2 mounted ${name} preserves its drawn canvas across renders and controls (reduced=${reduced})`, () => {
+  test(`PG2 mounted ${label} preserves its drawn canvas across renders and controls (reduced=${reduced})`, () => {
     const p = canvasDOM(); let dpr = 1.5;
     const handle = mount(p.el, { now: () => NOW, reducedMotion: () => reduced, dpr: () => dpr });
     try {

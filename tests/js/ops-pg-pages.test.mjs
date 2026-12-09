@@ -18,7 +18,7 @@ test('PG1 navigation and view plans boot the focused telemetry wrapper and netwo
   assert.equal(planFor('network').scroll, true);
   assert.equal(planFor('machines').regions[0].module, 'machines-view');
   assert.equal(planFor('ops').regions[0].module, 'machines', 'existing Ops overview unchanged');
-  assert.match(headerHTML(fixture(), NOW, { search: '?k=fixture' }), /\/view\/network\?k=fixture/);
+  assert.match(headerHTML(fixture(), NOW, { search: '?k=fixture' }), /\/view\/machines\?k=fixture#network/);
   for (const [w, h] of [[786, 669], [669, 951], [382, 562], [1440, 900]]) assert.ok(viewLayout('network', w, h).bodyW <= w);
 });
 

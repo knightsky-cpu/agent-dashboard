@@ -63,7 +63,7 @@ export function headerHTML(state, nowMs, opts) {
   const tot = COUNTERS.map(([k, label, cls, title]) =>
     '<div class="' + cls + (v.c[k] ? '' : ' z') + '"' + (title ? ' title="' + e(title) + '"' : '') + '><b data-t="' + k + '">' + v.c[k]
     + '</b><span>' + e(label) + '</span></div>').join('');
-  const links = AREAS.map(a => '<a href="' + e(withKey('/view/' + a, o.search)) + '">' + e(a) + '</a>').join('');
+  const links = AREAS.map(a => '<a href="' + e(a === 'network' ? withKey('/view/machines#network', o.search) : withKey('/view/' + a, o.search)) + '">' + e(a) + '</a>').join('');
   return '<div class="ttlblk"><h1><span class="h-a" data-hk="title">' + v.recorded + ' agents</span><span class="h-l" data-hk="phrase">'
     + (v.phrase ? ' on ' + e(v.phrase) : '') + '</span></h1>'
     + '<div class="sub1">' + pillHTML(v.pill, e) + '<span class="clock" data-hk="clock">' + v.clock + '</span>'
