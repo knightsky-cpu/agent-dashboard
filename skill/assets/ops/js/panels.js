@@ -173,7 +173,7 @@ export function contextHTML(state) {
   if (!codex.length) out.push('<p class="note">' + esc(emptyText.noCodex) + '</p>');
   for (const r of rows.filter(x => x.harness === 'claude' && x.pct !== null).slice(0, CTX_ROWS)) {
     const m = who(idx, machineOf(state, r.machine));
-    const pct = Math.max(0, Math.min(100, r.pct));
+    const pct = Math.max(0, Math.min(100, Math.round(r.pct)));
     out.push('<div class="cr' + (r.estimate === true ? ' dsh' : '') + '" data-c="' + m.c + '"><span class="n">'
       + glyph('claude') + 'Claude · ' + esc(m.name) + ' · ' + esc(String(r.session).slice(0, 8)) + '…</span>'
       + '<span class="gb"><i' + (pct >= 80 ? ' class="hot"' : '') + ' data-w="' + pct + '"></i></span>'

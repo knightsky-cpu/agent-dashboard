@@ -90,7 +90,7 @@ const UNKNOWN_MACHINE = 'unknown machine';
  *   Never the raw host_id and never a hostname. Context uses usage.last_input_tokens (the newest turn),
  *   never the cumulative input_tokens. Anything odd is skipped; never throws.
  * Returns every session record, newest first, normalised:
- *   {machine, session, ts(ms|null), limits: {primary, secondary} | null, input, window}
+ *   {machineId, machine (display name), session, ts(ms|null), limits: {primary, secondary} | null, input, window}
  */
 function codexSessions(state) {
   const out = [];
@@ -110,6 +110,7 @@ function codexSessions(state) {
     const primary = windowOf(rl.primary);
     const secondary = windowOf(rl.secondary);
     out.push({
+      machineId,
       machine,
       session,
       ts: toMs(s.usageTs),
@@ -297,7 +298,8 @@ export function chip(cs) {
 }
 
 /**
- * Context use per session. Codex: last_input_tokens (newest turn) / context_window, an estimate marked "≈",
+ * Context rows carry the mapped machine id (null for an unmapped host); renderers resolve its name and colour.
+ * Codex: last_input_tokens (newest turn) / context_window, an estimate marked "≈",
  * newest first; a dash when last_input_tokens is absent (the cumulative input_tokens is never used).
  * Claude uses its newest status-line reading; only token-derived readings carry "≈".
  */
@@ -307,7 +309,7 @@ export function contexts(state) {
     const percent = ok ? (s.input / s.window) * 100 : null;
     return {
       provider: 'codex',
-      machine: s.machine,
+      machine: s.machineId,
       session: s.session,
       percent,
       text: percent === null ? DASH : `≈ ${Math.round(percent)}%`,
@@ -318,14 +320,17 @@ export function contexts(state) {
   const sessions = isObj(st.sessions) ? Object.values(st.sessions) : [];
   const claude = sessions.filter(s => isObj(s) && s.harness === 'claude' && isObj(s.context)
     && str(s.sessionId) && num(s.context.used_percent) !== null && s.context.used_percent >= 0 && s.context.used_percent <= 100)
-    .sort((a, b) => (num(b.contextTs) ?? -Infinity) - (num(a.contextTs) ?? -Infinity)
-      || String(a.machine ?? a.host ?? '').localeCompare(String(b.machine ?? b.host ?? ''))
-      || a.sessionId.localeCompare(b.sessionId));
-  for (const s of claude) {
-    const machineId = str(s.machine) ?? str(s.host);
-    const record = machineId && Array.isArray(st.machines) ? st.machines.find(m => isObj(m) && m.id === machineId) : null;
+    .map(s => {
+      const machineId = str(s.machine) ?? str(s.host);
+      const record = machineId && Array.isArray(st.machines) ? st.machines.find(m => isObj(m) && m.id === machineId) : null;
+      return { s, machineId, name: str(record && record.name) ?? machineId ?? UNKNOWN_MACHINE };
+    })
+    .sort((a, b) => (num(b.s.contextTs) ?? -Infinity) - (num(a.s.contextTs) ?? -Infinity)
+      || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+      || (a.s.sessionId < b.s.sessionId ? -1 : a.s.sessionId > b.s.sessionId ? 1 : 0));
+  for (const { s, machineId } of claude) {
     const percent = s.context.used_percent, estimate = s.context.estimate === true;
-    rows.push({ provider: 'claude', machine: str(record && record.name) ?? machineId ?? UNKNOWN_MACHINE,
+    rows.push({ provider: 'claude', machine: machineId,
       session: s.sessionId, percent, text: `${estimate ? '≈ ' : ''}${Math.round(percent)}%`, estimate });
   }
   if (!claude.length) rows.push({ provider: 'claude', machine: null, session: null, percent: null,

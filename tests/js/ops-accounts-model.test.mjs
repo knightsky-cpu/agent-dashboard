@@ -135,7 +135,7 @@ test('machine label: an unmapped host (store host null) is "unknown machine", ne
   const s = { sessions: { 'h-zulu|s-z': { hostId: 'h-zulu', host: null, harness: 'codex', sessionId: 's-z',
     usageTs: SEC(NOW - MIN), usage: { rate_limits: { primary: { used_percent: 5, window_minutes: 10080 } } } } } };
   assert.equal(cards(null, s, NOW)[0].asOfText, 'from the last Codex turn on unknown machine, 1 min ago');
-  assert.equal(contexts(s)[0].machine, 'unknown machine');
+  assert.equal(contexts(s)[0].machine, null);
   assert.ok(!/h-zulu/.test(JSON.stringify(cards(null, s, NOW))));
   const mapped = { sessions: { 'h-zulu|s-z': { ...s.sessions['h-zulu|s-z'], host: 'zulu' } } };
   assert.equal(codexLimits(mapped)[0].machine, 'zulu');
@@ -478,13 +478,13 @@ test('cards: a Claude meter with null/NaN percent and a severity is grey (none)'
 });
 
 
-test('LP1 account labels use the live machine display name and fall back to its id', () => {
+test('LP1 account labels use display names; context rows retain machine ids for rendering', () => {
   const s = one({ rate_limits: { primary: { used_percent: 3, window_minutes: 10080 } }, last_input_tokens: 1, context_window: 4 }, SEC(NOW));
   for (const name of ['Alpha display', '', null, undefined]) {
     s.machines = [{ id: 'alpha', name }];
     const expected = name || 'alpha';
     assert.equal(codexLimits(s)[0].machine, expected);
-    assert.equal(contexts(s)[0].machine, expected);
+    assert.equal(contexts(s)[0].machine, 'alpha');
     assert.ok(cards(null, s, NOW)[0].asOfText.includes(`on ${expected},`));
   }
   s.machines = [{ id: 'bravo', name: 'Other display' }];

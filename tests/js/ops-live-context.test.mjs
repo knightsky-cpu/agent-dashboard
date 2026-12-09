@@ -19,11 +19,56 @@ const base = () => ({ ...initial(), hostMap: { 'wire-a': 'alpha', 'wire-b': 'bet
   machines: [{ id: 'alpha', name: 'Alpha', agents: [] }, { id: 'beta', name: 'Beta', agents: [] }] });
 const claude = s => contexts(s).filter(r => r.provider === 'claude');
 
+test('LC1c context rows carry mapped ids and render collision-safe machine names and colours', () => {
+  let s = { ...base(), hostMap: { 'wire-a': 'm1', 'wire-b': 'beta', m1: 'beta' },
+    machines: [{ id: 'm1', name: 'beta', color: '#112233', agents: [] },
+      { id: 'beta', name: 'Other Machine', color: '#445566', agents: [] }] };
+  s = apply(s, reading(1, 'claude-a', 25));
+  s = apply(s, reading(2, 'claude-b', 30, NOW, 'observed', 'wire-b'));
+  s = apply(s, { id: 3, kind: 'token.usage', host_id: 'wire-a', ts: NOW / 1000,
+    data: { harness: 'codex', session_id: 'codex-a', last_input_tokens: 50, context_window: 100 } });
+  assert.equal(s.sessions['wire-a|claude-a'].host, 'm1');
+  assert.equal(s.sessions['wire-a|codex-a'].host, 'm1');
+  for (const select of [contexts, panelContexts]) {
+    assert.equal(select(s).find(r => r.session === 'claude-a').machine, 'm1');
+    assert.equal(select(s).find(r => r.session === 'codex-a').machine, 'm1');
+  }
+  const html = contextHTML(s);
+  const rows = html.match(/<div class="cr[\s\S]*?<\/div>/g);
+  assert.match(rows.find(r => /claude-a/.test(r)), /data-c="#112233"[\s\S]*Claude · beta · claude-a/);
+  assert.match(rows.find(r => /claude-b/.test(r)), /data-c="#445566"[\s\S]*Claude · Other Machine · claude-b/);
+  assert.match(rows.find(r => /codex ·/.test(r)), /data-c="#112233"[\s\S]*codex · beta/);
+});
+
+test('LC1c Claude ties follow display names then session with locale-independent order', () => {
+  const s = { machines: [{ id: 'm1', name: 'beta' }, { id: 'm2', name: 'Alpha' }, { id: 'm3', name: 'Zeta' }], sessions: {
+    a: { machine: '', host: 'm1', harness: 'claude', sessionId: 'same', contextTs: 10, context: { used_percent: 25 } },
+    b: { host: 'm2', harness: 'claude', sessionId: 'a', contextTs: 10, context: { used_percent: 25 } },
+    c: { machine: 'm2', host: 'm1', harness: 'claude', sessionId: 'Z', contextTs: 10, context: { used_percent: 25 } },
+    d: { host: 'm3', harness: 'claude', sessionId: 'middle', contextTs: 10, context: { used_percent: 25 } },
+  } };
+  assert.deepEqual(claude(s).map(r => r.session), ['Z', 'a', 'middle', 'same']);
+  assert.deepEqual(claude(s).map(r => r.machine), ['m2', 'm2', 'm3', 'm1']);
+});
+
+test('LC1c panel uses rounded hot threshold and escapes short Claude session labels', () => {
+  for (const [percent, hot] of [[79.4, false], [79.6, true], [80, true], [100, true]]) {
+    const s = { ...base(), sessions: { a: { host: 'alpha', harness: 'claude', sessionId: '<&"\'name-long',
+      contextTs: 10, context: { used_percent: percent } } } };
+    const html = contextHTML(s);
+    assert.equal(/<i class="hot"/.test(html), hot, String(percent));
+    assert.match(html, /&lt;&amp;&quot;&#39;name…/);
+    assert.doesNotMatch(html, /<&|name-long/);
+  }
+});
+
 test('LC1b main panel labels and caps Claude gauges newest first, with inferred-only dashes', () => {
   let s = base();
   for (let i = 0; i < 10; i++) s = apply(s, reading(i + 1, `session${i}-long`, 20 + i,
     NOW + i * 1000, i === 8 ? 'inferred' : 'observed', i % 2 ? 'wire-a' : 'wire-b'));
   const html = contextHTML(s);
+  assert.equal((html.match(/Claude ·/g) || []).length, 6);
+  assert.doesNotMatch(html, /Claude context<\/span>/);
   const rows = html.match(/<div class="cr[\s\S]*?<\/div>/g).filter(r => /class="gb"/.test(r));
   assert.equal(rows.length, 6);
   for (let i = 0; i < 6; i++) {
@@ -44,7 +89,7 @@ test('LC1b Claude context timestamp ties use machine then session consistently',
   s = apply(s, reading(2, 'session-z', 25));
   s = apply(s, reading(3, 'session-a', 25));
   assert.deepEqual(claude(s).map(r => [r.machine, r.session]),
-    [['Alpha', 'session-a'], ['Alpha', 'session-z'], ['Beta', 'session-z']]);
+    [['alpha', 'session-a'], ['alpha', 'session-z'], ['beta', 'session-z']]);
 });
 
 test('LC1b dock ignores null pulses while a handoff is travelling', () => {
@@ -69,9 +114,9 @@ test('LC1 keeps newest context per host/session, sorts newest first and marks on
   s = apply(s, reading(4, 'session-a', 10, NOW - 1000));
   s = apply(s, reading(5, 'session-a', 50, NOW, 'observed', 'wire-b'));
   assert.deepEqual(claude(s), [
-    { provider: 'claude', machine: 'Alpha', session: 'session-a', percent: 30, text: '30%', estimate: false },
-    { provider: 'claude', machine: 'Alpha', session: 'session-b', percent: 40, text: '≈ 40%', estimate: true },
-    { provider: 'claude', machine: 'Beta', session: 'session-a', percent: 50, text: '50%', estimate: false },
+    { provider: 'claude', machine: 'alpha', session: 'session-a', percent: 30, text: '30%', estimate: false },
+    { provider: 'claude', machine: 'alpha', session: 'session-b', percent: 40, text: '≈ 40%', estimate: true },
+    { provider: 'claude', machine: 'beta', session: 'session-a', percent: 50, text: '50%', estimate: false },
   ]);
   assert.deepEqual(panelContexts(s).filter(r => r.harness === 'claude').map(r => r.text), ['30%', '≈ 40%', '50%']);
 });
@@ -95,7 +140,9 @@ test('LC1 rejects malformed context at the page boundary and hides unmapped wire
     assert.equal(claude(apply(base(), e))[0].percent, null);
   }
   const s = apply(base(), reading(1, 'session-a', 100, NOW, 'observed', 'unmapped-wire'));
-  assert.equal(claude(s)[0].machine, 'unknown machine');
+  assert.equal(claude(s)[0].machine, null);
+  assert.match(contextHTML(s), /Claude · unknown machine · session-/);
+  assert.doesNotMatch(contextHTML(s), /unmapped-wire/);
 });
 test('LC1 a context update keeps the existing session agent and status', () => {
   const s = { ...base(), sessions: { 'wire-a|session-a': { host: 'alpha', hostId: 'wire-a', harness: 'claude',

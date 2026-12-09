@@ -117,15 +117,18 @@ function paintStyles(el) {
   }
 }
 
-function contextHtml(x) {
+function contextHtml(x, state) {
   if (!x || typeof x !== 'object') return '';
   const session = str(x.session);
-  const where = [str(x.machine), session ? session.slice(0, 8) + '…' : ''].filter(Boolean).join(' · ');
+  const machine = Array.isArray(state?.machines) ? state.machines.find(m => m && m.id === x.machine) : null;
+  const name = str(machine?.name) || str(x.machine) || (session ? 'unknown machine' : '');
+  const where = [name, session ? session.slice(0, 8) + '…' : ''].filter(Boolean).join(' · ');
   const prov = str(x.provider);
   const label = str(x.label) || where || PROVIDER_NAMES[prov] || prov || 'session';
   const head = str(x.harness) ? label + ' · ' + str(x.harness) : label;
   if (num(x.percent) !== null) {
-    const m = Object.assign({}, x, { approx: x.approx !== false && x.estimate !== false });
+    const m = Object.assign({}, x, { approx: x.approx !== false && x.estimate !== false,
+      colour: hex(machine?.color) || x.colour });
     return `<li class="acc-ctx">${meterHtml(m, head)}</li>`;
   }
   return `<li class="acc-ctx acc-ctx-na"><span class="acc-m-l">${esc(head)}</span>`
@@ -243,7 +246,7 @@ export function mountAccountsPanel(el, ctx) {
       + (v.cards.length ? v.cards.map(cardHtml).join('') : (s.loaded ? `<p class="acc-empty">${esc(EMPTY_TEXT)}</p>` : '<p class="acc-empty">Loading…</p>'))
       + '</div>'
       + (list.length ? '<section class="acc-ctxs" aria-label="Context per session"><h3>Context per session</h3><ul>'
-        + list.map(contextHtml).join('') + '</ul></section>' : '')
+        + list.map(x => contextHtml(x, v.state)).join('') + '</ul></section>' : '')
       + '</section>';
   }, (act, { s, load, paint, repaint }) => {
     if (act !== 'refresh' || s.cooldown != null || s.dead) return;

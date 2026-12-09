@@ -301,6 +301,15 @@ class ContextCollectorTests(CollectorCase):
         self.assertEqual(restarted.state["context_inbox"], {
             "context-claude.jsonl": good, ".draining-" + "a" * 16 + "-context-claude.jsonl": good})
 
+    def test_window_normalization_copies_without_mutating_the_callers_data(self):
+        for window in (0, -1, 10000001, 10**25):
+            data = dict(GOOD, window=window)
+            expected = dict(data)
+            clean = self.collector._context_data(data)
+            self.assertEqual(clean, {k: v for k, v in GOOD.items() if k != "window"})
+            self.assertEqual(data, expected)
+            self.assertIsNot(clean, data)
+
     def test_refused_context_emits_hub_accepted_unsupported_diagnostic(self):
         (self.inbox / "context-claude.jsonl").write_text(self.line(dict(GOOD, text="discard")))
         writer = self.spool()
@@ -393,6 +402,23 @@ class ContextCollectorTests(CollectorCase):
 class ContextHubTests(unittest.TestCase):
     def setUp(self):
         self.hub = load("hub_store")
+
+    def test_oversized_window_exemption_is_only_for_context_readings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = self.hub.Store(Path(directory) / "hub.sqlite")
+            self.addCleanup(store.db.close)
+            header = dict(v=1, host_id="alpha", epoch="a" * 32, boot_id="boot-1",
+                first_seq=1, last_seq=3, now=100)
+            def event(seq, kind, data, adapter):
+                return json.dumps(dict(v=1, kind=kind, host_id="alpha", epoch="a" * 32,
+                    boot_id="boot-1", host_seq=seq, ts=99, mono=10, provenance="observed",
+                    source=dict(adapter=adapter, version="1"), data=data))
+            lines = [event(1, "heartbeat", dict(window=10**25), "collector"),
+                event(2, "context.reading", dict(GOOD, window=10**25), "context-statusline"),
+                event(3, "heartbeat", {}, "collector")]
+            self.assertEqual(store.ingest("alpha", header, lines, 0, 100), (2, 1, False))
+            self.assertEqual([(e["kind"], e["data"]) for e in store.events_since(0, 10)],
+                [("context.reading", {k: v for k, v in GOOD.items() if k != "window"}), ("heartbeat", {})])
 
     def test_window_bound_at_schema_and_wire_boundaries(self):
         with tempfile.TemporaryDirectory() as directory:

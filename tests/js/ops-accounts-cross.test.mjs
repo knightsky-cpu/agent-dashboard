@@ -45,7 +45,7 @@ const EVENTS = [
 const SNAPSHOT = { last_id: 10, store_id: '00112233aabbccdd', hosts: { 'h-alpha': {
   machine_id: 'alpha', last_seq: 4, stale: false, stale_since: null, offset_s: 0.1, sample_fresh: true, latest_sample: null } } };
 
-function check(state, machine) {
+function check(state, machine, machineId = machine) {
   const codex = cards(null, state, NOW).find((c) => c.provider === 'codex');
   assert.equal(codex.status, 'ok');
   assert.equal(codex.asOfText, `from the last Codex turn on ${machine}, 12 min ago`);
@@ -54,7 +54,7 @@ function check(state, machine) {
     ['Weekly window', '96%', 'orange', 'resets in 5 d'],
   ]);
   const row = contexts(state).find((c) => c.provider === 'codex');
-  assert.deepEqual([row.machine, row.session, row.text], [machine, 's-x1', '≈ 25%']); // never 2000000 / 256000
+  assert.deepEqual([row.machine, row.session, row.text], [machineId, 's-x1', '≈ 25%']); // never 2000000 / 256000
   assert.ok(!/h-alpha/.test(JSON.stringify(codex)), 'the raw host_id is never the label');
 }
 
@@ -80,5 +80,5 @@ test('cross: a host with no snapshot mapping is labelled "unknown machine"', { s
   const d = deps();
   let s = initial();
   for (const e of EVENTS) s = reduce(s, { type: 'event', id: e.id, kind: e.kind, env: e, now: NOW }, d);
-  check(s, 'unknown machine');
+  check(s, 'unknown machine', null);
 });

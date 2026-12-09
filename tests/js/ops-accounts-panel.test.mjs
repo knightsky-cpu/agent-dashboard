@@ -531,6 +531,24 @@ const modelReady = async () => {
   try { const m = await import(modelUrl); return Array.isArray(m.cards(null, {}, 0)); } catch (_) { return false; }
 };
 
+test('LC1c context rendering resolves machine ids against current names and colours', () => {
+  const el = fakeEl(), h = makeCtx({ model: fakeModel({ contexts: () => [
+    { provider: 'claude', machine: 'm1', session: 'session-a', percent: 25, text: '25%', estimate: false },
+    { provider: 'codex', machine: 'beta', session: 'session-b', percent: 50, text: '≈ 50%', estimate: true },
+  ] }) });
+  let state = { machines: [{ id: 'm1', name: 'beta', color: '#112233' },
+    { id: 'beta', name: 'Other Machine', color: '#445566' }] };
+  h.ctx.getState = () => state;
+  const p = mountAccountsPanel(el, h.ctx);
+  try {
+    assert.match(el.innerHTML, /data-c="#112233"[\s\S]*beta · session-/);
+    assert.match(el.innerHTML, /data-c="#445566"[\s\S]*Other Machine · session-/);
+    state = { machines: [{ id: 'm1', name: 'Renamed', color: '#abcdef' }] };
+    p.update();
+    assert.match(el.innerHTML, /data-c="#abcdef"[\s\S]*Renamed · session-/);
+  } finally { p.destroy(); }
+});
+
 test('LC1 real model renders short Claude session labels, direct and computed context, and updates on subscription', async () => {
   const el = fakeEl(), h = makeCtx();
   delete h.ctx.model;
