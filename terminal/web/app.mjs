@@ -27,8 +27,9 @@ export class TerminalApp {
     this.epoch = 0;
     this.symbols = false;
     // BT1: the Machines page's btop link, #open=<machine>&run=btop. It is read once and
-    // cleared at once, so a reload never runs it again; the first start() that reaches the
-    // ready page takes it (openLink), and leaving the page drops it if not yet taken (BT1c).
+    // cleared at once, so a reload never runs it again. The first start() that reaches the
+    // ready page takes it in that same step (BT1d); signin() and leaving the page drop it if not yet taken.
+    this.signinShown = false;
     const hash = window.location?.hash;
     this.link = hash ? parseLink(hash) : null;
     if (hash) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
@@ -138,6 +139,9 @@ export class TerminalApp {
     this.tabs = new Tabs();
   }
   signin(mode) {
+    // BT1d (review 190): a btop link not yet taken outlives only the first sign-in, pairing or unlock screen the page shows; any other screen, the switched-off one included, drops it.
+    if (mode === 'killed' || this.signinShown) this.link = null;
+    this.signinShown = true;
     this.stopPanes();
     this.mode = mode;
     this.$('terminal-screen').hidden = true;
@@ -178,6 +182,11 @@ export class TerminalApp {
       if (!me.stepUpFresh) { this.signin('unlock'); return; }
       this.machine = me.machine;
       this.mode = 'ready';
+      // BT1d (review 190): the ready page takes the link in this same step; nothing puts it back.
+      // It opens after the saved tabs are restored: opening it first would let its persist()
+      // overwrite the saved list before the restore reads it, and take one of the six places.
+      const link = this.link;
+      this.link = null;
       this.$('signin-screen').hidden = true;
       this.$('terminal-screen').hidden = false;
       this.$('add-shell').disabled = this.$('devices-button').disabled = false;
@@ -202,19 +211,17 @@ export class TerminalApp {
       this.offline = offline;
       for (const key of saved) if (restore.includes(key)) await this.open(key);
       this.renderTabs();
-      await this.openLink(epoch);
+      await this.openLink(epoch, link);
     });
   }
   // BT1: once signed in, the link opens a new shell on a machine the hub lists and types
-  // the allow-listed command once, when that shell first connects. BT1c (review 189): the
-  // first ready page takes the link before it waits, and nothing puts it back. If the
-  // session changes during a wait (a lock, an unlock, a left page: each bumps the epoch)
-  // or a request fails, the link is lost; the user clicks btop again.
-  async openLink(epoch) {
-    const link = this.link;
-    this.link = null;
-    if (!link) return;
+  // the allow-listed command once, when that shell first connects. start() has already
+  // taken the link (BT1d). If the session changes before or during a wait (a lock, an
+  // unlock, a left page: each bumps the epoch) or a request fails, the link is lost; the
+  // user clicks btop again.
+  async openLink(epoch, link) {
     const live = () => epoch === this.epoch && this.mode === 'ready';
+    if (!link || !live()) return;
     const { machines } = await this.api.machines();
     if (!live()) return;
     // The Machines page may name the machine in another case: the hub's own name is used from here (BT1b).

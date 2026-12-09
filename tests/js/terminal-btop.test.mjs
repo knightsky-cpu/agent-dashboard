@@ -610,7 +610,8 @@ test('a hub name that only matches through Unicode case folding opens nothing', 
 });
 
 // BT1c, review 189: the first start() that reaches the ready page takes the link before
-// it waits, and nothing puts it back. Leaving the page drops a link not yet taken.
+// it waits (BT1d: in the same step that makes it ready), and nothing puts it back.
+// Leaving the page drops a link not yet taken.
 const hubList = () => ({ machines: [{ name: 'alpha', online: true, local: true },
   { name: 'beta', online: true, local: false }, { name: 'gamma', online: false, local: false }] });
 const hubShells = () => ({ machine: 'alpha', max: 8, shells: [{ name: 'lab-term-1', attached: false }] });
@@ -871,4 +872,213 @@ test('review 189 F8: parseLink refuses a leading "?" and empty "&" parts', async
     assert.equal(f.app.mode, 'ready', hash);
   }
   assert.deepEqual(parseLink('#run=btop&open=beta'), { machine: 'beta', keys: 'btop\r' });
+});
+
+// BT1d (review 190): the first ready page takes the link in the same step that makes it
+// ready, before the saved tabs are restored, and passes it to openLink, which checks the
+// session is still live before and after every wait. Only the first sign-in or unlock
+// screen the page needs keeps a link not yet taken; any other screen drops it.
+const lockScreen = { unauthorized: 'signin', stepup_required: 'unlock', key_reset: 'enroll', killed: 'killed' };
+// The fixture's ticket, refused once with `code` the first time it is asked for.
+function refuseTicket(f, code) {
+  const own = f.api.ticket;
+  let first = true;
+  f.api.ticket = async (...args) => {
+    f.calls.push(['ticket', ...args]);
+    if (first) { first = false; throw { code }; }
+    return own(...args);
+  };
+}
+// Records the page's mode at each machine-list request, so a request from a locked page shows.
+function watchMachines(f) {
+  const own = f.api.machines, modes = [];
+  f.api.machines = async (...args) => { modes.push(f.app.mode); return own(...args); };
+  return modes;
+}
+
+test('review 190 F1: a lock from the saved-tab restore\'s shell list loses the link; the sign-in after it opens nothing', async () => {
+  for (const code of ['stepup_required', 'unauthorized', 'key_reset']) {
+    const f = fixture({ hash: '#open=beta&run=btop', saved: ['alpha/lab-term-1'] });
+    const shells = f.api.shells;
+    f.api.shells = async machine => { f.calls.push(['shells', machine]); throw { code }; };
+    await f.app.start();
+    await f.settle();
+    assert.equal(f.app.mode, lockScreen[code], code);
+    assert.equal(f.app.link, null, `${code}: the ready page took the link before the restore`);
+    f.api.shells = shells;
+    // The sign-in, pairing or unlock that follows reaches a second ready page.
+    if (code === 'key_reset') await f.app.start(); else await submit(f);
+    await f.settle();
+    for (const socket of f.sockets) socket.open();
+    assert.equal(f.app.mode, 'ready', code);
+    assert.deepEqual(f.app.tabs.names, ['alpha/lab-term-1'], `${code}: the saved tab comes back`);
+    assert.deepEqual(f.created(), [], `${code}: no shell`);
+    assert.equal(asks(f, 'machines'), 0, `${code}: no machine list`);
+    assert.deepEqual(f.sockets.flatMap(s => f.typed(s)), [], `${code}: nothing typed`);
+  }
+});
+
+test('review 190 F1: a lock while the restore waits for a slow machine loses the link; the unlock after it opens nothing', async () => {
+  const f = fixture({ hash: '#open=beta&run=btop', saved: ['gamma/lab-term-1'] });
+  const shells = hold(f, 'shells');
+  const starting = f.app.start();
+  await f.settle();
+  assert.equal(f.app.mode, 'ready');
+  assert.equal(shells.held.length, 1, 'waiting for gamma');
+  // The user opens a tab meanwhile; its ticket is refused because Touch ID is needed again.
+  refuseTicket(f, 'stepup_required');
+  await f.app.open('alpha/lab-term-1');
+  await f.settle();
+  assert.equal(f.app.mode, 'unlock');
+  shells.held[0].resolve(hubShells());
+  shells.release();
+  await starting;
+  await submit(f);
+  await f.settle();
+  for (const socket of f.sockets) socket.open();
+  assert.equal(f.app.mode, 'ready');
+  assert.deepEqual(f.created(), [], 'no shell');
+  assert.equal(asks(f, 'machines'), 0, 'no machine list');
+  assert.deepEqual(f.sockets.flatMap(s => f.typed(s)), [], 'nothing typed');
+});
+
+test('review 190 F2: a lock from a restored tab\'s ticket: the locked page asks for no machine list and opens nothing', async () => {
+  for (const code of ['stepup_required', 'unauthorized', 'killed']) {
+    const f = fixture({ hash: '#open=beta&run=btop', saved: ['alpha/lab-term-1'] });
+    const modes = watchMachines(f);
+    refuseTicket(f, code);
+    await f.app.start();
+    await f.settle();
+    assert.equal(f.app.mode, lockScreen[code], code);
+    assert.deepEqual(modes.filter(mode => mode !== 'ready'), [], `${code}: no machine list from a locked page`);
+    assert.equal(f.created().length, 0, `${code}: no shell`);
+    if (code === 'killed') continue;
+    await submit(f);
+    await f.settle();
+    for (const socket of f.sockets) socket.open();
+    assert.equal(f.app.mode, 'ready', code);
+    assert.deepEqual(f.created(), [], `${code}: nothing opens after the unlock`);
+    assert.deepEqual(modes.filter(mode => mode !== 'ready'), [], code);
+    assert.deepEqual(f.sockets.flatMap(s => f.typed(s)), [], `${code}: nothing typed`);
+  }
+});
+
+test('review 190 F3: the switched-off screen drops a link not yet taken; a later submit or start opens nothing', async () => {
+  // Switched off at the first check.
+  const f = fixture({ hash: '#open=beta&run=btop', me: 'killed' });
+  await f.app.start();
+  await f.settle();
+  assert.equal(f.app.mode, 'killed');
+  assert.equal(f.app.link, null, 'dropped at once');
+  fresh(f);
+  await submit(f);
+  await f.settle();
+  assert.equal(f.app.mode, 'ready');
+  await f.app.start();
+  await f.settle();
+  assert.equal(f.created().length, 0, 'nothing opens');
+  assert.equal(asks(f, 'machines'), 0);
+  // Switched off while the sign-in screen waits.
+  const g = fixture({ hash: '#open=beta&run=btop', me: 'unauthorized' });
+  await g.app.start();
+  await g.settle();
+  assert.equal(g.app.mode, 'signin');
+  g.api.signIn = async () => { g.calls.push(['signIn']); throw { code: 'killed' }; };
+  await submit(g);
+  await g.settle();
+  assert.equal(g.app.mode, 'killed');
+  fresh(g);
+  await g.app.start();
+  await g.settle();
+  assert.equal(g.app.mode, 'ready');
+  assert.equal(g.created().length, 0, 'nothing opens after the switched-off screen');
+});
+
+test('review 190: a second sign-in screen before the first ready page drops the link', async () => {
+  // The unlock is refused because the session is gone: the page asks for a sign-in instead.
+  const f = fixture({ hash: '#open=beta&run=btop', me: 'stale' });
+  await f.app.start();
+  await f.settle();
+  assert.equal(f.app.mode, 'unlock');
+  f.api.unlock = async () => { f.calls.push(['unlock']); throw { code: 'unauthorized' }; };
+  await submit(f);
+  await f.settle();
+  assert.equal(f.app.mode, 'signin');
+  await submit(f);
+  await f.settle();
+  assert.equal(f.app.mode, 'ready');
+  assert.equal(f.created().length, 0);
+  assert.equal(asks(f, 'machines'), 0);
+  // Choosing to pair instead also shows another screen.
+  const g = fixture({ hash: '#open=beta&run=btop', me: 'unauthorized' });
+  await g.app.start();
+  await g.settle();
+  g.nodes['signin-pair'].click();
+  assert.equal(g.app.mode, 'enroll');
+  fresh(g);
+  await g.app.start(); // as a completed pairing does
+  await g.settle();
+  assert.equal(g.app.mode, 'ready');
+  assert.equal(g.created().length, 0);
+});
+
+test('review 190: the first sign-in, pairing or unlock screen the page needs keeps the link', async () => {
+  for (const [me, paired, screen] of [['unauthorized', '1', 'signin'], ['unauthorized', '', 'enroll'],
+    ['key_reset', '1', 'enroll'], ['stepup_required', '1', 'unlock'], ['stale', '1', 'unlock']]) {
+    const name = `${me}/${screen}`;
+    const f = fixture({ hash: '#open=beta&run=btop', me, paired });
+    await f.app.start();
+    await f.settle();
+    assert.equal(f.app.mode, screen, name);
+    fresh(f);
+    await f.app.start(); // as the sign-in, pairing or unlock that succeeds does
+    await f.settle();
+    assert.equal(f.app.mode, 'ready', name);
+    assert.deepEqual(f.created(), [['create', 'beta']], name);
+    f.socketFor('lab-term-101').open();
+    assert.deepEqual(f.typed(f.socketFor('lab-term-101')), ['btop\r'], name);
+  }
+});
+
+test('review 190 F4: parseLink takes one leading "#" only, and no "#" elsewhere', () => {
+  for (const hash of ['##open=beta&run=btop', 'open=beta&run=#btop', '#open=beta&run=btop#x', '#open=#beta&run=btop',
+    'open=beta#&run=btop']) {
+    assert.equal(parseLink(hash), null, hash);
+  }
+});
+
+test('review 190 F5: a machine name of 24 characters is taken, 25 or an underscore is not', async () => {
+  const long = 'b'.repeat(24);
+  assert.deepEqual(parseLink(`#open=${long}&run=btop`), { machine: long, keys: 'btop\r' });
+  assert.equal(parseLink(`#open=${long}b&run=btop`), null);
+  assert.equal(linkMachine([long], long.toUpperCase()), long);
+  assert.equal(linkMachine([`${long}b`], `${long}b`), null);
+  for (const name of ['beta_1', '_beta', 'be_ta']) {
+    assert.equal(parseLink(`#open=${name}&run=btop`), null, name);
+    assert.equal(linkMachine([name], name), null, name);
+  }
+  const f = fixture({ hash: `#open=${long}&run=btop` });
+  f.api.machines = async () => ({ machines: [{ name: 'alpha', online: true, local: true }, { name: long, online: true, local: false }] });
+  await f.app.start();
+  await f.settle();
+  assert.deepEqual(f.created(), [['create', long]]);
+  assert.deepEqual(f.app.tabs.names, [`${long}/lab-term-101`]);
+  const g = fixture({ hash: '#open=beta_1&run=btop' });
+  g.api.machines = async () => ({ machines: [{ name: 'alpha', online: true, local: true }, { name: 'beta_1', online: true, local: false }] });
+  await g.app.start();
+  await g.settle();
+  assert.equal(g.created().length, 0, 'no shell is left running without a tab');
+});
+
+test('review 190 F6: clearing the hash keeps the history entry\'s own state', () => {
+  const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
+  const state = { scroll: 3 }, replaced = [];
+  const location = { host: 'terminal.example', origin: 'https://terminal.example', pathname: '/', search: '', hash: '#open=beta&run=btop' };
+  // eslint-disable-next-line no-new
+  new TerminalApp({ document: { getElementById: id => nodes[id], createElement: () => new Element(), styleSheets: [] },
+    window: { innerHeight: 600, location, history: { state, replaceState: (...args) => replaced.push(args) }, addEventListener: () => {} },
+    api: {}, storage: null, createPane: () => ({}) });
+  assert.equal(replaced.length, 1);
+  assert.equal(replaced[0][0], state, 'the same state object');
+  assert.equal(replaced[0][2], '/');
 });
