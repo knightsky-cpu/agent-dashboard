@@ -5,8 +5,6 @@ import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
 // Session refusals lock the page; only other failures mark a machine offline.
 const locks = error => ['unauthorized', 'stepup_required', 'killed', 'key_reset'].includes(error?.code);
-// The screens those refusals lock the page on.
-const LOCKED = ['signin', 'enroll', 'unlock', 'killed'];
 // "+ new" gave up waiting for the shell (review 156 R4).
 const START_TIMEOUT = Symbol('start timeout');
 
@@ -29,7 +27,8 @@ export class TerminalApp {
     this.epoch = 0;
     this.symbols = false;
     // BT1: the Machines page's btop link, #open=<machine>&run=btop. It is read once and
-    // cleared at once, so a reload never runs it again; it acts after sign-in (start()).
+    // cleared at once, so a reload never runs it again; the first start() that reaches the
+    // ready page takes it (openLink), and leaving the page drops it if not yet taken (BT1c).
     const hash = window.location?.hash;
     this.link = hash ? parseLink(hash) : null;
     if (hash) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
@@ -81,7 +80,7 @@ export class TerminalApp {
     window.addEventListener('resize', resize);
     window.visualViewport?.addEventListener('resize', resize);
     window.visualViewport?.addEventListener('scroll', resize);
-    window.addEventListener('pagehide', () => this.stopPanes());
+    window.addEventListener('pagehide', () => { this.link = null; this.stopPanes(); });
     window.addEventListener('pageshow', event => event.persisted ? this.start() : undefined);
     this.resize();
   }
@@ -206,27 +205,25 @@ export class TerminalApp {
       await this.openLink(epoch);
     });
   }
-  // BT1: once signed in, a kept link opens a new shell on a machine the hub lists and
-  // types the allow-listed command once, when that shell first connects. The first try
-  // in a ready session uses it up, whatever happens; only a lock that interrupts the wait
-  // keeps it, for the sign-in that follows (review 185 F1).
+  // BT1: once signed in, the link opens a new shell on a machine the hub lists and types
+  // the allow-listed command once, when that shell first connects. BT1c (review 189): the
+  // first ready page takes the link before it waits, and nothing puts it back. If the
+  // session changes during a wait (a lock, an unlock, a left page: each bumps the epoch)
+  // or a request fails, the link is lost; the user clicks btop again.
   async openLink(epoch) {
     const link = this.link;
-    if (!link) return;
-    let machines;
-    try { ({ machines } = await this.api.machines()); } catch (error) {
-      if (epoch === this.epoch ? !locks(error) : !LOCKED.includes(this.mode)) this.link = null;
-      throw error;
-    }
-    if (epoch !== this.epoch) { if (!LOCKED.includes(this.mode)) this.link = null; return; }
     this.link = null;
+    if (!link) return;
+    const live = () => epoch === this.epoch && this.mode === 'ready';
+    const { machines } = await this.api.machines();
+    if (!live()) return;
     // The Machines page may name the machine in another case: the hub's own name is used from here (BT1b).
     const machine = linkMachine(machines.map(m => m.name), link.machine);
     if (!machine) return;
     // A full row would leave the new shell running with no tab.
     if (this.tabs.names.length >= 6) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
     const made = await this.api.createShell(this.remote(machine));
-    if (epoch !== this.epoch) return; // a start from before a lock opens nothing later (as review 153 F3)
+    if (!live()) return; // a start from before a lock opens nothing later (as review 153 F3)
     await this.open(tabKey(machine, made.name), { onConnected: connection => connection.send(link.keys) });
   }
   // The machine to name in requests: none for the hub's own shells.

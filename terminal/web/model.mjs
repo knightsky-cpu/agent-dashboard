@@ -11,7 +11,10 @@ export function parseTab(key) {
 const LINK_KEYS = Object.freeze({ btop: 'btop\r' });
 const LINK_MACHINE = /^[A-Za-z0-9-]{1,24}$/; // the machine part of a tab key
 export function parseLink(hash) {
-  const params = new URLSearchParams(String(hash).replace(/^#/, ''));
+  const text = String(hash).replace(/^#/, '');
+  // URLSearchParams would drop a leading "?" and empty "&" parts: the raw text may hold neither (review 189 F8).
+  if (text.startsWith('?') || text.split('&').includes('')) return null;
+  const params = new URLSearchParams(text);
   // Exactly two pairs, one "open" and one "run" (review 185 F7).
   if ([...params].length !== 2 || !params.has('open') || !params.has('run')) return null;
   const machine = params.get('open'), run = params.get('run');
@@ -20,8 +23,10 @@ export function parseLink(hash) {
 }
 // BT1b: the hub machine a link names. The link may differ in case from the hub's name; exactly
 // one listed name may match, and it must itself fit a tab key. Returns the hub's own name, or null.
+// Both arguments are checked here too, not only by the caller (review 189 F3).
 export function linkMachine(names, machine) {
-  const lower = String(machine).toLowerCase();
+  if (!Array.isArray(names) || typeof machine !== 'string' || !LINK_MACHINE.test(machine)) return null;
+  const lower = machine.toLowerCase();
   const found = names.filter(name => typeof name === 'string' && name.toLowerCase() === lower);
   return found.length === 1 && LINK_MACHINE.test(found[0]) ? found[0] : null;
 }

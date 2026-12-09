@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TerminalApp } from '../../terminal/web/app.mjs';
-import { parseLink } from '../../terminal/web/model.mjs';
+import { parseLink, linkMachine } from '../../terminal/web/model.mjs';
 import { Connection } from '../../terminal/web/socket.mjs';
 
 class Element {
@@ -288,7 +288,9 @@ test('with six tabs open the link starts no shell and says why', async () => {
   assert.match(f.nodes.message.textContent, /six/i);
 });
 
-test('a lock while the machine list is loading keeps the link for after the unlock', async () => {
+// BT1c (review 189): the first ready session takes the link before it waits; a lock during
+// the wait loses it, and the session after the unlock opens nothing (the user clicks btop again).
+test('a lock while the machine list is loading loses the link: the new session opens nothing', async () => {
   const f = fixture({ hash: '#open=beta&run=btop' });
   let answer;
   const machines = f.api.machines;
@@ -303,7 +305,9 @@ test('a lock while the machine list is loading keeps the link for after the unlo
   f.api.machines = machines;
   await submit(f);
   await f.settle();
-  assert.deepEqual(f.created(), [['create', 'beta']], 'the new session runs the kept link');
+  assert.equal(f.app.mode, 'ready');
+  assert.equal(f.created().length, 0, 'the new session opens nothing either');
+  assert.equal(f.connections.length, 0);
 });
 
 test('a lock while the shell is starting opens no tab in the new session', async () => {
@@ -326,8 +330,8 @@ test('a lock while the shell is starting opens no tab in the new session', async
   assert.equal(f.created().length, 1, 'the link is used up once its shell was asked for');
 });
 
-// BT1b, review 185 F1: the link is used up by the first attempt in a session, whatever
-// happens; only a lock that interrupts the wait keeps it for the sign-in that follows.
+// BT1b, review 185 F1, and BT1c, review 189: the link is used up by the first attempt in a
+// ready session, whatever happens, a lock that interrupts the wait included.
 const failures = [{ code: 'http_error' }, new TypeError('Failed to fetch')];
 
 test('a machine list that fails without locking uses the link up: a later unlock opens nothing', async () => {
@@ -383,7 +387,7 @@ test('leaving the page while the machine list loads uses the link up', async () 
   assert.equal(f.created().length, 0);
 });
 
-test('a machine list refused with a lock keeps the link for after the unlock, once', async () => {
+test('a machine list refused with a lock loses the link: nothing opens after the unlock', async () => {
   for (const code of ['stepup_required', 'unauthorized']) {
     const f = fixture({ hash: '#open=beta&run=btop' });
     const machines = f.api.machines;
@@ -395,11 +399,12 @@ test('a machine list refused with a lock keeps the link for after the unlock, on
     await submit(f);
     await f.settle();
     assert.equal(f.app.mode, 'ready', code);
-    assert.deepEqual(f.created(), [['create', 'beta']], `${code}: the kept link runs after sign-in`);
+    assert.equal(f.created().length, 0, `${code}: the link was taken before the wait and is gone`);
+    assert.equal(f.calls.filter(c => c[0] === 'machines').length, 1, `${code}: the new session asks for no machine list`);
     await f.fire('pagehide');
     await f.fire('pageshow', { persisted: true });
     await f.settle();
-    assert.equal(f.created().length, 1, `${code}: and only once`);
+    assert.equal(f.created().length, 0, `${code}: nor later`);
   }
 });
 
@@ -602,4 +607,268 @@ test('a hub name that only matches through Unicode case folding opens nothing', 
   await f.app.start();
   await f.settle();
   assert.equal(f.created().length, 0);
+});
+
+// BT1c, review 189: the first start() that reaches the ready page takes the link before
+// it waits, and nothing puts it back. Leaving the page drops a link not yet taken.
+const hubList = () => ({ machines: [{ name: 'alpha', online: true, local: true },
+  { name: 'beta', online: true, local: false }, { name: 'gamma', online: false, local: false }] });
+const hubShells = () => ({ machine: 'alpha', max: 8, shells: [{ name: 'lab-term-1', attached: false }] });
+// Makes an API method wait until the test answers each call; release() puts the fixture's own back.
+function hold(f, method) {
+  const own = f.api[method], held = [];
+  f.api[method] = (...args) => { f.calls.push([method, ...args]); return new Promise((resolve, reject) => held.push({ resolve, reject })); };
+  return { held, release: () => { f.api[method] = own; } };
+}
+const fresh = f => { f.api.me = async () => { f.calls.push(['me']); return { stepUpFresh: true, machine: 'alpha' }; }; };
+const asks = (f, name) => f.calls.filter(c => c[0] === name).length;
+
+test('review 189 F1: leaving the page while the saved tabs are restored drops the link; back from the cache, nothing is typed', async () => {
+  const f = fixture({ hash: '#open=beta&run=btop', saved: ['alpha/lab-term-1'] });
+  const shells = hold(f, 'shells');
+  const starting = f.app.start();
+  await f.settle();
+  assert.equal(f.app.mode, 'ready', 'signed in, restoring the saved tabs');
+  assert.equal(shells.held.length, 1);
+  await f.fire('pagehide');
+  shells.held[0].resolve(hubShells());
+  await starting;
+  shells.release();
+  await f.fire('pageshow', { persisted: true });
+  await f.settle();
+  for (const socket of f.sockets) socket.open();
+  assert.equal(f.app.mode, 'ready');
+  assert.deepEqual(f.app.tabs.names, ['alpha/lab-term-1'], 'the saved tab comes back');
+  assert.deepEqual(f.created(), [], 'no shell');
+  assert.equal(asks(f, 'machines'), 0, 'no machine list');
+  assert.deepEqual(f.sockets.flatMap(s => f.typed(s)), [], 'nothing typed');
+});
+
+test('review 189 F1: leaving the page before sign-in drops a link not yet taken', async () => {
+  for (const me of ['unauthorized', 'stepup_required', 'stale', 'killed', 'key_reset', 'http_error']) {
+    const f = fixture({ hash: '#open=beta&run=btop', me });
+    await f.app.start();
+    await f.settle();
+    assert.notEqual(f.app.mode, 'ready', me);
+    fresh(f);
+    await f.fire('pagehide');
+    await f.fire('pageshow', { persisted: true });
+    await f.settle();
+    assert.equal(f.app.mode, 'ready', me);
+    assert.equal(f.created().length, 0, `${me}: nothing opens back from the cache`);
+    assert.equal(asks(f, 'machines'), 0, me);
+  }
+});
+
+test('a failure before the page is ready keeps the link for the first ready page (Continue)', async () => {
+  const f = fixture({ hash: '#open=beta&run=btop', me: 'http_error' });
+  await f.app.start();
+  await f.settle();
+  assert.notEqual(f.app.mode, 'ready');
+  fresh(f);
+  await submit(f);
+  await f.settle();
+  assert.equal(f.app.mode, 'ready');
+  assert.deepEqual(f.created(), [['create', 'beta']]);
+});
+
+test('review 189 F1: leaving and coming back before the machine list answers opens nothing', async () => {
+  for (const old of ['resolve', 'reject']) {
+    const f = fixture({ hash: '#open=beta&run=btop' });
+    const machines = hold(f, 'machines');
+    const starting = f.app.start();
+    await f.settle();
+    assert.equal(machines.held.length, 1);
+    await f.fire('pagehide');
+    machines.release();
+    await f.fire('pageshow', { persisted: true });
+    await f.settle();
+    if (old === 'resolve') machines.held[0].resolve(hubList()); else machines.held[0].reject(new TypeError('Failed to fetch'));
+    await starting;
+    await f.settle();
+    assert.equal(f.app.mode, 'ready', old);
+    assert.equal(f.created().length, 0, old);
+    assert.equal(asks(f, 'machines'), 1, `${old}: the page back from the cache asks for no machine list`);
+    assert.equal(f.nodes.message.textContent, '', `${old}: the old answer banners nothing`);
+  }
+});
+
+test('review 189 F5: a machine list that fails after the page was left opens nothing after the unlock that follows', async () => {
+  for (const failure of [new TypeError('Failed to fetch'), { code: 'http_error' }, { code: 'stepup_required' }]) {
+    const name = failure.code ?? failure.name;
+    const f = fixture({ hash: '#open=beta&run=btop' });
+    const machines = hold(f, 'machines');
+    const starting = f.app.start();
+    await f.settle();
+    await f.fire('pagehide');
+    machines.release();
+    const me = f.api.me;
+    f.api.me = async () => { f.calls.push(['me']); return { stepUpFresh: false, machine: 'alpha' }; };
+    await f.fire('pageshow', { persisted: true });
+    await f.settle();
+    assert.equal(f.app.mode, 'unlock', name);
+    machines.held[0].reject(failure);
+    await starting;
+    await f.settle();
+    assert.equal(f.app.mode, 'unlock', `${name}: the old failure changes nothing`);
+    f.api.me = me;
+    await submit(f);
+    await f.settle();
+    assert.equal(f.app.mode, 'ready', name);
+    assert.equal(f.created().length, 0, `${name}: nothing opens after the unlock`);
+    assert.equal(f.connections.length, 0, name);
+  }
+});
+
+test('the switched-off screen loses the link, whether it was taken or not', async () => {
+  // Taken: the machine list is refused because the terminal was switched off.
+  const f = fixture({ hash: '#open=beta&run=btop' });
+  const machines = f.api.machines;
+  f.api.machines = async () => { f.calls.push(['machines']); throw { code: 'killed' }; };
+  await f.app.start();
+  await f.settle();
+  assert.equal(f.app.mode, 'killed');
+  f.api.machines = machines;
+  await f.fire('pagehide');
+  await f.fire('pageshow', { persisted: true });
+  await f.settle();
+  assert.equal(f.app.mode, 'ready');
+  assert.equal(f.created().length, 0, 'taken: gone');
+  await f.app.start();
+  await f.settle();
+  assert.equal(f.created().length, 0, 'taken: gone for good');
+});
+
+test('review 189 F2 and F6: a machine list from before a lock that answers after the unlock changes nothing', async () => {
+  const answers = [['resolve'], ['reject', { code: 'stepup_required' }], ['reject', { code: 'unauthorized' }],
+    ['reject', { code: 'http_error' }], ['reject', new TypeError('Failed to fetch')]];
+  for (const [how, failure] of answers) {
+    const name = failure ? failure.code ?? failure.name : how;
+    const f = fixture({ hash: '#open=beta&run=btop', saved: ['alpha/lab-term-1'] });
+    const machines = hold(f, 'machines');
+    const starting = f.app.start();
+    await f.settle();
+    assert.equal(machines.held.length, 1);
+    f.app.handleError({ code: 'stepup_required' });
+    machines.release();
+    await submit(f);
+    await f.settle();
+    assert.equal(f.app.mode, 'ready', name);
+    assert.equal(f.created().length, 0, `${name}: the link was taken before the wait, so the new session opens nothing`);
+    assert.equal(asks(f, 'machines'), 1, `${name}: and asks for no machine list`);
+    if (how === 'resolve') machines.held[0].resolve(hubList()); else machines.held[0].reject(failure);
+    await starting;
+    await f.settle();
+    assert.equal(f.app.mode, 'ready', `${name}: the old answer locks nothing`);
+    assert.equal(f.nodes.message.textContent, '', `${name}: and banners nothing`);
+    assert.equal(f.created().length, 0, `${name}: and opens nothing`);
+    assert.deepEqual(f.app.tabs.names, ['alpha/lab-term-1'], name);
+  }
+});
+
+test('review 189 F2: an old machine list that answers while the unlocked session restores changes nothing', async () => {
+  for (const old of ['resolve', 'reject']) {
+    const f = fixture({ hash: '#open=beta&run=btop', saved: ['alpha/lab-term-1'] });
+    const machines = hold(f, 'machines');
+    const starting = f.app.start();
+    await f.settle();
+    f.app.handleError({ code: 'stepup_required' });
+    machines.release();
+    const shells = hold(f, 'shells');
+    const unlocking = submit(f);
+    await f.settle();
+    assert.equal(f.app.mode, 'ready');
+    assert.equal(shells.held.length, 1, 'the new session is restoring');
+    if (old === 'resolve') machines.held[0].resolve(hubList()); else machines.held[0].reject({ code: 'stepup_required' });
+    await starting;
+    await f.settle();
+    shells.held[0].resolve(hubShells());
+    shells.release();
+    await unlocking;
+    await f.settle();
+    assert.equal(f.app.mode, 'ready', old);
+    assert.deepEqual(f.app.tabs.names, ['alpha/lab-term-1'], old);
+    assert.equal(f.created().length, 0, old);
+    assert.equal(asks(f, 'machines'), 1, old);
+    assert.equal(f.nodes.message.textContent, '', old);
+  }
+});
+
+test('review 189 F7: every lock screen during the machine list wait loses the link', async () => {
+  const lockScreens = [['unauthorized', '1', 'signin'], ['unauthorized', '', 'enroll'], ['key_reset', '1', 'enroll'],
+    ['stepup_required', '1', 'unlock'], ['killed', '1', 'killed']];
+  for (const [code, paired, screen] of lockScreens) {
+    for (const old of ['resolve', 'reject']) {
+      const name = `${code}/${screen}/${old}`;
+      const f = fixture({ hash: '#open=beta&run=btop', paired });
+      const machines = hold(f, 'machines');
+      const starting = f.app.start();
+      await f.settle();
+      f.app.handleError({ code });
+      assert.equal(f.app.mode, screen, name);
+      if (old === 'resolve') machines.held[0].resolve(hubList()); else machines.held[0].reject(new TypeError('Failed to fetch'));
+      await starting;
+      await f.settle();
+      assert.equal(f.created().length, 0, `${name}: the old session opens nothing`);
+      machines.release();
+      // The sign-in, pairing or unlock that follows reaches the ready page.
+      await f.app.start();
+      await f.settle();
+      assert.equal(f.app.mode, 'ready', name);
+      assert.equal(f.created().length, 0, `${name}: the new session opens nothing`);
+      assert.equal(asks(f, 'machines'), 1, name);
+    }
+  }
+});
+
+test('review 189 F4: odd hub machine names are never matched or used', async () => {
+  const list = async () => ({ machines: [{ name: 'alpha', online: true, local: true }, { name: null, online: true },
+    { name: undefined, online: true }, { name: 123, online: true }, { name: '', online: true }, { online: true },
+    { name: 'beta', online: true, local: false }] });
+  const f = fixture({ hash: '#open=beta&run=btop' });
+  f.api.machines = list;
+  await f.app.start();
+  await f.settle();
+  assert.deepEqual(f.created(), [['create', 'beta']], 'the one good name still matches');
+  for (const link of ['null', 'undefined', '123', 'NULL', 'Undefined']) {
+    const g = fixture({ hash: `#open=${link}&run=btop` });
+    g.api.machines = list;
+    await g.app.start();
+    await g.settle();
+    assert.equal(g.created().length, 0, link);
+    assert.equal(g.connections.length, 0, link);
+  }
+  assert.equal(linkMachine([null, undefined, 123, '', {}, 'beta'], 'beta'), 'beta');
+  assert.equal(linkMachine([123], '123'), null);
+  assert.equal(linkMachine([null], 'null'), null);
+  assert.equal(linkMachine([undefined], 'undefined'), null);
+  assert.equal(linkMachine([['beta']], 'beta'), null);
+});
+
+test('review 189 F3: linkMachine checks its own arguments', () => {
+  assert.equal(linkMachine(['beta'], 'beta'), 'beta');
+  assert.equal(linkMachine(['Beta'], 'BETA'), 'Beta', 'the hub\'s own name');
+  assert.equal(linkMachine(['kilo'], 'Kilo'), null, 'a link name that only matches through Unicode case folding');
+  assert.equal(linkMachine(['null'], null), null);
+  assert.equal(linkMachine(['undefined'], undefined), null);
+  assert.equal(linkMachine(['123'], 123), null);
+  assert.equal(linkMachine(['beta'], ['beta']), null, 'an array is not a name');
+  assert.equal(linkMachine(['beta.lab'], 'beta.lab'), null, 'a name that cannot make a tab');
+  assert.equal(linkMachine('beta', 'beta'), null, 'the names must be a list');
+  assert.equal(linkMachine(null, 'beta'), null);
+  assert.equal(linkMachine({ filter: () => ['beta'] }, 'beta'), null, 'a look-alike list is refused');
+});
+
+test('review 189 F8: parseLink refuses a leading "?" and empty "&" parts', async () => {
+  for (const hash of ['#?open=beta&run=btop', '?open=beta&run=btop', '#?run=btop&open=beta', '#&open=beta&run=btop',
+    '&open=beta&run=btop', '#open=beta&run=btop&', '#open=beta&&run=btop', '#&run=btop&open=beta']) {
+    assert.equal(parseLink(hash), null, hash);
+    const f = fixture({ hash });
+    await f.app.start();
+    await f.settle();
+    assert.equal(f.created().length, 0, hash);
+    assert.deepEqual(f.replaced, ['/'], `${hash} is cleared`);
+    assert.equal(f.app.mode, 'ready', hash);
+  }
+  assert.deepEqual(parseLink('#run=btop&open=beta'), { machine: 'beta', keys: 'btop\r' });
 });
