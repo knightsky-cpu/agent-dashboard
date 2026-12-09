@@ -214,6 +214,7 @@ type fakeAgent struct {
 	shells  []agentproto.Shell
 	noIDs   bool // FT2: answer as an agent that gives shells no id
 	made    int
+	attachs []agentproto.Frame // FT2b: the attach frames the hub sent
 	resizes chan [2]uint16
 	inputs  chan []byte // input bytes the agent's PTY received, as far as the buffer holds
 	streams chan *websocket.Conn
@@ -314,7 +315,7 @@ func (a *fakeAgent) serve(ctx context.Context, c *websocket.Conn) {
 			if a.noIDs {
 				id = ""
 			}
-			a.shells = append(a.shells, agentproto.Shell{Name: name, ID: id})
+			a.shells = append(a.shells, agentproto.Shell{Name: name, ID: id, Session: fmt.Sprintf("$%d", a.made)})
 			res.Name, res.ShellID = name, id
 		case "end":
 			res.Error = "not_found"
@@ -326,6 +327,7 @@ func (a *fakeAgent) serve(ctx context.Context, c *websocket.Conn) {
 				}
 			}
 		case "attach":
+			a.attachs = append(a.attachs, f)
 			s, err := a.handshake(ctx, "/agent/stream", func(ch []byte) agentproto.Frame {
 				return agentproto.Frame{Type: "stream", Machine: a.machine, Stream: f.Stream, Signature: encode(agentSign(a.t, a.key, agentproto.Stream, a.machine, ch, f.Stream))}
 			})
@@ -609,7 +611,7 @@ func TestKillClosesUnbridgedStream(t *testing.T) {
 	if err := a.connect(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	s, err := f.api.config.Agents.OpenStream(ctx, "beta", "lab-term-1")
+	s, err := f.api.config.Agents.OpenStream(ctx, "beta", "lab-term-1", "$1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -735,7 +737,7 @@ func TestAgentHandshakesCapped(t *testing.T) {
 	if err := a.connect(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	s, err := f.api.config.Agents.OpenStream(ctx, "beta", "lab-term-1")
+	s, err := f.api.config.Agents.OpenStream(ctx, "beta", "lab-term-1", "$1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -924,7 +926,7 @@ func TestKillRefusesClaimAndCode(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatal(err)
 	}
-	go reg.OpenStream(context.Background(), "beta", "lab-term-1")
+	go reg.OpenStream(context.Background(), "beta", "lab-term-1", "$1")
 	attach := <-sent
 	f.devices.Kill()
 	if _, err := reg.ClaimStream("beta", attach.Stream, &quietStream{closed: make(chan struct{})}); err == nil {

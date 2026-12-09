@@ -143,8 +143,9 @@ func ft2Pace(t *testing.T, c *websocket.Conn, rate int, until time.Time, what st
 	ctx, cancel := context.WithTimeout(context.Background(), time.Until(until)+30*time.Second)
 	defer cancel()
 	start, total := time.Now(), 0
+	a := ackerFor(c) // FT2b: the page acks what it reads
 	for time.Now().Before(until) {
-		_, b, err := c.Read(ctx)
+		_, b, err := a.read(ctx)
 		if err != nil {
 			t.Fatalf("%s: closed after %d bytes in %v: %v", what, total, time.Since(start), err)
 		}

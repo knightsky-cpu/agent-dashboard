@@ -353,7 +353,7 @@ func TestH5WriterTakesNothingAfterDone(t *testing.T) {
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
 	for i := range 20 {
-		send(t, hc, agentproto.Frame{Type: "attach", ID: "w" + string(rune('a'+i)), Name: "lab-term-1", Stream: newStreamID(t)})
+		send(t, hc, agentproto.Frame{Type: "attach", ID: "w" + string(rune('a'+i)), Name: "lab-term-1", Session: "$1", Stream: newStreamID(t)})
 		hs := waitFor(t, h.streams, "stream")
 		if res := receive(t, hc); res.Error != "" {
 			t.Fatal(res)

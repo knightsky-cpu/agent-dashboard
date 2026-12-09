@@ -96,10 +96,14 @@ func Verify(pub *ecdsa.PublicKey, msg, sig []byte) bool {
 // Shell is one shell on an agent's machine. ID is the shell's id (FT2): 16
 // to 64 characters from [A-Za-z0-9_-], made by the agent when the shell is
 // made, never reused.
+//
+// Session is tmux's own session id ("$N") for the shell (FT2b): the hub
+// binds a ticket to it and the attach names it.
 type Shell struct {
 	Name     string `json:"name"`
 	ID       string `json:"id"`
 	Attached bool   `json:"attached"`
+	Session  string `json:"session,omitempty"`
 }
 
 // Frame is every JSON text frame on /agent/connect and /agent/stream. Binary
@@ -115,12 +119,14 @@ type Frame struct {
 	Error     string  `json:"error,omitempty"`
 	Shells    []Shell `json:"shells,omitempty"`
 	ShellID   string  `json:"shellId,omitempty"` // a create result's new shell id (FT2)
+	Session   string  `json:"session,omitempty"` // an attach's tmux session id (FT2b)
+	Bytes     uint64  `json:"bytes,omitempty"`   // an ack's cumulative stream bytes (FT2b)
 	Rows      uint16  `json:"rows,omitempty"`
 	Cols      uint16  `json:"cols,omitempty"`
 }
 
 var frameTypes = map[string]bool{"challenge": true, "hello": true, "ready": true, "stream": true,
-	"list": true, "create": true, "end": true, "attach": true, "result": true, "resize": true}
+	"list": true, "create": true, "end": true, "attach": true, "result": true, "resize": true, "ack": true}
 
 // Decode reads one frame strictly: one object, known fields and types only, size-capped.
 func Decode(b []byte) (Frame, error) {

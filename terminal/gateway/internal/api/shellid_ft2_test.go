@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,8 @@ import (
 type ft2Tmux struct {
 	mu       sync.Mutex
 	sessions map[string]string // name: id option
+	sids     map[string]string // FT2b: name: tmux's own session id
+	next     int
 }
 
 func (x *ft2Tmux) run(_ context.Context, a []string, _ string) ([]byte, error) {
@@ -30,12 +33,17 @@ func (x *ft2Tmux) run(_ context.Context, a []string, _ string) ([]byte, error) {
 	case "list-sessions":
 		var lines []string
 		for name, id := range x.sessions {
-			lines = append(lines, strings.NewReplacer("#{session_attached}", "0", "#{@lab-term-id}", id, "#{session_name}", name).Replace(a[3]))
+			lines = append(lines, strings.NewReplacer("#{session_attached}", "0", "#{@lab-term-id}", id, "#{session_name}", name, "#{session_id}", x.sids[name]).Replace(a[3]))
 		}
 		sort.Strings(lines)
 		return []byte(strings.Join(lines, "\n")), nil
 	case "new-session":
 		x.sessions[a[4]] = ""
+		if x.sids == nil {
+			x.sids = map[string]string{}
+		}
+		x.sids[a[4]] = "$" + strconv.Itoa(x.next)
+		x.next++
 	case "kill-session":
 		delete(x.sessions, strings.TrimPrefix(a[3], "="))
 	case "set-option":

@@ -28,15 +28,20 @@ const (
 	// blocks every write: past these bounds the stream ends instead.
 	maxQueued       = 1 << 20
 	maxQueuedFrames = 1024
+	// window is the most stream output sent beyond the hub's last ack
+	// (FT2b, review 198 F1): the hub acks once it has written the output on
+	// to the phone, so output in flight end to end stays bounded.
+	window = 256 << 10
 )
 
 var errStreams = errors.New("the agent has as many streams open as it allows")
 
-// attach opens one stream to the hub for an existing shell: dial, prove the
-// stream id with the agent key, then pipe in the background until either side
-// ends it. conn bounds the handshake; run bounds the stream's life. A stream
-// holds one of maxStreams slots from before its dial until it ends.
-func (a *Agent) attach(conn, run context.Context, name, stream string) (err error) {
+// attach opens one stream to the hub for an existing shell, named by tmux's
+// own session id: dial, prove the stream id with the agent key, then pipe in
+// the background until either side ends it. conn bounds the handshake; run
+// bounds the stream's life. A stream holds one of maxStreams slots from
+// before its dial until it ends.
+func (a *Agent) attach(conn, run context.Context, session, stream string) (err error) {
 	select {
 	case a.slots <- struct{}{}:
 	default:
@@ -48,7 +53,7 @@ func (a *Agent) attach(conn, run context.Context, name, stream string) (err erro
 			release()
 		}
 	}()
-	argv, err := a.config.Shells.Attach(name)
+	argv, err := a.config.Shells.AttachSession(session)
 	if err != nil {
 		return err
 	}
@@ -66,7 +71,7 @@ func (a *Agent) attach(conn, run context.Context, name, stream string) (err erro
 	c.SetReadLimit(maxInput)
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &pipe{a: a, c: c, raw: raw, argv: argv, ctx: ctx, cancel: cancel,
-		queue: make(chan inputItem, maxQueuedFrames), done: make(chan struct{})}
+		queue: make(chan inputItem, maxQueuedFrames), done: make(chan struct{}), acks: make(chan struct{}, 1)}
 	a.streams.Add(1)
 	go func() {
 		defer a.streams.Done()
@@ -95,6 +100,11 @@ type pipe struct {
 	queue  chan inputItem // hub input for the writer, in arrival order
 	queued atomic.Int64   // bytes in queue or being written
 	done   chan struct{}  // closed when the stream ends: the writer stops
+
+	// sent counts the output bytes handed to the hub, acked the hub's last
+	// ack; acks wakes send waiting for room in the window (FT2b).
+	sent, acked atomic.Int64
+	acks        chan struct{}
 
 	mu       sync.Mutex
 	terminal Terminal
@@ -140,6 +150,12 @@ func (p *pipe) input() websocket.StatusCode {
 		}
 		if kind == websocket.MessageText {
 			f, err := agentproto.Decode(b)
+			if err == nil && f.Type == "ack" {
+				if !same(f, agentproto.Frame{Type: "ack", Bytes: f.Bytes}) || !p.ack(f.Bytes) {
+					return websocket.StatusPolicyViolation
+				}
+				continue
+			}
 			if err != nil || !same(f, agentproto.Frame{Type: "resize", Rows: f.Rows, Cols: f.Cols}) ||
 				f.Rows == 0 || f.Cols == 0 || f.Rows > maxSize || f.Cols > maxSize {
 				return websocket.StatusPolicyViolation
@@ -163,6 +179,34 @@ func (p *pipe) input() websocket.StatusCode {
 			return websocket.StatusGoingAway // the PTY is not draining its input
 		}
 	}
+}
+
+// ack takes the hub's cumulative count of output bytes it has written on.
+// It may repeat the last count, never fall below it, and never exceed what
+// was sent; otherwise it reports false.
+func (p *pipe) ack(n uint64) bool {
+	if n > uint64(p.sent.Load()) || int64(n) < p.acked.Load() {
+		return false
+	}
+	p.acked.Store(int64(n))
+	select {
+	case p.acks <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+// room waits until n more output bytes fit in the window, or the stream
+// ends (false). While it waits, the PTY is not read: back-pressure into tmux.
+func (p *pipe) room(n int) bool {
+	for p.sent.Load()+int64(n)-p.acked.Load() > window {
+		select {
+		case <-p.done:
+			return false
+		case <-p.acks:
+		}
+	}
+	return true
 }
 
 // start starts the PTY, with its reader and writer, on the first resize and
@@ -252,6 +296,10 @@ func (p *pipe) send(t Terminal) {
 	for {
 		n, err := t.Read(b)
 		if n > 0 {
+			if !p.room(n) {
+				return
+			}
+			p.sent.Add(int64(n))
 			ctx, cancel := context.WithTimeout(p.ctx, writeTimeout)
 			werr := p.c.Write(ctx, websocket.MessageBinary, b[:n])
 			cancel()

@@ -678,7 +678,7 @@ func (r *Registry) request(ctx context.Context, machine string, f agentproto.Fra
 }
 
 // List returns the machine's lab-term shells; any other name, and any shell
-// without a valid id (FT2), is dropped.
+// without a valid id (FT2) or tmux session id (FT2b), is dropped.
 func (r *Registry) List(ctx context.Context, machine string) ([]agentproto.Shell, error) {
 	res, err := r.request(ctx, machine, agentproto.Frame{Type: "list"})
 	if err != nil {
@@ -686,7 +686,7 @@ func (r *Registry) List(ctx context.Context, machine string) ([]agentproto.Shell
 	}
 	out := make([]agentproto.Shell, 0, len(res.Shells))
 	for _, s := range res.Shells {
-		if shells.Valid(s.Name) && shells.ValidID(s.ID) {
+		if shells.Valid(s.Name) && shells.ValidID(s.ID) && shells.ValidSession(s.Session) {
 			out = append(out, s)
 		}
 	}
@@ -753,10 +753,12 @@ type StreamConn interface {
 	CloseNow() error
 }
 
-// OpenStream asks the agent to attach the shell and waits, within the stream
-// timeout, for the agent's /agent/stream connection to claim the new stream id.
-func (r *Registry) OpenStream(ctx context.Context, machine, name string) (*Stream, error) {
-	if !shells.Valid(name) {
+// OpenStream asks the agent to attach the shell, by tmux's own session id
+// (FT2b: the one the ticket was bound to; the agent attaches only that
+// session, still under that name), and waits, within the stream timeout, for
+// the agent's /agent/stream connection to claim the new stream id.
+func (r *Registry) OpenStream(ctx context.Context, machine, name, session string) (*Stream, error) {
+	if !shells.Valid(name) || !shells.ValidSession(session) {
 		return nil, ErrBadRequest
 	}
 	raw := make([]byte, 24)
@@ -793,7 +795,7 @@ func (r *Registry) OpenStream(ctx context.Context, machine, name string) (*Strea
 		}
 		return nil, err
 	}
-	if _, err := r.request(ctx, machine, agentproto.Frame{Type: "attach", Name: name, Stream: id}); err != nil {
+	if _, err := r.request(ctx, machine, agentproto.Frame{Type: "attach", Name: name, Stream: id, Session: session}); err != nil {
 		return giveUp(err)
 	}
 	select {
@@ -851,9 +853,35 @@ type Stream struct {
 	// replaces liveness.Allowance.
 	progress  liveness.Progress
 	allowance time.Duration
+	// received counts the agent's output bytes read (Read only);
+	// delivered those the bridge has written on (Delivered only); ackedSent
+	// is the last ack sent to the agent (FT2b).
+	received, delivered int64
+	ackedSent           atomic.Int64
 }
 
 func (s *Stream) Done() <-chan struct{} { return s.done }
+
+// Delivered is called by the bridge with the bytes of this stream's output it
+// has written on to the phone. Once 64 KiB or more have gone out since the
+// last ack, the hub acks the agent with the cumulative count (FT2b), so the
+// agent, which keeps at most Window unacked, sends on.
+func (s *Stream) Delivered(n int) {
+	s.delivered += int64(n)
+	if s.delivered-s.ackedSent.Load() < AckStep {
+		return
+	}
+	// Recorded before the write: the agent may send on as soon as it reads
+	// the ack, and Read must allow for that.
+	s.ackedSent.Store(s.delivered)
+	if err := s.conn.Write(s.ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ack", Bytes: uint64(s.delivered)})); err != nil {
+		s.Close()
+	}
+}
+
+// SetAllowance sets the pong allowance before Heartbeat starts; zero keeps
+// liveness.Allowance.
+func (s *Stream) SetAllowance(d time.Duration) { s.allowance = d }
 
 // live records input on the session; false ends the stream unwritten.
 func (s *Stream) live() bool {
@@ -880,6 +908,13 @@ func (s *Stream) Read(b []byte) (int, error) {
 		}
 		s.frames.Add(1)
 		s.progress.Mark()
+		// The agent keeps at most Window beyond the last ack; one that
+		// runs further ahead ends the stream (FT2b).
+		s.received += int64(len(data))
+		if s.received-s.ackedSent.Load() > Window {
+			s.Close()
+			return 0, errors.New("agents: the agent ran past its window")
+		}
 		s.buf = data
 	}
 	n := copy(b, s.buf)
@@ -914,6 +949,14 @@ func (s *Stream) Resize(rows, cols uint16) error {
 // heartbeatGapHook, a test seam, runs in Heartbeat between its loads of the
 // frame count and the reading flag.
 var heartbeatGapHook atomic.Pointer[func()]
+
+const (
+	// Window is the most stream output an agent sends beyond the hub's
+	// last ack, and AckStep how much the hub lets go out on to the phone
+	// before it acks again (FT2b, review 198 F1).
+	Window  = 256 << 10
+	AckStep = 64 << 10
+)
 
 // Heartbeat pings the agent once it has sent nothing (no frame, no pong) for
 // a whole interval, until the stream ends. Input and resize writes that

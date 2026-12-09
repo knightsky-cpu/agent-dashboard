@@ -124,7 +124,7 @@ func TestPartialFrameAfterRefusalOnStreamChallenge(t *testing.T) {
 	r.tmux.sessions["lab-term-1"] = false
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Stream: streamID})
+	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", Stream: streamID})
 	if res := receive(t, hc); res.ID != "s1" || res.Error != "unavailable" {
 		t.Fatalf("attach over a stalled stream: %+v", res)
 	}
@@ -205,13 +205,13 @@ func TestFailedAttachesFreeTheirSlots(t *testing.T) {
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
 	for i := range maxStreams + 2 {
-		send(t, hc, agentproto.Frame{Type: "attach", ID: "f" + string(rune('a'+i)), Name: "lab-term-1", Stream: newStreamID(t)})
+		send(t, hc, agentproto.Frame{Type: "attach", ID: "f" + string(rune('a'+i)), Name: "lab-term-1", Session: "$1", Stream: newStreamID(t)})
 		if res := receive(t, hc); res.Error != "unavailable" {
 			t.Fatalf("failed attach %d: %+v", i, res)
 		}
 	}
 	h.refuseStreams.Store(false)
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "ok", Name: "lab-term-1", Stream: newStreamID(t)})
+	send(t, hc, agentproto.Frame{Type: "attach", ID: "ok", Name: "lab-term-1", Session: "$1", Stream: newStreamID(t)})
 	waitFor(t, h.streams, "stream")
 	if res := receive(t, hc); res.ID != "ok" || res.Error != "" {
 		t.Fatalf("attach after failures: %+v", res)
@@ -249,14 +249,14 @@ func TestStreamsCapped(t *testing.T) {
 	hc := waitFor(t, h.controls, "control connection")
 	var open []*hubStream
 	for i := range maxStreams {
-		send(t, hc, agentproto.Frame{Type: "attach", ID: "a" + string(rune('a'+i)), Name: "lab-term-1", Stream: newStreamID(t)})
+		send(t, hc, agentproto.Frame{Type: "attach", ID: "a" + string(rune('a'+i)), Name: "lab-term-1", Session: "$1", Stream: newStreamID(t)})
 		open = append(open, waitFor(t, h.streams, "stream"))
 		if res := receive(t, hc); res.Error != "" {
 			t.Fatalf("attach %d: %+v", i, res)
 		}
 	}
 	dials := streamDials(h)
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "over", Name: "lab-term-1", Stream: newStreamID(t)})
+	send(t, hc, agentproto.Frame{Type: "attach", ID: "over", Name: "lab-term-1", Session: "$1", Stream: newStreamID(t)})
 	if res := receive(t, hc); res.ID != "over" || res.Error != "limit" {
 		t.Fatalf("stream over the cap: %+v", res)
 	}
@@ -267,7 +267,7 @@ func TestStreamsCapped(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for i := 0; ; i++ {
 		id := "again-" + string(rune('a'+i%26))
-		send(t, hc, agentproto.Frame{Type: "attach", ID: id, Name: "lab-term-1", Stream: newStreamID(t)})
+		send(t, hc, agentproto.Frame{Type: "attach", ID: id, Name: "lab-term-1", Session: "$1", Stream: newStreamID(t)})
 		if res := receive(t, hc); res.Error == "" {
 			waitFor(t, h.streams, "stream in the freed place")
 			break

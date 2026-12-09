@@ -328,8 +328,9 @@ func TestSlowSocketBackpressuresTerminalReader(t *testing.T) {
 		t.Fatalf("read-ahead while client stopped = %d", count)
 	}
 	var total int64
+	a := ackerFor(c) // FT2b: the page acks what it reads
 	for {
-		kind, data, err := c.Read(testContext(t))
+		kind, data, err := a.read(testContext(t))
 		if websocket.CloseStatus(err) == websocket.StatusNormalClosure {
 			break
 		}

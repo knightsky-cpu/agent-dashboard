@@ -94,8 +94,13 @@ func TestFT2WriteIsNotProgress(t *testing.T) {
 		}
 	}()
 	start := time.Now()
-	if !p.Quiet(make(chan struct{}), 50*time.Millisecond) {
-		t.Fatal("not quiet")
+	// FT2b (review 198 F12): give up after 2 s, so a regression fails fast
+	// instead of hanging until the test binary's timeout.
+	giveUp := make(chan struct{})
+	timer := time.AfterFunc(2*time.Second, func() { close(giveUp) })
+	defer timer.Stop()
+	if !p.Quiet(giveUp, 50*time.Millisecond) {
+		t.Fatal("writes put the ping off: not quiet within 2 s")
 	}
 	if d := time.Since(start); d > time.Second {
 		t.Fatal("writes put the ping off for", d)
@@ -184,6 +189,10 @@ func TestFT2PingDeadline(t *testing.T) {
 func TestFT2PingDeadlineAfterAnOldWrite(t *testing.T) {
 	var p Progress
 	p.Wrote()
+	// FT2b: the peer showed life after the write; a write since its last
+	// progress would get the allowance (liveness_ft2b_test.go).
+	time.Sleep(time.Millisecond)
+	p.Mark()
 	time.Sleep(30 * time.Millisecond)
 	f := &ft2Ping{results: []func(context.Context) error{ok}}
 	if _, err := p.Ping(context.Background(), f.ping, 20*time.Millisecond, 2*time.Second, 30*time.Second); err != nil {

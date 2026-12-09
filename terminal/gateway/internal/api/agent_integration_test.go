@@ -53,7 +53,7 @@ func TestRealAgentThroughHub(t *testing.T) {
 		case "list-sessions":
 			lines := make([]string, len(names))
 			for i, n := range names {
-				lines[i] = "0 id-of-" + n + " " + n // FT2: "<attached> <id> <name>"
+				lines[i] = "0 " + ft2bSid(n) + " id-of-" + n + " " + ft2bSid(n) + " " + n // FT2b format
 			}
 			return []byte(strings.Join(lines, "\n")), nil
 		case "new-session":
@@ -132,7 +132,8 @@ func TestRealAgentThroughHub(t *testing.T) {
 	}
 	select {
 	case argv := <-started:
-		if len(argv) == 0 || argv[0] != "/fake/tmux" || !strings.Contains(strings.Join(argv, " "), "lab-term-1") {
+		// FT2b: attached by tmux's own session id.
+		if len(argv) == 0 || argv[0] != "/fake/tmux" || strings.Join(argv[1:], " ") != "attach-session -t $1" {
 			t.Fatal("beta started", argv)
 		}
 	case <-ctx.Done():

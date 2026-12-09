@@ -214,7 +214,7 @@ func TestH5StreamCapAcrossReconnects(t *testing.T) {
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
 	for i := range maxStreams {
-		send(t, hc, agentproto.Frame{Type: "attach", ID: "a" + string(rune('a'+i)), Name: "lab-term-1", Stream: newStreamID(t)})
+		send(t, hc, agentproto.Frame{Type: "attach", ID: "a" + string(rune('a'+i)), Name: "lab-term-1", Session: "$1", Stream: newStreamID(t)})
 		waitFor(t, h.streams, "stream")
 		if res := receive(t, hc); res.Error != "" {
 			t.Fatalf("attach %d: %+v", i, res)
@@ -223,7 +223,7 @@ func TestH5StreamCapAcrossReconnects(t *testing.T) {
 	hc.c.CloseNow()
 	hc = waitFor(t, h.controls, "control connection after the drop")
 	dials := streamDials(h)
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "over", Name: "lab-term-1", Stream: newStreamID(t)})
+	send(t, hc, agentproto.Frame{Type: "attach", ID: "over", Name: "lab-term-1", Session: "$1", Stream: newStreamID(t)})
 	if res := receive(t, hc); res.ID != "over" || res.Error != "limit" {
 		t.Fatalf("over the cap after a reconnect: %+v", res)
 	}

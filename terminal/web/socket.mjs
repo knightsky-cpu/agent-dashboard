@@ -1,3 +1,9 @@
+import { validShellId } from './model.mjs';
+// FT2b flow control: the hub keeps at most 256 KiB of output beyond the page's last ack.
+// The page acks at once each time 64 KiB more has arrived, so the window never fills
+// even when timers are held back (a background tab); a timer acks smaller output within 100 ms.
+export const ACK_BYTES = 64 * 1024;
+export const ACK_DELAY = 100;
 // A connection owns one attachment, never the tmux shell itself.
 export class Connection {
   constructor({ api, shell, id, machine, host, Socket = globalThis.WebSocket, later = setTimeout, cancel = clearTimeout,
@@ -8,6 +14,7 @@ export class Connection {
     this.socket = null;
     this.timer = null;
     this.size = null;
+    this.ackTimer = null;
   }
   async start() {
     if (this.stopped) return;
@@ -16,12 +23,21 @@ export class Connection {
       const reply = await this.api.ticket(this.shell, this.machine, this.id);
       if (this.stopped) return;
       // A ticket for another shell with this name, or one naming no shell, is never used:
-      // this tab's shell has ended (FT2, audit terminal-web-5).
-      if (reply?.id !== this.id) { this.stop(); this.onError({ code: 'not_found' }); return; }
+      // this tab's shell has ended (FT2, audit terminal-web-5). A reply needs a valid id even
+      // when this connection was built without one (review 198 F11).
+      if (!validShellId(reply?.id) || reply.id !== this.id) { this.stop(); this.onError({ code: 'not_found' }); return; }
       const { ticket } = reply;
       const query = new URLSearchParams({ ticket, shell: this.shell, ...(this.machine ? { machine: this.machine } : {}) });
       const socket = this.socket = new this.Socket(`wss://${this.host}/ws?${query}`);
       socket.binaryType = 'arraybuffer';
+      // Output bytes received on this socket, and the count last acked (FT2b item 1).
+      let received = 0, acked = 0;
+      const ack = () => {
+        if (this.stopped || this.socket !== socket || socket.readyState !== 1 || received === acked) return;
+        acked = received;
+        // A control message, sent as resize is: a JSON text frame.
+        socket.send(JSON.stringify({ type: 'ack', bytes: received }));
+      };
       socket.onopen = () => {
         if (this.stopped || this.socket !== socket) return;
         this.attempt = 0;
@@ -29,12 +45,17 @@ export class Connection {
         this.onState('Connected');
       };
       socket.onmessage = event => {
-        if (!this.stopped && this.socket === socket && event.data instanceof ArrayBuffer)
-          this.onData(new Uint8Array(event.data));
+        if (this.stopped || this.socket !== socket || !(event.data instanceof ArrayBuffer)) return;
+        // Counted and acked before the pane sees it, so a pane error can never stall the window.
+        received += event.data.byteLength;
+        if (received - acked >= ACK_BYTES) { this.cancelAck(); ack(); }
+        else if (this.ackTimer === null) this.ackTimer = this.later(() => { this.ackTimer = null; ack(); }, ACK_DELAY);
+        this.onData(new Uint8Array(event.data));
       };
       socket.onclose = () => {
         if (this.socket !== socket) return;
         this.socket = null;
+        this.cancelAck();
         this.retry();
       };
       // Browsers follow an error with close. Keep details out of the page and logs.
@@ -65,10 +86,15 @@ export class Connection {
     this.socket.send(typeof data === 'string' ? new TextEncoder().encode(data) : data);
     return true;
   }
+  cancelAck() {
+    if (this.ackTimer !== null) this.cancel(this.ackTimer);
+    this.ackTimer = null;
+  }
   stop() {
     this.stopped = true;
     if (this.timer !== null) this.cancel(this.timer);
     this.timer = null;
+    this.cancelAck();
     const socket = this.socket;
     this.socket = null;
     socket?.close();

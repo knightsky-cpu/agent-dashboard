@@ -119,7 +119,12 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 				agentError(w, err)
 				return
 			}
-			reply(w, 200, map[string]any{"machine": machine, "max": shells.Max, "shells": list})
+			// The page gets name, id and attached; tmux's session ids stay here.
+			out := make([]shells.Shell, 0, len(list))
+			for _, s := range list {
+				out = append(out, shells.Shell{Name: s.Name, ID: s.ID, Attached: s.Attached})
+			}
+			reply(w, 200, map[string]any{"machine": machine, "max": shells.Max, "shells": out})
 			return
 		}
 		s, err := a.config.Agents.CreateShell(r.Context(), machine, p.Name)
@@ -148,7 +153,7 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 			refuse(w, 404, "not_found")
 			return
 		}
-		a.mintTicket(w, sessionID, machine, s.Name, s.ID)
+		a.mintTicket(w, sessionID, machine, s.Name, s.ID, s.Session)
 	}
 }
 
@@ -464,6 +469,7 @@ func (a *API) agentStream(w http.ResponseWriter, r *http.Request) {
 	}
 	c.done()
 	every, within := a.heartbeat()
+	s.SetAllowance(a.allowance()) // review 198 F12: as /agent/connect's
 	go s.Heartbeat(c.Conn.Ping, every, within)
 	// The browser's socket owns the stream from here; this request only lasts
 	// as long as it does, and the kill switch ends it.
@@ -473,12 +479,12 @@ func (a *API) agentStream(w http.ResponseWriter, r *http.Request) {
 
 // agentSocket is /ws for another machine: the agent's stream is the terminal,
 // behind the same bridge and session checks as this hub's own shells.
-func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, machine, name string) {
+func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, machine, name, tmux string) {
 	if values := r.Header.Values("Origin"); len(values) != 1 || values[0] != "https://"+a.config.Host {
 		refuse(w, 403, "forbidden")
 		return
 	}
-	s, err := a.config.Agents.OpenStream(r.Context(), machine, name)
+	s, err := a.config.Agents.OpenStream(r.Context(), machine, name, tmux)
 	if err != nil {
 		agentError(w, err)
 		return

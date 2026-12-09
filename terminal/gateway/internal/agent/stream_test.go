@@ -25,7 +25,7 @@ func attached(t *testing.T, h *fakeHub, tweak func(*Config)) (*running, *hubConn
 	r.tmux.sessions["lab-term-1"] = false
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Stream: streamID})
+	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", Stream: streamID})
 	hs := waitFor(t, h.streams, "verified stream")
 	if res := receive(t, hc); res.Type != "result" || res.ID != "s1" || res.Error != "" {
 		t.Fatalf("attach result %+v", res)
@@ -51,6 +51,11 @@ func streamRead(t *testing.T, hs *hubStream, n int) []byte {
 			t.Fatal("hub stream read", kind, err)
 		}
 		got = append(got, b...)
+		hs.got += int64(len(b))
+		if hs.got-hs.acked >= 64<<10 { // FT2b: ack as the hub does
+			hs.acked = hs.got
+			streamWrite(t, hs, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ack", Bytes: uint64(hs.got)}))
+		}
 	}
 	return got
 }
@@ -99,7 +104,7 @@ func TestAttachStream(t *testing.T) {
 	r.starts.mu.Lock()
 	argv, opts := r.starts.argv[0], r.starts.opts[0]
 	r.starts.mu.Unlock()
-	if !reflect.DeepEqual(argv, []string{"/fake/tmux", "attach-session", "-t", "=lab-term-1"}) || opts.Rows != 37 || opts.Cols != 121 {
+	if !reflect.DeepEqual(argv, []string{"/fake/tmux", "attach-session", "-t", "$1"}) || opts.Rows != 37 || opts.Cols != 121 {
 		t.Fatalf("start %q %+v", argv, opts)
 	}
 	data := []byte{0, 13, 10, 0xf0, 0x9f, 0x98, 0x80, 255}
@@ -185,7 +190,7 @@ func TestAttachUnavailable(t *testing.T) {
 	r.tmux.sessions["lab-term-1"] = false
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Stream: streamID})
+	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", Stream: streamID})
 	if res := receive(t, hc); res.Error != "unavailable" {
 		t.Fatalf("refused stream: %+v", res)
 	}
@@ -225,7 +230,7 @@ func TestStreamRealPTY(t *testing.T) {
 	h := startHub(t)
 	r, _, hs := attached(t, h, func(c *Config) {
 		c.Start = func(ctx context.Context, argv []string, o term.Options) (Terminal, error) {
-			if len(argv) != 4 || argv[0] != "/fake/tmux" || argv[3] != "=lab-term-1" {
+			if len(argv) != 4 || argv[0] != "/fake/tmux" || argv[3] != "$1" { // FT2b: by tmux's own session id
 				return nil, errors.New("unexpected argv")
 			}
 			return term.Start(ctx, []string{"/bin/sh", "-c", "stty raw -echo -opost; printf ready; cat"}, o)

@@ -95,12 +95,12 @@ func TestH5NamedCreateWidensThatSession(t *testing.T) {
 // the session is not a lab-term shell.
 func TestH5TrailingTabOrCROnLastLine(t *testing.T) {
 	for _, tail := range []string{"\t", "\r", "\r\n", " \t", "\x00"} {
-		f := &h5tTmux{list: "1 id-lab-term-1-0001 lab-term-1\n0 id-lab-term-2-0001 lab-term-2" + tail}
+		f := &h5tTmux{list: "1 $1 id-lab-term-1-0001 $1 lab-term-1\n0 $2 id-lab-term-2-0001 $2 lab-term-2" + tail}
 		list, err := h5tManager(t, f).List(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true}}; !reflect.DeepEqual(list, want) {
+		if want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true, "$1"}}; !reflect.DeepEqual(list, want) {
 			t.Fatalf("tail %q: list=%v", tail, list)
 		}
 		if h5tManager(t, f).Exists(context.Background(), "lab-term-2") {
@@ -108,23 +108,24 @@ func TestH5TrailingTabOrCROnLastLine(t *testing.T) {
 		}
 	}
 	// Without the stray character the same line is a shell.
-	f := &h5tTmux{list: strings.Join([]string{"1 id-lab-term-1-0001 lab-term-1", "0 id-lab-term-2-0001 lab-term-2"}, "\n")}
+	f := &h5tTmux{list: strings.Join([]string{"1 $1 id-lab-term-1-0001 $1 lab-term-1", "0 $2 id-lab-term-2-0001 $2 lab-term-2"}, "\n")}
 	if list, _ := h5tManager(t, f).List(context.Background()); len(list) != 2 {
 		t.Fatal(list)
 	}
 }
 
-// Review 155 F3: only "<decimal count> <id> <name>" (FT2 added the id), the
-// format asked for, is placed. A bare line, or one whose count is not a plain decimal number, is
+// Review 155 F3: only "<decimal count> <session id> <id> <session id>
+// <name>" (FT2 added the id, FT2b the session ids), the format asked for, is
+// placed. A bare line, or one whose count is not a plain decimal number, is
 // dropped: under tmux 3.6 it can be the rest of a name with a line break in it.
 // Test fakes answer in the same format.
 func TestH5ListDropsLinesItCannotPlace(t *testing.T) {
-	f := &h5tTmux{list: "1 id-lab-term-1-0001 lab-term-1\nlab-term-2\nx id-lab-term-3-0001 lab-term-3\n+1 id-lab-term-4-0001 lab-term-4\n-1 id-lab-term-5-0001 lab-term-5\n 0 id-lab-term-6-0001 lab-term-6\n0 id-lab-term-7-0001 lab-term-7\n00 id-lab-term-8-0001 lab-term-8\n2 id-lab-term-9-0001 lab-term-9"}
+	f := &h5tTmux{list: "1 $1 id-lab-term-1-0001 $1 lab-term-1\nlab-term-2\nx $3 id-lab-term-3-0001 $3 lab-term-3\n+1 $4 id-lab-term-4-0001 $4 lab-term-4\n-1 $5 id-lab-term-5-0001 $5 lab-term-5\n 0 $6 id-lab-term-6-0001 $6 lab-term-6\n0 $7 id-lab-term-7-0001 $7 lab-term-7\n00 $8 id-lab-term-8-0001 $8 lab-term-8\n2 $9 id-lab-term-9-0001 $9 lab-term-9"}
 	list, err := h5tManager(t, f).List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true}, {"lab-term-7", "id-lab-term-7-0001", false}, {"lab-term-8", "id-lab-term-8-0001", false}, {"lab-term-9", "id-lab-term-9-0001", true}}
+	want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true, "$1"}, {"lab-term-7", "id-lab-term-7-0001", false, "$7"}, {"lab-term-8", "id-lab-term-8-0001", false, "$8"}, {"lab-term-9", "id-lab-term-9-0001", true, "$9"}}
 	if !reflect.DeepEqual(list, want) {
 		t.Fatalf("list=%v", list)
 	}
@@ -156,7 +157,7 @@ func TestH5Attach(t *testing.T) {
 // Review 128 F10: ending a shell that is not listed is ErrNotFound and kills
 // nothing; a failed list is an error and kills nothing.
 func TestH5EndMissingShell(t *testing.T) {
-	f := &h5tTmux{list: "0 id-lab-term-1-0001 lab-term-1\n0 id-lab-term-2-0001 lab-term-2"}
+	f := &h5tTmux{list: "0 $1 id-lab-term-1-0001 $1 lab-term-1\n0 $2 id-lab-term-2-0001 $2 lab-term-2"}
 	m := h5tManager(t, f)
 	if err := m.End(context.Background(), "lab-term-3"); !errors.Is(err, ErrNotFound) {
 		t.Fatal("end of a missing shell", err)
@@ -177,7 +178,7 @@ func TestH5EndMissingShell(t *testing.T) {
 // Review 128 F10: creating a shell whose name is taken is refused (ErrLimit)
 // without asking tmux for a new session.
 func TestH5DuplicateCreate(t *testing.T) {
-	f := &h5tTmux{list: "1 id-lab-term-x-0001 lab-term-x"}
+	f := &h5tTmux{list: "1 $24 id-lab-term-x-0001 $24 lab-term-x"}
 	m := h5tManager(t, f)
 	if name, err := m.Create(context.Background(), "lab-term-x"); !errors.Is(err, ErrLimit) || name != "" {
 		t.Fatal("duplicate create", name, err)

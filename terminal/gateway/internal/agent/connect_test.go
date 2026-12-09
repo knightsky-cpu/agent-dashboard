@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ type fakeTmux struct {
 	mu       sync.Mutex
 	sessions map[string]bool
 	ids      map[string]string // FT2: @lab-term-id options set; else "id-of-<name>"
+	sids     map[string]string // FT2b: tmux's session ids set; else sidOf(name)
 	fail     bool
 	calls    [][]string
 	// gate, when set before a request, holds every tmux call until it closes.
@@ -56,10 +58,14 @@ func (f *fakeTmux) run(_ context.Context, argv []string, dir string) ([]byte, er
 			if id == "" {
 				id = "id-of-" + name
 			}
-			lines = append(lines, format(argv, name, n, id))
+			sid := f.sids[name]
+			if sid == "" {
+				sid = sidOf(name)
+			}
+			lines = append(lines, format(argv, name, n, id, sid))
 		}
 		sort.Strings(lines)
-		return []byte(strings.Join(append(lines, format(argv, "unrelated", "1", "id-of-unrelated")), "\n")), nil
+		return []byte(strings.Join(append(lines, format(argv, "unrelated", "1", "id-of-unrelated", "$99")), "\n")), nil
 	case "new-session":
 		f.sessions[argv[4]] = false
 		delete(f.ids, argv[4])
@@ -77,8 +83,19 @@ func (f *fakeTmux) run(_ context.Context, argv []string, dir string) ([]byte, er
 }
 
 // format answers list-sessions in exactly the -F format the shells package asked for.
-func format(argv []string, name, attached, id string) string {
-	return strings.NewReplacer("#{session_name}", name, "#{session_attached}", attached, "#{@lab-term-id}", id).Replace(argv[len(argv)-1])
+func format(argv []string, name, attached, id, sid string) string {
+	return strings.NewReplacer("#{session_name}", name, "#{session_attached}", attached, "#{@lab-term-id}", id, "#{session_id}", sid).Replace(argv[len(argv)-1])
+}
+
+// sidOf is a shell's tmux session id unless a test set another: "$N" for
+// lab-term-N (FT2b).
+func sidOf(name string) string {
+	if n, ok := strings.CutPrefix(name, "lab-term-"); ok {
+		if _, err := strconv.Atoi(n); err == nil {
+			return "$" + n
+		}
+	}
+	return "$" + strconv.Itoa(100+len(name))
 }
 
 func newShells(t *testing.T, f *fakeTmux) *shells.Manager {
@@ -274,7 +291,7 @@ func TestRequests(t *testing.T) {
 		}
 		return got
 	}
-	if got := ask(agentproto.Frame{Type: "list", ID: "a1"}); !reflect.DeepEqual(got.Shells, []agentproto.Shell{{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true}}) || got.Error != "" {
+	if got := ask(agentproto.Frame{Type: "list", ID: "a1"}); !reflect.DeepEqual(got.Shells, []agentproto.Shell{{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true, Session: "$1"}}) || got.Error != "" {
 		t.Fatalf("list %+v", got)
 	}
 	if got := ask(agentproto.Frame{Type: "create", ID: "a2"}); got.Name != "lab-term-2" || got.Error != "" {
@@ -303,12 +320,12 @@ func TestRequests(t *testing.T) {
 		{agentproto.Frame{Type: "create", ID: "e5", Name: "lab-term-1"}, "limit"},
 		{agentproto.Frame{Type: "list", ID: "e6", Name: "lab-term-1"}, "bad_request"},
 		{agentproto.Frame{Type: "end", ID: "e7", Name: "lab-term-1", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "bad_request"},
-		{agentproto.Frame{Type: "attach", ID: "e8", Name: "lab-term-9", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "not_found"},
-		{agentproto.Frame{Type: "attach", ID: "e9", Name: "lab-term-1", Stream: "short"}, "bad_request"},
+		{agentproto.Frame{Type: "attach", ID: "e8", Name: "lab-term-9", Session: "$9", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "not_found"},
+		{agentproto.Frame{Type: "attach", ID: "e9", Name: "lab-term-1", Session: "$1", Stream: "short"}, "bad_request"},
 		{agentproto.Frame{Type: "attach", ID: "e10", Name: "lab-term-1"}, "bad_request"},
 		{agentproto.Frame{Type: "attach", ID: "e11", Name: "lab", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "bad_request"},
 		{agentproto.Frame{Type: "create", ID: "e12", Name: "lab-term-7", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "bad_request"},
-		{agentproto.Frame{Type: "attach", ID: "e13", Name: "lab-term-1", Stream: "c3RyZWFtLWlkLTAwMDAwMQ", Machine: "alpha"}, "bad_request"},
+		{agentproto.Frame{Type: "attach", ID: "e13", Name: "lab-term-1", Session: "$1", Stream: "c3RyZWFtLWlkLTAwMDAwMQ", Machine: "alpha"}, "bad_request"},
 	} {
 		if got := ask(c.f); got.Error != c.want || got.Name != "" || got.Shells != nil {
 			t.Fatalf("%+v: got %+v, want %s", c.f, got, c.want)

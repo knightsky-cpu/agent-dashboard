@@ -232,6 +232,9 @@ export class TerminalApp {
         const pick = chosen.get(tabKey(entry.machine, entry.name));
         if (pick?.entry === entry) await this.open(tabKey(entry.machine, entry.name), { id: entry.id, ended: pick.ended });
       }
+      // Save the cleaned list even when no saved tab opened, so a dropped tab cannot come back (review 198 F3).
+      if (epoch !== this.epoch) return;
+      this.persist();
       this.renderTabs();
       await this.openLink(epoch, link);
     });

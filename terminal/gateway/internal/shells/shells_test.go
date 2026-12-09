@@ -15,7 +15,7 @@ import (
 func TestLifecycle(t *testing.T) {
 	var calls [][]string
 	// FT2: "<attached> <id> <name>" lines (the id is the @lab-term-id option).
-	existing := "1 id-unrelated-0001 unrelated\n0 id-lab-term-1-0001 lab-term-1\n0 id-lab-term-BAD-01 lab-term-BAD\n"
+	existing := "1 $10 id-unrelated-0001 $10 unrelated\n0 $1 id-lab-term-1-0001 $1 lab-term-1\n0 $11 id-lab-term-BAD-01 $11 lab-term-BAD\n"
 	run := func(ctx context.Context, argv []string, dir string) ([]byte, error) {
 		if _, ok := ctx.Deadline(); !ok {
 			t.Fatal("no command deadline")
@@ -75,7 +75,7 @@ func TestLifecycle(t *testing.T) {
 	}
 	existing = ""
 	for i := 1; i <= 8; i++ {
-		existing += "0 id-" + strings.Repeat("a", 16+i) + " lab-term-" + strings.Repeat("a", i) + "\n"
+		existing += "0 $" + strconv.Itoa(i) + " id-" + strings.Repeat("a", 16+i) + " $" + strconv.Itoa(i) + " lab-term-" + strings.Repeat("a", i) + "\n"
 	}
 	if _, err := m.Create(context.Background(), ""); !errors.Is(err, ErrLimit) {
 		t.Fatal("ninth shell", err)
@@ -112,8 +112,8 @@ func TestConcurrentCreateCap(t *testing.T) {
 		if a[1] == "list-sessions" {
 			// FT2: "<attached> <id> <name>"; each name's id is fixed.
 			var lines []string
-			for _, n := range names {
-				lines = append(lines, "0 id-of-"+n+" "+n)
+			for i, n := range names {
+				lines = append(lines, "0 $"+strconv.Itoa(i)+" id-of-"+n+" $"+strconv.Itoa(i)+" "+n)
 			}
 			return []byte(strings.Join(lines, "\n")), nil
 		}
@@ -144,7 +144,7 @@ func TestListReportsAttached(t *testing.T) {
 	var lastArgs []string
 	run := func(_ context.Context, argv []string, _ string) ([]byte, error) {
 		lastArgs = append([]string(nil), argv...)
-		return []byte("1 id-lab-term-1-0001 lab-term-1\n0 id-lab-term-2-0001 lab-term-2\n2 id-lab-term-3-0001 lab-term-3\n1 id-unrelated-0001 unrelated\n0 id-lab-term-4-0001 lab-term-4\n"), nil
+		return []byte("1 $1 id-lab-term-1-0001 $1 lab-term-1\n0 $2 id-lab-term-2-0001 $2 lab-term-2\n2 $3 id-lab-term-3-0001 $3 lab-term-3\n1 $10 id-unrelated-0001 $10 unrelated\n0 $4 id-lab-term-4-0001 $4 lab-term-4\n"), nil
 	}
 	m, err := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: run})
 	if err != nil {
@@ -154,11 +154,11 @@ func TestListReportsAttached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true}, {"lab-term-2", "id-lab-term-2-0001", false}, {"lab-term-3", "id-lab-term-3-0001", true}, {"lab-term-4", "id-lab-term-4-0001", false}}
+	want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true, "$1"}, {"lab-term-2", "id-lab-term-2-0001", false, "$2"}, {"lab-term-3", "id-lab-term-3-0001", true, "$3"}, {"lab-term-4", "id-lab-term-4-0001", false, "$4"}}
 	if !reflect.DeepEqual(list, want) {
 		t.Fatalf("list=%v", list)
 	}
-	if !reflect.DeepEqual(lastArgs, []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{@lab-term-id} #{session_name}"}) {
+	if !reflect.DeepEqual(lastArgs, []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{session_id} #{@lab-term-id} #{session_id} #{session_name}"}) {
 		t.Fatalf("list argv=%q", lastArgs)
 	}
 }
@@ -178,7 +178,7 @@ func TestListSurvivesTmux38Formatting(t *testing.T) {
 		}
 		var out strings.Builder
 		for _, s := range sessions {
-			line := strings.NewReplacer("#{session_name}", s.name, "#{session_attached}", strconv.Itoa(s.attached), "#{@lab-term-id}", "id-session-"+strconv.Itoa(len(s.name))+"-"+strconv.Itoa(s.attached)+"-0001").Replace(argv[3])
+			line := strings.NewReplacer("#{session_name}", s.name, "#{session_attached}", strconv.Itoa(s.attached), "#{@lab-term-id}", "id-session-"+strconv.Itoa(len(s.name))+"-"+strconv.Itoa(s.attached)+"-0001", "#{session_id}", "$"+strconv.Itoa(len(s.name))+strconv.Itoa(s.attached)).Replace(argv[3])
 			out.WriteString(strings.Map(func(r rune) rune {
 				if r < 0x20 {
 					return '_'
@@ -196,7 +196,7 @@ func TestListSurvivesTmux38Formatting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []Shell{{"lab-term-1", "id-session-10-0-0001", false}, {"lab-term-2", "id-session-10-1-0001", true}}; !reflect.DeepEqual(list, want) {
+	if want := []Shell{{"lab-term-1", "id-session-10-0-0001", false, "$100"}, {"lab-term-2", "id-session-10-1-0001", true, "$101"}}; !reflect.DeepEqual(list, want) {
 		t.Fatalf("list=%v", list)
 	}
 	if !m.Exists(context.Background(), "lab-term-2") {

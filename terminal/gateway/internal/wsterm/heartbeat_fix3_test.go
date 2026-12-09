@@ -90,8 +90,9 @@ func fix3Read(t *testing.T, c *websocket.Conn, until time.Time, pause time.Durat
 	ctx, cancel := context.WithTimeout(context.Background(), time.Until(until)+10*time.Second)
 	defer cancel()
 	frames := 0
+	a := ackerFor(c) // FT2b: the page acks what it reads
 	for time.Now().Before(until) {
-		if _, _, err := c.Read(ctx); err != nil {
+		if _, _, err := a.read(ctx); err != nil {
 			t.Fatalf("%s: the socket was closed after %d frames: %v", what, frames, err)
 		}
 		frames++

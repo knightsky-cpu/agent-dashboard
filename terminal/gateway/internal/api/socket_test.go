@@ -77,7 +77,7 @@ func TestLoopbackEnrollmentWebsocketEcho(t *testing.T) {
 			}
 			f := setup(t)
 			f.api.config.Start = func(ctx context.Context, args []string, o term.Options) (wsterm.Terminal, error) {
-				if len(args) != 4 || args[0] != "/fake/tmux" || args[1] != "attach-session" || args[3] != "=lab-term-1" {
+				if len(args) != 4 || args[0] != "/fake/tmux" || args[1] != "attach-session" || args[3] != "$1" { // FT2b: by tmux's own session id
 					t.Error("attach argv", args)
 				}
 				return term.Start(ctx, []string{"/bin/sh", "-c", "stty raw -echo -opost; printf ready; cat"}, o)

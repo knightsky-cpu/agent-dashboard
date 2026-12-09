@@ -71,6 +71,14 @@ func (p *Progress) Flowing(every time.Duration) bool {
 	return wrote != 0 && clock()-time.Duration(wrote-1) < every
 }
 
+// wroteSinceProgress reports whether a data write completed at or after the
+// peer's last progress: output queued since the peer last showed life.
+func (p *Progress) wroteSinceProgress() bool {
+	last := p.last.Load()
+	wrote := p.wrote.Load()
+	return wrote != 0 && wrote-1 >= last
+}
+
 // Quiet waits until a whole interval has passed with nothing from the peer
 // and reports true, or reports false as soon as done closes. It always waits
 // at least one interval. Each time it looks and finds progress in the last
@@ -95,7 +103,11 @@ func (p *Progress) Quiet(done <-chan struct{}, every time.Duration) bool {
 
 // Ping sends one heartbeat ping under parent and waits for its pong. The pong
 // is progress. The pong may take within, or allowance when output is flowing
-// to the peer as the ping starts (review 184 F2).
+// to the peer as the ping starts (review 184 F2): a data write completed
+// within the last interval, or since the peer's last progress, which is when
+// the interval the heartbeat just waited out began (FT2b: the timer fires a
+// little after one interval, and a result written right after the request it
+// answers would otherwise just miss it).
 //
 // coder/websocket gives a ping's control write its own 5 s limit to take the
 // socket's write lock, which a data write holds while the peer reads it.
@@ -105,7 +117,7 @@ func (p *Progress) Quiet(done <-chan struct{}, every time.Duration) bool {
 // reports that the deadline had passed.
 func (p *Progress) Ping(parent context.Context, ping func(context.Context) error, every, within, allowance time.Duration) (late bool, err error) {
 	limit := within
-	extended := allowance > within && p.Flowing(every)
+	extended := allowance > within && (p.Flowing(every) || p.wroteSinceProgress())
 	if extended {
 		limit = allowance
 	}

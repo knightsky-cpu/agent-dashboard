@@ -361,7 +361,7 @@ func (a *Agent) handle(conn, run context.Context, f agentproto.Frame) agentproto
 			return fail(code(err))
 		}
 		for _, s := range list {
-			res.Shells = append(res.Shells, agentproto.Shell{Name: s.Name, ID: s.ID, Attached: s.Attached})
+			res.Shells = append(res.Shells, agentproto.Shell{Name: s.Name, ID: s.ID, Attached: s.Attached, Session: s.Session})
 		}
 		return res
 	case "create":
@@ -383,13 +383,16 @@ func (a *Agent) handle(conn, run context.Context, f agentproto.Frame) agentproto
 		}
 		return res
 	case "attach":
-		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, Stream: f.Stream}) || !shells.Valid(f.Name) || !agentproto.ValidStream(f.Stream) {
+		// The hub names tmux's own session id, bound to the ticket (FT2b,
+		// review 198 F2): only that session, still under that name, is
+		// attached, and by its id, so a later shell of the same name never is.
+		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, Stream: f.Stream, Session: f.Session}) || !shells.Valid(f.Name) || !agentproto.ValidStream(f.Stream) || !shells.ValidSession(f.Session) {
 			return fail("bad_request")
 		}
-		if !m.Exists(conn, f.Name) {
+		if s, ok := m.Lookup(conn, f.Name); !ok || s.Session != f.Session {
 			return fail("not_found")
 		}
-		if err := a.attach(conn, run, f.Name, f.Stream); errors.Is(err, errStreams) {
+		if err := a.attach(conn, run, f.Session, f.Stream); errors.Is(err, errStreams) {
 			return fail("limit")
 		} else if err != nil {
 			return fail("unavailable")

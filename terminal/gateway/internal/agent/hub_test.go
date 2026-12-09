@@ -65,6 +65,9 @@ type hubStream struct {
 	raw   net.Conn
 	ctx   context.Context
 	frame agentproto.Frame
+	// got and acked count the output streamRead took and acked, as the
+	// hub acks it every 64 KiB (FT2b).
+	got, acked int64
 }
 
 func newKey(t *testing.T) *ecdsa.PrivateKey {

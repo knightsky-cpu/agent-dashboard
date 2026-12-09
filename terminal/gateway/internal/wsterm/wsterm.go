@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,7 +37,16 @@ const (
 	// socket: a pong later than PingTimeout ends it (gateway-1).
 	PingInterval = 15 * time.Second
 	PingTimeout  = 10 * time.Second
+	// Window is the most output written to a phone beyond its last ack
+	// (FT2b, review 198 F1): in flight end to end, so a ping never queues
+	// behind more, however large the kernel's or a proxy's buffers grow.
+	Window = 256 << 10
 )
+
+// Delivered is implemented by a terminal that wants to know how much of its
+// output the bridge has written on to the phone (agents.Stream acks its
+// agent from it, FT2b).
+type Delivered interface{ Delivered(n int) }
 
 // Gate is checked immediately before each message's bytes or control action
 // can reach the terminal, and before each outbound data frame.
@@ -216,6 +226,11 @@ type socket struct {
 	// (review 184 F1); each output write that completes is recorded as
 	// flowing output, which is not progress.
 	progress liveness.Progress
+	// sent counts the output bytes handed to the socket, acked the
+	// client's last ack (cumulative bytes received); acks wakes a writer
+	// waiting for room in the window (FT2b).
+	sent, acked atomic.Int64
+	acks        chan struct{}
 }
 
 // inputItem is one client frame for the terminal: a resize when rows is set,
@@ -226,7 +241,7 @@ type inputItem struct {
 }
 
 func newSocket(b *Bridge, id string, terminal Terminal, conn socketConnection, transport io.Closer, ctx context.Context, cancel context.CancelFunc) *socket {
-	return &socket{bridge: b, id: id, terminal: terminal, conn: conn, transport: transport, ctx: ctx, cancel: cancel, stopping: make(chan struct{}), closed: make(chan struct{}), terminalDone: make(chan struct{}), queue: make(chan inputItem, maxQueuedFrames)}
+	return &socket{bridge: b, id: id, terminal: terminal, conn: conn, transport: transport, ctx: ctx, cancel: cancel, stopping: make(chan struct{}), closed: make(chan struct{}), terminalDone: make(chan struct{}), queue: make(chan inputItem, maxQueuedFrames), acks: make(chan struct{}, 1)}
 }
 
 func (s *socket) stop(code websocket.StatusCode) {
@@ -300,12 +315,19 @@ func (s *socket) readInput() {
 		}
 		var in inputItem
 		if kind == websocket.MessageText {
-			rows, cols, err := resizeMessage(data)
+			c, err := controlMessage(data)
 			if err != nil {
 				s.stop(websocket.StatusPolicyViolation)
 				return
 			}
-			in = inputItem{rows: rows, cols: cols}
+			if c.ack {
+				if !s.ack(c.bytes) {
+					s.stop(websocket.StatusPolicyViolation)
+					return
+				}
+				continue
+			}
+			in = inputItem{rows: c.rows, cols: c.cols}
 		} else if len(data) == 0 {
 			continue
 		} else {
@@ -320,6 +342,35 @@ func (s *socket) readInput() {
 			return
 		}
 	}
+}
+
+// ack takes the client's cumulative count of output bytes received. It may
+// repeat the last count, never fall below it, and never exceed what was
+// handed to the socket; otherwise it reports false.
+func (s *socket) ack(n uint64) bool {
+	if n > uint64(s.sent.Load()) || int64(n) < s.acked.Load() {
+		return false
+	}
+	s.acked.Store(int64(n))
+	select {
+	case s.acks <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+// room waits until n more output bytes fit in the window, or the stream
+// stops (false). While it waits, writeOutput takes no more output, so the
+// terminal's reader blocks: back-pressure into tmux.
+func (s *socket) room(n int) bool {
+	for s.sent.Load()+int64(n)-s.acked.Load() > Window {
+		select {
+		case <-s.stopping:
+			return false
+		case <-s.acks:
+		}
+	}
+	return true
 }
 
 // enqueue hands one frame to writeInput without waiting; it reports false when
@@ -376,24 +427,48 @@ func (s *socket) writeInput() {
 	}
 }
 
-func resizeMessage(data []byte) (uint16, uint16, error) {
+// control is one text frame from the client: a resize, or an ack.
+type control struct {
+	ack        bool
+	bytes      uint64
+	rows, cols uint16
+}
+
+// controlMessage reads one control message exactly: {"type":"resize",
+// "rows":R,"cols":C} with R and C from 1 to 1000, or {"type":"ack",
+// "bytes":N} with N a non-negative integer that fits an int64 (FT2b). No
+// other field, no second value.
+func controlMessage(data []byte) (control, error) {
 	var value struct {
-		Type string `json:"type"`
-		Rows uint16 `json:"rows"`
-		Cols uint16 `json:"cols"`
+		Type  string  `json:"type"`
+		Rows  *uint16 `json:"rows"`
+		Cols  *uint16 `json:"cols"`
+		Bytes *uint64 `json:"bytes"`
 	}
 	if len(data) > 1024 {
-		return 0, 0, errors.New("control message too large")
+		return control{}, errors.New("control message too large")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&value); err != nil {
-		return 0, 0, err
+		return control{}, err
 	}
-	if err := decoder.Decode(new(any)); err != io.EOF || value.Type != "resize" || value.Rows == 0 || value.Cols == 0 || value.Rows > 1000 || value.Cols > 1000 {
-		return 0, 0, errors.New("invalid resize control")
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return control{}, errors.New("invalid control")
 	}
-	return value.Rows, value.Cols, nil
+	switch value.Type {
+	case "resize":
+		if value.Bytes != nil || value.Rows == nil || value.Cols == nil || *value.Rows == 0 || *value.Cols == 0 || *value.Rows > 1000 || *value.Cols > 1000 {
+			return control{}, errors.New("invalid resize control")
+		}
+		return control{rows: *value.Rows, cols: *value.Cols}, nil
+	case "ack":
+		if value.Bytes == nil || value.Rows != nil || value.Cols != nil || *value.Bytes > math.MaxInt64 {
+			return control{}, errors.New("invalid ack control")
+		}
+		return control{ack: true, bytes: *value.Bytes}, nil
+	}
+	return control{}, errors.New("invalid control")
 }
 
 type outputChunk struct {
@@ -426,14 +501,18 @@ func (s *socket) writeOutput(chunks <-chan outputChunk) {
 		if len(buffer) == 0 {
 			return true
 		}
-		if !s.allowed() {
+		if !s.room(len(buffer)) || !s.allowed() {
 			return false
 		}
+		s.sent.Add(int64(len(buffer)))
 		if err := s.conn.Write(s.ctx, websocket.MessageBinary, buffer); err != nil {
 			s.stop(websocket.StatusGoingAway)
 			return false
 		}
 		s.progress.Wrote()
+		if d, ok := s.terminal.(Delivered); ok {
+			d.Delivered(len(buffer))
+		}
 		buffer = buffer[:0]
 		timer.Stop()
 		tick = nil
