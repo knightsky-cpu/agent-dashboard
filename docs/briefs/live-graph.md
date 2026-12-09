@@ -50,7 +50,7 @@ Failing tests first: active vs idle halo; stable per-node phase from the id; a r
 
 Today a new agent process reaches the page through four 15-second steps in a row: the collector's process scan (`sample_interval` 15, `skill/scripts/collector.py` `DEFAULT_CONFIG`), the hub pull (every 3 s, unchanged), the dashboard's refresh (`EVERY = [15.0]` in `skill/scripts/live.py`, the Delta unit passes no `--every`) and the page's poll (`LIVE_MS = 15000` in `skill/assets/ops/js/feed.js`). A short-lived agent can live and die between scans.
 
-Files: `skill/scripts/collector.py`, `skill/scripts/live.py`, `skill/scripts/hub_store.py` only if freshness needs it, `skill/assets/ops/js/feed.js`, `skill/assets/ops/js/header.js` (its "every 15 s" text), their tests. No route, port, bind, Host or key change.
+Files: `skill/scripts/collector.py`, `skill/scripts/live.py`, `skill/scripts/snapshot.py` (the probe fallback in `collect`), `skill/scripts/hub_store.py` only if freshness needs it, `skill/assets/ops/js/feed.js`, `skill/assets/ops/js/header.js` and `skill/assets/ops/js/derive.js` (the "every 15 s" and "15-second snapshots" wording), their tests. No route, port, bind, Host or key change.
 
 1. Collector default `sample_interval` becomes **5** seconds. The configured bounds and validation stay; a machine whose config pins its own value keeps it. `vitals_interval` (10) and `adapter_interval` (2) are unchanged.
 2. Dashboard refresh default becomes **5** seconds (`EVERY`), still overridable with `--every`.
