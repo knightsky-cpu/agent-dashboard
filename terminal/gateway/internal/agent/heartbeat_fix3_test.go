@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/tls"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -69,8 +68,15 @@ func fix3Buffers(size int) func(string, string, syscall.RawConn) error {
 // library's own 5 s control-write timeout, well before PingTimeout. That
 // failed ping drops the link at once; it does not wait for the 10 s write
 // timeout to end it.
+//
+// FT2: the hub's socket buffers are fixed before the connection opens. Set
+// after it (as SetReadBuffer once did here), they left the system's
+// autotuning on, and the hub's receive buffer kept growing as long as the
+// agent's results trickled in: about 1.7 MB in 0.5 s at full speed, but some
+// 31 MB over 35 s under the race detector, past this test's 20 s wait. The
+// drop itself came 5.5 s after the stall either way.
 func TestFix3EarlyPingFailureDropsTheLink(t *testing.T) {
-	h := startHub(t)
+	h := startHubWith(t, hubOpts{buffers: 16 << 10})
 	var first atomic.Bool
 	// stalled is the hub's last write that went through: the agent has read
 	// nothing since.
@@ -92,11 +98,6 @@ func TestFix3EarlyPingFailureDropsTheLink(t *testing.T) {
 		if err := c.Write(ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ready"})); err != nil {
 			t.Error(err)
 			return
-		}
-		if tc, ok := raw.(*tls.Conn); ok {
-			if tcp, ok := tc.NetConn().(*net.TCPConn); ok {
-				_ = tcp.SetReadBuffer(16 << 10)
-			}
 		}
 		go func() {
 			list := agentproto.Encode(agentproto.Frame{Type: "list", ID: "flood"})

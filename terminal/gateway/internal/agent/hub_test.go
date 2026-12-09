@@ -98,6 +98,9 @@ type hubOpts struct {
 	origin string                          // the hub's origin, when not its own URL
 	wrap   func(http.Handler) http.Handler // wraps the hub's routes
 	h2     bool                            // serve HTTP/2 as well
+	// buffers, when set, fixes both socket buffers of every accepted
+	// connection from the start (which turns off the system's autotuning).
+	buffers int
 }
 
 func startHubWith(t *testing.T, o hubOpts) *fakeHub {
@@ -114,6 +117,13 @@ func startHubWith(t *testing.T, o hubOpts) *fakeHub {
 		handler = o.wrap(mux)
 	}
 	l := listen(t)
+	if o.buffers != 0 {
+		l.Close()
+		var err error
+		if l, err = (&net.ListenConfig{Control: fix3Buffers(o.buffers)}).Listen(context.Background(), "tcp", "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.origin = "https://" + l.Addr().String()
 	if o.origin != "" {
 		h.origin = o.origin
