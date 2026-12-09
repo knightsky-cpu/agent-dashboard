@@ -2,6 +2,7 @@ package shells
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -102,6 +103,13 @@ func TestFT2dOtherFailuresAreNotTriedAgain(t *testing.T) {
 		{"server exited unexpectedly", 1},
 		{"[server exited unexpectedly]\n", 1},
 		{"", 1},
+		// Review 204 F2, F3: the whole output must be the message, and each
+		// message needs exit status 1 and its newline.
+		{"$0 4242\nserver exited unexpectedly\n", 1},
+		{"prefix: server exited\n", 1},
+		{"server exited\n", 2},
+		{"server exited\nand more\n", 1},
+		{"server exited", 1},
 	} {
 		m, tries := scriptTmux(t, "new-session", 10, c.answer, c.code)
 		if _, err := m.CreateShell(context.Background(), ""); err == nil {
@@ -143,13 +151,72 @@ func TestFT2dRetriesStopWithTheCaller(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := m.CreateShell(ctx, ""); err == nil {
-		t.Fatal("made a shell")
+	if _, err := m.CreateShell(ctx, ""); !errors.Is(err, context.DeadlineExceeded) { // review 204 F5
+		t.Fatal("not the caller's own error:", err)
 	}
 	if d := time.Since(start); d > 80*time.Millisecond { // the wait is 100 ms
 		t.Fatal("retries went on after the caller gave up:", d)
 	}
 	if tries != 1 {
 		t.Fatalf("new-session ran %d times", tries)
+	}
+}
+
+// Review 204 F4: no other command is tried again. Each of these changes or
+// checks one session, and its single failure is final: End's kill-session,
+// Verify's display-message, assign's set-option and idOf's show-options.
+func TestFT2dOnlyListAndNewSessionAreTriedAgain(t *testing.T) {
+	const id = "id-of-lab-term-1-xxxx"
+	manager := func(t *testing.T, failing string, made *bool) (*Manager, map[string]int) {
+		calls := map[string]int{}
+		m, err := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: func(_ context.Context, a []string, _ string) ([]byte, error) {
+			calls[a[1]]++
+			if a[1] == failing {
+				return nil, errServerExited
+			}
+			switch a[1] {
+			case "list-sessions":
+				if !*made {
+					return nil, &NoServerError{}
+				}
+				return []byte("0 $1 4242 lab-term-1\n"), nil
+			case "new-session":
+				*made = true
+				return []byte("$1 4242\n"), nil
+			case "show-options":
+				return []byte(id + "\n"), nil
+			case "display-message":
+				return []byte("4242 $1 " + id + "\n"), nil
+			case "set-option", "kill-session":
+				return nil, nil
+			}
+			t.Errorf("unexpected tmux call %q", a)
+			return nil, nil
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, calls
+	}
+	bound := Shell{Name: "lab-term-1", ID: id, Session: "$1", Server: "4242"}
+	ctx := context.Background()
+	for _, c := range []struct {
+		command string
+		made    bool
+		call    func(*Manager) bool // reports whether the call failed
+	}{
+		{"kill-session", true, func(m *Manager) bool { return m.End(ctx, "lab-term-1") != nil }},
+		{"display-message", true, func(m *Manager) bool { return !m.Verify(ctx, bound) }},
+		{"set-option", false, func(m *Manager) bool { _, err := m.CreateShell(ctx, ""); return err != nil }},
+		{"show-options", true, func(m *Manager) bool { list, err := m.List(ctx); return err != nil || len(list) == 0 }},
+	} {
+		made := c.made
+		m, calls := manager(t, c.command, &made)
+		if !c.call(m) {
+			t.Fatalf("%s: the failure was not reported", c.command)
+		}
+		if calls[c.command] != 1 {
+			t.Fatalf("%s ran %d times", c.command, calls[c.command])
+		}
 	}
 }

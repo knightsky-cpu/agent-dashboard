@@ -6,9 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -122,19 +120,22 @@ func TestFT2cHubRealTmuxRestartIsNeverAttached(t *testing.T) {
 	f.step(t, 1)
 	listen(t, f)
 	first := f.request(t, "POST", "/api/shells", map[string]any{}, 201)["id"]
-	old, _ := m.Lookup(context.Background(), "lab-term-1")
 	c := ft2cOpenSocket(t, f)
 	f.request(t, "POST", "/api/shells/end", map[string]any{"name": "lab-term-1"}, 204)
-	// FT2d: wait for the old tmux server to exit, so the next shell is made
-	// under a new one (the race itself is covered in shells).
-	pid, err := strconv.Atoi(old.Server)
-	if err != nil {
-		t.Fatal("server pid", old.Server)
+	// FT2d: wait until tmux reports no server on the socket, so the next
+	// shell is made under a new one (the race itself is covered in shells).
+	// The old pid is not watched: an exited server can stay a zombie
+	// (review 204 F1).
+	gone := false
+	for deadline := time.Now().Add(5 * time.Second); !gone && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		out, err := exec.CommandContext(ctx, wrapper, "list-sessions").CombinedOutput()
+		cancel()
+		var exit *exec.ExitError
+		gone = errors.As(err, &exit) && exit.ExitCode() == 1 && (strings.HasPrefix(string(out), "no server running on ") || strings.HasPrefix(string(out), "error connecting to "))
 	}
-	for deadline := time.Now().Add(5 * time.Second); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the tmux server did not exit after its last session ended")
-		}
+	if !gone {
+		t.Fatal("tmux still reports a server 5 s after its last session ended")
 	}
 	again := f.request(t, "POST", "/api/shells", map[string]any{}, 201)
 	if again["name"] != "lab-term-1" || again["id"] == first {

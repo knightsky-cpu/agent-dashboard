@@ -5,9 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -51,21 +49,31 @@ func newRealTmux(t *testing.T) *realTmux {
 	return r
 }
 
-// serverGone waits until the private tmux server with this pid has exited
-// (FT2d): ending its last session makes it exit, a moment later. Signal 0
-// only asks whether the process is there.
-func serverGone(t *testing.T, server string) {
+// serverGone waits until the private tmux server has gone (FT2d): ending its
+// last session makes it exit, a moment later. tmux itself is asked, on the
+// test's own socket, until it reports no server there. The server's pid is
+// not watched: an exited server can stay an unreaped zombie (review 204 F1).
+func (r *realTmux) serverGone(t *testing.T) {
 	t.Helper()
-	pid, err := strconv.Atoi(server)
-	if err != nil || pid <= 1 {
-		t.Fatal("server pid", server)
+	if !noServer(r.wrapper, 5*time.Second) {
+		t.Fatal("tmux still reports a server 5 s after its last session ended")
 	}
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-			return
+}
+
+// noServer polls "list-sessions" through wrapper, within limit, until tmux
+// exits 1 reporting that no server is running on the socket, or that it
+// cannot connect to one; it reports whether that came.
+func noServer(wrapper string, limit time.Duration) bool {
+	for deadline := time.Now().Add(limit); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		out, err := exec.CommandContext(ctx, wrapper, "list-sessions").CombinedOutput()
+		cancel()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && (strings.HasPrefix(string(out), "no server running on ") || strings.HasPrefix(string(out), "error connecting to ")) {
+			return true
 		}
 	}
-	t.Fatal("the tmux server did not exit after its last session ended")
+	return false
 }
 
 // raw runs tmux on the private server; the output's final newline is cut.
@@ -140,7 +148,7 @@ func TestFT2cRealRestartIsNotTheSameShell(t *testing.T) {
 	if err := r.m.End(context.Background(), "lab-term-1"); err != nil {
 		t.Fatal(err)
 	}
-	serverGone(t, bound.Server) // the race itself is TestFT2dRealCreateRightAfterTheLastShellEnds
+	r.serverGone(t) // the race itself is TestFT2dRealCreateRightAfterTheLastShellEnds
 	if _, err := r.m.CreateShell(context.Background(), "lab-term-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +168,7 @@ func TestFT2cRealRestartIsNotTheSameShell(t *testing.T) {
 	if err := r.m.End(context.Background(), "lab-term-1"); err != nil {
 		t.Fatal(err)
 	}
-	serverGone(t, second.Server)
+	r.serverGone(t)
 	r.raw(t, "new-session", "-d", "-s", "private", "--", "/bin/sh")
 	if r.m.Verify(context.Background(), second) || r.m.Verify(context.Background(), bound) {
 		t.Fatal("a binding passed for a session that is not a lab shell")

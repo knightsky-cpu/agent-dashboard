@@ -547,7 +547,9 @@ func shellError(w http.ResponseWriter, e error) {
 	default:
 		// tmux itself failed: the server's own trouble, not a refusal. It
 		// answers as the same failure on an agent's machine does (FT2d; it
-		// was 403 "forbidden", which made the page give up).
+		// was 403 "forbidden"). The page shows its message for either code
+		// and retries neither on these routes; its socket retry follows
+		// /api/ticket, where a shell tmux cannot find is 404 "not_found".
 		refuse(w, 503, "unavailable")
 	}
 }
