@@ -453,3 +453,12 @@ Review 213 PASSED 67d33f9. The builder's sandbox refused Node child processes, s
 - F3: the LH2e settle bound went from 8 to 9 frames (measured 8 at base, 9 at head).
 - F4: planet names are reserved only against agent labels; two planet names, or a planet name and "Lab core", can overlap, and a near moon can cover a planet name.
 - F5: the focused-camera test's last two position checks are now redundant.
+
+## Live context and P2 wording, LC1 to LC1c (reviews 214 to 216)
+
+Reviews 214 and 215 failed LC1 and LC1b on code defects (unbounded context window; unlabelled Claude rows on /ops; machine name where an id was expected); all were fixed in LC1b and LC1c, and review 216 PASSED 2391e59. Remaining:
+
+- Review 216 F1: page mutant R13 survives: an unmapped host's Accounts row could lose its "unknown machine" label without a test failing (no raw id leaks).
+- Review 216 F2: a machine with no colour gets a palette colour on /ops but no colour in the Accounts panel.
+- Review 215 F7: the observer's `or _address is None` guard is equivalent through `main()` (mutant N17); a truncated `lab_address` module edge case is untested.
+- Review 214 F8b: `state.sessions` and the Accounts session lists rely on the session lifetime rule for bounds; no explicit cap.
