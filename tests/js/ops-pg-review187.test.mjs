@@ -5,16 +5,10 @@ import { dom, fire } from './ops-fix-dom.mjs';
 import { fixture, NOW } from './ops-pg-fixture.mjs';
 import { initial, reduce } from '../../skill/assets/ops/js/store.js';
 import { bytes, rate, median, networkModel } from '../../skill/assets/ops/js/telemetry-model.js';
-import { drawWave, sceneSVG, sceneNodes, positionSceneLabels } from '../../skill/assets/ops/js/telemetry-draw.js';
-import { telemetryHTML, mount as mountTelemetry } from '../../skill/assets/ops/js/telemetry.js';
+import { sceneSVG, sceneNodes, positionSceneLabels } from '../../skill/assets/ops/js/telemetry-draw.js';
 import { networkHTML, mount as mountNetwork } from '../../skill/assets/ops/js/network.js';
 import { mount as mountMachines } from '../../skill/assets/ops/js/machines-view.js';
 
-function recordingCanvas() {
-  const arcs = [];
-  const ctx = new Proxy({}, { set: () => true, get: (_, k) => (...args) => { if (k === 'arc') arcs.push(args); } });
-  return { ctx, arcs };
-}
 function clockedDOM() {
   const page = dom(), timers = new Map(), mediaListeners = new Set();
   let time = 0, id = 0;
@@ -29,22 +23,6 @@ function clockedDOM() {
     const [key, timer] = [...timers][0]; timers.delete(key); time += timer.ms; timer.fn();
   } };
 }
-const data = s => s.vitals['wire-a'].at(-1).data;
-const renderTelemetry = s => telemetryHTML(s, 'alpha', NOW);
-const panelText = (html, heading) => {
-  const { el } = dom(); el.innerHTML = html;
-  return el.querySelectorAll('.pg-panel').find(p => p.querySelector('h3').textContent === heading).textContent;
-};
-
-test('PG1c F1 receive and transmit particles stay on canvas through long and epoch-scale uptimes', () => {
-  for (const key of ['rx_bps', 'tx_bps']) for (const time of [0, 2, 58, 90, 3600, 86400, NOW / 1000]) {
-    const { ctx, arcs } = recordingCanvas(); drawWave(ctx, 480, 110, { [key]: 1000 }, time, false);
-    assert.equal(arcs.length, 308);
-    assert.ok(arcs.every(([x, y]) => x >= 0 && x < 480 && Number.isFinite(y)), key + ' at ' + time);
-    assert.ok(Math.max(...arcs.map(a => a[0])) - Math.min(...arcs.map(a => a[0])) > 450, 'wave spans canvas');
-  }
-});
-
 test('PG1c F2 invalid and out-of-Date-range last-seen values stay unknown without crashing', () => {
   for (const value of [8.64e12 + 1, 1e13, Number.MAX_VALUE, Infinity, NaN, -1, null, undefined, 'later']) {
     const s = fixture(); s.network.tailnet.peers[0].last_seen = value;
@@ -65,34 +43,7 @@ test('PG1c F3 fractional bytes and rates retain base units', () => {
   for (const value of [-1, NaN, Infinity, null]) { assert.equal(bytes(value), '—'); assert.equal(rate(value), '—'); }
 });
 
-test('PG1c F4 power source uses only own enum labels', () => {
-  for (const source of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'other', null, undefined]) {
-    const s = fixture(); data(s).power.source = source;
-    assert.match(panelText(renderTelemetry(s), 'Power'), /Source unknown/, String(source));
-  }
-  for (const [source, label] of [['gpu', 'GPU board'], ['package', 'Package'], ['battery', 'Battery discharge']]) {
-    const s = fixture(); data(s).power.source = source;
-    assert.ok(panelText(renderTelemetry(s), 'Power').includes(label));
-  }
-});
-
-test('PG1c F5 invalid fan readings do not claim sensor access', () => {
-  for (const fans_rpm of [[NaN], [null, -1, Infinity, 'fast'], 'bad', { length: 1 }, null, undefined, []]) {
-    const s = fixture(); data(s).temp = { fans_rpm };
-    assert.match(panelText(renderTelemetry(s), 'Thermal'), /no sensor access/, JSON.stringify(fans_rpm));
-  }
-});
-test('PG1c F5 fans retain valid zero and mixed readings, independently of temperature sensors', () => {
-  const s = fixture(); data(s).temp = { fans_rpm: [null, 0, NaN, 1200, -2] };
-  assert.match(panelText(renderTelemetry(s), 'Thermal'), /Fans0 \/ 1200 RPM/);
-  for (const key of ['cpu_c', 'gpu_c']) {
-    data(s).temp = { [key]: 0, fans_rpm: 'bad' };
-    const text = panelText(renderTelemetry(s), 'Thermal');
-    assert.ok(text.includes('0.0°C')); assert.ok(text.includes('Fans—'));
-  }
-});
-
-for (const [name, mount] of [['Telemetry', mountTelemetry], ['Network', mountNetwork]]) {
+for (const [name, mount] of [['Network', mountNetwork]]) {
   test('PG1c F6 ' + name + ' patches only first render or machines/hosts/ui changes', () => {
     const { el, doc } = dom(); let patches = 0;
     const create = doc.createElement.bind(doc);
@@ -112,7 +63,7 @@ for (const [name, mount] of [['Telemetry', mountTelemetry], ['Network', mountNet
       // Local controls must use the latest state, even after an ignored frame.
       const next = fixture(); next.machines[0].name = 'Updated';
       h.render(next, new Set(['pulses'])); patches = 0;
-      fire(el.querySelector(name === 'Telemetry' ? '[data-machine-tab="alpha"]' : '[data-network-mode="lan"]'), 'click');
+      fire(el.querySelector('[data-network-mode="lan"]'), 'click');
       assert.ok(patches > 0); assert.ok(el.textContent.includes('Updated'));
     } finally { h.destroy(); }
   });
@@ -141,16 +92,6 @@ test('PG1c F7 null relays and malformed relay lists cannot break health renderin
     if (Array.isArray(relays)) assert.ok(html.includes('Relay 2</span><b>7.0 ms'));
   }
 });
-test('PG1c F7 battery percentages follow the existing 0–100 validity policy', () => {
-  for (const pct of [1e308, 101, -1, NaN, Infinity, null, undefined]) {
-    const s = fixture(); data(s).battery = { pct, charging: true };
-    assert.match(panelText(renderTelemetry(s), 'System health'), /Battery— · charging/, String(pct));
-  }
-  for (const pct of [0, 50, 100]) for (const charging of [false, true]) {
-    const s = fixture(); data(s).battery = { pct, charging };
-    assert.ok(panelText(renderTelemetry(s), 'System health').includes('Battery' + pct + '% · ' + (charging ? 'charging' : 'discharging')));
-  }
-});
 test('PG1c F7 median avoids overflow and keeps ordinary and tiny measured readings', () => {
   assert.equal(median([1e308, 1e308]), 1e308);
   assert.equal(median([1e308, 1.6e308]), 1.3e308);
@@ -171,15 +112,15 @@ test('PG1c F8 live-poll tailnet history survives hub reset and store replacement
   assert.deepEqual(absent.tailnetHistory, []); assert.deepEqual(initial().tailnetHistory, []);
 });
 
-test('PG1c F10 returning to Overview tears down telemetry timers and listeners before remount', () => {
+test('PG1c F10 returning to Overview tears down Network timers and listeners before remount', () => {
   const p = clockedDOM(), h = mountMachines(p.el, { now: () => NOW, reducedMotion: () => false });
   try {
     h.render(fixture());
     const listeners = () => p.doc.handlers.visibilitychange?.size || 0;
     const baseline = listeners();
     for (let i = 0; i < 2; i++) {
-      fire(p.el.querySelector('[data-machines-view="telemetry"]'), 'click');
-      const panel = p.el.querySelector('[data-machines-panel="telemetry"]');
+      fire(p.el.querySelector('[data-machines-view="network"]'), 'click');
+      const panel = p.el.querySelector('[data-machines-panel="network"]');
       assert.equal(p.timers.size, 1); assert.equal(listeners(), baseline + 1); assert.equal(p.mediaListeners.size, 1);
       assert.equal(panel.handlers.click.size, 1);
       fire(p.el.querySelector('[data-machines-view="overview"]'), 'click');
@@ -187,20 +128,6 @@ test('PG1c F10 returning to Overview tears down telemetry timers and listeners b
       assert.equal(panel.handlers.click.size, 0); assert.equal(panel.innerHTML, '');
       fire(p.doc, 'visibilitychange'); assert.equal(p.timers.size, 0);
     }
-  } finally { h.destroy(); }
-});
-
-test('PG1c F11 mounted wave stops traffic particles for stale age and stale host flags, then resumes', () => {
-  const p = clockedDOM(); let wall = NOW;
-  const h = mountTelemetry(p.el, { now: () => wall, reducedMotion: () => false });
-  try {
-    const s = fixture(); h.render(s);
-    const { ctx, arcs } = recordingCanvas(); p.el.querySelector('.pg-wave').getContext = () => ctx;
-    p.tick(); assert.equal(arcs.length, 616);
-    arcs.length = 0; wall = NOW + 11000; p.tick(); assert.equal(arcs.length, 0, 'stale age');
-    wall = NOW; h.render({ ...s, hosts: { ...s.hosts, alpha: { ...s.hosts.alpha, stale: true } } });
-    p.tick(); assert.equal(arcs.length, 0, 'stale host');
-    h.render(s); p.tick(); assert.equal(arcs.length, 616, 'fresh data resumes');
   } finally { h.destroy(); }
 });
 

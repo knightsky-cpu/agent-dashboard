@@ -1,7 +1,7 @@
 import { esc } from './fmt.js';
 import { patchHTML } from './patch-html.js';
 import { networkModel, number, rate, reading } from './telemetry-model.js';
-import { panel, row } from './telemetry.js';
+import { panel, row } from './network-panels.js';
 import { sceneSVG, positionSceneLabels, ribbonSVG, animateScene, createMotion } from './telemetry-draw.js';
 const modes = ['lan', 'tailnet', 'both'];
 const bool = value => value === true ? 'yes' : value === false ? 'no' : '—';

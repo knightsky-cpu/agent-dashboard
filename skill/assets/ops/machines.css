@@ -109,3 +109,5 @@
 .mc.presence h3{white-space:normal;max-width:none;min-width:0;overflow-wrap:anywhere}
 .mc.presence .os{display:block;flex-basis:100%;white-space:normal;overflow-wrap:anywhere}
 .mc.presence .presence-status{margin:.3rem 0 0;font:400 .75rem/1.4 var(--mc-mono);overflow-wrap:anywhere}
+
+.vitals-warnings{color:var(--wait);font:.72rem/1.5 var(--mono);margin:.5rem 0 0;overflow-wrap:anywhere}

@@ -22,7 +22,7 @@ const PLANS = {
   ops: { header: 'full', fit: null, legend: true, inspector: true, feed: true, events: true,
     regions: [R('machines', 'machines'), R('pipeline', 'pipeline'), R('panels', 'panels'), R('dock', 'dock')] },
   machines: { header: 'strip', fit: 'machines', legend: false, inspector: true, feed: true, events: true,
-    regions: [R('machines', 'machines-view', null, 'telemetry')] },
+    regions: [R('machines', 'machines-view', null, 'network')] },
   network: { header: 'strip', fit: 'network', legend: false, inspector: false, feed: true, events: true,
     regions: [R('area', 'network')] },
   pipeline: { header: 'strip', fit: 'pipeline', legend: false, inspector: true, feed: true, events: true,

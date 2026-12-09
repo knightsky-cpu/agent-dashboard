@@ -1,10 +1,8 @@
 // Pure projections of the shared vitals/tailnet contract. No legacy metrics fallbacks:
 // an absent sensor is unknown, including on machines whose Overview has older metrics.
 export const number = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
-export const percent = v => number(v) !== null && v <= 100 ? v : null;
 const own = (o, k) => o && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
-const ratio = (used, total) => number(used) !== null && number(total) > 0 && used <= total ? used / total * 100 : null;
-const sum = (a, b) => number(a) !== null && number(b) !== null ? a + b : null;
+const ratio = (used, total) => number(used) !== null && number(total) > 0 ? number(used / total * 100) : null;
 export const median = values => {
   const a = values.filter(v => number(v) !== null).sort((a, b) => a - b), i = Math.floor(a.length / 2);
   return !a.length ? null : a.length % 2 ? a[i] : a[i - 1] + (a[i] - a[i - 1]) / 2;
@@ -14,30 +12,20 @@ export function seriesFor(state, machine) {
   return typeof host === 'string' && Array.isArray(own(state?.vitals, host))
     ? state.vitals[host].slice().sort((a, b) => a.ts - b.ts || a.id - b.id) : [];
 }
-export function telemetryModel(state, machine, now) {
+export function vitalsModel(state, machine, now) {
   const series = seriesFor(state, machine), last = series.at(-1), data = last?.data || {};
   const age = last ? Math.max(0, now / 1000 - last.ts) : null;
   return { id: machine, data, series, at: last?.ts ?? null, age,
-    stale: !last || age > 10 || own(state?.hosts, machine)?.stale === true,
-    cpu: percent(data.cpu?.pct), gpu: percent(data.gpu?.util_pct), mem: ratio(data.mem?.used, data.mem?.total),
+    stale: !last || age > 30 || own(state?.hosts, machine)?.stale === true,
     disk: ratio(data.disk?.used, data.disk?.total) };
-}
-export function performanceLanes(state, machine, now) {
-  const series = seriesFor(state, machine).filter(e => e.ts >= now / 1000 - 60 && e.ts <= now / 1000);
-  return [
-    ['cpu', 'CPU', '%', d => percent(d.cpu?.pct)],
-    ['gpu', 'GPU', '%', d => percent(d.gpu?.util_pct)],
-    ['disk', 'Disk I/O', 'B/s', d => sum(d.disk?.read_bps, d.disk?.write_bps)],
-  ].map(([id, label, unit, read]) => ({ id, label, unit, max: unit === '%' ? 100 : Math.max(1, ...series.map(e => read(e.data) || 0)),
-    points: series.map(e => ({ ts: e.ts, value: read(e.data) })) }));
 }
 export function networkModel(state, now) {
   const tailnet = state?.network?.tailnet, available = !!tailnet && Array.isArray(tailnet.peers);
   const machines = [...(state?.machines || []), ...(state?.presenceMachines || [])];
   const peers = available ? tailnet.peers : [];
   const nodes = machines.map(m => {
-    const peer = peers.find(p => p?.machine === m.id) || null, telemetry = telemetryModel(state, m.id, now);
-    const gateway = telemetry.stale ? null : number(telemetry.data.gw_ms);
+    const peer = peers.find(p => p?.machine === m.id) || null, vitals = vitalsModel(state, m.id, now);
+    const gateway = vitals.stale ? null : number(vitals.data.gw_ms);
     return { ...m, peer, gateway, lan: gateway !== null && peer?.path === 'direct',
       path: ['direct', 'relay'].includes(peer?.path) ? peer.path : 'none' };
   });
@@ -66,7 +54,3 @@ export function bytes(value) {
 }
 export const rate = value => number(value) === null ? '—' : bytes(value) + '/s';
 export const reading = (value, unit = '', digits = 1) => number(value) === null ? '—' : value.toFixed(digits) + unit;
-export function uptime(value) {
-  if (number(value) === null) return '—';
-  return Math.floor(value / 86400) + 'd ' + Math.floor(value % 86400 / 3600) + 'h ' + Math.floor(value % 3600 / 60) + 'm';
-}
