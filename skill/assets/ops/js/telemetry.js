@@ -35,12 +35,14 @@ export function telemetryHTML(state, machine, now, origin = TERMINAL_ORIGIN) {
     + ribbonSVG(performanceLanes(state, chosen.id, now), now / 1000, 6), 'pg-performance');
   h += panel('Network flow', '<div class="pg-flow-rates"><span>↓ <b>' + esc(rate(d.net?.rx_bps)) + '</b></span><span>↑ <b>' + esc(rate(d.net?.tx_bps))
     + '</b></span></div><canvas class="pg-wave" aria-hidden="true"></canvas><p class="pg-router">' + esc(reading(d.gw_ms)) + ' ms to router</p>', 'pg-flow');
-  const sensor = number(d.temp?.cpu_c) !== null || number(d.temp?.gpu_c) !== null || d.temp?.fans_rpm?.length;
+  const fans = Array.isArray(d.temp?.fans_rpm) ? d.temp.fans_rpm.filter(n => number(n) !== null) : [];
+  const sensor = number(d.temp?.cpu_c) !== null || number(d.temp?.gpu_c) !== null || fans.length;
   h += panel('Thermal', sensor ? row('CPU', reading(d.temp?.cpu_c, '°C')) + row('GPU', reading(d.temp?.gpu_c, '°C'))
-    + row('Fans', d.temp?.fans_rpm?.length ? d.temp.fans_rpm.map(n => reading(n, '', 0)).join(' / ') + ' RPM' : '—') : '<p class="pg-empty">no sensor access</p>');
+    + row('Fans', fans.length ? fans.map(n => reading(n, '', 0)).join(' / ') + ' RPM' : '—') : '<p class="pg-empty">no sensor access</p>');
   h += panel('Storage', row('Root used', bytes(d.disk?.used) + ' / ' + bytes(d.disk?.total)) + row('Capacity', reading(m.disk, '%'))
     + row('Read', rate(d.disk?.read_bps)) + row('Write', rate(d.disk?.write_bps)));
-  const source = { gpu: 'GPU board', package: 'Package', battery: 'Battery discharge' }[d.power?.source];
+  const sources = { gpu: 'GPU board', package: 'Package', battery: 'Battery discharge' };
+  const source = Object.prototype.hasOwnProperty.call(sources, d.power?.source) ? sources[d.power.source] : null;
   h += panel('Power', number(d.power?.w) === null ? '<p class="pg-empty">no power reading</p>'
     : '<p class="pg-big">' + esc(reading(d.power.w, ' W')) + '</p><p class="pg-sub">' + esc(source || 'Source unknown') + '</p>');
   const cores = Array.isArray(d.cpu?.cores) ? d.cpu.cores : [];
@@ -50,7 +52,7 @@ export function telemetryHTML(state, machine, now, origin = TERMINAL_ORIGIN) {
   h += panel('System health', row('Memory pressure', ['normal', 'warn', 'critical'].includes(d.mem?.pressure) ? d.mem.pressure : '—')
     + row('Swap', bytes(d.mem?.swap_used) + ' / ' + bytes(d.mem?.swap_total))
     + row('Load averages', Array.isArray(d.load) && d.load.length === 3 ? d.load.map(n => reading(n, '', 2)).join(' / ') : '—')
-    + row('Uptime', uptime(d.uptime_s)) + row('Battery', d.battery ? reading(d.battery.pct, '%', 0)
+    + row('Uptime', uptime(d.uptime_s)) + row('Battery', d.battery ? reading(percent(d.battery.pct), '%', 0)
       + (d.battery.charging === true ? ' · charging' : d.battery.charging === false ? ' · discharging' : '') : '—'), 'pg-health');
   return h + '</div>';
 }
@@ -77,7 +79,10 @@ export function mount(el, ctx = {}) {
     machine = button.dataset.machineTab; render();
   };
   el.addEventListener('click', click);
-  return { render(s) { state = s; render(); }, resize() { motion.redraw(); }, destroy() {
+  return { render(s, dirty) {
+    const first = state === null; state = s;
+    if (first || !(dirty instanceof Set) || ['machines', 'hosts', 'ui'].some(k => dirty.has(k))) render();
+  }, resize() { motion.redraw(); }, destroy() {
     motion.destroy(); el.removeEventListener('click', click); el.classList.remove('pg-telemetry'); el.innerHTML = '';
   } };
 }

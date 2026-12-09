@@ -485,8 +485,8 @@ const OFF = 'Event feed not enabled yet: showing 15-second snapshots';
 // Records from /live.json and the collector flag do not come from the event feed, so they survive.
 // The hub identity and host mapping go too: the next /snapshot brings them back.
 function onReset(state) {
-  const { machines, presenceMachines, network, source, updated, liveAt, collector, notice } = state;
-  return { ...initial(), machines, presenceMachines, network, source, updated, liveAt, collector, notice };
+  const { machines, presenceMachines, network, tailnetHistory, source, updated, liveAt, collector, notice } = state;
+  return { ...initial(), machines, presenceMachines, network, tailnetHistory, source, updated, liveAt, collector, notice };
 }
 
 function reduceAction(state, action, deps) {

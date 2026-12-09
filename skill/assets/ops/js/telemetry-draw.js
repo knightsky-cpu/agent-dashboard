@@ -74,17 +74,30 @@ export function sceneSVG(model, mode = 'both') {
       + '<polygon class="tn-block-top" points="0,-33 30,-18 0,-3 -30,-18" fill="' + color + '"/>'
       + '<path class="tn-block-stripes" d="M-25 -10L-4 1M-25 -3L-4 8M-25 4L-4 15" stroke="' + color + '"/></g>';
   }
-  const label = (x, y, name, caption, cls = '') => '<div class="tn-label ' + cls + '" data-label-x="' + f(x * 100)
-    + '" data-label-y="' + f(y * 100) + '"><b>' + esc(name) + '</b><span>' + esc(caption) + '</span></div>';
+  const label = (x, y, name, caption, cls = '', edge = 20) => '<div class="tn-label ' + cls + '" data-label-x="' + (x * 100)
+    + '" data-label-y="' + (y * 100) + '" data-label-edge="' + edge + '"><b>' + esc(name) + '</b><span>' + esc(caption) + '</span></div>';
   h += '</svg>' + label(.5, .5, 'ROUTER', reading(model.routerMs, ' ms'));
   for (const n of nodes) h += label(n.x, n.y, n.name || n.id,
     n.peer?.online === false ? 'offline' : n.path === 'relay' ? n.peer.relay || 'relay' : n.path === 'direct' ? 'direct' : 'no path',
-    n.y < .5 ? 'tn-label-above' : '');
+    n.y < .5 ? 'tn-label-above' : '', n.y < .5 ? -33 : 23);
   return h + '</div>';
 }
 export function positionSceneLabels(root) {
   // CSSOM keeps generated markup free of inline styles under the page's CSP.
   for (const label of root.querySelectorAll('.tn-label')) {
+    const wrap = label.closest('.tn-scene-wrap'), box = wrap?.getBoundingClientRect();
+    const scene = wrap?.querySelector('.tn-scene')?.getBoundingClientRect();
+    if (box && scene?.width && scene?.height) {
+      // Project the block edge through the same xMidYMid meet transform as the SVG.
+      // Keep only the small text clearance in CSS pixels as the scene shrinks.
+      const scale = Math.min(scene.width / 800, scene.height / 420);
+      const x = Number(label.getAttribute('data-label-x')) / 100 * 800;
+      const y = Number(label.getAttribute('data-label-y')) / 100 * 420;
+      const edge = Number(label.getAttribute('data-label-edge'));
+      label.style.setProperty('left', f(scene.left - box.left + (scene.width - 800 * scale) / 2 + x * scale) + 'px');
+      label.style.setProperty('top', f(scene.top - box.top + (scene.height - 420 * scale) / 2 + (y + edge) * scale + (edge < 0 ? -6 : 6)) + 'px');
+      continue;
+    }
     label.style.setProperty('left', Number(label.getAttribute('data-label-x')) + '%');
     label.style.setProperty('top', Number(label.getAttribute('data-label-y')) + '%');
   }
@@ -147,7 +160,7 @@ export function drawWave(ctx, width, height, data, time, reduced) {
     if (!(number(data?.[key]) > 0)) continue;
     ctx.fillStyle = color;
     for (let row = 0; row < 7; row++) for (let i = 0; i < 44; i++) {
-      const x = ((i / 44 + time * .035 * direction + 2) % 1) * width;
+      const x = (((i / 44 + time * .035 * direction) % 1 + 1) % 1) * width;
       const y = height / 2 + Math.sin(x / width * Math.PI * 4 + time * direction) * (10 + row * 2) + (row - 3) * 6;
       ctx.globalAlpha = .15 + row / 14; ctx.beginPath(); ctx.arc(x, y, 1.1, 0, Math.PI * 2); ctx.fill();
     }

@@ -5,6 +5,11 @@ import { panel, row } from './telemetry.js';
 import { sceneSVG, sceneWells, positionSceneLabels, ribbonSVG, animateScene, createMotion, canvasSize, drawFabric } from './telemetry-draw.js';
 const modes = ['lan', 'tailnet', 'both'];
 const bool = value => value === true ? 'yes' : value === false ? 'no' : '—';
+const lastSeen = seconds => {
+  if (number(seconds) === null) return '—';
+  const date = new Date(seconds * 1000);
+  return Number.isFinite(date.getTime()) ? date.toISOString().split('T')[1].slice(0, 8) + ' UTC' : '—';
+};
 function trafficSVG(nodes) {
   const max = Math.max(1, ...nodes.flatMap(n => [number(n.peer?.rx_bps) || 0, number(n.peer?.tx_bps) || 0]));
   const width = Math.max(320, nodes.length * 95 + 40);
@@ -27,7 +32,7 @@ function peerHTML(n) {
   return '<article class="tn-peer"><div class="tn-peer-title"><b>' + esc(n.name || n.id) + '</b><span class="tn-path ' + n.path + '">'
     + esc(!p ? 'unknown' : p.online === false ? 'offline' : n.path === 'relay' ? p.relay || 'relay' : n.path) + '</span></div>'
     + row('Latency', reading(p?.ms, ' ms')) + row('↓ / ↑', rate(p?.rx_bps) + ' / ' + rate(p?.tx_bps))
-    + row('Last seen', number(p?.last_seen) === null ? '—' : new Date(p.last_seen * 1000).toISOString().slice(11, 19) + ' UTC')
+    + row('Last seen', lastSeen(p?.last_seen))
     + row('Key expiry', number(p?.key_expiry_days) === null ? '—' : p.key_expiry_days + ' days') + row('Version', p?.version || '—') + '</article>';
 }
 export function networkHTML(state, mode = 'both', now = Date.now()) {
@@ -53,7 +58,7 @@ export function networkHTML(state, mode = 'both', now = Date.now()) {
   const health = row('Funnel off', t?.funnel_off === false ? 'Funnel is on' : bool(t?.funnel_off))
     + row('Tailnet only', t?.serve_tailnet_only === false ? 'Not tailnet only' : bool(t?.serve_tailnet_only))
     + row('UDP', bool(t?.netcheck?.udp)) + row('NAT', t?.netcheck?.nat || '—')
-    + (t?.netcheck?.relays || []).map(r => row(r.label, reading(r.ms, ' ms'))).join('')
+    + (Array.isArray(t?.netcheck?.relays) ? t.netcheck.relays : []).filter(r => r && typeof r === 'object').map(r => row(r.label, reading(r.ms, ' ms'))).join('')
     + (warnings.length ? '<ul class="tn-warnings">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '<p class="pg-sub">'
       + (n.available ? 'No reported health warnings' : 'Health unavailable') + '</p>');
   h += panel('Tailnet health', health, 'tn-health' + (t?.funnel_off === false || t?.serve_tailnet_only === false || warnings.length ? ' pg-warn' : ''));
@@ -83,7 +88,10 @@ export function mount(el, ctx = {}) {
   // only repositions the static wells, without introducing ripples or particles.
   const redraw = () => motion.redraw();
   win?.addEventListener?.('scroll', redraw, { passive: true });
-  return { render(s) { state = s; render(); }, resize: redraw, destroy() {
+  return { render(s, dirty) {
+    const first = state === null; state = s;
+    if (first || !(dirty instanceof Set) || ['machines', 'hosts', 'ui'].some(k => dirty.has(k))) render();
+  }, resize() { positionSceneLabels(el); redraw(); }, destroy() {
     motion.destroy(); win?.removeEventListener?.('scroll', redraw); el.removeEventListener('click', click); el.classList.remove('pg-network'); el.innerHTML = '';
   } };
 }

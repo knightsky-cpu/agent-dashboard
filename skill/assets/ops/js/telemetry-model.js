@@ -7,7 +7,7 @@ const ratio = (used, total) => number(used) !== null && number(total) > 0 && use
 const sum = (a, b) => number(a) !== null && number(b) !== null ? a + b : null;
 export const median = values => {
   const a = values.filter(v => number(v) !== null).sort((a, b) => a - b), i = Math.floor(a.length / 2);
-  return !a.length ? null : a.length % 2 ? a[i] : (a[i - 1] + a[i]) / 2;
+  return !a.length ? null : a.length % 2 ? a[i] : a[i - 1] + (a[i] - a[i - 1]) / 2;
 };
 export function seriesFor(state, machine) {
   const host = own(state?.hosts, machine)?.hostId;
@@ -36,14 +36,14 @@ export function networkModel(state, now) {
   const machines = [...(state?.machines || []), ...(state?.presenceMachines || [])];
   const peers = available ? tailnet.peers : [];
   const nodes = machines.map(m => {
-    const peer = peers.find(p => p.machine === m.id) || null, telemetry = telemetryModel(state, m.id, now);
+    const peer = peers.find(p => p?.machine === m.id) || null, telemetry = telemetryModel(state, m.id, now);
     const gateway = telemetry.stale ? null : number(telemetry.data.gw_ms);
     return { ...m, peer, gateway, lan: gateway !== null && peer?.path === 'direct',
       path: ['direct', 'relay'].includes(peer?.path) ? peer.path : 'none' };
   });
   const history = (state?.tailnetHistory || []).filter(e => e.at >= now / 1000 - 60 && e.at <= now / 1000);
   const latency = nodes.map(m => ({ id: m.id, label: m.name || m.id, unit: 'ms',
-    points: history.map(h => ({ ts: h.at, value: number(h.peers?.find(p => p.machine === m.id)?.ms) })) }));
+    points: history.map(h => ({ ts: h.at, value: number((Array.isArray(h.peers) ? h.peers : []).find(p => p?.machine === m.id)?.ms) })) }));
   const latencyMax = Math.max(1, ...latency.flatMap(l => l.points.map(p => p.value ?? 0)));
   for (const lane of latency) lane.max = latencyMax;
   const changes = latency.flatMap(l => l.points.slice(1).flatMap((p, i) => p.value !== null && l.points[i].value !== null
@@ -61,7 +61,7 @@ export function networkModel(state, now) {
 export function bytes(value) {
   if (number(value) === null) return '—';
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  const i = value > 0 ? Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024))) : 0;
+  const i = value > 0 ? Math.max(0, Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024)))) : 0;
   return (value / 1024 ** i).toFixed(i ? 1 : 0) + ' ' + units[i];
 }
 export const rate = value => number(value) === null ? '—' : bytes(value) + '/s';

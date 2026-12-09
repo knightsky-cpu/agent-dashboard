@@ -57,7 +57,7 @@ test('PG1 motion caps drawing at 5 fps, stops hidden/reduced, resumes and tears 
   const tick = () => { const [key, t] = [...timers][0]; timers.delete(key); now += t.ms; t.fn(); };
   tick(); assert.equal(count, 2);
   doc.hidden = true; fire(doc, 'visibilitychange'); assert.equal(timers.size, 0);
-  motion.redraw(); assert.equal(count, 2);
+  now += 250; motion.redraw(); assert.equal(count, 2); assert.equal(timers.size, 0);
   doc.hidden = false; now += 1000; fire(doc, 'visibilitychange'); assert.equal(count, 3);
   rm = true; tick(); assert.equal(timers.size, 0);
   motion.destroy(); assert.equal(timers.size, 0);
