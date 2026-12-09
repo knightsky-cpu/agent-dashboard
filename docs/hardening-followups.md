@@ -384,3 +384,13 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
   - F3: FC2d made `ClaudeHooks._drain` rewind only on `OSError`, so `RuntimeError("spool damaged")` skips unwritten inbox lines; rewind on every failure to write the spool, skip only privacy or validity refusals.
 - **Review 200 minor findings:** F4 the "hidden" branch placeholder is not itself checked against user names; F5 Turkish dotted capital I and other invisible format characters outside the five-codepoint list; F6 surviving mutant M23 (version filtered before slicing); F7 surviving mutants M13 and M14 (two-letter TLD boundary, leading-dot offset in `_has_email`); F8 non-string dictionary keys, `inbox_refused` unvalidated in state, `_command_target` edge.
 - **Review 199 and 197 minor findings not closed by FC2b to FC2d:** cross-script lookalikes (out of scope by design); review 197 F8 nits (`_privacy_data` tuple branch, empty user name, parent tool inheritance, makedirs intermediate modes under umask 0).
+
+## Collector review 200 fixes and the 10 s vitals feed, FC2e (`skill/scripts/collector.py`; full bar)
+
+- **Review 202 (agy), PASS on a008a35.** Closes review 200 F1-F3 (format characters stripped before NFKC, the second filter pass never crashes, every spool write failure rewinds the inbox) and F4, F5, F8; vitals default 10 s (owner decision: drop the Telemetry view, keep a slower feed).
+- **FC2e-F1 (test gap):** the two-letter TLD boundary in `_has_email` (review 200 M13) is untested; the builder's fixture rule allowed only `example.invalid`. Use a non-delegated two-letter TLD such as `example.xx`.
+- **FC2e-F2 (test gap):** surviving mutants M03, M04, M29 on the Unicode normalisation controls in `_privacy_comparison` and `_private_string_safe`.
+- **FC2e-F3 (pre-existing):** a direct `Spool.emit(kind, non_dict)` raises `AttributeError` instead of `EventRefused` on 22 of 25 kinds (internal callers always pass dicts).
+- **FC2e-F4 (scope):** invisible Default_Ignorable characters outside category Cf (for example U+034F) and Cc controls are not stripped before comparison; deliberate obfuscation only.
+- **FC2e-F5 (test gap):** surviving mutants M26, M10, M22.
+- **FC2e-F6 (nits):** a dual write-and-save failure window at the pre-emit checkpoint; `host.sample` integers over 20 digits; a Pass-2 comment.
