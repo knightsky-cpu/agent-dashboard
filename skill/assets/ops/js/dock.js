@@ -17,10 +17,10 @@ import { selectGraph } from './graph-live.js';
 
 export const PULSE_LIFE = 1100; // ms an observed pulse ring animates
 export const STILL_LIFE = 1300; // ms a reduced-motion still highlight stays
-export const NO_FLIGHT = 'hand-offs in flight: n/a until P2';
+export const NO_FLIGHT = 'hand-offs in flight: 0';
 export const SUB = Object.freeze({
   holo: 'free-floating machine clouds · stage ↕ · observed idle time ↔ · size = CPU · glow = status',
-  ring: 'every agent on a ring of machine arcs · routes arrive with P2',
+  ring: 'every agent on a ring of machine arcs · hand-off, subagent and message traces',
 });
 
 const own = (o, k) => (o !== null && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
@@ -142,7 +142,11 @@ export function headerCounts(state) {
 
 export function summary(mode, state, c, links = false) {
   return (mode === 'ring' ? 'Ring' : 'Holo') + ' view, ' + (state === 'max' ? 'maximised' : state) + ': ' + c.busy + ' busy, '
-    + c.waiting + ' waiting. ' + (links ? 'Observed delegate and message links in the retained history window.' : 'Routes and hand-offs between agents arrive with P2.');
+    + c.waiting + ' waiting. ' + (links ? 'Observed delegate and message links in the retained history window.' : 'Observed hand-off, subagent and message traces; retained history window only.');
+}
+
+export function flightCount(state, selection, now, reduced = false) {
+  return travellingTraces(state, selection || selectGraph(state, now), now, reduced).filter(t => t.type === 'handoff').length;
 }
 
 // The header's "last event": the newest run-log entry, or the empty and collector-off texts.
@@ -214,18 +218,18 @@ export function newPulses(state, seen, now) {
 const HOLO_ICON = '<svg viewBox="0 0 18 14" aria-hidden="true"><path d="M3 10 9 2 15 10 3 10 9 13 15 10M9 2v11" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="9" cy="7" r="2" fill="currentColor"/></svg>';
 const RING_ICON = '<svg viewBox="-8 -7 16 14" aria-hidden="true"><circle r="5.9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-dasharray="6.6 2.6"/><path d="M-4.1 -2.6Q0 0 3.4 3.4M-4.6 2.2Q0 0 4.4 -2.4" fill="none" stroke="currentColor" stroke-width=".9"/></svg>';
 const FOOT_RING = '<span><i class="k-arc"></i>machine arc</span><span><b class="pr"></b>pulse = 1 observed event</span>'
-  + '<span><i class="k-inf"></i>≈ inferred, not in records</span><span>no chords until P2</span>';
+  + '<span><i class="k-inf"></i>≈ inferred, not in records</span><span>hand-off, subagent and message traces</span>';
 const DESC = 'One mission graph in two views. Holo: free-floating machine clouds; height is role or kind, '
   + 'distance is time since observed activity, size is CPU or a no-sample floor, and glow is status. '
   + 'Observed events send comets from the machine core; event-order ribbons are not messages. '
-  + 'Ring: every agent on a ring of machine arcs. Routes between agents arrive with P2. '
+  + 'Ring: every agent on a ring of machine arcs. Observed hand-off, subagent and message traces. '
   + 'Enter opens an agent card or inspector. Keys: H Holo (T alias), R ring, ';
 
 export function mount(el, ctx) {
   const doc = el.ownerDocument, win = doc.defaultView, html = doc.documentElement;
   const esc = ctx.esc || escape;
   const fill = ctx.view === 'graph' || !!(ctx.opts && ctx.opts.fill);
-  const description = links => (links ? DESC.replace('Routes between agents arrive with P2.',
+  const description = links => (links ? DESC.replace('Observed hand-off, subagent and message traces.',
     'Observed delegate links (cyan) and message hand-offs (amber). Retained history window only; starts outside it are not drawn.') : DESC)
     + (fill ? 'F maximise, ' : 'G collapse, F maximise, ') + 'L shows or hides the legends, Escape back.';
   el.classList.add('dock');
@@ -241,7 +245,8 @@ export function mount(el, ctx) {
     + '<button type="button" role="radio" data-mode="holo" aria-keyshortcuts="H T" aria-checked="true" tabindex="0" title="Holo Space (H; T alias)">' + HOLO_ICON + '<span class="t">Holo</span><kbd>H</kbd></button>'
     + '<button type="button" role="radio" data-mode="ring" aria-checked="false" tabindex="-1" title="Signal ring (R)">' + RING_ICON + '<span class="t">Ring</span><kbd>R</kbd></button></div>'
     + '<div class="dk-cts" aria-hidden="true" title="' + esc(NO_FLIGHT) + '"><span data-k="bsy" title="busy agents"><b>0</b>busy</span>'
-    + '<span data-k="wai" title="waiting agents"><b>0</b>wait<i class="lf">ing</i></span></div>'
+    + '<span data-k="wai" title="waiting agents"><b>0</b>wait<i class="lf">ing</i></span>'
+    + '<span data-k="flight" title="hand-offs in flight"><b>0</b>hand-offs in flight</span></div>'
     + '<span class="dk-last" aria-hidden="true"></span>'
     + '<span class="vh dk-sum"></span>'
     + '<div class="dk-bts">'
@@ -252,7 +257,7 @@ export function mount(el, ctx) {
     + '<div class="dk-body" id="dkBody"><p class="dk-note" role="status" hidden></p>'
     + '<div class="dk-view" data-v="holo"></div><div class="dk-view" data-v="ring" hidden></div></div>'
     + '<div class="dk-ft">'
-    + '<span class="dk-key" data-for="holo" role="note" aria-label="Holo view key"><span>↕ stage · ↔ observed idle time · size CPU · ≈ inferred · no links until P2</span></span>'
+    + '<span class="dk-key" data-for="holo" role="note" aria-label="Holo view key"><span>↕ stage · ↔ observed idle time · size CPU · ≈ inferred · hand-off, subagent and message traces</span></span>'
     + '<span class="dk-key" data-for="ring" role="note" aria-label="Ring view key">' + FOOT_RING + '</span>'
     + '<button type="button" class="lgb dk-lgc" aria-keyshortcuts="L" title="Show the legends (L)"><span class="lgb-c"><span class="ic" aria-hidden="true">▸</span>Legend<kbd aria-hidden="true">L</kbd></span></button>'
     + '<span class="dk-keys" aria-hidden="true"><kbd>H</kbd>Holo <kbd>R</kbd>ring ' + (fill ? '<kbd>F</kbd>max ' : '<kbd>G</kbd>hide <kbd>F</kbd>max ')
@@ -268,7 +273,7 @@ export function mount(el, ctx) {
 
   let model = graphModel({}), last = null, fx = [], seen = 0, size = null, applied = '', dragH = 0, drag = null, swipe = null;
   let inerted = [], blinkT = 0, stillT = 0, hdrH = -1, unlock = null;
-  let graphTimer = 0;
+  let graphTimer = 0, flightTimer = 0;
   const modeFocus = new Map();
   const timers = new Set();
   const later = (fn, ms) => { const t = win.setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
@@ -399,11 +404,21 @@ export function mount(el, ctx) {
     R.sub.textContent = SUB[mode()] + (links ? ' · observed links' : '');
     if (links && mode() === 'ring') R.sub.textContent = 'every agent on a ring of machine arcs · observed links';
     R.sum.textContent = summary(mode(), state(), c, links);
-    if (q('.dk-cts')) q('.dk-cts').title = links ? 'Observed links in the retained history window' : NO_FLIGHT;
+    const flights = flightCount(st, model.selection, now(), rm());
+    if (q('.dk-cts')) q('.dk-cts').title = 'hand-offs in flight: ' + flights;
+    if (q('[data-k="flight"] b')) q('[data-k="flight"] b').textContent = String(flights);
+    cancel(flightTimer); flightTimer = 0;
+    if (flights) {
+      const end = Math.min(...list(st?.pulses).filter(p => p.kind === 'handoff' && Number.isFinite(p.at))
+        .map(p => p.at + (rm() ? STILL_LIFE : 1250)).filter(t => t > now()));
+      if (Number.isFinite(end)) flightTimer = later(() => {
+        flightTimer = 0; if (last) render(last, new Set(['pulses']));
+      }, Math.max(1, end - now()));
+    }
     if (q('[id="dkDesc"]')) q('[id="dkDesc"]').textContent = description(links);
     const holoKey = q('[data-for="holo"]'), ringKey = q('[data-for="ring"]');
-    if (holoKey) holoKey.textContent = links ? '↕ stage · ↔ observed idle time · size CPU · ≈ inferred · delegate cyan · message amber · retained history only' : '↕ stage · ↔ observed idle time · size CPU · ≈ inferred · no links until P2';
-    if (ringKey) ringKey.innerHTML = links ? FOOT_RING.replace('no chords until P2', 'observed delegate and message chords · retained history only') : FOOT_RING;
+    if (holoKey) holoKey.textContent = links ? '↕ stage · ↔ observed idle time · size CPU · ≈ inferred · delegate cyan · message amber · hand-off traces · retained history only' : '↕ stage · ↔ observed idle time · size CPU · ≈ inferred · hand-off, subagent and message traces';
+    if (ringKey) ringKey.innerHTML = links ? FOOT_RING.replace('hand-off, subagent and message traces', 'observed delegate and message chords · hand-off traces · retained history only') : FOOT_RING;
     const off = st && st.collector === false;
     R.note.hidden = !off; R.note.textContent = off ? str(st.notice) || emptyText.collectorOff : '';
     const legend = ui().legend !== false;

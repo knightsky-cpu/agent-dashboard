@@ -260,12 +260,12 @@ test('legendHTML: provenance group explains solid, outlined and dashed ≈', () 
 
 const ix = (s, ref) => inspectorHTML(s, ref, { esc, hex, now: NOW });
 
-test('inspector: agent shows machine, provenance badge with explanation and P2 note for links', () => {
+test('inspector: agent shows machine, provenance badge with explanation and retained-history note for links', () => {
   const html = ix(full(), { type: 'agent', machine: 'alpha', name: 'Coordinator' });
   assert.match(html, /<h2>Coordinator<\/h2>/);
   assert.match(html, /Alpha/);
   assert.match(html, /Seen directly|From the coordinator records|Guessed by a heuristic/);
-  assert.match(html, /Links arrive with P2/);
+  assert.match(html, /No observed links in this history window/);
   assert.doesNotMatch(html, /example-host/);
 });
 

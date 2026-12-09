@@ -18,7 +18,7 @@ const list = v => (Array.isArray(v) ? v : []);
 const str = v => (v === undefined || v === null ? '' : String(v));
 const aid = (machine, name) => str(machine) + '|agent|' + str(name); // dock.js agentId for a record
 
-export const TALKERS = 'No traffic until P2';
+export const TALKERS = 'Observed hand-off, subagent and message traces; no retained delegate or message links';
 
 export const ringInput = model => model.machines.map(m => ({ id: m.id, ids: m.ids.slice() }));
 
@@ -119,7 +119,7 @@ export const KEY_RING = '<div class="sgk">'
   + kRow('<path d="M12 2H22L17 11Z" fill="#ffd21f"/>', 'amber notch: waiting')
   + kRow('<circle cx="17" cy="7" r="5.5" fill="none" stroke="#00e5ff" stroke-width="1.3"/><circle cx="17" cy="7" r="2.2" fill="#00e5ff"/>', 'ring or arc pulse: one observed event on that agent or machine')
   + kRow('<path d="M3 13A15 15 0 0 1 31 13" fill="none" stroke="#8d96bf" stroke-width="2" stroke-dasharray="2 3" opacity=".6"/>', 'dashed, dimmed arc: the host is stale; it never pulses')
-  + kRow('<path d="M2 7H32" stroke="#3a4268" stroke-width="1" stroke-dasharray="1 3"/>', 'no chords until P2: routes between agents are not recorded yet')
+  + kRow('<path d="M2 7H32" stroke="#3a4268" stroke-width="1" stroke-dasharray="1 3"/>', 'hand-off, subagent and message traces; retained history window only')
   + '</div>';
 
 const lgBtn = (hide) => '<button type="button" class="lgb' + (hide ? '' : ' show') + '" data-lg="' + (hide ? 'hide' : 'show') + '" aria-keyshortcuts="L" title="'
@@ -450,7 +450,7 @@ export function mount(el, ctx) {
     if (core.innerHTML !== ro) { core.innerHTML = ro; if (G) G.hub = Math.min(G.Rc * 0.7, Math.max(core.offsetWidth, core.offsetHeight) / 2 + 8 * G.u); }
     const links = !!model.edges?.length;
     const key = q('.sgk');
-    const keyHTML = (links ? KEY_RING.replace('no chords until P2: routes between agents are not recorded yet', 'observed delegate (cyan) and message (amber) chords; retained history window only') : KEY_RING).replace(/^<div class="sgk">|<\/div>$/g, '');
+    const keyHTML = (links ? KEY_RING.replace('hand-off, subagent and message traces; retained history window only', 'observed delegate (cyan) and message (amber) chords; hand-off traces; retained history window only') : KEY_RING).replace(/^<div class="sgk">|<\/div>$/g, '');
     if (key && key.innerHTML !== keyHTML) key.innerHTML = keyHTML;
     q('[data-link-note]').textContent = (links ? 'Observed hand-offs only; no message content. Links leave with their start event in the retained history window.' : TALKERS)
       + ' Older state is outside the history window.';

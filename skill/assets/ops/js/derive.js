@@ -1,6 +1,7 @@
 import { LIVE_MS } from './feed.js';
 import { hookMachines } from './store.js';
 import { matchProcs } from './match.js';
+import { contexts as accountContexts } from './accounts-model.js';
 // Pure selectors for the Option D page (contract §4). No DOM.
 // Agents come from the store shape, state.machines[{id, agents[], unrecorded[]}], where
 // unrecorded entries are the "not in records" nodes; or, flat, state.agents[{status, machine, notInRecords?}].
@@ -9,7 +10,7 @@ import { matchProcs } from './match.js';
 // (ts is the host clock, ts_ingest the hub's; P1 §3 and §7).
 export const emptyText = Object.freeze({
   events: 'No recent events',
-  p2: 'not available until P2',
+  p2: 'not reported',
   collectorOff: `Event feed not enabled yet: showing ${LIVE_MS / 1000}-second snapshots`,
   noCodex: 'No Codex sessions yet',
 });
@@ -124,8 +125,6 @@ export function tokens(state) {
   ];
 }
 
-const naCtx = (harness) => ({ harness, session: null, machine: null, pct: null, text: emptyText.p2 });
-
 // Codex context % is derived (newest turn's input / context window), so it always carries "≈ ".
 // P1 input_tokens is the cumulative session total and would read 100% after a few turns, so only
 // last_input_tokens is used; a session without it gets no row.
@@ -137,5 +136,7 @@ export function contexts(state) {
     rows.push({ harness: 'codex', session: s.id, machine: s.machine, pct, text: '≈ ' + pct + '%' });
   }
   rows.sort((a, b) => b.pct - a.pct || (a.session < b.session ? -1 : a.session > b.session ? 1 : 0));
-  return [...rows, naCtx('claude'), naCtx('agy')];
+  return [...rows, ...accountContexts(state).filter(r => r.provider !== 'codex').map(r => ({
+    harness: r.provider, session: r.session, machine: r.machine, pct: r.percent, text: r.text, estimate: r.estimate,
+  }))];
 }

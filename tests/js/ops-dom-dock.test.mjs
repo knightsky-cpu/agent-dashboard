@@ -210,13 +210,13 @@ test('headerCounts: busy and waiting only (no held, no in-flight in P1)', () => 
   assert.equal(c.waiting, graphModel(snap()).agents.filter(a => a.status === 'wait').length);
   assert.ok(c.busy >= 5);
   assert.deepEqual(headerCounts(undefined), { busy: 0, waiting: 0 });
-  assert.match(NO_FLIGHT, /n\/a until P2/);
+  assert.equal(NO_FLIGHT, 'hand-offs in flight: 0');
 });
 
-test('summary: a sentence for screen readers, naming the view and the state, honest about P2', () => {
+test('summary: a sentence for screen readers, naming the view and the state, describing observed traces', () => {
   const t = summary('ring', 'max', { busy: 3, waiting: 1 });
   assert.match(t, /^Ring view, maximised: 3 busy, 1 waiting\./);
-  assert.match(t, /P2/);
+  assert.match(t, /hand-off, subagent and message traces/);
   assert.match(summary('holo', 'collapsed', { busy: 0, waiting: 0 }), /^Holo view, collapsed: 0 busy, 0 waiting\./);
   assert.ok(SUB.holo && SUB.ring);
   assert.doesNotMatch(SUB.ring, /every declared route is a chord/);
@@ -370,9 +370,9 @@ test('ring: activity levels come only from observed pulses joined to an agent, l
 });
 
 test('ring: the key and the talkers are honest about P1', () => {
-  assert.equal(TALKERS, 'No traffic until P2');
+  assert.match(TALKERS, /hand-off, subagent and message traces/);
   assert.match(KEY_RING, /≈ inferred, not in records/);
-  assert.match(KEY_RING, /P2/);
+  assert.match(KEY_RING, /hand-off, subagent and message traces/);
   assert.doesNotMatch(KEY_RING, /bead|hand-off, message or approval/);
 });
 

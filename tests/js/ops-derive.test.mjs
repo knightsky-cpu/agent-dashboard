@@ -52,7 +52,7 @@ test('rate ignores heartbeat and host.sample even if a caller passes them', () =
 
 test('emptyText holds the contract strings and is frozen', () => {
   assert.equal(emptyText.events, 'No recent events');
-  assert.equal(emptyText.p2, 'not available until P2');
+  assert.equal(emptyText.p2, 'not reported');
   assert.equal(emptyText.collectorOff, 'Event feed not enabled yet: showing 5-second snapshots');
   assert.equal(emptyText.noCodex, 'No Codex sessions yet');
   assert.ok(Object.isFrozen(emptyText));
@@ -65,13 +65,13 @@ const cx = (id, total, input, ctx, machine = 'alpha') =>
     usage: { total_tokens: total, input_tokens: 10 * (input || 0) + 999999, last_input_tokens: input, context_window: ctx } });
 const sessions = (...xs) => Object.fromEntries(xs.map((x) => [x.host + '|' + x.sessionId, x]));
 
-test('tokens: Claude and agy are not available until P2; Codex sums the latest total per session', () => {
+test('tokens: Claude and agy are not reported; Codex sums the latest total per session', () => {
   const s = sessions(cx('s-1', 1200, 1000, 200000), cx('s-2', 800, 600, 100000, 'bravo'),
     { host: 'alpha', harness: 'codex', sessionId: 's-3', usage: null }, { host: 'alpha', harness: 'claude', sessionId: 's-4', usage: null });
   assert.deepEqual(tokens({ sessions: s }), [
-    { harness: 'claude', label: 'Claude', total: null, sessions: null, note: 'not available until P2' },
+    { harness: 'claude', label: 'Claude', total: null, sessions: null, note: 'not reported' },
     { harness: 'codex', label: 'Codex', total: 2000, sessions: 2, note: null },
-    { harness: 'agy', label: 'agy', total: null, sessions: null, note: 'not available until P2' },
+    { harness: 'agy', label: 'agy', total: null, sessions: null, note: 'not reported' },
   ]);
 });
 
@@ -85,8 +85,8 @@ test('contexts: Codex % is last_input_tokens over context window, prefixed with 
   assert.deepEqual(contexts({ sessions: s }), [
     { harness: 'codex', session: 's-2', machine: 'bravo', pct: 60, text: '≈ 60%' },
     { harness: 'codex', session: 's-1', machine: 'alpha', pct: 1, text: '≈ 1%' },
-    { harness: 'claude', session: null, machine: null, pct: null, text: 'not available until P2' },
-    { harness: 'agy', session: null, machine: null, pct: null, text: 'not available until P2' },
+    { harness: 'claude', session: null, machine: null, pct: null, text: 'No Claude context reading yet', estimate: false },
+    { harness: 'agy', session: null, machine: null, pct: null, text: 'agy does not report context', estimate: false },
   ]);
 });
 

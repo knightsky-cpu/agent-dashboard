@@ -152,12 +152,12 @@ test('dispatch: one block per agent, status classes, unrecorded dashed, colours 
 
 // ---------- tokens and context ----------
 
-test('tokens: Codex total with ≈, Claude and agy not available until P2', () => {
+test('tokens: Codex total with ≈, Claude and agy not reported', () => {
   const html = tokensHTML(full());
   // The newest token.usage total of the one Codex session (id 43: 277000; totals are not summed across events).
   assert.match(html, /data-hn="codex"[^]*?≈ 277\.0k/);
-  assert.match(html, /data-hn="claude"[^]*?not available until P2/);
-  assert.match(html, /data-hn="agy"[^]*?not available until P2/);
+  assert.match(html, /data-hn="claude"[^]*?not reported/);
+  assert.match(html, /data-hn="agy"[^]*?not reported/);
   assert.match(tokensHTML(live()), /No Codex sessions yet/);
   assert.equal(fmtTokens(950), '950');
   assert.equal(fmtTokens(48000), '48.0k');
@@ -173,8 +173,8 @@ test('context: Codex rows carry ≈ and a dashed gauge; no session ids rendered'
   assert.match(html, /class="cr dsh"/);
   assert.match(html, /Charlie/);
   assert.doesNotMatch(html, /cccccccc-0000/);
-  assert.match(html, /Claude[^]*?not available until P2/);
-  assert.match(html, /agy[^]*?not available until P2/);
+  assert.match(html, /Claude[^]*?No Claude context reading yet/);
+  assert.match(html, /agy[^]*?agy does not report context/);
 });
 
 // ---------- shell and mount ----------

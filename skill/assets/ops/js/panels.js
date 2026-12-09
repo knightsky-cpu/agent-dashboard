@@ -142,7 +142,7 @@ export function fmtTokens(n) {
   return String(Math.round(n));
 }
 
-// Codex totals come from its session logs and carry "≈"; Claude and agy wait for P2.
+// Codex totals come from its session logs and carry "≈"; other harnesses report no token totals.
 export function tokensHTML(state) {
   return tokens(state).map(t => {
     const h = String(t.harness);
@@ -193,7 +193,7 @@ export function shellHTML(opts = {}) {
   if (only.has('dispatch')) parts.push('<section class="pn pn-disp" aria-label="Dispatch"><div class="ph"><span class="ttl">Dispatch</span>'
     + '<span>busy agents per machine</span></div><div data-part="disp"></div></section>');
   if (only.has('tokens')) parts.push('<section class="pn pn-tok" aria-label="Tokens and context"><div class="ph"><span class="ttl">Tokens &amp; context</span>'
-    + '<span>Codex only until P2</span></div><div data-part="tok"></div><div class="cxl" data-part="ctx"></div></section>');
+    + '<span>Codex tokens · Claude and Codex context</span></div><div data-part="tok"></div><div class="cxl" data-part="ctx"></div></section>');
   if (only.has('accounts')) parts.push('<section class="pn pn-acct" aria-label="Accounts"><div id="acctSlot" class="acct-slot" data-acct-panel></div></section>');
   // The wrapper is a size container: the grid falls back to the region's width when no data-tier is set.
   return '<div class="side-wrap"><div class="side' + (opts.compact ? ' compact' : '') + '">' + parts.join('') + '</div></div>';

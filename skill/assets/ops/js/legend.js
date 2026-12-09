@@ -20,7 +20,7 @@ export function legendHTML(state) {
     + '<span>only observed events animate</span></div>'
     + '<div class="grp"><b>Agent Activity</b><span>port nn = one agent\'s port on the activity line</span>'
     + '<span><span class="pk"></span>a lit port = one observed process or session event</span>'
-    + '<span>nothing travels between agents until P2 (no hand-off data yet)</span></div>'
+    + '<span>observed hand-off, subagent and message traces; retained history window only</span></div>'
     + '<div class="grp"><b>Machines</b><span>bars: cpu, gpu, memory from the latest sample</span>'
     + '<span class="lg-dim">dimmed with "stale since HH:MM": the host stopped reporting; it never animates</span>'
     + '<span><span class="brk"></span>break marker: a gap or a collector reset, never filled in</span></div>'
@@ -31,10 +31,10 @@ export function legendHTML(state) {
     + '<span>observed events send comets from the machine core; event-order ribbons are not messages between agents</span>'
     + '<span>drag to orbit; pinch or engaged wheel to zoom; right drag or two fingers to pan; double-tap or choose a machine to fly in; Reset view shows all</span></div>'
     + '<div class="grp" data-lg="ring"><b>Ring view · Signal matrix</b><span>ring = every agent in its machine\'s arc, port numbers outside</span>'
-    + '<span>an arc pulses once per observed event on that machine</span><span>no chords until P2: the records hold no routes yet</span></div>'
+    + '<span>an arc pulses once per observed event on that machine</span><span>hand-off traces and observed delegate and message chords</span></div>'
     + '</div>';
-  return links ? html.replace('nothing travels between agents until P2 (no hand-off data yet)', 'observed delegate links (cyan) and message hand-offs (amber); retained history window only')
-    .replace('no chords until P2: the records hold no routes yet', 'chords: observed delegate and message links') : html;
+  return links ? html.replace('observed hand-off, subagent and message traces; retained history window only', 'observed delegate links (cyan), message links (amber) and hand-off traces; retained history window only')
+    .replace('hand-off traces and observed delegate and message chords', 'chords: observed delegate and message links; hand-off traces') : html;
 }
 
 const tabHTML = shown => '<span class="lgb-c"><span class="ic" aria-hidden="true">' + (shown ? '▾' : '▸') + '</span><span class="t">'

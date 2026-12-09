@@ -112,7 +112,7 @@ test('P2c pure notes describe mapped drawn links and disclose the history bounda
   const unmapped = ev(seed(), { ...event(1, 'subagent.start', { agent_id: 'child-1' }), host_id: 'other-1' });
   assert.equal(unmapped.edges.length, 1);
   assert.equal(graphModel(unmapped).edges.length, 0);
-  assert.match(legendHTML(unmapped), /until P2/);
+  assert.match(legendHTML(unmapped), /hand-off, subagent and message traces/);
   assert.match(dispatchHTML(unmapped), /P1 records no hand-off/);
   const mapped = ev(seed(), event(1, 'subagent.start', { agent_id: 'child-1' }));
   assert.doesNotMatch(legendHTML(mapped), /until P2/);

@@ -146,7 +146,6 @@ const NOTES = Object.freeze({
   pending: 'Waiting for the first reading',
 });
 const DASH = '—';
-const NOT_YET = 'not available until P2';
 
 /** "under 1 min ago", "12 min ago", "1 h 30 min ago", "2 d ago". */
 function ago(ts, now) {
@@ -300,7 +299,7 @@ export function chip(cs) {
 /**
  * Context use per session. Codex: last_input_tokens (newest turn) / context_window, an estimate marked "≈",
  * newest first; a dash when last_input_tokens is absent (the cumulative input_tokens is never used).
- * Claude and agy: one row each, "not available until P2".
+ * Claude uses its newest status-line reading; only token-derived readings carry "≈".
  */
 export function contexts(state) {
   const rows = codexSessions(state).map((s) => {
@@ -315,8 +314,20 @@ export function contexts(state) {
       estimate: true,
     };
   });
-  for (const provider of ['claude', 'agy']) {
-    rows.push({ provider, machine: null, session: null, percent: null, text: NOT_YET, estimate: false });
+  const st = isObj(state) ? state : {};
+  const sessions = isObj(st.sessions) ? Object.values(st.sessions) : [];
+  const claude = sessions.filter(s => isObj(s) && s.harness === 'claude' && isObj(s.context)
+    && str(s.sessionId) && num(s.context.used_percent) !== null && s.context.used_percent >= 0 && s.context.used_percent <= 100)
+    .sort((a, b) => (num(b.contextTs) ?? -Infinity) - (num(a.contextTs) ?? -Infinity));
+  for (const s of claude) {
+    const machineId = str(s.machine) ?? str(s.host);
+    const record = machineId && Array.isArray(st.machines) ? st.machines.find(m => isObj(m) && m.id === machineId) : null;
+    const percent = s.context.used_percent, estimate = s.context.estimate === true;
+    rows.push({ provider: 'claude', machine: str(record && record.name) ?? machineId ?? UNKNOWN_MACHINE,
+      session: s.sessionId, percent, text: `${estimate ? '≈ ' : ''}${Math.round(percent)}%`, estimate });
   }
+  if (!claude.length) rows.push({ provider: 'claude', machine: null, session: null, percent: null,
+    text: 'No Claude context reading yet', estimate: false });
+  rows.push({ provider: 'agy', machine: null, session: null, percent: null, text: 'agy does not report context', estimate: false });
   return rows;
 }

@@ -75,7 +75,7 @@ const hookBlock = (c, a, deps) => hookLines(a, typeof deps?.now === 'function' ?
 const linksBlock = (c, state, m, a, group = 'agents') => {
   const drawn = drawnHookEdges(state), id = JSON.stringify([m.id, group, a.name]);
   const edges = drawn.filter(e => e.from === id || e.to === id);
-  return '<h4>Observed links</h4><div class="gl">' + (edges.length ? edges.map(e => c.e(e.type + ' · observed')).join('<br>') : (drawn.length ? 'No observed links for this identifier in the retained history window' : 'Links arrive with P2; no links in this history window')) + '. Older state is outside the history window.</div>';
+  return '<h4>Observed links</h4><div class="gl">' + (edges.length ? edges.map(e => c.e(e.type + ' · observed')).join('<br>') : (drawn.length ? 'No observed links for this identifier in the retained history window' : 'No observed links in this history window')) + '. Older state is outside the history window.</div>';
 };
 const head = (c, glyph, name, badge, cls) => '<div class="ih">' + glyph + '<h2>' + c.e(name) + '</h2>' + (badge || '')
   + '<button type="button" class="x" data-close aria-label="Close inspector">×</button></div>' + (cls ? '<div class="ik">' + cls + '</div>' : '');
@@ -102,8 +102,8 @@ function agentHTML(c, state, m, a, ref, deps) {
     + (a.desc ? c.row('Notes', c.e(a.desc)) : '')
     + c.row('Process', harness === 'person' ? 'none (a person)' : ps.length ? c.e(Math.round(cpu) + '% CPU · ' + MB(rss) + ' · ' + n + ' processes')
       : 'no matching process')
-    + c.row('Model', 'not available until P2') + c.row('Worktree', 'not available until P2')
-    + '<h4>Context window</h4><div class="gl">' + (harness === 'person' ? 'not applicable' : 'not available until P2') + '</div>'
+    + c.row('Model', 'not reported') + c.row('Worktree', 'See the worktree groups in Agent Activity')
+    + '<h4>Context window</h4><div class="gl">' + (harness === 'person' ? 'not applicable' : harness === 'agy' ? 'agy does not report context' : 'See Accounts: Context per session') + '</div>'
     + provBlock(c, basis.basis, basis.reason)
     + (a.hookOnly ? '' : '<div class="pvt">Record: reported, from the coordinator records.</div>')
     + linksBlock(c, state, m, a)

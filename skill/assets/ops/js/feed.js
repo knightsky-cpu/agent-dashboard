@@ -9,7 +9,7 @@
 export const SSE_KINDS = Object.freeze(['collector.start', 'heartbeat', 'host.sample', 'host.vitals', 'proc.start', 'proc.exit',
   'session.start', 'session.update', 'session.end', 'turn.start', 'turn.end', 'token.usage', 'compaction',
   'adapter.unsupported', 'gap', 'collector.reset', 'tool.start', 'tool.end', 'subagent.start', 'subagent.stop',
-  'message.send', 'approval.wait', 'task.create', 'task.done', 'turn.stop', 'handoff']);
+  'message.send', 'approval.wait', 'task.create', 'task.done', 'turn.stop', 'handoff', 'context.reading']);
 
 export const LIVE_MS = 5000;
 const OFF_RETRY_MS = 60000, PAGE = 1000;

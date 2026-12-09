@@ -402,7 +402,7 @@ test('chip: no weekly meter uses the first meter with a percent and its window',
 });
 
 // ---- slice 2 / align-accounts: contexts ----
-test('contexts: last_input_tokens / context_window with ≈, newest first; Claude and agy not available until P2', () => {
+test('contexts: last_input_tokens / context_window with ≈, newest first; Claude awaits a reading and agy reports no context', () => {
   const cx = contexts(fx('state-sessions.json'));
   assert.deepEqual(cx, [
     { provider: 'codex', machine: 'bravo', session: 's-b2', percent: null, text: '—', estimate: true },
@@ -410,8 +410,8 @@ test('contexts: last_input_tokens / context_window with ≈, newest first; Claud
     { provider: 'codex', machine: 'alpha', session: 's-a1', percent: 25, text: '≈ 25%', estimate: true },
     { provider: 'codex', machine: 'bravo', session: 's-b3', percent: null, text: '—', estimate: true },
     { provider: 'codex', machine: 'golf', session: 's-g1', percent: 10, text: '≈ 10%', estimate: true },
-    { provider: 'claude', machine: null, session: null, percent: null, text: 'not available until P2', estimate: false },
-    { provider: 'agy', machine: null, session: null, percent: null, text: 'not available until P2', estimate: false },
+    { provider: 'claude', machine: null, session: null, percent: null, text: 'No Claude context reading yet', estimate: false },
+    { provider: 'agy', machine: null, session: null, percent: null, text: 'agy does not report context', estimate: false },
   ]);
 });
 

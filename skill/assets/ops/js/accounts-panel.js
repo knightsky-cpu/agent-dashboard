@@ -129,7 +129,7 @@ function contextHtml(x) {
     return `<li class="acc-ctx">${meterHtml(m, head)}</li>`;
   }
   return `<li class="acc-ctx acc-ctx-na"><span class="acc-m-l">${esc(head)}</span>`
-    + `<span class="acc-m-v">${esc(str(x.text) || 'not available until P2')}</span></li>`;
+    + `<span class="acc-m-v">${esc(str(x.text) || 'not reported')}</span></li>`;
 }
 
 function safe(fn, fallback) {

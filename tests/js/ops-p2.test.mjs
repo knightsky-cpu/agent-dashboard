@@ -172,7 +172,7 @@ test('P2 Holo and Ring share only real edges; handoffs use sender and recipient,
   assert.equal(layoutHolo(history(seed(), events), NOW + 30).comets.length, 0);
   assert.match(legendHTML(s), /delegate/);
   assert.doesNotMatch(legendHTML(s), /until P2|no chords|No links/i);
-  assert.match(legendHTML(seed()), /until P2/);
+  assert.match(legendHTML(seed()), /hand-off, subagent and message traces/);
 });
 
 test('P2 session end closes every open wait in that session, including agents without a root hook', () => {

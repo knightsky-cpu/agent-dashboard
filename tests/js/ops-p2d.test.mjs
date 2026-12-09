@@ -46,7 +46,7 @@ test('P2d inspector ignores links on unmapped hosts', () => {
   const unmapped = ev(seed(), { ...event(1, 'subagent.start', { agent_id: 'child-1' }), host_id: 'other-1' });
   const ref = { type: 'agent', machine: 'alpha', name: 'lane-1' };
   assert.equal(unmapped.edges.length, 1); assert.equal(store.drawnHookEdges(unmapped).length, 0);
-  assert.match(inspectorHTML(unmapped, ref), /Links arrive with P2; no links in this history window/);
+  assert.match(inspectorHTML(unmapped, ref), /No observed links in this history window/);
 });
 
 test('P2d inspector ignores links collapsed onto one card', () => {
@@ -59,7 +59,7 @@ test('P2d inspector ignores links collapsed onto one card', () => {
   hooks(collapsed).forEach(a => { a.pid = 101; });
   assert.equal(collapsed.edges.length, 1); assert.equal(store.drawnHookEdges(collapsed).length, 0);
   assert.doesNotMatch(inspectorHTML(collapsed, ref), /message · observed/);
-  assert.match(inspectorHTML(collapsed, ref), /Links arrive with P2; no links in this history window/);
+  assert.match(inspectorHTML(collapsed, ref), /No observed links in this history window/);
 });
 
 const checkReplay = events => {

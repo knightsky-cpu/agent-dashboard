@@ -86,7 +86,7 @@ function fakeModel(over = {}) {
     contexts() {
       return [
         { label: 'lane-1', harness: 'codex', percent: 37, approx: true },
-        { label: 'lane-2', harness: 'claude', percent: null, text: 'not available until P2' },
+        { label: 'lane-2', harness: 'claude', percent: null, text: 'No Claude context reading yet' },
       ];
     },
     ...over,
@@ -230,7 +230,7 @@ test('contexts: Codex percent is a meter marked ≈; others show their text', as
   assert.match(el.innerHTML, /≈ 37%/);
   assert.match(el.innerHTML, /aria-valuenow="37"/);
   assert.match(el.innerHTML, /lane-2/);
-  assert.match(el.innerHTML, /not available until P2/);
+  assert.match(el.innerHTML, /No Claude context reading yet/);
   p.destroy();
 });
 
@@ -464,7 +464,7 @@ const shapedModel = () => fakeModel({
   contexts: () => [
     { provider: 'codex', machine: 'bravo', session: 's-b1', percent: 78.125, text: '≈ 78%', estimate: true },
     { provider: 'codex', machine: 'bravo', session: 's-b2', percent: null, text: '—', estimate: true },
-    { provider: 'claude', machine: null, session: null, percent: null, text: 'not available until P2', estimate: false },
+    { provider: 'claude', machine: null, session: null, percent: null, text: 'No Claude context reading yet', estimate: false },
   ],
 });
 
@@ -523,13 +523,38 @@ test('model shape: contexts use the model text and label by machine and session'
   assert.match(t, />≈ 78%</);
   assert.match(t, /aria-valuenow="78"/);
   assert.match(t, /bravo · s-b2…<\/span><span class="acc-m-v">—</);
-  assert.match(t, /Claude<\/span><span class="acc-m-v">not available until P2</);
+  assert.match(t, /Claude<\/span><span class="acc-m-v">No Claude context reading yet</);
   p.destroy();
 });
 
 const modelReady = async () => {
   try { const m = await import(modelUrl); return Array.isArray(m.cards(null, {}, 0)); } catch (_) { return false; }
 };
+
+test('LC1 real model renders short Claude session labels, direct and computed context, and updates on subscription', async () => {
+  const el = fakeEl(), h = makeCtx();
+  delete h.ctx.model;
+  let state = { machines: [{ id: 'alpha', name: 'Alpha' }], sessions: {
+    a: { host: 'alpha', harness: 'claude', sessionId: 'session-direct', contextTs: 102,
+      context: { used_percent: 25, estimate: false } },
+    b: { host: 'alpha', harness: 'claude', sessionId: 'session-derived', contextTs: 101,
+      context: { used_percent: 50, estimate: true } },
+  } };
+  h.ctx.getState = () => state;
+  let repaint;
+  h.ctx.subscribe = fn => { repaint = fn; return () => {}; };
+  const p = mountAccountsPanel(el, h.ctx);
+  await flush();
+  assert.match(el.innerHTML, /Alpha · session-…/);
+  assert.doesNotMatch(el.innerHTML, /session-direct|session-derived/);
+  assert.match(el.innerHTML, />25%</);
+  assert.doesNotMatch(el.innerHTML, /≈ 25%/);
+  assert.match(el.innerHTML, />≈ 50%</);
+  assert.match(el.innerHTML, /agy does not report context/);
+  state = { ...state, sessions: {} }; repaint();
+  assert.match(el.innerHTML, /No Claude context reading yet/);
+  p.destroy();
+});
 
 test('with the real model and fixtures: chip and panel', { skip: !(await modelReady()) && 'accounts-model.js not implemented yet' }, async () => {
   const fx = (n) => JSON.parse(readFileSync(new URL(`../fixtures/p4b/${n}`, import.meta.url), 'utf8'));

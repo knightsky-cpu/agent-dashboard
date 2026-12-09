@@ -32,7 +32,7 @@ COLLECTOR_KINDS = {"handoff", "git.worktrees", "collector.start", "heartbeat", "
                    "session.start", "session.update", "session.end", "turn.start", "turn.end",
                    "token.usage", "compaction", "adapter.unsupported", "tool.start", "tool.end",
                    "subagent.start", "subagent.stop", "message.send", "approval.wait",
-                   "task.create", "task.done", "turn.stop", "accounts.reading"}
+                   "task.create", "task.done", "turn.stop", "accounts.reading", "context.reading"}
 _INTEGER_TOO_LONG = object()
 
 
@@ -280,6 +280,15 @@ def _data(kind, data, adapter=None):
     if not isinstance(data, dict):
         raise ValueError("data must be an object")
     _check_data_keys(data)
+    if kind == "context.reading":
+        if (adapter != "context-statusline"
+                or not {"harness", "session_id", "used_percent"} <= set(data)
+                or set(data) - {"harness", "session_id", "used_percent", "window"}
+                or data["harness"] != "claude" or not _hook_check(data["session_id"], "id")
+                or not _number(data["used_percent"]) or not 0 <= data["used_percent"] <= 100
+                or ("window" in data and (not _integer(data["window"]) or data["window"] <= 0))):
+            raise ValueError("invalid context metadata")
+        return dict(data)
     hook_adapter = adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported"
     shared_kinds = ("tool.start", "tool.end", "subagent.start", "subagent.stop", "turn.stop", "compaction")
     if hook_adapter and (data.get("harness") != adapter[:-5] or kind not in shared_kinds):
@@ -384,7 +393,7 @@ def _data(kind, data, adapter=None):
     elif kind == "adapter.unsupported":
         result = required({"adapter": lambda value: value in
                            ("collector", "sampler", "claude-register", "codex-rollout", "claude-hook", "codex-hook", "agy-hook",
-                            "account-reader", "account-statusline", "handoff"),
+                            "account-reader", "account-statusline", "handoff", "context-statusline"),
                            "reason": lambda value: value in ("missing or mistyped field",
                            "first line not session_meta", "line too long")})
     else:  # token.usage: optional fields survive only with their documented types.

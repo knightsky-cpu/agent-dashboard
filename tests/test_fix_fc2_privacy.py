@@ -119,6 +119,7 @@ class PrivacyTests(CollectorCase):
         hook = dict(harness="claude", session_id="session-a", hook_pid=4242,
                     lab=dict(agent_id="agent-a", role="builder", task_id="task-a", parent="parent-a"))
         events = {
+            "context.reading": dict(harness="claude", session_id="session-a", used_percent=25, window=200000),
             "handoff": dict(from_pid=4242, from_tool="codex", to="beta", label="lane-1"),
             "accounts.reading": reading(account=dict(state="signed_in", email_masked="u•••@e•••.com", plan="pro"), meters=[meter()]),
             "collector.start": dict(version="1", python="3.9", os="Linux"), "heartbeat": {},
@@ -155,7 +156,7 @@ class PrivacyTests(CollectorCase):
 
     def test_every_kind_every_string_field_rejects_planted_private_metadata(self):
         for kind, good in self.valid_events().items():
-            adapter = {"git.worktrees": "sampler", "handoff": "handoff"}.get(kind, "collector")
+            adapter = {"git.worktrees": "sampler", "handoff": "handoff", "context.reading": "context-statusline"}.get(kind, "collector")
             self.emit(kind, good, adapter)
             for path in self.string_locations(good):
                 for dirty in ("203.0.113.9", "fixture-user"):
@@ -175,14 +176,14 @@ class PrivacyTests(CollectorCase):
     def test_future_fields_and_keys_at_any_depth_are_filtered_for_every_kind(self):
         clean_data = self.collector._clean_data
         for kind, good in self.valid_events().items():
-            adapter = {"git.worktrees": "sampler", "handoff": "handoff"}.get(kind, "collector")
+            adapter = {"git.worktrees": "sampler", "handoff": "handoff", "context.reading": "context-statusline"}.get(kind, "collector")
             extended = clean_data(kind, good, adapter=adapter)
             extended["future"] = [{"fixture-user": "drop-with-value", "203.0.113.9": "drop-with-value",
                                    "safe": ["fixture-user", "203.0.113.9"]}]
             with self.subTest(kind=kind), patch.object(self.collector, "_clean_data", return_value=extended):
-                if kind == "handoff":
-                    # This schema is exactly four fields, including after the
-                    # privacy backstop. Future fields must refuse the event.
+                if kind in ("handoff", "context.reading"):
+                    # These schemas reject unlisted fields, including after
+                    # the privacy backstop. Future fields must refuse the event.
                     before = len(self.events())
                     with self.assertRaises(self.collector.EventRefused):
                         self.emit(kind, extended, adapter)

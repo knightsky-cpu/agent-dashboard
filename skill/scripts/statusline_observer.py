@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import time
@@ -23,10 +24,41 @@ CACHE_LOCK_SLEEP = 0.01
 _spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).resolve().with_name("accounts_feed.py"))
 af = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(af)
+_address_spec = importlib.util.spec_from_file_location("context_address", Path(__file__).resolve().with_name("lab_address.py"))
+_address = importlib.util.module_from_spec(_address_spec)
+_address_spec.loader.exec_module(_address)
 
 
 def _reject_constant(value):
     raise ValueError("non-finite JSON number")
+
+
+def _context_metadata(provider, payload):
+    if provider != "claude":
+        return None
+    session = payload.get("session_id")
+    context = payload.get("context_window")
+    if (not isinstance(session, str) or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", session) is None
+            or not _address._address_free(session) or not isinstance(context, dict)):
+        return None
+    percent = context.get("used_percentage")
+    window = context.get("context_window_size")
+    provenance = "observed"
+    if not af.account_number(percent, high=100):
+        tokens = context.get("total_input_tokens")
+        if (not af.account_number(tokens, high=float("inf")) or tokens <= 0
+                or not af.account_number(window, high=float("inf")) or window <= 0):
+            return None
+        percent = min(1, tokens / window) * 100
+        provenance = "inferred"
+    data = dict(harness="claude", session_id=session, used_percent=percent)
+    if type(window) is int and window > 0:
+        data["window"] = window
+    return data, provenance
+
+
+def _inbox_name(provider):
+    return "context-claude.jsonl" if provider == "context-claude" else "accounts-%s.jsonl" % provider
 
 
 def _metadata(provider, payload, now):
@@ -134,7 +166,7 @@ def _append(home, provider, raw):
             info = os.fstat(inbox)
             if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
                 return
-            name = "accounts-%s.jsonl" % provider
+            name = _inbox_name(provider)
             # Both floors precede one final nonblocking readiness attempt.
             # Yield between retries throughout the budget. The ceiling wins
             # if scheduler oversleeps prevent reaching the attempt floor.
@@ -214,7 +246,7 @@ def _inbox_identity(root, provider):
         if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
             return None
         try:
-            info = os.stat("accounts-%s.jsonl" % provider, dir_fd=inbox, follow_symlinks=False)
+            info = os.stat(_inbox_name(provider), dir_fd=inbox, follow_symlinks=False)
         except FileNotFoundError:
             return None
         if stat.S_ISREG(info.st_mode):
@@ -232,7 +264,8 @@ def _deduplicated_append(home, provider, raw, data, now):
         info = os.fstat(root)
         if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
             return
-        name = "accounts-%s.last" % provider
+        context = provider == "context-claude"
+        name = "context-claude.last" if context else "accounts-%s.last" % provider
         deadline = time.monotonic() + CACHE_LOCK_CEILING
         # A collector/cache replacement may race the open. Retry that inode
         # once, sharing one lock-wait budget across both descriptors.
@@ -253,7 +286,8 @@ def _deduplicated_append(home, provider, raw, data, now):
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             # No cache reads, writes or invalidation on fallback.
-                            _append(home, provider, raw)
+                            if not context:
+                                _append(home, provider, raw)
                             return
                         time.sleep(min(CACHE_LOCK_SLEEP, remaining))
                 try:
@@ -265,8 +299,9 @@ def _deduplicated_append(home, provider, raw, data, now):
                 def digest(value):
                     return hashlib.sha256(json.dumps(value, sort_keys=True,
                         separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-                account = digest(data["account"])
-                fingerprint = digest({k: v for k, v in data.items() if k not in ("read_at", "attempt_at")})
+                account = digest(data["session_id"] if context else data["account"])
+                fingerprint = data["used_percent"] if context else digest(
+                    {k: v for k, v in data.items() if k not in ("read_at", "attempt_at")})
                 try:
                     previous = json.loads(os.read(descriptor, 16385), parse_constant=_reject_constant)
                     if not isinstance(previous, dict) or len(previous) > 64:
@@ -274,11 +309,14 @@ def _deduplicated_append(home, provider, raw, data, now):
                 except (ValueError, UnicodeError, RecursionError):
                     previous = {}
                 last = previous.get(account)
-                if (isinstance(last, list) and len(last) == 3 and last[0] == fingerprint
+                matches = (isinstance(last, list) and len(last) == 3
+                    and (af.account_number(last[0], high=100) and abs(last[0] - fingerprint) < 1
+                         if context else last[0] == fingerprint))
+                if (matches
                         and af.account_number(last[1]) and 0 <= now - last[1] < 60
                         and isinstance(last[2], list) and len(last[2]) == 3
                         and all(type(part) is int and part >= 0 for part in last[2])
-                        and last[2] == _inbox_identity(root, provider)):
+                        and (context or last[2] == _inbox_identity(root, provider))):
                     return
                 identity = _append(home, provider, raw)
                 if not identity:
@@ -294,7 +332,8 @@ def _deduplicated_append(home, provider, raw, data, now):
                 return
             finally:
                 os.close(descriptor)
-        _append(home, provider, raw)
+        if not context:
+            _append(home, provider, raw)
     finally:
         os.close(root)
 
@@ -314,16 +353,31 @@ def main(provider=None, stream=None, environ=None, clock=time.time):
         if not isinstance(payload, dict):
             return 0
         now = clock()
-        data = _metadata(provider, payload, now)
-        if data is None:
-            return 0
-        event = dict(v=1, kind="accounts.reading", ts=now, data=data)
-        line = (json.dumps(event, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
-        if len(line) <= MAX_LINE_BYTES:
-            home = environ.get("LAB_COLLECTOR_HOME")
-            if home is None:
-                home = os.path.expanduser("~/.lab-collector")
-            _deduplicated_append(home, provider, line, data, now)
+        home = environ.get("LAB_COLLECTOR_HOME")
+        if home is None:
+            home = os.path.expanduser("~/.lab-collector")
+        # Each allowlist stands alone: malformed quotas cannot hide context,
+        # and a bad context reading cannot interrupt existing account readings.
+        for kind in ("accounts.reading", "context.reading"):
+            try:
+                source = provider
+                if kind == "accounts.reading":
+                    data = _metadata(provider, payload, now)
+                    if data is None:
+                        continue
+                    event = dict(v=1, kind=kind, ts=now, data=data)
+                else:
+                    reading = _context_metadata(provider, payload)
+                    if reading is None:
+                        continue
+                    data, provenance = reading
+                    source = "context-claude"
+                    event = dict(v=1, kind=kind, ts=now, provenance=provenance, data=data)
+                line = (json.dumps(event, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+                if len(line) <= MAX_LINE_BYTES:
+                    _deduplicated_append(home, source, line, data, now)
+            except BaseException:
+                pass
     except BaseException:
         pass
     return 0

@@ -107,6 +107,7 @@ class EventRefused(ValueError):
 DEFAULT_CONFIG = {"sample_interval": 5, "adapter_interval": 2, "vitals_interval": 10,
                   "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False}
 DATA_KEYS = {
+    "context.reading": {"harness", "session_id", "used_percent", "window"},
     "handoff": {"from_pid", "from_tool", "to", "label"},
     "accounts.reading": {"provider", "source", "account", "meters", "read_at", "attempt_at", "error"},
     "collector.start": {"version", "python", "os"},
@@ -317,7 +318,21 @@ def _finite_number(value):
         return False
 
 
+def _context_data(data):
+    if (not isinstance(data, dict) or not {"harness", "session_id", "used_percent"} <= set(data)
+            or set(data) - DATA_KEYS["context.reading"] or data["harness"] != "claude"
+            or not _hook_check(data["session_id"], "id")
+            or not _finite_number(data["used_percent"]) or not 0 <= data["used_percent"] <= 100
+            or ("window" in data and (type(data["window"]) is not int or data["window"] <= 0))):
+        raise ValueError("invalid context metadata")
+    return dict(data)
+
+
 def _clean_data(kind, data, adapter=None):
+    if kind == "context.reading":
+        if adapter != "context-statusline":
+            raise ValueError("invalid context source")
+        return _context_data(data)
     if adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported":
         if data.get("harness") != adapter[:-5]:
             raise ValueError("invalid hook source")
@@ -448,6 +463,9 @@ def _validate_filtered_data(kind, data):
     Display strings may be empty. Required identifiers, types and enums must
     still satisfy the hub boundary; fabricating identities would be misleading.
     """
+    if kind == "context.reading":
+        _context_data(data)
+        return
     if kind == "handoff":
         _handoff_data(data)
         return
@@ -496,7 +514,7 @@ def _validate_filtered_data(kind, data):
         fields = {"harness": codex, "session_id": string, "window_number": integer}
     elif kind == "adapter.unsupported":
         fields = {"adapter": lambda value: value in ("collector", "sampler", "claude-register", "codex-rollout",
-                  "claude-hook", "codex-hook", "agy-hook", "account-reader", "account-statusline", "handoff"),
+                  "claude-hook", "codex-hook", "agy-hook", "account-reader", "account-statusline", "handoff", "context-statusline"),
                   "reason": lambda value: value in ("missing or mistyped field", "first line not session_meta", "line too long")}
     if any(key not in data or not check(data[key]) for key, check in fields.items()):
         raise ValueError("invalid filtered event metadata")
@@ -579,7 +597,8 @@ def _validate_state(state):
                 raise ValueError("invalid hook state")
             state[key] = {name: entry for name, entry in state[key].items()
                           if _valid_hook_state(name, entry, harness)}
-    for key, source_name in (("accounts_inbox", _accounts_source_name), ("handoff_inbox", _handoff_source_name)):
+    for key, source_name in (("accounts_inbox", _accounts_source_name), ("handoff_inbox", _handoff_source_name),
+                             ("context_inbox", _context_source_name)):
         if key not in state:
             continue
         if not isinstance(state[key], dict):
@@ -624,6 +643,13 @@ def _handoff_source_name(name):
         return None
     source = re.sub(r"^\.draining-[0-9a-f]{16}-", "", name)
     return source if source == "handoff.jsonl" else None
+
+
+def _context_source_name(name):
+    if not isinstance(name, str):
+        return None
+    source = re.sub(r"^\.draining-[0-9a-f]{16}-", "", name)
+    return source if source == "context-claude.jsonl" else None
 
 
 def _valid_codex_state(entry):
@@ -1330,6 +1356,9 @@ class ClaudeHooks:
         kind, data = self._decode(value, source)
         return kind, data, value["ts"]
 
+    def _emit(self, spool, kind, data, timestamp, value):
+        spool.emit(kind, data, timestamp, self.mono(), adapter=self.adapter)
+
     def _lock_quiet_tail(self, descriptor, state):
         # The caller releases this lock after retiring the canonical name. A
         # waiting hook must recheck that name before it can write this inode.
@@ -1380,7 +1409,7 @@ class ClaudeHooks:
             state["offset"] = offset
             try:
                 if kind is not None:
-                    spool.emit(kind, data, timestamp, self.mono(), adapter=self.adapter)
+                    self._emit(spool, kind, data, timestamp, value if not refused_line else None)
             except EventRefused:
                 refused_line = True
             except BaseException:
@@ -1484,6 +1513,27 @@ class ClaudeHooks:
         finally:
             os.close(directory)
             spool.save_state()
+
+
+class ContextInbox(ClaudeHooks):
+    """Only this strict, dedicated observer source can supply context readings."""
+    state_key = "context_inbox"
+    adapter_name = "context-statusline"
+    source_name = staticmethod(_context_source_name)
+
+    def _line(self, value, source, now):
+        if (not isinstance(value, dict) or set(value) != {"v", "kind", "ts", "provenance", "data"}
+                or value.get("kind") != "context.reading"
+                or value.get("provenance") not in ("observed", "inferred")):
+            raise ValueError("invalid context line")
+        return super()._line(value, source, now)
+
+    def _decode(self, value, source):
+        return "context.reading", _context_data(value["data"])
+
+    def _emit(self, spool, kind, data, timestamp, value):
+        provenance = value["provenance"] if kind == "context.reading" else "observed"
+        spool.emit(kind, data, timestamp, self.mono(), provenance=provenance, adapter=self.adapter)
 
 
 class HandoffInbox(ClaudeHooks):
@@ -1620,6 +1670,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
         agy_hooks = ClaudeHooks(Path(home) / "inbox", mono=mono, harness="agy")
         account_inbox = AccountsInbox(Path(home) / "inbox", mono=mono)
         handoffs = HandoffInbox(Path(home) / "inbox", mono=mono)
+        context_inbox = ContextInbox(Path(home) / "inbox", mono=mono)
         next_sample = mono()
         next_vitals = next_sample
         next_adapter = next_sample
@@ -1644,7 +1695,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                 for adapter, name in ((claude, "claude-register"), (codex, "codex-rollout"),
                                       (hooks, "claude-hook"), (codex_hooks, "codex-hook"),
                                       (agy_hooks, "agy-hook"), (account_inbox, "account-statusline"),
-                                      (handoffs, "handoff")):
+                                      (handoffs, "handoff"), (context_inbox, "context-statusline")):
                     try:
                         adapter.poll(spool, clock())
                     except Exception as exc:

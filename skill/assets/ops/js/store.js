@@ -397,8 +397,10 @@ function joinPid(state, host, pid) {
 }
 
 // Sessions are keyed <host_id>|<session_id>; `host` is the machine (null when unmapped).
-function onSession(sessions, hostId, host, kind, d, agent, ts, seenMs) {
+function onSession(sessions, hostId, host, kind, d, agent, ts, seenMs, provenance) {
   if (typeof d.session_id !== 'string' || !d.session_id) return sessions;
+  if (kind === 'context.reading' && (d.harness !== 'claude' || fin(d.used_percent) === null
+    || d.used_percent < 0 || d.used_percent > 100)) return sessions;
   const key = hostId + '|' + d.session_id;
   if (kind === 'session.end') {
     if (!own(sessions, key)) return sessions;
@@ -407,7 +409,11 @@ function onSession(sessions, hostId, host, kind, d, agent, ts, seenMs) {
   const prev = own(sessions, key) || { host, hostId, harness: str(d.harness), sessionId: d.session_id, agent: null,
     status: null, ended: false, usage: null, usageTs: null, turns: 0, lastTurnMs: null, compactions: 0 };
   const next = { ...prev, lastSeenMs: Math.max(fin(prev.lastSeenMs) ?? -Infinity, seenMs ?? -Infinity) };
-  if (d.harness === 'claude') { next.agent = agent; next.status = str(d.status) || null; }
+  if (kind === 'context.reading' && (!prev.context || (fin(ts) ?? -Infinity) >= (fin(prev.contextTs) ?? -Infinity))) {
+    next.context = { used_percent: d.used_percent, estimate: provenance === 'inferred' };
+    next.contextTs = fin(ts);
+  }
+  if (d.harness === 'claude' && kind !== 'context.reading') { next.agent = agent; next.status = str(d.status) || null; }
   if (kind === 'token.usage') { next.usage = d; next.usageTs = Number.isFinite(ts) ? ts : null; }
   if (kind === 'turn.end') { next.turns += 1; next.lastTurnMs = typeof d.duration_ms === 'number' ? d.duration_ms : null; }
   if (kind === 'compaction') next.compactions += 1;
@@ -462,7 +468,7 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   }
   const agent = kind.startsWith('session.') && d.harness === 'claude' ? joinPid(state, host, d.pid) : null;
   if (typeof d.session_id === 'string') next.sessions = onSession(state.sessions, hostId, host, kind, d, agent, env.ts, (fin(env.ts_ingest) ?? fin(env.ts)) !== null
-    ? (fin(env.ts_ingest) ?? fin(env.ts)) * 1000 : fin(now));
+    ? (fin(env.ts_ingest) ?? fin(env.ts)) * 1000 : fin(now), env.provenance);
   const flags = host !== null ? own(state.hosts, host) : own(state.unknown, hostId);
   // A pulse lights a machine (or a card on it): an unmapped host has nothing to light.
   if (animate && host !== null && own(flags, 'stale') !== true && env.provenance === 'observed' && PULSE.has(kind)) {

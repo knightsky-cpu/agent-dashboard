@@ -1783,7 +1783,7 @@ for (const [view, width] of [['ops', 704], ['ops', 1440], ['graph', 382]])
     const x = setup({ view, width, docked: true, reduced: true }); t.after(() => x.handle.destroy());
     for (const [mode, label, subtitle, grip] of [
       ['holo', 'Holo Space', 'free-floating machine clouds · stage ↕ · observed idle time ↔ · size = CPU · glow = status', 'Holo'],
-      ['ring', 'signal ring', 'every agent on a ring of machine arcs · routes arrive with P2', 'Ring'],
+      ['ring', 'signal ring', 'every agent on a ring of machine arcs · hand-off, subagent and message traces', 'Ring'],
       ['holo', 'Holo Space', 'free-floating machine clouds · stage ↕ · observed idle time ↔ · size = CPU · glow = status', 'Holo'],
     ]) {
       x.ctx.setUi({ mode }); x.render();
@@ -2140,7 +2140,7 @@ test('P2 Ring draws delegate and message chords and refreshes link notes when ed
   assert.ok(x.draws.some(d => d.op === 'lineTo' && d.width === 2.2 && d.stroke === '#00e5ff'));
   assert.ok(x.draws.some(d => d.op === 'lineTo' && d.width === 1.2 && d.stroke === '#ffb454'));
   x.s = { ...x.s, edges: [] }; x.render();
-  assert.match(x.q('.dk-ft').textContent, /until P2/);
+  assert.match(x.q('.dk-ft').textContent, /hand-off, subagent and message traces/);
 });
 
 test('P2 mounted inspector uses the page clock for elapsed approval waits', async t => {
@@ -2181,7 +2181,7 @@ for (const view of ['ops', 'graph']) test(`P2c ${view} dock description keeps co
     assert.match(text, /H Holo \(T alias\), R ring/);
     assert.match(text, /F maximise, L shows or hides the legends, Escape back\./);
     if (view === 'ops') assert.match(text, /G collapse/); else assert.doesNotMatch(text, /G collapse/);
-    if (linked) assert.match(text, /Observed delegate links/); else assert.match(text, /arrive with P2/);
+    if (linked) assert.match(text, /Observed delegate links/); else assert.match(text, /hand-off, subagent and message traces/);
   }
 });
 
@@ -2201,9 +2201,9 @@ test('P2c mounted dock legend and dispatch follow mapped edges on arrival and re
     assert.equal(/Observed delegate and message links/.test(x.q('.dk-sum').textContent), drawn);
     assert.equal(/observed delegate links/.test(legendEl.textContent), drawn);
     assert.equal(/Observed links cover/.test(panelEl.textContent), drawn);
-    assert.equal(/until P2/.test(x.q('.dk-ft').textContent), !drawn);
+    assert.doesNotMatch(x.q('.dk-ft').textContent, /until P2/);
     assert.equal(/P1 records no hand-off/.test(panelEl.textContent), !drawn);
-    assert.equal(/Observed links/.test(x.q('.dk-cts').title), drawn);
+    assert.match(x.q('.dk-cts').title, /^hand-offs in flight: \d+$/);
   }
 });
 
@@ -2268,8 +2268,8 @@ test('P2c Ring keys link note direction arrows and stale chord alpha follow draw
   const stale = x.draws.filter(d => d.op === 'lineTo' && [1.2, 2.2].includes(d.width));
   assert.ok(stale.length > 0); assert.ok(stale.every(d => d.alpha === .2));
   x.s = { ...x.s, edges: [] }; x.render();
-  assert.match(x.q('.rg-side .sgk').textContent, /no chords until P2/);
-  assert.match(x.q('[data-link-note]').textContent, /No traffic until P2/);
+  assert.match(x.q('.rg-side .sgk').textContent, /hand-off, subagent and message traces/);
+  assert.match(x.q('[data-link-note]').textContent, /no retained delegate or message links/);
 });
 
 test('P2c Ring redraws chords on an edges-only history change and erases them on removal', t => {
@@ -2301,10 +2301,10 @@ test('P2d mounted Ring key link note and dock subtitle follow drawn edges, inclu
     x.s = s; x.render();
     const drawn = layoutHolo(s, NOW).edges.length > 0;
     assert.equal(/observed delegate.*message.*chords/.test(x.q('.rg-side .sgk').textContent), drawn);
-    assert.equal(/no chords until P2/.test(x.q('.rg-side .sgk').textContent), !drawn);
+    assert.equal(/hand-off, subagent and message traces/.test(x.q('.rg-side .sgk').textContent), !drawn);
     assert.equal(/Observed hand-offs only/.test(x.q('[data-link-note]').textContent), drawn);
-    assert.equal(/No traffic until P2/.test(x.q('[data-link-note]').textContent), !drawn);
-    assert.equal(x.q('.dk-sub').textContent, 'every agent on a ring of machine arcs · ' + (drawn ? 'observed links' : 'routes arrive with P2'));
+    assert.equal(/no retained delegate or message links/.test(x.q('[data-link-note]').textContent), !drawn);
+    assert.equal(x.q('.dk-sub').textContent, 'every agent on a ring of machine arcs · ' + (drawn ? 'observed links' : 'hand-off, subagent and message traces'));
   }
 });
 
@@ -2976,6 +2976,23 @@ test('LG1d halo identity preserves the phase of both breathing waves', () => {
 });
 
 for (const mode of ['holo', 'ring']) for (const reduced of [false, true]) {
+  test(`LC1 ops ${mode} counts and clears hand-offs without a feed refresh, reduced=${reduced}`, t => {
+    const x = setup({ view: 'ops', docked: true, reduced, initialRender: false });
+    t.after(() => x.handle.destroy()); x.ctx.ui.mode = mode;
+    x.s = { ...x.s, machines: ['alpha', 'beta'].map(id => ({ id, name: id, agents: [], unrecorded: [] })),
+      hosts: { alpha: {}, beta: {} }, hostMap: { 'source-1': 'alpha', 'source-2': 'beta' },
+      log: [], pulses: [], hookAgents: {}, edges: [], lastId: 0 };
+    x.s = reduce(x.s, { type: 'event', id: 1, now: NOW, env: { kind: 'handoff', host_id: 'source-1',
+      ts: NOW / 1000, ts_ingest: NOW / 1000, provenance: 'observed',
+      data: { from_pid: 42, from_tool: 'codex', to: 'beta', label: 'lane-1' } } });
+    x.render();
+    assert.equal(x.q('[data-k="flight"] b')?.textContent, '1');
+    x.tick(1500);
+    assert.equal(x.q('[data-k="flight"] b')?.textContent, '0');
+  });
+}
+
+for (const mode of ['holo', 'ring']) for (const reduced of [false, true]) {
   test(`LG3 mounted ${mode} handoff paints once, advances or stays still, and expires without replacing nodes (${reduced})`, t => {
     const x = setup({ docked: true, reduced, initialRender: false });
     t.after(() => x.handle.destroy());
@@ -2991,6 +3008,8 @@ for (const mode of ['holo', 'ring']) for (const reduced of [false, true]) {
     const selector = mode === 'holo' ? '.hv-node' : '.rg-n';
     const trace = () => x.draws.filter(d => d.op === 'lineTo' && d.stroke === '#ffb454');
     x.render(); x.draws.length = 0; x.tick(100); if (reduced) x.render();
+    assert.equal(x.q('[data-k="flight"] b')?.textContent, '1', 'dock counts a travelling hand-off');
+    assert.equal(x.q('.dk-cts').title, 'hand-offs in flight: 1');
     const before = trace().at(-1);
     assert.ok(before, 'observed handoff actually reaches the canvas');
     const nodes = x.el.querySelectorAll(selector);
@@ -3002,6 +3021,7 @@ for (const mode of ['holo', 'ring']) for (const reduced of [false, true]) {
     else assert.notDeepEqual(after.args, before.args, 'travelling trace advances on the page clock');
     assert.deepEqual(x.el.querySelectorAll(selector), nodes, 'data refresh keeps live node elements');
     x.tick(1000); x.draws.length = 0; x.render();
+    assert.equal(x.q('[data-k="flight"] b')?.textContent, '0', 'dock clears completed hand-offs');
     assert.equal(trace().length, 0, 'no persistent handoff edge or replay');
   });
 }
