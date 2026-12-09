@@ -443,3 +443,13 @@ Review 212 PASSED cd85920. Remaining:
 - F6: the zoom `+` test now allows plus or minus 1 on the shown radius (rounding).
 - F7: the "Lab core" label is not reserved, so agent labels can overlap it; review-status gold is close to the core gold; the gold remap target may already be another machine's colour.
 - F8: faster inner moons can pass through others in the same band (spacing is computed for static slots).
+
+## Planets, LG5 (review 213)
+
+Review 213 PASSED 67d33f9. The builder's sandbox refused Node child processes, so it ran test files directly; the lead and the reviewer ran `node --test` outside the sandbox (2,322 pass). Remaining:
+
+- F1: the painter's own comet and hand-off fallbacks to the planet are untested (mutants M19, M20, M21 move them to the Lab core and survive); the scene endpoints are tested and correct.
+- F2: the 0.4 alpha on a stale planet's glow is untested (mutant M13).
+- F3: the LH2e settle bound went from 8 to 9 frames (measured 8 at base, 9 at head).
+- F4: planet names are reserved only against agent labels; two planet names, or a planet name and "Lab core", can overlap, and a near moon can cover a planet name.
+- F5: the focused-camera test's last two position checks are now redundant.
