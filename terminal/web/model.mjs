@@ -12,10 +12,18 @@ const LINK_KEYS = Object.freeze({ btop: 'btop\r' });
 const LINK_MACHINE = /^[A-Za-z0-9-]{1,24}$/; // the machine part of a tab key
 export function parseLink(hash) {
   const params = new URLSearchParams(String(hash).replace(/^#/, ''));
-  if ([...params.keys()].sort().join() !== 'open,run') return null;
+  // Exactly two pairs, one "open" and one "run" (review 185 F7).
+  if ([...params].length !== 2 || !params.has('open') || !params.has('run')) return null;
   const machine = params.get('open'), run = params.get('run');
-  if (!LINK_MACHINE.test(machine) || !Object.hasOwn(LINK_KEYS, run)) return null;
+  if (typeof machine !== 'string' || !LINK_MACHINE.test(machine) || !Object.hasOwn(LINK_KEYS, run)) return null;
   return { machine, keys: LINK_KEYS[run] };
+}
+// BT1b: the hub machine a link names. The link may differ in case from the hub's name; exactly
+// one listed name may match, and it must itself fit a tab key. Returns the hub's own name, or null.
+export function linkMachine(names, machine) {
+  const lower = String(machine).toLowerCase();
+  const found = names.filter(name => typeof name === 'string' && name.toLowerCase() === lower);
+  return found.length === 1 && LINK_MACHINE.test(found[0]) ? found[0] : null;
 }
 // Each machine keeps one of six colours.
 export function machineColour(name) {

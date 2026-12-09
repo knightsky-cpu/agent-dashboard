@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TerminalApp } from '../../terminal/web/app.mjs';
+import { parseLink } from '../../terminal/web/model.mjs';
 import { Connection } from '../../terminal/web/socket.mjs';
 
 class Element {
@@ -23,13 +24,17 @@ const ids = ['app', 'terminal-screen', 'signin-screen', 'signin-form', 'enroll-f
 
 // The app with the real Connection, a fake API and a fake WebSocket. The hub is
 // "alpha"; it lists "beta" too, and "gamma" offline. Names are invented.
+// me: null (a fresh session), an error code /api/me refuses with, or 'stale': the
+// gateway's real answer for a session that needs Touch ID, HTTP 200 { stepUpFresh: false }.
 function fixture({ hash = '', me = null, paired = '1', saved = [] } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }), styleSheets: [] };
   const calls = [], sockets = [], connections = [], replaced = [];
   const location = { host: 'terminal.example', origin: 'https://terminal.example', pathname: '/', search: '', hash };
   const history = { state: null, replaceState(state, title, url) { replaced.push(url); location.hash = ''; } };
-  const window = { innerHeight: 600, location, history, addEventListener: () => {},
+  const listeners = {};
+  const window = { innerHeight: 600, location, history,
+    addEventListener: (type, listener) => { (listeners[type] ??= []).push(listener); },
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {} };
   const store = { 'terminal-paired': paired, 'terminal-tabs': JSON.stringify(saved) };
   const storage = { getItem: key => store[key] ?? null, setItem: (key, value) => { store[key] = String(value); },
@@ -44,7 +49,12 @@ function fixture({ hash = '', me = null, paired = '1', saved = [] } = {}) {
   }
   const api = {
     platform: 'Browser', inApp: false,
-    async me() { calls.push(['me']); if (session) throw { code: session }; return { stepUpFresh: true, machine: 'alpha' }; },
+    async me() {
+      calls.push(['me']);
+      if (session === 'stale') return { stepUpFresh: false, machine: 'alpha' };
+      if (session) throw { code: session };
+      return { stepUpFresh: true, machine: 'alpha' };
+    },
     async machines() { calls.push(['machines']); return { machines: [{ name: 'alpha', online: true, local: true },
       { name: 'beta', online: true, local: false }, { name: 'gamma', online: false, local: false }] }; },
     async shells(machine) { calls.push(['shells', machine]); return { machine: machine ?? 'alpha', max: 8, shells: [{ name: 'lab-term-1', attached: false }] }; },
@@ -65,7 +75,11 @@ function fixture({ hash = '', me = null, paired = '1', saved = [] } = {}) {
   const settle = () => new Promise(resolve => setImmediate(resolve));
   // The text the page typed into each socket (resize messages are JSON strings, not typing).
   const typed = socket => socket.sent.filter(value => value instanceof Uint8Array).map(value => new TextDecoder().decode(value));
-  return { app, nodes, api, calls, sockets, connections, replaced, location, settle, typed,
+  // Fires a window event the page listens for (pagehide, pageshow).
+  const fire = (type, event = {}) => Promise.all((listeners[type] ?? []).map(listener => listener(event)));
+  // The newest socket for a shell, found by its URL.
+  const socketFor = shell => sockets.filter(s => new URL(s.url).searchParams.get('shell') === shell).at(-1);
+  return { app, nodes, api, calls, sockets, connections, replaced, location, settle, typed, fire, socketFor,
     created: () => calls.filter(c => c[0] === 'create') };
 }
 const submit = f => f.nodes['signin-form'].onsubmit({ preventDefault() {} });
@@ -157,7 +171,7 @@ test('run accepts only btop: any other command opens nothing', async () => {
 });
 
 test('a machine the hub does not list opens nothing', async () => {
-  for (const machine of ['delta', 'Beta', 'beta ', '', 'alpha/beta', '../beta']) {
+  for (const machine of ['delta', 'betas', 'beta ', '', 'alpha/beta', '../beta']) {
     const f = fixture({ hash: `#open=${encodeURIComponent(machine)}&run=btop` });
     await f.app.start();
     await f.settle();
@@ -310,4 +324,282 @@ test('a lock while the shell is starting opens no tab in the new session', async
   assert.equal(f.connections.length, 0, 'the old start opens no tab in the new session');
   assert.deepEqual(f.app.tabs.names, []);
   assert.equal(f.created().length, 1, 'the link is used up once its shell was asked for');
+});
+
+// BT1b, review 185 F1: the link is used up by the first attempt in a session, whatever
+// happens; only a lock that interrupts the wait keeps it for the sign-in that follows.
+const failures = [{ code: 'http_error' }, new TypeError('Failed to fetch')];
+
+test('a machine list that fails without locking uses the link up: a later unlock opens nothing', async () => {
+  for (const failure of failures) {
+    const f = fixture({ hash: '#open=beta&run=btop' });
+    const machines = f.api.machines;
+    f.api.machines = async () => { f.calls.push(['machines']); throw failure; };
+    await f.app.start();
+    await f.settle();
+    assert.equal(f.app.mode, 'ready', `${failure.code ?? failure.name}: the page stays usable`);
+    assert.notEqual(f.nodes.message.textContent, '', 'the failure is shown');
+    f.api.machines = machines;
+    f.app.handleError({ code: 'stepup_required' }); // later, the session needs Touch ID
+    await submit(f);
+    await f.settle();
+    assert.equal(f.app.mode, 'ready');
+    assert.equal(f.created().length, 0, `${failure.code ?? failure.name}: no shell long after the click`);
+    assert.equal(f.connections.length, 0);
+  }
+});
+
+test('a machine list that fails without locking uses the link up: a page back from the cache opens nothing', async () => {
+  for (const failure of failures) {
+    const f = fixture({ hash: '#open=beta&run=btop' });
+    const machines = f.api.machines;
+    f.api.machines = async () => { f.calls.push(['machines']); throw failure; };
+    await f.app.start();
+    await f.settle();
+    f.api.machines = machines;
+    await f.fire('pagehide');
+    await f.fire('pageshow', { persisted: true });
+    await f.settle();
+    assert.equal(f.app.mode, 'ready');
+    assert.equal(f.created().length, 0, `${failure.code ?? failure.name}: no shell long after the click`);
+    assert.equal(f.connections.length, 0);
+  }
+});
+
+test('leaving the page while the machine list loads uses the link up', async () => {
+  const f = fixture({ hash: '#open=beta&run=btop' });
+  let answer;
+  const machines = f.api.machines;
+  f.api.machines = () => { f.calls.push(['machines']); return new Promise(resolve => { answer = resolve; }); };
+  const starting = f.app.start();
+  await f.settle();
+  await f.fire('pagehide'); // not a lock
+  answer(await machines());
+  await starting;
+  f.api.machines = machines;
+  await f.fire('pageshow', { persisted: true });
+  await f.settle();
+  assert.equal(f.app.mode, 'ready');
+  assert.equal(f.created().length, 0);
+});
+
+test('a machine list refused with a lock keeps the link for after the unlock, once', async () => {
+  for (const code of ['stepup_required', 'unauthorized']) {
+    const f = fixture({ hash: '#open=beta&run=btop' });
+    const machines = f.api.machines;
+    f.api.machines = async () => { f.calls.push(['machines']); throw { code }; };
+    await f.app.start();
+    await f.settle();
+    assert.notEqual(f.app.mode, 'ready', `${code} locks the page`);
+    f.api.machines = machines;
+    await submit(f);
+    await f.settle();
+    assert.equal(f.app.mode, 'ready', code);
+    assert.deepEqual(f.created(), [['create', 'beta']], `${code}: the kept link runs after sign-in`);
+    await f.fire('pagehide');
+    await f.fire('pageshow', { persisted: true });
+    await f.settle();
+    assert.equal(f.created().length, 1, `${code}: and only once`);
+  }
+});
+
+test('the machine not listed, or a full tab row, uses the link up for good', async () => {
+  const f = fixture({ hash: '#open=delta&run=btop' });
+  await f.app.start();
+  await f.settle();
+  f.api.machines = async () => ({ machines: [{ name: 'alpha', online: true, local: true }, { name: 'delta', online: true, local: false }] });
+  await f.fire('pagehide');
+  await f.fire('pageshow', { persisted: true });
+  await f.settle();
+  assert.equal(f.created().length, 0, 'a machine that appears later opens nothing');
+  const saved = Array.from({ length: 6 }, (_, i) => `alpha/lab-term-${i + 1}`);
+  const g = fixture({ hash: '#open=beta&run=btop', saved });
+  g.api.shells = async () => ({ machine: 'alpha', max: 8, shells: saved.map(key => ({ name: key.split('/')[1], attached: false })) });
+  await g.app.start();
+  await g.settle();
+  g.app.detach(saved[0]);
+  await g.fire('pagehide');
+  await g.fire('pageshow', { persisted: true });
+  await g.settle();
+  assert.equal(g.created().length, 0, 'a tab freed later opens nothing');
+});
+
+// Review 185 F2: only the allow-list's own keys, never what every object inherits.
+test('run names an object\'s inherited members: refused', async () => {
+  for (const run of ['toString', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty', 'isPrototypeOf', '__defineGetter__']) {
+    assert.equal(parseLink(`#open=beta&run=${run}`), null, run);
+    const f = fixture({ hash: `#open=beta&run=${run}` });
+    await f.app.start();
+    await f.settle();
+    assert.equal(f.created().length, 0, run);
+  }
+});
+
+// Review 185 F3: the gateway's /api/me answers HTTP 200 { stepUpFresh: false } for a
+// session that needs Touch ID; the link waits for the unlock.
+test('a session that is not fresh (the real /api/me answer) asks nothing until Touch ID succeeds', async () => {
+  const f = fixture({ hash: '#open=beta&run=btop', me: 'stale' });
+  await f.app.start();
+  await f.settle();
+  assert.equal(f.app.mode, 'unlock');
+  assert.equal(f.calls.some(c => c[0] === 'machines'), false, 'no machine list before the unlock');
+  assert.equal(f.created().length, 0, 'no shell before the unlock');
+  await submit(f);
+  await f.settle();
+  const unlock = f.calls.findIndex(c => c[0] === 'unlock');
+  assert.ok(unlock >= 0 && unlock < f.calls.findIndex(c => c[0] === 'machines'), 'Touch ID comes first');
+  assert.deepEqual(f.created(), [['create', 'beta']]);
+  f.socketFor('lab-term-101').open();
+  assert.deepEqual(f.typed(f.socketFor('lab-term-101')), ['btop\r']);
+});
+
+// Review 185 F4: btop goes to the new shell's own connection only.
+test('switching tabs before the new shell connects: btop goes to the new shell only', async () => {
+  const f = fixture({ hash: '#open=beta&run=btop', saved: ['alpha/lab-term-1'] });
+  await f.app.start();
+  await f.settle();
+  const alpha = f.socketFor('lab-term-1'), beta = f.socketFor('lab-term-101');
+  alpha.open();
+  f.app.select('alpha/lab-term-1');
+  assert.equal(f.app.tabs.current, 'alpha/lab-term-1');
+  beta.open();
+  assert.deepEqual(f.typed(beta), ['btop\r']);
+  assert.deepEqual(f.typed(alpha), [], 'nothing typed into the tab in front');
+});
+
+test('detaching the new tab before it connects types nothing, then or on a reopen', async () => {
+  const f = fixture({ hash: '#open=beta&run=btop', saved: ['alpha/lab-term-1'] });
+  await f.app.start();
+  await f.settle();
+  const alpha = f.socketFor('lab-term-1'), beta = f.socketFor('lab-term-101');
+  alpha.open();
+  f.app.detach('beta/lab-term-101');
+  beta.open();
+  await f.app.open('beta/lab-term-101');
+  await f.settle();
+  const again = f.socketFor('lab-term-101');
+  assert.notEqual(again, beta, 'the reopen has its own socket');
+  again.open();
+  assert.deepEqual(f.sockets.flatMap(s => f.typed(s)), [], 'nothing typed anywhere');
+});
+
+test('a lock before the new shell connects types nothing, then or after the unlock', async () => {
+  const f = fixture({ hash: '#open=beta&run=btop', saved: ['alpha/lab-term-1'] });
+  f.api.shells = async machine => ({ machine: machine ?? 'alpha', max: 8,
+    shells: [{ name: 'lab-term-1', attached: false }, { name: 'lab-term-101', attached: false }] });
+  await f.app.start();
+  await f.settle();
+  const beta = f.socketFor('lab-term-101');
+  f.app.handleError({ code: 'stepup_required' });
+  beta.open();
+  await submit(f);
+  await f.settle();
+  assert.deepEqual(f.app.tabs.names, ['alpha/lab-term-1', 'beta/lab-term-101'], 'both tabs come back');
+  for (const shell of ['lab-term-1', 'lab-term-101']) f.socketFor(shell).open();
+  assert.notEqual(f.socketFor('lab-term-101'), beta);
+  assert.deepEqual(f.sockets.flatMap(s => f.typed(s)), [], 'nothing typed anywhere');
+  assert.equal(f.created().length, 1);
+});
+
+// Review 185 F5: a typed command only ever goes to a connection this call starts.
+test('open() with onConnected never types into a pane that is already open for that name', async () => {
+  const f = fixture();
+  await f.app.start();
+  await f.settle();
+  await f.app.open('beta/lab-term-1');
+  await f.settle();
+  const first = f.socketFor('lab-term-1');
+  first.open();
+  let called = 0;
+  await f.app.open('beta/lab-term-1', { onConnected: connection => { called++; connection.send('btop\r'); } });
+  await f.settle();
+  assert.equal(f.sockets.length, 1, 'the live pane is reused');
+  first.close();
+  await f.connections[0].retryLater();
+  await f.settle();
+  f.socketFor('lab-term-1').open();
+  assert.equal(called, 0);
+  assert.deepEqual(f.sockets.flatMap(s => f.typed(s)), []);
+});
+
+// Review 185 F6: the hash is read once, when the page loads.
+test('a hash set after the page loaded is never read', async () => {
+  const f = fixture();
+  await f.app.start();
+  await f.settle();
+  f.location.hash = '#open=beta&run=btop';
+  await f.app.start();
+  await f.fire('pagehide');
+  await f.fire('pageshow', { persisted: true });
+  await f.settle();
+  assert.equal(f.created().length, 0);
+  const g = fixture({ hash: '#open=beta&run=btop' });
+  await g.app.start();
+  await g.settle();
+  g.location.hash = '#open=alpha&run=btop';
+  await g.app.start();
+  await g.settle();
+  assert.deepEqual(g.created(), [['create', 'beta']], 'only the link the page loaded with');
+});
+
+// Review 185 F7: the shape check itself takes exactly the two keys, with a machine string.
+test('parseLink takes exactly two parameters, open and run', () => {
+  assert.deepEqual(parseLink('#open=beta&run=btop'), { machine: 'beta', keys: 'btop\r' });
+  assert.deepEqual(parseLink('open=beta&run=btop'), { machine: 'beta', keys: 'btop\r' });
+  for (const hash of ['#open%2Crun=1', '#open%2Crun=btop', '#open%2Crun', '#open,run=btop', '#run%2Copen=btop',
+    '#open=beta&run=btop&open=beta', '#open=beta&run=btop&run=btop', '#open=beta&run=btop&=', '#&open=beta&run=btop&x',
+    '#open&run=btop', '#open=&run=btop', '', '#', null, undefined]) {
+    assert.equal(parseLink(hash), null, String(hash));
+  }
+});
+
+// The lead's BT1b addition: the Machines page sends its own machine id, which may differ in
+// case from the hub's name. Exactly one hub machine must match; the hub's name is used after.
+test('a link in another case opens the hub\'s machine under the hub\'s own name', async () => {
+  const f = fixture({ hash: '#open=kilo-2&run=btop' });
+  f.api.machines = async () => { f.calls.push(['machines']); return { machines: [{ name: 'alpha', online: true, local: true },
+    { name: 'Kilo-2', online: true, local: false }] }; };
+  await f.app.start();
+  await f.settle();
+  assert.deepEqual(f.created(), [['create', 'Kilo-2']], 'the shell is made on the hub\'s name');
+  assert.deepEqual(f.app.tabs.names, ['Kilo-2/lab-term-101'], 'the tab uses the hub\'s name');
+  assert.equal(f.connections[0].machine, 'Kilo-2', 'and so does the connection');
+  f.socketFor('lab-term-101').open();
+  assert.deepEqual(f.typed(f.socketFor('lab-term-101')), ['btop\r']);
+  const g = fixture({ hash: '#open=BETA&run=btop' });
+  await g.app.start();
+  await g.settle();
+  assert.deepEqual(g.created(), [['create', 'beta']]);
+  assert.deepEqual(g.app.tabs.names, ['beta/lab-term-101']);
+});
+
+test('the hub itself named in another case opens the hub\'s own shell, naming no machine', async () => {
+  const f = fixture({ hash: '#open=ALPHA&run=btop' });
+  await f.app.start();
+  await f.settle();
+  assert.deepEqual(f.created(), [['create', undefined]]);
+  assert.deepEqual(f.app.tabs.names, ['alpha/lab-term-101']);
+  assert.equal(f.connections[0].machine, undefined);
+});
+
+test('two hub machines that differ only in case: the link opens nothing', async () => {
+  for (const link of ['kilo', 'KILO', 'Kilo']) {
+    const f = fixture({ hash: `#open=${link}&run=btop` });
+    f.api.machines = async () => { f.calls.push(['machines']); return { machines: [{ name: 'alpha', online: true, local: true },
+      { name: 'kilo', online: true, local: false }, { name: 'KILO', online: true, local: false }] }; };
+    await f.app.start();
+    await f.settle();
+    assert.equal(f.created().length, 0, link);
+    assert.equal(f.connections.length, 0, link);
+  }
+});
+
+test('a hub name that only matches through Unicode case folding opens nothing', async () => {
+  // U+212A KELVIN SIGN lowercases to "k"; such a name cannot make a tab.
+  const f = fixture({ hash: '#open=kilo&run=btop' });
+  f.api.machines = async () => { f.calls.push(['machines']); return { machines: [{ name: 'alpha', online: true, local: true },
+    { name: 'Kilo', online: true, local: false }] }; };
+  await f.app.start();
+  await f.settle();
+  assert.equal(f.created().length, 0);
 });

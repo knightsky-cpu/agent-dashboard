@@ -1,10 +1,12 @@
 import { Api, friendlyError } from './api.mjs';
-import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, parseLink, machineColour } from './model.mjs';
+import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, parseLink, linkMachine, machineColour } from './model.mjs';
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
 // Session refusals lock the page; only other failures mark a machine offline.
 const locks = error => ['unauthorized', 'stepup_required', 'killed', 'key_reset'].includes(error?.code);
+// The screens those refusals lock the page on.
+const LOCKED = ['signin', 'enroll', 'unlock', 'killed'];
 // "+ new" gave up waiting for the shell (review 156 R4).
 const START_TIMEOUT = Symbol('start timeout');
 
@@ -205,20 +207,27 @@ export class TerminalApp {
     });
   }
   // BT1: once signed in, a kept link opens a new shell on a machine the hub lists and
-  // types the allow-listed command once, when that shell first connects. It is kept
-  // until the machine list is read in a ready session, then used up whatever happens.
+  // types the allow-listed command once, when that shell first connects. The first try
+  // in a ready session uses it up, whatever happens; only a lock that interrupts the wait
+  // keeps it, for the sign-in that follows (review 185 F1).
   async openLink(epoch) {
     const link = this.link;
     if (!link) return;
-    const { machines } = await this.api.machines();
-    if (epoch !== this.epoch) return; // a lock keeps the link for the next session
+    let machines;
+    try { ({ machines } = await this.api.machines()); } catch (error) {
+      if (epoch === this.epoch ? !locks(error) : !LOCKED.includes(this.mode)) this.link = null;
+      throw error;
+    }
+    if (epoch !== this.epoch) { if (!LOCKED.includes(this.mode)) this.link = null; return; }
     this.link = null;
-    if (!machines.some(m => m.name === link.machine)) return;
+    // The Machines page may name the machine in another case: the hub's own name is used from here (BT1b).
+    const machine = linkMachine(machines.map(m => m.name), link.machine);
+    if (!machine) return;
     // A full row would leave the new shell running with no tab.
     if (this.tabs.names.length >= 6) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
-    const made = await this.api.createShell(this.remote(link.machine));
+    const made = await this.api.createShell(this.remote(machine));
     if (epoch !== this.epoch) return; // a start from before a lock opens nothing later (as review 153 F3)
-    await this.open(tabKey(link.machine, made.name), { onConnected: connection => connection.send(link.keys) });
+    await this.open(tabKey(machine, made.name), { onConnected: connection => connection.send(link.keys) });
   }
   // The machine to name in requests: none for the hub's own shells.
   remote(machine) { return machine === this.machine ? undefined : machine; }
