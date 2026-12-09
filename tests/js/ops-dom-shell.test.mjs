@@ -48,7 +48,8 @@ test('planFor: ops mounts every region with the full header', () => {
 
 test('planFor: each focused view mounts only its area, keeps its legacy marker and has a strip header', () => {
   const want = {
-    machines: [['machines', 'machines']],
+    machines: [['machines', 'machines-view']],
+    network: [['area', 'network']],
     pipeline: [['pipeline', 'pipeline']],
     runlog: [['panels', 'panels']],
     graph: [['dock', 'dock']],

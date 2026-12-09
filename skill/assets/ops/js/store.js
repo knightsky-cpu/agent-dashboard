@@ -12,6 +12,8 @@ export const initial = () => ({
   machines: [],
   presenceMachines: [], // Machines page only; never an agent/host inventory
   network: null,
+  vitals: {}, // wire host id -> newest 150 stored host.vitals envelopes
+  tailnetHistory: [], // measured polls only; never interpolate missing readings
   source: null,
   updated: null,
   liveAt: null,
@@ -84,6 +86,7 @@ function excludePresence(state, phones) {
     hosts: map(state.hosts, k => !ids.has(k)),
     hostMap: map(state.hostMap, (k, v) => !ids.has(v) && !ids.has(k)),
     unknown: map(state.unknown, k => !ids.has(k) && !wires.has(k)),
+    vitals: map(state.vitals, k => !ids.has(k) && !wires.has(k)),
     log, pulses: state.pulses.filter(e => !belongs(e)), breaks: state.breaks.filter(e => !belongs(e)),
     sessions: map(state.sessions, (k, v) => !belongs(v)),
     ...replayHooks(log, state.lastId),
@@ -100,6 +103,7 @@ function onLive(state, { body, now }, deps) {
     machines: body.machines.filter(m => isObj(m) && typeof m.id === 'string' && !isObj(m.presence)).map(m => buildMachine(m, metrics, deps)),
     presenceMachines,
     network: body.network ?? null,
+    tailnetHistory: tailnetSeries(state.tailnetHistory, body.network?.tailnet),
     source: body.source ?? null,
     updated: body.updated ?? null,
     liveAt: now,
@@ -109,6 +113,21 @@ function onLive(state, { body, now }, deps) {
 
 const fin = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const idOk = v => typeof v === 'string' && v !== '';
+// Snapshot vitals use the same flat stored envelopes as SSE/history. Merge by hub id;
+// a snapshot requested before an SSE tick must not replace the newer tick.
+function vitalsSeries(before, incoming) {
+  const byId = new Map();
+  for (const e of [...before, ...(Array.isArray(incoming) ? incoming : [])]) {
+    if (!isObj(e) || !Number.isInteger(e.id) || e.kind !== 'host.vitals' || fin(e.ts) === null || !isObj(e.data)) continue;
+    if (!byId.has(e.id)) byId.set(e.id, e);
+  }
+  return [...byId.values()].sort((a, b) => a.id - b.id).slice(-150);
+}
+function tailnetSeries(before, reading) {
+  if (!isObj(reading) || fin(reading.at) === null) return [];
+  if (before.some(p => p.at === reading.at)) return before;
+  return [...before, reading].sort((a, b) => a.at - b.at).slice(-150);
+}
 // The machine a P1 host_id belongs to: only through the snapshot's machine_id, never by name.
 const machineOf = (state, hostId) => { const m = own(state.hostMap, hostId); return idOk(m) ? m : null; };
 
@@ -133,7 +152,7 @@ function onSnapshot(state, { body, seen }) {
   const restarted = (state.storeId !== null && storeId !== null && storeId !== state.storeId)
     || (Number.isInteger(body.last_id) && body.last_id < mark);
   const base = restarted ? onReset(state) : state;
-  let hostMap = {}, hosts = {}, unknown = {};
+  let hostMap = {}, hosts = {}, unknown = {}, vitals = { ...base.vitals };
   for (const [id, h] of Object.entries(body.hosts)) {
     if (!isObj(h)) continue;
     if ((base.presenceMachines || []).some(m => m.id === h.machine_id)) continue;
@@ -151,13 +170,14 @@ function onSnapshot(state, { body, seen }) {
       worktrees: isObj(h.worktrees) && Array.isArray(h.worktrees.repos) ? h.worktrees : null,
     };
     hostMap = { ...hostMap, [id]: machine };
+    if (Array.isArray(h.vitals)) vitals = { ...vitals, [id]: vitalsSeries(own(vitals, id) || [], h.vitals) };
     if (machine !== null) hosts = { ...hosts, [machine]: entry };
     else unknown = { ...unknown, [id]: entry };
   }
   const { snapshot, ...errors } = base.errors;
   const same = Object.keys(hostMap).length === Object.keys(base.hostMap).length
     && Object.entries(hostMap).every(([k, v]) => own(base.hostMap, k) === v);
-  const next = { ...base, hostMap, hosts, unknown, storeId: storeId ?? base.storeId, errors };
+  const next = { ...base, hostMap, hosts, unknown, vitals, storeId: storeId ?? base.storeId, errors };
   return same ? next : rehome(next);
 }
 
@@ -335,7 +355,7 @@ export function hookLines(a, nowMs) {
 const LOG_MAX = 400;
 const BREAK_MAX = 100;
 const PULSE_MS = 5000;
-const NO_LOG = new Set(['heartbeat', 'host.sample']);
+const NO_LOG = new Set(['heartbeat', 'host.sample', 'host.vitals']);
 const PULSE = new Set(['proc.start', 'proc.exit', 'session.start', 'session.update', 'session.end',
   'turn.start', 'turn.end', 'compaction', 'gap', 'collector.reset', ...HOOK_KINDS]);
 
@@ -416,6 +436,8 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   const host = machineOf(state, hostId);
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
+  if (kind === 'host.vitals') next.vitals = { ...state.vitals,
+    [hostId]: vitalsSeries(own(state.vitals, hostId) || [], [{ ...env, id, kind }]) };
   if (kind === 'host.sample') {
     if (host !== null) next.hosts = { ...state.hosts, [host]: { ...own(state.hosts, host), sample: d } };
     else next.unknown = { ...state.unknown, [hostId]: { hostId, machine: null, ...own(state.unknown, hostId), sample: d } };
@@ -463,8 +485,8 @@ const OFF = 'Event feed not enabled yet: showing 15-second snapshots';
 // Records from /live.json and the collector flag do not come from the event feed, so they survive.
 // The hub identity and host mapping go too: the next /snapshot brings them back.
 function onReset(state) {
-  const { machines, presenceMachines, network, source, updated, liveAt, collector, notice } = state;
-  return { ...initial(), machines, presenceMachines, network, source, updated, liveAt, collector, notice };
+  const { machines, presenceMachines, network, tailnetHistory, source, updated, liveAt, collector, notice } = state;
+  return { ...initial(), machines, presenceMachines, network, tailnetHistory, source, updated, liveAt, collector, notice };
 }
 
 function reduceAction(state, action, deps) {

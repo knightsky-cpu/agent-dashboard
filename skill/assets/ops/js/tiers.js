@@ -53,7 +53,7 @@ export function dockHeight(s, vh, rem) {
   return { height: Math.round(clamp(user > 0 ? user : def, low, cap)), low, cap };
 }
 
-export const AREAS = ['machines', 'pipeline', 'graph', 'terminal', 'accounts'];
+export const AREAS = ['machines', 'pipeline', 'graph', 'terminal', 'accounts', 'network'];
 
 // The frame every focused view shares: padding, a one-line heading (a label, not navigation) and the body below it.
 // The view root is exactly w x h; only lists inside the body scroll.

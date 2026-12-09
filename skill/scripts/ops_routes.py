@@ -16,7 +16,7 @@ FILES = (
     (re.compile(r"/ops/assets/js/([a-z0-9-]{1,40}\.js)"), "js", JS),
 )
 PLACEHOLDER = b'data-view="__VIEW__"'
-AREAS = ("machines", "pipeline", "graph", "terminal", "accounts", "runlog")
+AREAS = ("machines", "pipeline", "graph", "terminal", "accounts", "runlog", "network")
 PAGES = dict([("/ops", "ops")] + [("/view/" + a, a) for a in AREAS])
 # The opening tag of every <script ...> element; group 1 is its attributes.
 SCRIPT_TAG = re.compile(rb"<script\b([^>]*)>", re.I)

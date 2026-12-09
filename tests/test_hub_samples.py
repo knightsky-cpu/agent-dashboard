@@ -270,7 +270,7 @@ class HubSampleTests(unittest.TestCase):
                     self.assertEqual(payload["updated"], payload["metrics"]["taken"])
                     self.assertEqual(set(payload["metrics"]), {"taken", "lane-1", "lane-2"})
                     self.assertEqual(payload["metrics"]["lane-2"], self.sentinel)
-                    self.assertEqual(payload["network"], {"label": "synthetic"})
+                    self.assertEqual(payload["network"], {"label": "synthetic", "tailnet": None})
                     self.assertEqual(payload["source"], "fixture")
                     self.assertEqual(payload["machines"], [
                         {"id": "lane-1", "host": "none"},

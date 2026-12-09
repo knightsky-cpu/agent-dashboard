@@ -22,7 +22,9 @@ const PLANS = {
   ops: { header: 'full', fit: null, legend: true, inspector: true, feed: true, events: true,
     regions: [R('machines', 'machines'), R('pipeline', 'pipeline'), R('panels', 'panels'), R('dock', 'dock')] },
   machines: { header: 'strip', fit: 'machines', legend: false, inspector: true, feed: true, events: true,
-    regions: [R('machines', 'machines')] },
+    regions: [R('machines', 'machines-view', null, 'telemetry')] },
+  network: { header: 'strip', fit: 'network', legend: false, inspector: false, feed: true, events: true,
+    regions: [R('area', 'network')] },
   pipeline: { header: 'strip', fit: 'pipeline', legend: false, inspector: true, feed: true, events: true,
     regions: [R('pipeline', 'pipeline')] },
   runlog: { header: 'strip', fit: 'runlog', legend: false, inspector: true, feed: true, events: true,
@@ -85,6 +87,7 @@ const SLICES = [
   ['pulses', ['pulses']], ['hosts', ['hosts']], ['errors', ['hosts']], ['collector', ['log', 'pulses', 'hosts']],
   ['notice', ['log', 'pulses']], ['edges', ['agents']], ['awaiting', ['agents']],
   ['unknown', ['hosts']], ['hostMap', ['hosts']],
+  ['vitals', ['machines']], ['tailnetHistory', ['machines']],
 ];
 export function dirtyOf(prev, next) {
   const out = new Set();

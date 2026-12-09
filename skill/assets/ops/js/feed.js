@@ -6,7 +6,7 @@
 // the store reads them as they are.
 // Every P1 and P2 kind sent as `event: <kind>`. A browser hears only the names it
 // listens for; keep this list aligned with the documented event kinds.
-export const SSE_KINDS = Object.freeze(['collector.start', 'heartbeat', 'host.sample', 'proc.start', 'proc.exit',
+export const SSE_KINDS = Object.freeze(['collector.start', 'heartbeat', 'host.sample', 'host.vitals', 'proc.start', 'proc.exit',
   'session.start', 'session.update', 'session.end', 'turn.start', 'turn.end', 'token.usage', 'compaction',
   'adapter.unsupported', 'gap', 'collector.reset', 'tool.start', 'tool.end', 'subagent.start', 'subagent.stop',
   'message.send', 'approval.wait', 'task.create', 'task.done', 'turn.stop']);

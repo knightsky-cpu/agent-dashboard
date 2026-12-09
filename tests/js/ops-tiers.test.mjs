@@ -84,7 +84,7 @@ const finite = (o) => JSON.stringify(o, (k, v) => {
 });
 
 test('viewLayout: every area frames a body inside the viewport (frame arithmetic only; real fit is the headless check)', () => {
-  assert.deepEqual(AREAS, ['machines', 'pipeline', 'graph', 'terminal', 'accounts']);
+  assert.deepEqual(AREAS, ['machines', 'pipeline', 'graph', 'terminal', 'accounts', 'network']);
   for (const [w, h] of SIZES) for (const area of AREAS) {
     const L = viewLayout(area, w, h);
     finite(L);
