@@ -315,13 +315,13 @@ test('LG1 Ring and Holo use the same live ids and writer pulse attribution', () 
     pulses: [{ id: 1, host: 'alpha', kind: 'session.update', agent: 'lab', at: NOW }], lastId: 1 };
   x.render();
   const ids = x.el.querySelectorAll('.hv-node').map(b => b.dataset.node).sort();
-  assert.equal(ids.length, 2);
+  assert.equal(ids.length, 1, 'measured absence hides the busy prefix record in both views');
   assert.match(x.q('.hv-info').textContent, /lab-term-story-1/);
-  assert.match(x.q('.hv-machines').textContent, /2 agents/);
+  assert.match(x.q('.hv-machines').textContent, /1 agents/);
   x.ctx.ui.mode = 'ring'; x.render();
   assert.deepEqual(x.el.querySelectorAll('.rg-n').map(b => b.dataset.id).sort(), ids);
   assert.match(x.q('[data-s="busy"]').textContent, /lab-term-story-1/);
-  assert.match(x.q('.rg-core').textContent, /2/);
+  assert.match(x.q('.rg-core').textContent, /1/);
   x.handle.destroy();
 });
 
@@ -2965,4 +2965,22 @@ test('LG1c halo phase varies by id even at clock zero where period has no effect
   const b = holo.haloFor({ id: 'lane-2', active: true }, 0);
   assert.notDeepEqual(a, b, 'independent starting phases, not just different periods');
   assert.deepEqual(holo.haloFor({ id: 'lane-1', active: true }, 0), a);
+});
+
+test('LG1d halo identity preserves the phase of both breathing waves', () => {
+  // Reference samples of the existing visual rhythm pin both waves, including
+  // the secondary phase that can otherwise hide a missing primary phase.
+  const samples = [
+    ['lane-1', 0, 1.6570746843590856, .5436903488141998],
+    ['lane-1', 500, 1.6243651622846325, .5150695169990533],
+    ['lane-1', 1500, 1.8483500924097658, .7110563308585449],
+    ['lane-2', 0, 1.673636910823397, .5581822969704723],
+    ['lane-2', 500, 1.8495646677186455, .7121190842538148],
+    ['lane-2', 1500, 1.5632258586058971, .46157262628016],
+  ];
+  for (const [id, at, radius, alpha] of samples) {
+    const halo = holo.haloFor({ id, active: true }, at);
+    assert.ok(Math.abs(halo.radius - radius) < 1e-12, `${id} at ${at}: radius retains both phases`);
+    assert.ok(Math.abs(halo.alpha - alpha) < 1e-12, `${id} at ${at}: brightness retains both phases`);
+  }
 });

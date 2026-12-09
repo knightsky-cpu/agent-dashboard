@@ -12,7 +12,7 @@ import { ringInput } from '../../skill/assets/ops/js/ring-view.js';
 const NOW = 2000000;
 const record = (name, status = 'busy', extra = {}) => ({ name, status, kind: 'codex', provenance: 'reported', ...extra });
 const proc = (label, pid, act = 'busy') => ({ label, pids: [pid], tool: 'codex', act, cpu: 4 });
-const state = (agents = [], procs = []) => ({ machines: [{ id: 'alpha', name: 'Alpha', agents, unrecorded: [] }],
+const state = (agents = [], procs) => ({ machines: [{ id: 'alpha', name: 'Alpha', agents, unrecorded: [] }],
   hosts: { alpha: { sample: { procs } } }, hostMap: { 'source-1': 'alpha' }, log: [], pulses: [], hookAgents: {}, lastId: 0 });
 const live = (s, now = NOW, previous = null) => graphModel(s, { live: true, now, previous });
 const freeze = o => { if (o && typeof o === 'object') { Object.freeze(o); Object.values(o).forEach(freeze); } return o; };
@@ -27,11 +27,13 @@ test('LG1 graph splits five prefix writers while legacy cards keep their matchin
   const ps = Array.from({ length: 5 }, (_, i) => proc('lab-term-story-' + (i + 1), 40 + i));
   const s = freeze(state([record('lab')], ps));
   const model = live(s);
-  assert.equal(model.agents.length, 6);
+  assert.equal(model.agents.length, 5, 'a measured but absent record is not running');
   assert.deepEqual(model.agents.filter(a => a.inferred).map(a => a.name), ps.map(p => p.label));
   assert.equal(matchProcs(s.machines[0], ps).byAgent.get(s.machines[0].agents[0]).length, 5);
   assert.equal(hookMachines(s)[0].agents.length, 1);
   assert.equal(graphModel(s).agents.length, 1);
+  const exact = live(state([record('lab')], [...ps, proc('lab', 80)]));
+  assert.equal(exact.agents.length, 6, 'an exact active group adds the record');
 });
 
 test('LG1 exact normalised record keys still name their nodes', () => {
@@ -96,7 +98,7 @@ test('LG1 a writer event refreshes and pulses the writer instead of its prefix r
   const writer = scene.nodes.find(n => n.name === 'lab-term-story-1');
   assert.ok(writer, 'separate writer drawn from its event');
   assert.equal(writer.lastObserved, NOW);
-  assert.equal(scene.nodes.find(n => n.name === 'lab').lastObserved, null);
+  assert.equal(scene.nodes.find(n => n.name === 'lab'), undefined, 'prefix record is not activated by the writer');
   assert.equal(scene.comets[0].node, writer.id);
 });
 
@@ -179,11 +181,95 @@ for (const [recorded, inherited, acts, want] of [
   else assert.equal(node, undefined, 'inactive exact group does not appear on load');
 });
 
-test('LG1c no exact groups use recorded status, including excluded and unavailable processes', () => {
+test('LG1d unavailable or excluded process matching uses recorded status', () => {
   for (const extra of [{}, { match: false }]) {
     const s = state([record('lane-1', 'idle', { record: 'review', ...extra })]);
     assert.equal(live(s).agents[0]?.status, 'review');
   }
+  const excluded = state([record('lane-1', 'idle', { record: 'review', match: false })], []);
+  assert.equal(live(excluded).agents[0]?.status, 'review', 'liveStatus preserves explicitly disabled matching');
+});
+
+for (const kind of ['codex', 'build', 'agy', 'agent']) for (const recorded of ['busy', 'review', 'wait']) {
+  test(`LG1d ${kind}/${recorded} distinguishes absent groups from unavailable process data`, () => {
+    for (const source of ['empty', 'unrelated', 'metrics', 'store', 'unavailable']) {
+      const s = state([record('lane-1', 'check', { record: recorded, kind })]);
+      const m = s.machines[0];
+      if (source === 'empty') s.hosts.alpha.sample.procs = [];
+      if (source === 'unrelated') s.hosts.alpha.sample.procs = [proc('lane-1-writer', 70)];
+      if (source === 'metrics') m.metrics = { procs: [] };
+      if (source === 'store') m.hasProcs = true;
+      if (source === 'unavailable') m.hasProcs = false;
+      const model = live(freeze(s));
+      const node = model.agents.find(a => a.name === 'lane-1');
+      if (source === 'unavailable') {
+        assert.equal(node?.status, recorded, source);
+        assert.equal(model.selection.byId[node.id].active, true);
+      } else {
+        assert.equal(node, undefined, `${source}: measured absence overrides active record`);
+        assert.equal(model.agents.length, source === 'unrelated' ? 1 : 0);
+      }
+      assert.equal(model.machines.length, 1, 'machine core is always retained');
+    }
+  });
+
+  test(`LG1d an event can activate an absent ${kind}/${recorded} record without restoring its status`, () => {
+    const s = state([record('lane-1', 'check', { record: recorded, kind, hookKeys: ['hook-1'] })], []);
+    s.hookAgents['hook-1'] = { key: 'hook-1', hostId: 'source-1', harness: kind === 'codex' ? 'codex' : 'claude', firstId: 1 };
+    event(s, { key: 'hook-1', kind: 'tool.start' });
+    let model = live(s);
+    assert.equal(model.agents.length, 1);
+    assert.equal(model.agents[0].name, 'lane-1');
+    assert.equal(model.agents[0].status, kind === 'codex' ? 'idle' : 'off');
+    assert.equal(model.selection.byId[model.agents[0].id].active, true);
+    model = live(s, NOW + 60000, model.selection);
+    assert.equal(model.agents[0].phase, 'leaving');
+    assert.equal(model.selection.byId[model.agents[0].id].active, false);
+    assert.equal(live(s, NOW + 61000, model.selection).agents.length, 0);
+  });
+}
+
+for (const age of [59001, 59500, 59999]) for (const arrival of ['load', 'late batch']) {
+  test(`LG1d ${arrival} event aged ${age} ms enters and leaves without an opacity flash`, () => {
+    const s = state([record('lab', 'idle')], [proc('lab', 42, 'idle')]);
+    const previous = arrival === 'late batch' ? live(s).selection : null;
+    event(s, { ts: (NOW - age) / 1000 });
+    let model = live(s, NOW, previous);
+    assert.equal(model.agents[0].opacity, 0);
+    const remaining = 60000 - age, peak = remaining / 1000;
+    const at = dt => {
+      model = live(s, NOW + dt, model.selection);
+      return model.agents[0];
+    };
+    assert.ok(Math.abs(at(remaining / 2).opacity - peak / 2) < 1e-9);
+    const leaving = at(remaining);
+    assert.equal(leaving.phase, 'leaving');
+    assert.ok(Math.abs(leaving.opacity - peak) < 1e-9, 'exit starts at the attained entry opacity');
+    assert.equal(model.selection.nextAt, NOW + remaining + 1000);
+    const refreshed = at(remaining);
+    assert.ok(Math.abs(refreshed.opacity - peak) < 1e-9, 'refresh cannot reset the partial fade');
+    assert.ok(Math.abs(at(remaining + 500).opacity - peak / 2) < 1e-9);
+    assert.ok(Math.abs(at(remaining + 999).opacity - peak / 1000) < 1e-9);
+    assert.equal(at(remaining + 1000), undefined);
+    assert.equal(Object.keys(model.selection.byId).length, 0);
+  });
+}
+
+for (const source of ['status', 'event']) test(`LG1d ${source} reverses a partial-entry fade from its current opacity after a render gap`, () => {
+  const s = state([record('lab', 'idle')], [proc('lab', 42, 'idle')]);
+  event(s, { ts: (NOW - 59500) / 1000 });
+  let model = live(s);
+  // First tick is already past the leaving boundary: derive the cap from born,
+  // not from whichever opacity happened to be painted last.
+  model = live(s, NOW + 750, model.selection);
+  assert.ok(Math.abs(model.agents[0].opacity - .375) < 1e-9);
+  if (source === 'status') s.hosts.alpha.sample.procs[0].act = 'busy';
+  else { event(s, { id: 2, ts: (NOW + 1000) / 1000 }); s.pulses.at(-1).at = NOW + 1000; }
+  model = live(s, NOW + 1000, model.selection);
+  assert.equal(model.agents[0].phase, 'entering');
+  assert.ok(Math.abs(model.agents[0].opacity - .25) < 1e-9, 'reversal uses the scaled exit opacity at the current time');
+  model = live(s, NOW + 1250, model.selection);
+  assert.ok(Math.abs(model.agents[0].opacity - .5) < 1e-9);
 });
 
 test('LG1c graph-exact status agrees with the store liveStatus rule across kinds and activity', () => {

@@ -11,11 +11,12 @@ const sameNode = (prior, a) => prior?.machine === a.machine
 const statuses = new Set(['busy', 'wait', 'review', 'idle', 'off', 'check']);
 const IDLE = 60000, FADE = 1000;
 
-// The liveStatus precedence, applied only to this graph's exact groups. With no
-// group the graph uses the record, never the store's prefix-derived status.
-function graphStatus(a, procs) {
+// The liveStatus precedence, applied only to this graph's exact groups.
+// Measured absence is distinct from unavailable or disabled matching.
+function graphStatus(a, procs, hasProcs) {
   const recorded = Object.hasOwn(a, 'record') ? a.record : a.status;
-  if (!procs.length) return recorded;
+  if (!hasProcs || a.match === false) return recorded;
+  if (!procs.length) return a.kind === 'codex' ? 'idle' : 'off';
   const acts = procs.map(p => p.act);
   if (acts.includes('busy')) return recorded === 'review' ? 'review' : 'busy';
   if (acts.includes('wait')) return 'wait';
@@ -26,6 +27,7 @@ function graphStatus(a, procs) {
 function groups(state) {
   return list(state?.machines).filter(m => m && typeof m.id === 'string').map(m => {
     const sample = own(state?.hosts, m.id)?.sample;
+    const hasProcs = Array.isArray(sample?.procs ?? m.metrics?.procs) || m.hasProcs === true;
     const procs = list(sample?.procs ?? m.metrics?.procs ?? [...new Set([
       ...list(m.agents).flatMap(a => list(a.procs)), ...list(m.unrecorded).flatMap(a => a.proc ? [a.proc] : []),
     ])]).filter(p => p && typeof p === 'object');
@@ -34,7 +36,7 @@ function groups(state) {
       const keys = a.match === false ? [] : [...list(a.match), ...(typeof a.match === 'string' ? [a.match] : []), a.name].map(norm).filter(k => k.length >= 3);
       const mine = procs.filter(p => left.has(p) && keys.includes(norm(p.label)));
       mine.forEach(p => left.delete(p));
-      const status = graphStatus(a, mine);
+      const status = graphStatus(a, mine, hasProcs);
       return { ...a, procs: mine, status, badge: status === a.status ? a.badge : null };
     });
     const unrecorded = [...left].map(p => ({ name: String(p.label || ''), tool: p.tool, proc: p,
@@ -67,6 +69,13 @@ function groups(state) {
     }
     return { ...m, agents, unrecorded };
   });
+}
+
+// If entry overlaps expiry, leave from the opacity attained at that deadline.
+// Deriving it from the clocks also handles refreshes and skipped frames.
+function opacityAt(born, leavingAt, now) {
+  const entered = Math.min(1, Math.max(0, (Math.min(now, leavingAt) - born) / FADE));
+  return entered * Math.max(0, 1 - Math.max(0, now - leavingAt) / FADE);
 }
 
 export function selectGraph(state, now, previous = null) {
@@ -112,10 +121,10 @@ export function selectGraph(state, now, previous = null) {
       lastObserved === null ? -Infinity : lastObserved + IDLE);
     if (now >= leavingAt + FADE) continue;
     const returning = active && prior?.phase === 'leaving';
-    const currentOpacity = returning ? Math.max(0, 1 - (now - prior.leavingAt) / FADE) : 0;
+    const currentOpacity = returning ? opacityAt(prior.born, prior.leavingAt, now) : 0;
     const born = !prior ? now : returning ? now - currentOpacity * FADE : prior.born;
     const phase = now >= leavingAt ? 'leaving' : now < born + FADE ? 'entering' : 'steady';
-    const opacity = phase === 'leaving' ? 1 - (now - leavingAt) / FADE : Math.min(1, Math.max(0, (now - born) / FADE));
+    const opacity = opacityAt(born, leavingAt, now);
     Object.assign(a, observed, { id: a.id, lastObserved, active, eventActive, idleSince, leavingAt, born, phase, opacity });
     byId[a.id] = a;
     fading ||= phase !== 'steady';
