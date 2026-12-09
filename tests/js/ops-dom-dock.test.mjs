@@ -230,7 +230,7 @@ test('lastEvent: the newest log entry, machine by name, text escaped; empty and 
   assert.ok(l.text.includes(last.text));
   assert.equal(lastEvent(live(), esc).text, 'No recent events');
   const off = reduce(live(), { type: 'collector', on: false }, deps);
-  assert.equal(lastEvent(off, esc).text, 'Event feed not enabled yet: showing 15-second snapshots');
+  assert.equal(lastEvent(off, esc).text, 'Event feed not enabled yet: showing 5-second snapshots');
   const evil = { ...s, log: [{ id: 9, ts: 1, host: '<b>', kind: 'x', provenance: 'observed', text: '<img src=x>' }] };
   assert.doesNotMatch(lastEvent(evil, esc).html, /<img|<b>&/);
   assert.match(lastEvent(evil, esc).html, /&lt;img src=x&gt;/);
@@ -325,7 +325,8 @@ test('ring: the core readout shows busy and waiting, the event rate or "No recen
   assert.match(h, /No recent events/);
   assert.doesNotMatch(h, /in flight|on hold/);
   assert.match(readoutHTML({ busy: 0, waiting: 0 }, 3), /3 ev\/min/);
-  assert.match(readoutHTML({ busy: 0, waiting: 0 }, null, 'Event feed not enabled yet: showing 15-second snapshots'), /Event feed not enabled yet/);
+  const off = reduce(live(), { type: 'collector', on: false }, deps);
+  assert.match(readoutHTML({ busy: 0, waiting: 0 }, null, off.notice), /showing 5-second snapshots/);
 });
 
 test('ring: tooltip and node label name the port, machine, kind and status; inferred and stale are said', () => {

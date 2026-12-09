@@ -300,7 +300,7 @@ test('edges stay empty and nothing awaits after every event', () => {
 
 // ---- reset, collector, errors
 
-const OFF = 'Event feed not enabled yet: showing 15-second snapshots';
+const OFF = 'Event feed not enabled yet: showing 5-second snapshots';
 
 test('reset: back to initial() for everything the event feed built, records and collector kept', () => {
   const before = feed(snap(run(withLive(), { type: 'collector', on: true })), events);

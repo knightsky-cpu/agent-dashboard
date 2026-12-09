@@ -416,10 +416,14 @@ test('LG2 all poll wording follows the feed constant', async () => {
       (_, path) => "from '" + (imports[path] || new URL(path, base).href) + "'");
     return 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
   };
-  const deriveURL = moduleURL('derive.js', { './feed.js': feedURL });
+  const storeURL = moduleURL('store.js', { './feed.js': feedURL });
+  const deriveURL = moduleURL('derive.js', { './feed.js': feedURL, './store.js': storeURL });
   const headerURL = moduleURL('header.js', { './feed.js': feedURL, './derive.js': deriveURL });
   const { PILLS: pills } = await import(headerURL);
   assert.match(pills.live.title, /machines poll every 7 s/);
   assert.match(pills.snapshot.title, /Polling \/live.json every 7 s/);
   assert.match(pills.off.title, /showing 7-second snapshots/);
+  const { initial: start, reduce: update } = await import(storeURL);
+  const off = update(start(), { type: 'collector', on: false }, {});
+  assert.equal(off.notice, 'Event feed not enabled yet: showing 7-second snapshots');
 });

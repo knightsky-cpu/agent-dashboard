@@ -2,6 +2,7 @@
 // `now` arrives in the action and the status functions arrive in `deps`.
 import { matchProcs } from './match.js';
 import { waitDur } from './fmt.js';
+import { LIVE_MS } from './feed.js';
 
 // Only an observed hand-off travels between identifiers.
 export const PACKET_KINDS = Object.freeze(['message.send']);
@@ -480,7 +481,7 @@ function onHistory(state, { body, now }) {
   }, { ...state, errors });
 }
 
-const OFF = 'Event feed not enabled yet: showing 15-second snapshots';
+const OFF = `Event feed not enabled yet: showing ${LIVE_MS / 1000}-second snapshots`;
 
 // Records from /live.json and the collector flag do not come from the event feed, so they survive.
 // The hub identity and host mapping go too: the next /snapshot brings them back.

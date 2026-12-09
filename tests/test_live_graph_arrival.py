@@ -56,7 +56,9 @@ class ArrivalTests(unittest.TestCase):
 
 
 class FallbackTests(unittest.TestCase):
-    setUp = ArrivalTests.setUp
+    def setUp(self):
+        ArrivalTests.setUp(self)
+        self.stack.enter_context(mock.patch.object(snapshot, "_PROBE_CACHE", {}))
 
     def config(self, machines=None, folder=None):
         folder = self.temp if folder is None else folder
@@ -86,6 +88,19 @@ class FallbackTests(unittest.TestCase):
             self.assertEqual(probe.call_count, 2)
             self.assertEqual(first, self.reading())
 
+    def test_cache_hit_returns_a_detached_nested_reading(self):
+        self.config([{"id": "alpha", "host": "none"}])
+        with mock.patch("time.monotonic", return_value=100.0) as clock, \
+             mock.patch.object(snapshot, "probe", return_value=self.reading()) as probe:
+            self.collect()
+            clock.return_value = 105.0
+            hit = self.collect()["alpha"]
+            hit["procs"][0]["pids"].append(9)
+            hit["procs"][0]["label"] = "changed"
+            clock.return_value = 110.0
+            self.assertEqual(self.collect()["alpha"], self.reading())
+            self.assertEqual(probe.call_count, 1)
+
     def test_failed_probe_is_reused_without_hammering_a_stopped_machine(self):
         self.config([{"id": "alpha", "host": "none"}])
         with mock.patch("time.monotonic", return_value=100.0) as clock, \
@@ -113,6 +128,10 @@ class FallbackTests(unittest.TestCase):
             probe.assert_called_with("local", self.temp)
             other = self.temp / "other"
             self.config(machines, folder=other)
+            snapshot.collect(other)
+            self.assertEqual(probe.call_count, 5)
+            self.collect()
+            self.assertEqual(probe.call_count, 5)
             snapshot.collect(other)
             self.assertEqual(probe.call_count, 5)
             self.config([])
@@ -186,3 +205,56 @@ class FallbackTests(unittest.TestCase):
             results = [f.result(timeout=3) for f in (first, second)]
         self.assertEqual([r["alpha"] for r in results], [self.reading(), self.reading()])
         self.assertEqual(fake.call_count, 1)
+
+    def test_raising_inflight_probe_releases_waiter_to_retry_without_stamping(self):
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError
+        import threading
+        entered, release = threading.Event(), threading.Event()
+        workers = set()
+        self.config([{"id": "alpha", "host": "none"}])
+
+        def probe(host, folder):
+            workers.add(threading.current_thread())
+            if not entered.is_set():
+                entered.set()
+                if not release.wait(timeout=3):
+                    raise AssertionError("fixture probe not released")
+                raise OSError("fixture read failed")
+            cached = snapshot._PROBE_CACHE[(self.temp.resolve(), "alpha", "none")]
+            self.assertIsNone(cached.at, "a raised probe must not stamp the entry")
+            self.assertIsNone(cached.result)
+            return self.reading("retry")
+
+        with mock.patch("time.monotonic", return_value=100.0), \
+             mock.patch.object(snapshot, "probe", side_effect=probe) as fake, \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(self.collect)
+            try:
+                self.assertTrue(entered.wait(timeout=3))
+                second = pool.submit(self.collect)
+                with self.assertRaises(TimeoutError):
+                    second.result(timeout=0.1)
+            finally:
+                release.set()
+            with self.assertRaisesRegex(OSError, "fixture read failed"):
+                first.result(timeout=3)
+            self.assertEqual(second.result(timeout=3)["alpha"], self.reading("retry"))
+            self.assertEqual(self.collect()["alpha"], self.reading("retry"))
+            self.assertEqual(fake.call_count, 2)
+        self.assertTrue(all(not thread.is_alive() for thread in workers))
+
+    def test_raising_expired_refresh_keeps_old_stamp_and_next_caller_retries(self):
+        self.config([{"id": "alpha", "host": "none"}])
+        with mock.patch("time.monotonic", return_value=100.0) as clock, \
+             mock.patch.object(snapshot, "probe", side_effect=[
+                 self.reading(), OSError("fixture read failed"), self.reading("retry")]) as probe:
+            self.assertEqual(self.collect()["alpha"], self.reading())
+            clock.return_value = 115.0
+            with self.assertRaisesRegex(OSError, "fixture read failed"):
+                self.collect()
+            cached = snapshot._PROBE_CACHE[(self.temp.resolve(), "alpha", "none")]
+            self.assertEqual(cached.at, 100.0, "failed refresh must not reseal stale data")
+            self.assertEqual(cached.result, self.reading())
+            self.assertEqual(self.collect()["alpha"], self.reading("retry"))
+            self.assertEqual(self.collect()["alpha"], self.reading("retry"))
+            self.assertEqual(probe.call_count, 3)
