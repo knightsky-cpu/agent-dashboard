@@ -58,6 +58,16 @@ Review 206 PASSED LG1+LG1b; the lead's visual check found one defect. Files: as 
 
 Failing tests first for 1 to 4; the five mutants must die.
 
+## Pass LG1d: graph status follows the live rule (page-only, after LG1c)
+
+Review 208 PASSED LG1c and raised F1: LG1c item 1 said a record with no exact group uses "its recorded status". Read literally, a record recorded busy/review/wait with no running process is drawn active and twinkling forever, which is the clutter the owner asked to remove. The lead's intent (correcting the brief): on the graph a record's status follows the same rule as `liveStatus` given the graph-exact groups: the recorded status only when the machine has no process data at all; with process data and no exact group the record is not running (off, or idle where `liveStatus` says idle) and is not drawn unless an event makes it active.
+
+1. Implement that rule; tests for busy/review/wait records with process data and no group (not drawn), and with no process data (recorded status, drawn if active), across the tools `liveStatus` distinguishes.
+2. Review 208 F3: a node first drawn with an event 59-60 s old must not flash (fade in toward 0.5, then jump to 1 and fade out). When its leaving time is already near, it fades in only to its current leaving opacity and then fades out smoothly; test it.
+3. Review 208 F2: make the halo test kill M14 (phase derived from the id, including the secondary wave term).
+
+Failing tests first for 1 and 2. Review is at `.tmp/lane-lg/review-208.md`.
+
 ## Pass LG2: faster arrival (collector and server; security bar)
 
 Today a new agent process reaches the page through four 15-second steps in a row: the collector's process scan (`sample_interval` 15, `skill/scripts/collector.py` `DEFAULT_CONFIG`), the hub pull (every 3 s, unchanged), the dashboard's refresh (`EVERY = [15.0]` in `skill/scripts/live.py`, the Delta unit passes no `--every`) and the page's poll (`LIVE_MS = 15000` in `skill/assets/ops/js/feed.js`). A short-lived agent can live and die between scans.
