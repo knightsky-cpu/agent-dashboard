@@ -69,15 +69,26 @@ func serverGone(t *testing.T, server string) {
 }
 
 // raw runs tmux on the private server; the output's final newline is cut.
+// Like Manager.retrying (FT2d), it tries again, up to 3 times and 100 ms
+// apart, only when tmux answers that it reached a server as it exited: the
+// old server's process can be gone while its socket still takes a client.
 func (r *realTmux) raw(t *testing.T, args ...string) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, r.wrapper, args...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("tmux %q: %v %s", args, err, out)
+	for try := 0; ; try++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		out, err := exec.CommandContext(ctx, r.wrapper, args...).CombinedOutput()
+		cancel()
+		var exit *exec.ExitError
+		exited := errors.As(err, &exit) && exit.ExitCode() == 1 && (string(out) == "server exited unexpectedly\n" || string(out) == "server exited\n")
+		if exited && try < 3 {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			t.Fatalf("tmux %q: %v %s", args, err, out)
+		}
+		return strings.TrimSuffix(string(out), "\n")
 	}
-	return strings.TrimSuffix(string(out), "\n")
 }
 
 // 198 F4 and 201 F3: a session that is not a lab shell, named so that it
