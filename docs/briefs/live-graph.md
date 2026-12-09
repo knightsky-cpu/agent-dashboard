@@ -46,6 +46,18 @@ Owner, 2026-12-09: "can we make it so lit up nodes sort of flicker like stars ra
 
 Failing tests first: active vs idle halo; stable per-node phase from the id; a refresh does not reset the twinkle; reduced motion gives a steady halo; no per-frame repaint with no active node. The look itself is visual-only; the lead checks it and the owner inspects it in the app.
 
+## Pass LG1c: fixes after review 206 and the lead's visual check (page-only)
+
+Review 206 PASSED LG1+LG1b; the lead's visual check found one defect. Files: as LG1. The review is at `.tmp/lane-lg/review-206.md` in the lane.
+
+1. **Defect (lead):** a record whose name is a prefix of process labels (a record `lab` with writers `lab-term-story-*`) is drawn **busy** on the graph although the graph gives it no process: `graph-live.js` keeps the store's status, which was computed from the prefix-matched processes. On the graph, a record's status must come from its graph-exact process groups (the same `liveStatus` rule the store uses, given those groups), or from its recorded status when it has none. With the writers busy and `lab` recorded idle, `lab` is not drawn.
+2. **The 60-second rule, made exact (lead decision within the owner's "60 seconds of idle status"):** a node leaves 60 seconds after its last sign of activity. For a status-driven node that is 60 s after its status stops being busy/wait/review (unchanged). For an event-only node it is 60 s after its last attributed event: it is active (twinkles) until then and starts its 1-second fade at that moment, with no second 60-second wait (review 206 F4). Page load already behaves this way.
+3. **F4b:** when activity returns during a fade-out, the node fades back in from its current opacity, with no dip to 0.
+4. **F1:** while a node fades out, its next deadline is the fade's end, so under reduced motion the dock does not re-render every few milliseconds.
+5. **Test gaps F2, F3, F5:** the fade-in advances without new data (kill M20); slot carry with two or more nodes (kill M8); the halo phase derives from the id (kill M14); list rows ignore the fade under reduced motion (kill M23); and a test for F4b (kill M19).
+
+Failing tests first for 1 to 4; the five mutants must die.
+
 ## Pass LG2: faster arrival (collector and server; security bar)
 
 Today a new agent process reaches the page through four 15-second steps in a row: the collector's process scan (`sample_interval` 15, `skill/scripts/collector.py` `DEFAULT_CONFIG`), the hub pull (every 3 s, unchanged), the dashboard's refresh (`EVERY = [15.0]` in `skill/scripts/live.py`, the Delta unit passes no `--every`) and the page's poll (`LIVE_MS = 15000` in `skill/assets/ops/js/feed.js`). A short-lived agent can live and die between scans.
