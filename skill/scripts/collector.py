@@ -56,6 +56,8 @@ def _privacy_data(kind, data):
                 return value
             if _private_string_safe(value):
                 return value
+            if kind == "git.worktrees" and path and path[-1] == "branch":
+                return "hidden"
             return tool if path and path[-1] == "label" else ""
         if isinstance(value, dict):
             candidate = value.get("tool", value.get("tool_name", tool))
@@ -63,6 +65,10 @@ def _privacy_data(kind, data):
             return {key: walk(item, path + (key,), tool) for key, item in value.items()
                     if not isinstance(key, str) or _private_string_safe(key)}
         if isinstance(value, (list, tuple)):
+            if kind == "git.worktrees" and path == ("repos",):
+                value = [repo for repo in value if _private_string_safe(repo["repo"])]
+            elif kind == "git.worktrees" and len(path) == 3 and path[-1] == "worktrees":
+                value = [item for item in value if _private_string_safe(item["name"])]
             return [walk(item, path + (index,), tool) for index, item in enumerate(value)]
         return value
     return walk(data)
@@ -192,7 +198,7 @@ def _depth(value):
 
 
 def _worktree_data(data):
-    """Validate the PW2 inventory shape and sanitize its display labels."""
+    """Validate the original PW2 shape before emit applies the privacy filter."""
     def name(value):
         return (isinstance(value, str) and value != "." and ".." not in value
                 and re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", value) is not None)
@@ -234,8 +240,8 @@ def _worktree_data(data):
             if not valid_mtime:
                 raise ValueError("invalid head time")
             ids.add(item["id"])
-            worktrees.append(dict(item, name=_label(item["name"], "git")))
-        result.append({"repo": _label(repo["repo"], "git"), "worktrees": worktrees})
+            worktrees.append(dict(item))
+        result.append({"repo": repo["repo"], "worktrees": worktrees})
     return {"repos": result}
 
 
@@ -380,6 +386,61 @@ def _vitals_data(data):
             if value is None or check(value):
                 result[key] = value
     return result
+
+
+def _validate_filtered_data(kind, data):
+    """Refuse lost structural fields before reserving an event sequence.
+
+    Display strings may be empty. Required identifiers, types and enums must
+    still satisfy the hub boundary; fabricating identities would be misleading.
+    """
+    if kind == "git.worktrees":
+        _worktree_data({"repos": data.get("repos")})
+        return
+    if kind == "accounts.reading":
+        ar.af.clean_account_reading(data)
+        return
+    if kind == "host.sample":
+        _worktree_links(data)
+        return
+    if kind == "host.vitals":
+        known = {key: value for key, value in data.items() if key in DATA_KEYS[kind]}
+        if _vitals_data(known) != known:
+            raise ValueError("private vitals metadata")
+        return
+    if kind in HOOK_FIELDS and (kind != "compaction" or data.get("harness") != "codex"
+                               or "window_number" not in data):
+        _hook_data(kind, data)
+        return
+
+    string = lambda value: isinstance(value, str)
+    integer = lambda value: type(value) is int
+    codex = lambda value: value == "codex"
+    fields = {}
+    if kind == "collector.start":
+        fields = {"version": string, "python": string, "os": lambda value: value in ("Linux", "Darwin")}
+    elif kind in ("proc.start", "proc.exit"):
+        fields = {"pid": integer, "start": _finite_number, "label": string,
+                  "tool": lambda value: value in ("claude", "codex", "agy")}
+    elif kind.startswith("session."):
+        if data.get("harness") == "claude":
+            fields = {"pid": integer}
+        elif kind == "session.start":
+            fields = {"harness": codex, "session_id": string, "version": string}
+        else:
+            raise ValueError("unsupported session harness")
+    elif kind in ("turn.start", "turn.end"):
+        fields = {"harness": codex, "session_id": string, "turn_id": string}
+        if kind == "turn.end":
+            fields["duration_ms"] = integer
+    elif kind == "compaction":
+        fields = {"harness": codex, "session_id": string, "window_number": integer}
+    elif kind == "adapter.unsupported":
+        fields = {"adapter": lambda value: value in ("collector", "sampler", "claude-register", "codex-rollout",
+                  "claude-hook", "codex-hook", "agy-hook", "account-reader", "account-statusline"),
+                  "reason": lambda value: value in ("missing or mistyped field", "first line not session_meta", "line too long")}
+    if any(key not in data or not check(data[key]) for key, check in fields.items()):
+        raise ValueError("invalid filtered event metadata")
 
 
 def _json_line(value):
@@ -633,6 +694,7 @@ class Spool:
         if kind == "host.vitals" and cleaned != data:
             raise ValueError("invalid vitals sample")
         cleaned = _privacy_data(kind, cleaned)
+        _validate_filtered_data(kind, cleaned)
         if (not isinstance(version, str) or not _private_string_safe(version)
                 or (adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"))):
             version = ""

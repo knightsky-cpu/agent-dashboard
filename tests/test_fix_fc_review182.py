@@ -207,9 +207,11 @@ class ProbeTests(CollectorCase):
                 value = worktree_data()
                 value["repos"][0]["repo"] = label
                 value["repos"][0]["worktrees"][0]["name"] = label
-                clean = self.collector._clean_data("git.worktrees", value, "sampler")
-                self.assertEqual(clean["repos"][0]["repo"], expected)
-                self.assertEqual(clean["repos"][0]["worktrees"][0]["name"], expected)
+                # FC2c drops private inventory entries at emit, after the
+                # original shape is validated, rather than inventing a name.
+                clean = self.collector._privacy_data("git.worktrees",
+                    self.collector._clean_data("git.worktrees", value, "sampler"))
+                self.assertEqual(clean, value if label == "lane-1" else {"repos": []})
 
     def test_f5_register_status_uses_address_free_name_validation(self):
         probe = load("probe")

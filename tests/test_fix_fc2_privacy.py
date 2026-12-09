@@ -38,7 +38,10 @@ class PrivacyTests(CollectorCase):
                     data = dict(pid=4242, start=100, tool="codex", label="lane-1")
                     data[field] = dirty
                     with self.subTest(kind=kind, field=field, dirty=dirty):
-                        self.assert_private_free(self.emit(kind, data))
+                        before = self.snapshot()
+                        with self.assertRaises(ValueError):
+                            self.emit(kind, data)
+                        self.assertEqual(self.snapshot(), before)
         self.writer.state["procs"] = {"4242:k1": dict(pid=4242, start="203.0.113.9",
             tool="fixture-user", label="lane-1")}
         self.writer.save_state()
@@ -69,7 +72,7 @@ class PrivacyTests(CollectorCase):
 
     def test_f6_direct_sessions_and_register_lifecycle_hide_user_names(self):
         for kind in ("session.start", "session.update", "session.end"):
-            clean = self.emit(kind, dict(harness="claude", session_id="session-a",
+            clean = self.emit(kind, dict(harness="claude", pid=4242, session_id="session-a",
                 name="worker fixture-user", status="fixture-user"))
             self.assertEqual((clean["name"], clean["status"]), ("", ""))
         folder = self.home / "register"
@@ -96,7 +99,7 @@ class PrivacyTests(CollectorCase):
                 self.assert_private_free(self.emit("git.worktrees", {"repos": [{"repo": "lab", "worktrees": [item]}]}, "sampler"))
                 data = worktrees()
                 data["repos"][0]["worktrees"][0]["branch"] = branch
-                self.assertEqual(self.emit("git.worktrees", data, "sampler")["repos"][0]["worktrees"][0]["branch"], "")
+                self.assertEqual(self.emit("git.worktrees", data, "sampler")["repos"][0]["worktrees"][0]["branch"], "hidden")
 
     def test_f8_nested_host_sample_labels_states_and_keys_are_filtered(self):
         data = dict(procs=[dict(tool="codex", label="worker fixture-user", state="203.0.113.9"),

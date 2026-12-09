@@ -186,7 +186,8 @@ class StateReviewTests(CollectorCase):
         self.config()
         writer = self.spool()
         for kind in ("session.start", "turn.start", "token.usage", "compaction"):
-            data = dict(harness="codex", session_id="session-a", turn_id="turn-a", total_tokens=12, window_number=1)
+            data = dict(harness="codex", session_id="session-a", turn_id="turn-a", version="1.0",
+                        total_tokens=12, window_number=1)
             writer.emit(kind, data, 100, 1, adapter="codex-rollout", version="deploy 192.0.2.9")
         self.assertNotIn("192.0.2.9", json.dumps(self.events()))
         for kind in ("token.usage", "compaction"):
