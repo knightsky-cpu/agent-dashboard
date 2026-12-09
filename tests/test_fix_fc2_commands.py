@@ -143,7 +143,8 @@ class BinaryExecutionTests(unittest.TestCase):
                       b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
             command = self.script(magic)
             with self.subTest(magic=magic):
-                self.assertEqual(self.af._command_execution(str(command), self.af.CLAUDE_ACCOUNT_ARGV, {}),
+                self.assertEqual(self.af._command_execution(str(command), self.af.CLAUDE_ACCOUNT_ARGV,
+                                                           {"PATH": str(self.bin)}),
                                  (str(command), list(self.af.CLAUDE_ACCOUNT_ARGV)))
         for byte in list(range(0x21)) + list(range(0x7f, 0x100)):
             if byte in (9, 10, 32):

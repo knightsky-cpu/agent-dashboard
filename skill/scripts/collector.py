@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -41,10 +42,28 @@ _accounts_spec.loader.exec_module(ar)
 PRIVACY_EXCEPTIONS = {("accounts.reading", ("account", "email_masked")): ar.af.MASK_RE}
 
 
+def _has_email(value):
+    # Splitting once per delimiter bounds work even for long @ runs or tokens
+    # with no @. Searching an unanchored greedy pattern can be quadratic/cubic.
+    for token in value.split():
+        parts = token.split("@")
+        for before, after in zip(parts, parts[1:]):
+            dot = after.find(".", 1)
+            if before and dot >= 1 and len(after) - dot - 1 >= 2:
+                return True
+    return False
+
+
+def _privacy_comparison(value):
+    return unicodedata.normalize("NFKC", value).translate(
+        dict.fromkeys((0x200b, 0x200c, 0x200d, 0x2060, 0xfeff))).casefold()
+
+
 def _private_string_safe(value):
-    return (_address_free(value) and re.search(r"\S+@\S+\.[A-Za-z]{2,}", value) is None and not any(
-        name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", value, re.IGNORECASE)
-        for name in USER_NAMES))
+    compared = _privacy_comparison(value)
+    return (_address_free(compared) and not _has_email(compared) and not any(
+        name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", compared)
+        for name in (_privacy_comparison(name) for name in USER_NAMES)))
 
 
 def _privacy_data(kind, data):
@@ -181,7 +200,7 @@ def _hook_data(kind, data):
 
 def _cap_strings(value):
     if isinstance(value, str):
-        return value[:200]
+        return value[:200].rstrip() if len(value) > 200 else value
     if isinstance(value, dict):
         return {_cap_strings(key): _cap_strings(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -331,10 +350,6 @@ def _clean_data(kind, data, adapter=None):
             for name, part in limits.items()
             if name in {"primary", "secondary"} and isinstance(part, dict)
         } if isinstance(limits, dict) else {}
-    cleaned = _cap_strings(cleaned)
-    if kind == "host.sample":
-        if _depth(cleaned) > 6 or len(_json_line(cleaned).rstrip("\n").encode("utf-8")) > 65536:
-            raise ValueError("sample limit exceeded")
     return cleaned
 
 
@@ -402,6 +417,8 @@ def _validate_filtered_data(kind, data):
         return
     if kind == "host.sample":
         _worktree_links(data)
+        if _depth(data) > 6 or len(_json_line(data).rstrip("\n").encode("utf-8")) > 65536:
+            raise ValueError("sample limit exceeded")
         return
     if kind == "host.vitals":
         known = {key: value for key, value in data.items() if key in DATA_KEYS[kind]}
@@ -503,7 +520,7 @@ def _validate_state(state):
                 entry["pending_usage"] = cleaned
         codex[name] = entry
     state["codex"] = codex
-    state["procs"] = {name: _clean_data("proc.start", entry)
+    state["procs"] = {name: _clean_data("proc.start", dict(entry, label=entry.get("label", entry["tool"])))
                       for name, entry in state["procs"].items() if isinstance(entry, dict)
                       and _hook_check(entry.get("pid"), "pid") and _finite_number(entry.get("start"))
                       and entry.get("tool") in ("claude", "codex", "agy")}
@@ -690,19 +707,26 @@ class Spool:
             raise RuntimeError("spool damaged")
         if kind not in DATA_KEYS:
             raise ValueError("invalid collector kind")
+        if provenance not in ("observed", "inferred") or not isinstance(adapter, str) or len(adapter) > 64:
+            raise ValueError("invalid envelope metadata")
         cleaned = _clean_data(kind, data, adapter=adapter)
         if kind == "host.vitals" and cleaned != data:
             raise ValueError("invalid vitals sample")
+        cleaned = _privacy_data(kind, cleaned)
+        cleaned = _cap_strings(cleaned)
         cleaned = _privacy_data(kind, cleaned)
         _validate_filtered_data(kind, cleaned)
         if (not isinstance(version, str) or not _private_string_safe(version)
                 or (adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"))):
             version = ""
+        version = version[:64]
+        if not _private_string_safe(version):
+            version = ""
         sequence = self.state["host_seq"] + 1
         event = {"v": 1, "kind": kind, "host_id": self.config["host_id"],
                  "epoch": self.state["epoch"], "boot_id": self.state["boot_id"],
                  "host_seq": sequence, "ts": float(round(now, 3)), "mono": float(round(mono, 3)),
-                 "provenance": provenance, "source": {"adapter": adapter, "version": version[:64]},
+                 "provenance": provenance, "source": {"adapter": adapter, "version": version},
                  "data": cleaned}
         # Structural metadata cannot be blanked without changing its meaning
         # or breaking the wire schema. Refuse it before reserving a sequence.
@@ -1288,15 +1312,23 @@ class ClaudeHooks:
                     timestamp = value["ts"]
                 except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
                     data = None
-            if data is None:
+            refused_line = data is None
+            if refused_line:
                 data = {"adapter": self.adapter, "reason": reason}
             state["offset"] = offset
             try:
                 if kind is not None:
                     spool.emit(kind, data, timestamp, self.mono(), adapter=self.adapter)
-            except Exception:
+            except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+                refused_line = True
+            except OSError:
                 state["offset"] = before
                 raise
+            if refused_line:
+                # A refused line is consumed permanently. Keep the count outside
+                # per-file checkpoints so retirement cannot erase it.
+                refused = spool.state.setdefault("inbox_refused", {})
+                refused[self.state_key] = refused.get(self.state_key, 0) + 1
 
     def poll(self, spool, now):
         tracked = spool.state.setdefault(self.state_key, {})

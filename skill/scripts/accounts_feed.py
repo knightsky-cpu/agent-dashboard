@@ -403,7 +403,7 @@ def _command_target(candidate, uid, private_gid, directory=False):
     current = Path("/")
     if not _trusted_directory(current.lstat(), uid, private_gid):
         return None
-    pending = deque(part for part in str(candidate).split("/") if part)
+    pending = deque(str(candidate).split("/"))
     hops = 0
     while pending:
         part = pending.popleft()
@@ -422,7 +422,7 @@ def _command_target(candidate, uid, private_gid, directory=False):
             link = os.readlink(target)
             if link.startswith("/"):
                 current = Path("/")
-            pending.extendleft(reversed([part for part in link.split("/") if part]))
+            pending.extendleft(reversed(link.split("/")))
         elif pending:
             if not _trusted_directory(info, uid, private_gid):
                 return None
@@ -506,6 +506,8 @@ BINARY_MAGICS = frozenset((b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf",
 
 def _command_execution(executable, argv, environment):
     """Return a native executable and argv; never let the kernel read a #!."""
+    if not isinstance(environment.get("PATH"), str):
+        return None
     try:
         with open(executable, "rb") as stream:
             magic = stream.read(4)
