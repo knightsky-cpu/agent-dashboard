@@ -109,3 +109,16 @@ Runs after LG1/LG1b are merged (it touches the same graph files). Files: a new `
 6. Honesty rule unchanged: only observed `handoff`, subagent and message events draw traces; nothing is inferred from timing or names.
 
 Failing tests first: the command's ancestor rule, its field set and its quiet no-ancestor exit; collector validation and refusal counting for each field; hub acceptance and refusal; the page's endpoint resolution (sender by pid, receiver by exact label, core fallbacks, unknown machine ignored), one trace per event, and the 60-second activity refresh for both endpoints. Full mutation bar on the command, collector and hub controls.
+
+## Pass LG3b: review 210 fixes (after LG3)
+
+Review 210 (FAIL on 98d06be) found four code defects and five minor findings. The review is at `.tmp/lane-lg3/review-210.md` in the lane: read every finding and its reproduction. Files: as LG3, plus `skill/assets/ops/js/feed.js` and its tests.
+
+1. **F1:** add `handoff` to the page feed's SSE kinds so live hand-offs reach the store and fire their trace (not only after a backfill).
+2. **F2:** a `handoff` that is malformed, names an unknown machine, or has left the log must draw nothing at all: no stray machine or agent pulse in either view, and a burst stays bounded. Tests assert the whole `pulseFx` output, not only traces.
+3. **F3:** a `handoff` reported by a stale host (at or after its stale boundary) refreshes no endpoint's activity clock and draws no trace, whichever side is stale.
+4. **F4:** the `handoff` kind is accepted only from the hand-off source: `codex-hook` and `agy-hook` sources keep their existing limit (shared kinds plus `adapter.unsupported`), in both the collector and the hub; move the check before the `handoff` branch and test both adapters at both layers.
+5. **F5a:** `lab_handoff.py` identifies agent ancestors by the same command-name rule as the probe (`comm`, basename), not `ucomm`; **F5b** (pid recycling between hops) goes to the hardening list unless a small start-time check fits.
+6. **F6 to F9:** kill mutants M6 (`isdecimal` parent check), M14 (`handoff_inbox` state validation), M25 (`adapter.unsupported` allow-list reaching the spool), and M20, M27, M28 (page trace wiring).
+
+Failing tests first for 1 to 5; every listed mutant must die. Full mutation bar.
