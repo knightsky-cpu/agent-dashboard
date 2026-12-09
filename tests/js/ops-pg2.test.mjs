@@ -85,16 +85,49 @@ test('PG2 explicit canvas dimensions still apply and equal attributes do not res
 });
 
 for (const [name, mount, selector, control, label = name] of [
-  ['Network', mountNetwork, '.tn-fabric', '[data-network-mode="lan"]'],
+  ['Network', mountNetwork, '.tn-scene', '[data-network-mode="lan"]'],
   ['Network', (el, ctx) => {
     const handle = mountMachines(el, ctx);
     const button = el.querySelector('[data-machines-view="network"]');
     assert.ok(button, 'Machines includes Network');
     fire(button, 'click');
     return handle;
-  }, '.tn-fabric', '[data-network-mode="lan"]', 'Machines Network'],
+  }, '.tn-scene', '[data-network-mode="lan"]', 'Machines Network'],
   ['Telemetry', mountTelemetry, '.pg-wave', '[data-machine-tab="beta"]'],
 ]) for (const reduced of [false, true]) {
+  if (name === 'Network') {
+    test(`PG2 mounted ${label} preserves its scene across renders and controls (reduced=${reduced})`, () => {
+      const p = canvasDOM(), handle = mount(p.el, { now: () => NOW, reducedMotion: () => reduced });
+      try {
+        handle.render(fixture()); p.advance(200);
+        const scene = p.el.querySelector(selector);
+        assert.ok(scene);
+        const rendered = () => {
+          const current = p.el.querySelector(selector);
+          assert.ok(current);
+          assert.equal(!!p.el.querySelector('canvas'), false);
+          assert.equal(current.querySelectorAll('.tn-router-light').length, 5);
+        };
+        for (const flag of ['machines', 'hosts', 'ui']) {
+          const changed = fixture(); changed.machines[0].name = 'Updated';
+          handle.render(changed, new Set([flag])); rendered();
+          assert.equal(p.el.querySelector(selector) === scene, true);
+          assert.match(p.el.textContent, /Updated/);
+        }
+        fire(p.el.querySelector(control), 'click'); rendered();
+        assert.equal(scene.querySelectorAll('.tn-arc').length, 0);
+        const absent = fixture(); absent.network = null;
+        handle.render(absent); rendered();
+        const empty = fixture(); empty.machines = [];
+        handle.render(empty); rendered();
+        handle.render(fixture()); rendered();
+        p.doc.defaultView.innerWidth = 786; p.doc.defaultView.innerHeight = 669;
+        handle.resize(); p.advance(200); rendered();
+      } finally { handle.destroy(); }
+      assert.equal(p.timers.size, 0);
+    });
+    continue;
+  }
   test(`PG2 mounted ${label} preserves its drawn canvas across renders and controls (reduced=${reduced})`, () => {
     const p = canvasDOM(); let dpr = 1.5;
     const handle = mount(p.el, { now: () => NOW, reducedMotion: () => reduced, dpr: () => dpr });
@@ -102,7 +135,7 @@ for (const [name, mount, selector, control, label = name] of [
       handle.render(fixture()); p.advance(200);
       const canvas = p.el.querySelector(selector);
       assert.ok(canvas.canvasLog.clears > 0, 'first canvas draw occurred');
-      if (!reduced || name === 'Network') assert.ok(canvas.canvasLog.pixels.some(Boolean), 'drawing painted pixels');
+      if (!reduced) assert.ok(canvas.canvasLog.pixels.some(Boolean), 'drawing painted pixels');
       const preserved = () => {
         assert.equal(p.el.querySelector(selector), canvas, 'render must not replace or rekey canvas');
         assert.deepEqual(snapshot(canvas), before, 'no dimension writes or clears while redraw is gated');
@@ -126,9 +159,6 @@ for (const [name, mount, selector, control, label = name] of [
       }
       const absent = fixture(); absent.network = null;
       handle.render(absent); preserved();
-      const empty = fixture(); empty.machines = [];
-      // Network always has its fabric, even as peers disappear and return.
-      if (name === 'Network') { handle.render(empty); preserved(); }
       handle.render(fixture()); preserved();
       handle.resize(); preserved();
       p.advance(183);
@@ -141,11 +171,11 @@ for (const [name, mount, selector, control, label = name] of [
       p.box.width = 629.625; p.box.height = 110.375; dpr = 1;
       p.advance(21); handle.resize(); preserved(); p.advance(179);
       assert.equal(p.el.querySelector(selector), canvas);
-      assert.equal(canvas.width, Math.round(name === 'Network' ? 786 : p.box.width));
-      assert.equal(canvas.height, Math.round(name === 'Network' ? 669 : p.box.height));
+      assert.equal(canvas.width, Math.round(p.box.width));
+      assert.equal(canvas.height, Math.round(p.box.height));
       assert.equal(canvas.canvasLog.resets, before.resets + 2);
       assert.equal(canvas.canvasLog.clears, before.clears + 1);
-      if (!reduced || name === 'Network') assert.ok(canvas.canvasLog.pixels.some(Boolean));
+      if (!reduced) assert.ok(canvas.canvasLog.pixels.some(Boolean));
       before = snapshot(canvas); handle.render(fixture()); preserved();
       p.advance(200);
       assert.equal(canvas.canvasLog.resets, before.resets, 'resized canvas survives later patch and draw');

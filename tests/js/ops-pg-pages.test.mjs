@@ -82,11 +82,11 @@ test('PG1 Network has all panels, honest absent/loss/health states and keyboard-
   h.destroy(); assert.equal(el.innerHTML, '');
 });
 
-test('PG1 responsive styles stack panels and pin the fabric across the window', () => {
+test('PG1 responsive styles stack panels over the plain page background', () => {
   const css = readFileSync(new URL('../../skill/assets/ops/telemetry.css', import.meta.url), 'utf8');
   const networkCSS = readFileSync(new URL('../../skill/assets/ops/network.css', import.meta.url), 'utf8');
   assert.match(css, /@media\s*\(max-width:\s*600px\)/);
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
-  assert.match(networkCSS, /position:\s*fixed/); assert.match(networkCSS, /inset:\s*0/);
+  assert.doesNotMatch(networkCSS, /tn-fabric|position:\s*fixed/);
   assert.match(networkCSS, /@media\s*\(max-width:\s*1000px\)/);
 });

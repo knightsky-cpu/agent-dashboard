@@ -13,7 +13,7 @@ function page(hash = '') {
   let id = 0;
   Object.assign(win, {
     // The shared DOM treats every options object as capture=true; browsers use
-    // only its capture field (Network's scroll listener is passive).
+    // only its capture field.
     addEventListener(type, fn, options) { p.doc.addEventListener(type, fn, typeof options === 'boolean' ? options : !!options?.capture); },
     removeEventListener(type, fn, options) { p.doc.removeEventListener(type, fn, typeof options === 'boolean' ? options : !!options?.capture); },
     location: { pathname: '/view/machines', search: '?k=fixture%2Bkey&extra=keep%20me', hash },
@@ -79,7 +79,7 @@ test('PG3 hashchange switches all views using the latest state without writing h
       const changed = fixture(); changed.machines[0].name = 'Latest';
       h.render(changed, new Set(['hosts']));
       p.hash('#' + view); active(p, view);
-      assert.ok(panel(p, view).querySelector({ overview: '.mc', telemetry: '.pg-wave', network: '.tn-fabric' }[view]));
+      assert.ok(panel(p, view).querySelector({ overview: '.mc', telemetry: '.pg-wave', network: '.tn-scene' }[view]));
       assert.match(panel(p, view).textContent, /Latest/);
     }
     assert.equal(p.calls.length, 0);
@@ -130,7 +130,7 @@ test('PG3 switching destroys previous view listeners, observers and animation; d
     assert.equal(panel(p, 'telemetry').innerHTML, '');
     assert.equal(panel(p, 'telemetry').handlers.click.size, 0);
     assert.equal(p.timers.has(oldTimer), false, 'Telemetry timer cancelled');
-    assert.equal(p.timers.size, 1); assert.equal(count('visibilitychange'), 1); assert.equal(count('scroll'), 1);
+    assert.equal(p.timers.size, 1); assert.equal(count('visibilitychange'), 1); assert.equal(count('scroll'), 0);
     p.hash('#overview');
     assert.equal(panel(p, 'network').innerHTML, '');
     assert.equal(panel(p, 'network').handlers.click.size, 0);

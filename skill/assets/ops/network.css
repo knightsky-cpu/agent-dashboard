@@ -1,6 +1,5 @@
-/* Translucent panels above a full-window fabric. The whole document scrolls on phones. */
+/* Network uses the page background. The whole document scrolls on phones. */
 .pg-network{position:relative;isolation:isolate;min-height:calc(100dvh - 90px)}
-.tn-fabric{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
 .tn-content{position:relative;z-index:1}.tn-title h2{font:600 1.5rem var(--disp);margin:0}.tn-title .pg-sub{margin:.2rem 0 .7rem}
 .tn-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(240px,.8fr);gap:.75rem;align-items:start}
 .tn-map{grid-column:1/3;grid-row:1/3;min-width:0;padding:.25rem .5rem;background:radial-gradient(ellipse,#002c3d25,transparent 70%)}
@@ -32,11 +31,12 @@
 .tn-warnings{padding-left:1.2rem;font:.72rem/1.5 var(--mono);overflow-wrap:anywhere}
 @media(max-width:1000px){
   .tn-layout{grid-template-columns:repeat(2,minmax(0,1fr))}.tn-layout>*{grid-column:auto;grid-row:auto}
+  .tn-map{order:-2}.tn-throughput-panel,.tn-latency{order:-1;align-self:stretch}
   .tn-layout>.tn-map,.tn-layout>.tn-history,.tn-layout>.tn-peers{grid-column:1/-1}
   .tn-peers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem .9rem}.tn-peers h3{grid-column:1/-1}
 }
 @media(max-width:600px){
-  .tn-layout{grid-template-columns:minmax(0,1fr);gap:.6rem}.tn-layout>*{grid-column:1!important}
+  .tn-layout{grid-template-columns:minmax(0,1fr);gap:.6rem}.tn-layout>*{grid-column:1!important;order:0}
   .tn-peers{display:block}.tn-map{padding:0}.tn-content>.pg-toolbar{gap:.5rem}
   .tn-title h2{font-size:1.25rem}.tn-throughput{display:flex;justify-content:space-between;gap:.75rem}.tn-throughput b{font-size:1.3rem}
 }
