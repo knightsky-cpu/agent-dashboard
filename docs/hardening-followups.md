@@ -430,3 +430,16 @@ Review 210's four defects were fixed in LG3b and review 211 passed it. Remaining
 - Review 211 F4: mutants B4, B6 and B8 (ring trace animation timer, Links toggle with an active hand-off, reduced-motion trace expiry) survive.
 - Review 211 F5: mutants B15, B16 and B22 (15-second trace lag cap, unreachable `p.at < e.observedAt`, `hooks.pid` fallback) survive.
 - Review 211 F6: `isdecimal` accepts non-ASCII digits (use `isascii() and isdecimal()`); `traceTime` falls back to now for synthetic events without times.
+
+## Orbital holo graph, LG4 (review 212)
+
+Review 212 PASSED cd85920. Remaining:
+
+- F1: the "no rings" guard only catches `ellipse` draws; a ring drawn with line segments (mutant M8a) would pass. No ring is drawn today.
+- F2: nothing at the mounted view catches the orbit clock resetting on a layout or data refresh (mutants M25, M28); review 212's reproduction R212-1 kills M28 and should be adopted.
+- F3 (owner-visible): the overview and Reset view now fit the whole swept orbit volume, so nodes look about 20 to 30 per cent smaller than before; the old fill assertions were replaced. An LH3b fixture changed because two agents of one machine can land under 34 px apart at 382 px.
+- F4 (owner-visible): stale clouds now orbit with the rest (their activity distance frozen), and a stale-only scene keeps the frame loop running; Auto rotate used to stop when every cloud was stale.
+- F5: no test that Orbit's state cannot change under reduced motion (mutant M6c); not reachable by users.
+- F6: the zoom `+` test now allows plus or minus 1 on the shown radius (rounding).
+- F7: the "Lab core" label is not reserved, so agent labels can overlap it; review-status gold is close to the core gold; the gold remap target may already be another machine's colour.
+- F8: faster inner moons can pass through others in the same band (spacing is computed for static slots).
