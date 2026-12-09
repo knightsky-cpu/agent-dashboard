@@ -363,3 +363,13 @@ H5 closed the terminal entries above on the full bar, except for these, which ar
 - **PG5-F1 (minor, test gap):** when both windows are 10080 minutes the primary wins; swapping the order survives every test. No known reading has that shape.
 - **PG5-F2 (minor, wording):** when the card falls back to an older weekly reading it still says "from the last Codex turn on X"; machine and age are right, but "last weekly Codex reading" would be exact. The header chip shows no age (as before).
 - **PG5-F3 (minor, test gap, pre-existing):** the Codex meter's `active: true` can be flipped without a failing test.
+
+## Telemetry view removed, health warnings on Overview, PG6 (`skill/assets/ops/**`; page-only bar)
+
+- **Lead review (Claude), PASS on cca6a65.** Machines is Overview | Network (`#telemetry` opens Overview); Overview cards warn on disk >= 90%, CPU >= 85 °C, memory pressure and vitals older than 30 s; the router reading stays fresh for 30 s. Owner decision: keep a slower vitals feed (10 s, collector change after FC2).
+- **PG6-F1 (minor):** `Math.round` vs `Math.floor` for the disk percentage is untested (99.6% could read 99%).
+- **PG6-F2 (minor):** no test asserts the warning line does not animate.
+- **PG6-F3 (nit):** the hub does not enforce disk used <= total, so a corrupt reading prints an absurd percentage; capping it is optional.
+- **PG6-F4 (nit):** any pressure value other than "normal" warns; the hub only accepts normal, warn or critical, so this cannot happen today.
+- **PG6-F5 (nit):** staleness compares the hub's timestamp to the browser clock (as before); a device clock off by more than 30 s shows "Vitals stale" falsely or late.
+- **Behaviour note:** a machine that stops sending shows "Vitals stale" 30 to about 45 s after its last reading (the page re-checks on each 15 s `/live.json` poll).
