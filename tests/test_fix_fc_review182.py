@@ -21,7 +21,7 @@ class TrustTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.temp = Path(os.path.realpath(self.stack.enter_context(tempfile.TemporaryDirectory())))
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.ar = load("account_reader")
         self.af = self.ar.af
@@ -83,6 +83,7 @@ class TrustTests(unittest.TestCase):
 class ObserverTests(CollectorCase):
     def setUp(self):
         super().setUp()
+        self.home = Path(os.path.realpath(self.home))
         self.observer = load("statusline_observer")
 
     def test_f3_trailing_slash_symlink_home_is_refused_by_both_append_paths(self):
@@ -169,6 +170,10 @@ class NumericTests(CollectorCase):
 
 
 class ProbeTests(CollectorCase):
+    def setUp(self):
+        super().setUp()
+        self.home = Path(os.path.realpath(self.home))
+
     def test_f9_process_fallback_labels_use_tool_for_unsafe_names(self):
         probe = load("probe")
         table = {4242: dict(ppid=1, tool="codex", up=60, cpu=0.0, rss=1024)}

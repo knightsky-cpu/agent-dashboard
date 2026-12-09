@@ -19,7 +19,7 @@ class TrustReviewTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.temp = Path(os.path.realpath(self.stack.enter_context(tempfile.TemporaryDirectory())))
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.ar = load("account_reader")
         self.af = self.ar.af
@@ -79,6 +79,7 @@ class TrustReviewTests(unittest.TestCase):
 class ObserverReviewTests(CollectorCase):
     def setUp(self):
         super().setUp()
+        self.home = Path(os.path.realpath(self.home))
         self.observer = load("statusline_observer")
 
     def invoke(self, percent, now):
@@ -215,6 +216,10 @@ class StateReviewTests(CollectorCase):
 
 
 class ProbeReviewTests(CollectorCase):
+    def setUp(self):
+        super().setUp()
+        self.home = Path(os.path.realpath(self.home))
+
     def test_f15_padded_user_name_is_not_a_worktree_name(self):
         probe = load("probe")
         root = self.home / " fixture-user "

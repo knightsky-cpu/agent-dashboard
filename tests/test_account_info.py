@@ -255,7 +255,7 @@ class ReaderTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.temp = Path(os.path.realpath(self.stack.enter_context(tempfile.TemporaryDirectory())))
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.stack.enter_context(patch.dict(os.environ, {"HOME": str(self.temp), "PATH": str(self.temp)}))
         for name in ("claude", "agy"):
@@ -747,7 +747,7 @@ class ObserverTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.home = Path(self.temp.name) / "home"
+        self.home = Path(os.path.realpath(self.temp.name)) / "home"
         self.module = load("statusline_observer")
         # These tests isolate metadata and append/rotation mechanics. The FC
         # regressions exercise the real persistent deduplication policy.
@@ -1197,6 +1197,7 @@ class CollectorAccountTests(CollectorCase):
 
     def setUp(self):
         super().setUp()
+        self.home = Path(os.path.realpath(self.home))
         self.config()
         self.home.chmod(0o700)
         self.clock = FakeClock()
@@ -1774,7 +1775,7 @@ class CommandLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.temp = Path(os.path.realpath(self.stack.enter_context(tempfile.TemporaryDirectory())))
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.stack.enter_context(patch.dict(os.environ, {"HOME": str(self.temp), "PATH": str(self.temp)}))
         for name in ("claude", "agy"):

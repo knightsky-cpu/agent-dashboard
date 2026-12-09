@@ -539,7 +539,7 @@ def _command_execution(executable, argv, environment):
                 if not folder:
                     continue
                 candidate = os.path.join(folder, os.fsdecode(words[1]))
-                if os.access(candidate, os.X_OK):
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                     interpreter = _command_target(candidate, uid, private_gid)
                     break
             else:

@@ -42,8 +42,8 @@ PRIVACY_EXCEPTIONS = {("accounts.reading", ("account", "email_masked")): ar.af.M
 
 
 def _private_string_safe(value):
-    return (_address_free(value) and not any(
-        name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", value)
+    return (_address_free(value) and re.search(r"\S+@\S+\.[A-Za-z]{2,}", value) is None and not any(
+        name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", value, re.IGNORECASE)
         for name in USER_NAMES))
 
 
@@ -633,7 +633,8 @@ class Spool:
         if kind == "host.vitals" and cleaned != data:
             raise ValueError("invalid vitals sample")
         cleaned = _privacy_data(kind, cleaned)
-        if adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"):
+        if (not isinstance(version, str) or not _private_string_safe(version)
+                or (adapter in ("claude-register", "codex-rollout") and not _hook_check(version, "id"))):
             version = ""
         sequence = self.state["host_seq"] + 1
         event = {"v": 1, "kind": kind, "host_id": self.config["host_id"],
@@ -641,6 +642,11 @@ class Spool:
                  "host_seq": sequence, "ts": float(round(now, 3)), "mono": float(round(mono, 3)),
                  "provenance": provenance, "source": {"adapter": adapter, "version": version[:64]},
                  "data": cleaned}
+        # Structural metadata cannot be blanked without changing its meaning
+        # or breaking the wire schema. Refuse it before reserving a sequence.
+        envelope = dict(event, data=None)
+        if _privacy_data(kind, envelope) != envelope:
+            raise ValueError("private envelope metadata")
         line = _json_line(event).encode("utf-8")
         if len(line) > 262144:
             raise ValueError("event line too long")
