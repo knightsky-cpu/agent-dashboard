@@ -15,3 +15,15 @@ Source (Claude Code docs, "Customize your status line", fetched 2026-12-09): the
 5. **Every leftover "until P2"** becomes true wording: the dock's "hand-offs in flight" shows the count of hand-off traces currently travelling (0 when none); the Holo key's "no links until P2" and the Ring key's "no chords until P2" describe what is drawn now (hand-off, subagent and message traces). Search the page for any other "P2" text the user can see and fix it the same way. Known (builder stop, lead added the files): `legend.js` (traffic and chords), `panels.js` ("Codex only until P2"), `inspector.js` (links, model, worktree, context). Where the data now exists, say what is shown; where it still does not (for example a model name no harness reports), say "not reported", never a future phase.
 
 Failing tests first: the observer's field set, percent rule (used_percentage, the token fallback, nothing when neither), throttle and silence on bad input; collector validation, refusal counting and source-only acceptance; hub acceptance and refusal; the page rows (newest per session, expiry, labels, the computed "≈" case, the empty text, agy wording); the dock count; no "until P2" text left. Full mutation bar on the observer, collector and hub controls.
+
+## Pass LC1b: review 214 fixes (after LC1)
+
+Review 214 (FAIL on ff644ea) found two code defects and seven minor findings; the review is at `.tmp/lane-lc1/review-214.md` in the lane: read every finding and its reproduction. Files: as LC1.
+
+1. **F1:** `window` has no upper bound in the observer, collector or hub, so a huge value makes the hub refuse the event and the observer drop a valid percentage. Give `window` one shared sane bound (a positive integer no larger than 10,000,000 tokens) at all three layers; an out-of-range `window` is left out of the reading (the percent still goes), never a reason to drop the reading.
+2. **F2:** `/ops` "Tokens & context" (`panels.js` `contextHTML`) renders each live Claude row as an unlabelled placeholder with no machine and no gauge, and the list is uncapped. Render Claude rows like Codex rows (machine, short session label, gauge, percent; "≈" only for the token fallback), capped to the same number of rows as Codex, newest first.
+3. **F3:** guard the observer's `lab_address` import as the hook scripts do (fail closed and silent: no context or account reading, and the owner's status-line output unchanged).
+4. **F4 to F7:** kill mutants M10 (`O_NOFOLLOW` on the context cache, with a 0600 symlink target), M15 (`context_inbox` state validation), M18 (`context-statusline` in the hub's `adapter.unsupported` allow-list) and M24, M25 (cache not updated when the append fails; the fallback append).
+5. **F8 and F9:** guard `p &&` in `dock.js` pulse filtering; deterministic machine and session tie-break for Claude context rows.
+
+Failing tests first for 1 to 3; every listed mutant must die. Full mutation bar.
