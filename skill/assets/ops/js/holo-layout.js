@@ -1,7 +1,7 @@
 // Pure scene model from store state. Positions are world-space [x,y,z]; +y is up.
 import { hex } from './fmt.js';
 import { norm, style } from './provenance.js';
-import { hookMachines, hookEdges } from './store.js';
+import { hookMachines, hookEdges, travellingTraces } from './store.js';
 import { matchProcs } from './match.js';
 
 const TAU = Math.PI * 2;
@@ -215,7 +215,7 @@ export function foldHoloEvidence(state, now, previous = null, { resetEvidence = 
 // leave no cache behind; no prior evidence creates a new animation.
 // Explicit evidence is already in the current epoch (folded while hidden).
 // resetEvidence still discards the previous scene's evidence and stale freeze.
-export function layoutHolo(state, now, previous = null, { resetEvidence = false, evidence = null, selection = null } = {}) {
+export function layoutHolo(state, now, previous = null, { resetEvidence = false, evidence = null, selection = null, reducedMotion = false } = {}) {
   const clusters = [], nodes = [], byMachine = Object.create(null), byId = Object.create(null);
   const merged = new Map();
   for (const m of (selection?.machines ?? hookMachines(state)).filter(m => m && typeof m.id === 'string')) {
@@ -309,6 +309,7 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
   }
   const edges = hookEdges(state, nodes);
   const comets = pending.flatMap(c => {
+    if (selection?.traceEvents?.[c.id]) return [];
     const join = events.get(c.id)?.joinKey;
     const handoff = edges.find(e => e.type === 'message' && e.key === JSON.stringify(['message', join?.hookKey, join?.recipientKey]));
     if (events.get(c.id)?.kind === 'message.send') {
@@ -319,5 +320,8 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
     }
     return [{ ...c, from: byMachine[c.machine].centre.slice(), to: byId[c.node].position.slice() }];
   });
-  return { clusters, nodes, byMachine, byId, comets, edges, clockCaps };
+  const traces = travellingTraces(state, selection, now, reducedMotion).map(t => ({ ...t,
+    from: (byId[t.fromNode]?.position ?? byMachine[t.fromMachine].centre).slice(),
+    to: (byId[t.node]?.position ?? byMachine[t.machine].centre).slice() }));
+  return { clusters, nodes, byMachine, byId, comets, traces, edges, clockCaps };
 }

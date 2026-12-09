@@ -107,6 +107,7 @@ class EventRefused(ValueError):
 DEFAULT_CONFIG = {"sample_interval": 5, "adapter_interval": 2, "vitals_interval": 10,
                   "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False}
 DATA_KEYS = {
+    "handoff": {"from_pid", "from_tool", "to", "label"},
     "accounts.reading": {"provider", "source", "account", "meters", "read_at", "attempt_at", "error"},
     "collector.start": {"version", "python", "os"},
     "heartbeat": set(),
@@ -174,6 +175,18 @@ def _hook_check(value, form):
     if form == "outcome":
         return value in ("NO_TOOL_CALL", "ERROR")
     return value in ("manual", "auto")
+
+
+def _handoff_data(data):
+    if (not isinstance(data, dict) or set(data) != DATA_KEYS["handoff"]
+            or not _hook_check(data.get("from_pid"), "pid")
+            or data.get("from_tool") not in ("claude", "codex", "agy")
+            or not isinstance(data.get("to"), str)
+            or re.fullmatch(r"[a-z0-9-]{1,32}", data["to"]) is None
+            or not _address_free(data["to"])
+            or not _hook_check(data.get("label"), "name")):
+        raise ValueError("invalid handoff metadata")
+    return dict(data)
 
 
 def _hook_data(kind, data):
@@ -305,6 +318,8 @@ def _finite_number(value):
 
 
 def _clean_data(kind, data, adapter=None):
+    if kind == "handoff":
+        return _handoff_data(data)
     if kind == "host.vitals":
         return _vitals_data(data)
     if kind == "accounts.reading":
@@ -431,6 +446,9 @@ def _validate_filtered_data(kind, data):
     Display strings may be empty. Required identifiers, types and enums must
     still satisfy the hub boundary; fabricating identities would be misleading.
     """
+    if kind == "handoff":
+        _handoff_data(data)
+        return
     if kind == "git.worktrees":
         _worktree_data({"repos": data.get("repos")})
         return
@@ -476,7 +494,7 @@ def _validate_filtered_data(kind, data):
         fields = {"harness": codex, "session_id": string, "window_number": integer}
     elif kind == "adapter.unsupported":
         fields = {"adapter": lambda value: value in ("collector", "sampler", "claude-register", "codex-rollout",
-                  "claude-hook", "codex-hook", "agy-hook", "account-reader", "account-statusline"),
+                  "claude-hook", "codex-hook", "agy-hook", "account-reader", "account-statusline", "handoff"),
                   "reason": lambda value: value in ("missing or mistyped field", "first line not session_meta", "line too long")}
     if any(key not in data or not check(data[key]) for key, check in fields.items()):
         raise ValueError("invalid filtered event metadata")
@@ -559,11 +577,13 @@ def _validate_state(state):
                 raise ValueError("invalid hook state")
             state[key] = {name: entry for name, entry in state[key].items()
                           if _valid_hook_state(name, entry, harness)}
-    if "accounts_inbox" in state:
-        if not isinstance(state["accounts_inbox"], dict):
+    for key, source_name in (("accounts_inbox", _accounts_source_name), ("handoff_inbox", _handoff_source_name)):
+        if key not in state:
+            continue
+        if not isinstance(state[key], dict):
             raise ValueError("invalid hook state")
-        state["accounts_inbox"] = {name: entry for name, entry in state["accounts_inbox"].items()
-                                   if _valid_hook_state(name, entry, source_name=_accounts_source_name)}
+        state[key] = {name: entry for name, entry in state[key].items()
+                      if _valid_hook_state(name, entry, source_name=source_name)}
     return state
 
 
@@ -595,6 +615,13 @@ def _accounts_source_name(name):
         return None
     source = re.sub(r"^\.draining-[0-9a-f]{16}-", "", name)
     return source if source in ("accounts-claude.jsonl", "accounts-agy.jsonl") else None
+
+
+def _handoff_source_name(name):
+    if not isinstance(name, str):
+        return None
+    source = re.sub(r"^\.draining-[0-9a-f]{16}-", "", name)
+    return source if source == "handoff.jsonl" else None
 
 
 def _valid_codex_state(entry):
@@ -1293,6 +1320,14 @@ class ClaudeHooks:
         kind = None if data.get("lab", {}).get("role") == "account-reader" else value["kind"]
         return kind, data
 
+    def _line(self, value, source, now):
+        if (not isinstance(value, dict) or type(value.get("v")) is not int
+                or value["v"] != 1 or type(value.get("ts")) not in (int, float)
+                or not 0 <= value["ts"] <= 10 ** 12 or not math.isfinite(value["ts"])):
+            raise ValueError("invalid hook line")
+        kind, data = self._decode(value, source)
+        return kind, data, value["ts"]
+
     def _lock_quiet_tail(self, descriptor, state):
         # The caller releases this lock after retiring the canonical name. A
         # waiting hook must recheck that name before it can write this inode.
@@ -1334,14 +1369,7 @@ class ClaudeHooks:
             if not oversized and complete:
                 try:
                     value = json.loads(raw, parse_constant=_reject_constant)
-                    if (not isinstance(value, dict) or type(value.get("v")) is not int
-                            or value["v"] != 1
-                            or type(value.get("ts")) not in (int, float)
-                            or not 0 <= value["ts"] <= 10 ** 12
-                            or not math.isfinite(value["ts"])):
-                        raise ValueError("invalid hook line")
-                    kind, data = self._decode(value, source)
-                    timestamp = value["ts"]
+                    kind, data, timestamp = self._line(value, source, now)
                 except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
                     data = None
             refused_line = data is None
@@ -1454,6 +1482,16 @@ class ClaudeHooks:
         finally:
             os.close(directory)
             spool.save_state()
+
+
+class HandoffInbox(ClaudeHooks):
+    """The command's own four-field source shares hook retirement and locks."""
+    state_key = "handoff_inbox"
+    adapter_name = "handoff"
+    source_name = staticmethod(_handoff_source_name)
+
+    def _line(self, value, source, now):
+        return "handoff", _handoff_data(value), now
 
 
 class AccountsInbox(ClaudeHooks):
@@ -1579,6 +1617,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
         codex_hooks = ClaudeHooks(Path(home) / "inbox", mono=mono, harness="codex")
         agy_hooks = ClaudeHooks(Path(home) / "inbox", mono=mono, harness="agy")
         account_inbox = AccountsInbox(Path(home) / "inbox", mono=mono)
+        handoffs = HandoffInbox(Path(home) / "inbox", mono=mono)
         next_sample = mono()
         next_vitals = next_sample
         next_adapter = next_sample
@@ -1602,7 +1641,8 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
             if mono() >= next_adapter:
                 for adapter, name in ((claude, "claude-register"), (codex, "codex-rollout"),
                                       (hooks, "claude-hook"), (codex_hooks, "codex-hook"),
-                                      (agy_hooks, "agy-hook"), (account_inbox, "account-statusline")):
+                                      (agy_hooks, "agy-hook"), (account_inbox, "account-statusline"),
+                                      (handoffs, "handoff")):
                     try:
                         adapter.poll(spool, clock())
                     except Exception as exc:

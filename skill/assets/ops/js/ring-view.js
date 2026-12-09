@@ -381,7 +381,20 @@ export function mount(el, ctx) {
     c.lineCap = 'round';
     for (const o of fx) {
       const e = o.k, col = hex(o.color);
-      if (o.kind === 'agent') {
+      if (o.kind === 'trace') {
+        const endpoint = (node, machine) => {
+          if (node && ring.ang[node] !== undefined) return P(g.R, ring.ang[node]);
+          const sg = ring.list.find(m => m.id === machine);
+          return sg ? P(g.Rb, (sg.a0 + sg.a1) / 2) : null;
+        };
+        const a = endpoint(o.fromNode, o.fromMachine), b = endpoint(o.node, o.machine);
+        if (!a || !b) continue;
+        const point = k => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+        const start = point(o.still ? 0 : Math.max(0, e - .25)), end = point(e);
+        c.strokeStyle = c.fillStyle = '#ffb454'; c.globalAlpha = o.still ? .8 : 1 - e; c.lineWidth = 1.7 * u;
+        c.beginPath(); c.moveTo(...start); c.lineTo(...end); c.stroke();
+        c.beginPath(); c.arc(...end, 2.5 * u, 0, TAU); c.fill();
+      } else if (o.kind === 'agent') {
         const a = ring.ang[o.id];
         if (a === undefined) continue;
         const [x, y] = P(g.R, a);

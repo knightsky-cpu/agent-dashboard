@@ -2984,3 +2984,34 @@ test('LG1d halo identity preserves the phase of both breathing waves', () => {
     assert.ok(Math.abs(halo.alpha - alpha) < 1e-12, `${id} at ${at}: brightness retains both phases`);
   }
 });
+
+for (const mode of ['holo', 'ring']) for (const reduced of [false, true]) {
+  test(`LG3 mounted ${mode} handoff paints once, advances or stays still, and expires without replacing nodes (${reduced})`, t => {
+    const x = setup({ docked: true, reduced, initialRender: false });
+    t.after(() => x.handle.destroy());
+    x.ctx.ui.mode = mode;
+    const ringHost = x.q('.dk-view[data-v="ring"]'); ringHost.clientWidth = 704; ringHost.clientHeight = 440;
+    x.s = { ...x.s, machines: ['alpha', 'beta'].map(id => ({ id, name: id, agents: [], unrecorded: [] })),
+      hosts: { alpha: { sample: { procs: [{ tool: 'codex', label: 'sender', act: 'busy', pids: [42] }] } },
+        beta: { sample: { procs: [{ tool: 'codex', label: 'lane-1', act: 'busy', pids: [70] }] } } },
+      hostMap: { 'source-1': 'alpha', 'source-2': 'beta' }, log: [], pulses: [], hookAgents: {}, edges: [], lastId: 0 };
+    x.s = reduce(x.s, { type: 'event', id: 1, now: NOW, env: { kind: 'handoff', host_id: 'source-1',
+      ts: NOW / 1000, ts_ingest: NOW / 1000, provenance: 'observed',
+      data: { from_pid: 42, from_tool: 'codex', to: 'beta', label: 'lane-1' } } });
+    const selector = mode === 'holo' ? '.hv-node' : '.rg-n';
+    const trace = () => x.draws.filter(d => d.op === 'lineTo' && d.stroke === '#ffb454');
+    x.render(); x.draws.length = 0; x.tick(100); if (reduced) x.render();
+    const before = trace().at(-1);
+    assert.ok(before, 'observed handoff actually reaches the canvas');
+    const nodes = x.el.querySelectorAll(selector);
+    assert.equal(nodes.length, 2);
+    x.draws.length = 0; x.tick(300); if (reduced) x.render();
+    const after = trace().at(-1);
+    assert.ok(after);
+    if (reduced) assert.equal(after.alpha, before.alpha, 'reduced-motion trace is a steady full-endpoint mark');
+    else assert.notDeepEqual(after.args, before.args, 'travelling trace advances on the page clock');
+    assert.deepEqual(x.el.querySelectorAll(selector), nodes, 'data refresh keeps live node elements');
+    x.tick(1000); x.draws.length = 0; x.render();
+    assert.equal(trace().length, 0, 'no persistent handoff edge or replay');
+  });
+}

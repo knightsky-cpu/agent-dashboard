@@ -1,6 +1,7 @@
 // Graph-page roster and lifetime. Pure, with bounded previous drawn state only.
 // Card matching on the other pages deliberately keeps its prefix semantics.
 import { foldHoloEvidence } from './holo-layout.js';
+import { traceEvents, traceTime } from './store.js';
 
 const list = v => Array.isArray(v) ? v : [];
 const own = (o, k) => o && Object.hasOwn(o, k) ? o[k] : undefined;
@@ -104,6 +105,20 @@ export function selectGraph(state, now, previous = null) {
     m[a.inferred ? 'unrecorded' : 'agents'].push(a); candidates.push(a);
   }
   const evidence = foldHoloEvidence(state, now, previous, { machines, graph: true });
+  // A delegate's first event explicitly observes both hook identities, even
+  // before either process has been sampled. Hand-offs only join drawn nodes.
+  const hookLinks = traceEvents(state, candidates, previous?.traceEvents);
+  const log = new Map(list(state?.log).filter(Boolean).map(e => [e.id, e]));
+  for (const link of Object.values(hookLinks)) {
+    if (link.type === 'handoff') continue;
+    link.observedAt = traceTime(state, log.get(link.id), now, link.observedAt);
+    for (const id of new Set([link.fromNode, link.node])) {
+      const observed = own(evidence.byId, id), a = candidates.find(a => a.id === id), host = own(state?.hosts, a?.machine);
+      if (observed && (!host?.stale || (Number.isFinite(host.staleSinceMs) && link.observedAt <= host.staleSinceMs))) {
+        observed.lastObserved = Math.max(observed.lastObserved ?? -Infinity, link.observedAt);
+      }
+    }
+  }
   const byId = Object.create(null);
   let fading = false, nextAt = Infinity;
   for (const a of candidates) {
@@ -131,9 +146,33 @@ export function selectGraph(state, now, previous = null) {
     nextAt = Math.min(nextAt, phase === 'leaving' ? leavingAt + FADE : eventActive && !statusActive ? lastObserved + IDLE : leavingAt,
       phase === 'entering' ? born + FADE : phase === 'leaving' ? leavingAt + FADE : Infinity);
   }
+  const links = traceEvents(state, Object.values(byId), previous?.traceEvents);
+  for (const link of Object.values(links)) {
+    link.observedAt = traceTime(state, log.get(link.id), now, link.observedAt);
+    for (const id of new Set([link.fromNode, link.node])) {
+      const a = own(byId, id), host = own(state?.hosts, a?.machine);
+      if (!a || (host?.stale && (!Number.isFinite(host.staleSinceMs) || link.observedAt > host.staleSinceMs))) continue;
+      a.lastObserved = Math.max(a.lastObserved ?? -Infinity, link.observedAt);
+      a.eventActive = now - a.lastObserved < IDLE;
+      a.active = activeStatus(a.status) || a.eventActive;
+      if (a.active && a.phase === 'leaving') a.born = now - a.opacity * FADE;
+      a.leavingAt = Math.max(a.leavingAt, a.lastObserved + IDLE);
+      a.phase = now >= a.leavingAt ? 'leaving' : now < a.born + FADE ? 'entering' : 'steady';
+      a.opacity = opacityAt(a.born, a.leavingAt, now);
+    }
+  }
+  // Link evidence may extend a deadline or reverse a fade. Recalculate the
+  // shared page-clock wakeup after both endpoint clocks have been refreshed.
+  fading = false; nextAt = Infinity;
+  for (const a of Object.values(byId)) {
+    fading ||= a.phase !== 'steady';
+    nextAt = Math.min(nextAt, a.phase === 'leaving' ? a.leavingAt + FADE
+      : a.eventActive && !activeStatus(a.status) ? a.lastObserved + IDLE : a.leavingAt,
+      a.phase === 'entering' ? a.born + FADE : Infinity);
+  }
   for (const m of machines) for (const key of ['agents', 'unrecorded']) m[key] = m[key].filter(a => byId[a.id] === a);
   const eventNodes = Object.fromEntries(Object.entries(evidence.eventNodes).filter(([, id]) => own(byId, id)));
   const priorOrder = list(previous?.order).filter(id => own(byId, id));
   const order = [...priorOrder, ...Object.keys(byId).filter(id => !priorOrder.includes(id))];
-  return { machines, byId, order, eventNodes, clockCaps: evidence.clockCaps, fading, nextAt, storeId: state?.storeId, lastId: state?.lastId };
+  return { machines, byId, order, eventNodes, traceEvents: links, clockCaps: evidence.clockCaps, fading, nextAt, storeId: state?.storeId, lastId: state?.lastId };
 }

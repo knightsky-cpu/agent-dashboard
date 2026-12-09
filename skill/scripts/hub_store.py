@@ -28,7 +28,7 @@ HOST_PATTERN = r"[a-z0-9-]{1,32}"
 EPOCH_PATTERN = r"[0-9a-f]{32}"
 SAMPLE_KEYS = {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct",
                "mem_note", "procs", "sys"}
-COLLECTOR_KINDS = {"git.worktrees", "collector.start", "heartbeat", "host.sample", "host.vitals", "proc.start", "proc.exit",
+COLLECTOR_KINDS = {"handoff", "git.worktrees", "collector.start", "heartbeat", "host.sample", "host.vitals", "proc.start", "proc.exit",
                    "session.start", "session.update", "session.end", "turn.start", "turn.end",
                    "token.usage", "compaction", "adapter.unsupported", "tool.start", "tool.end",
                    "subagent.start", "subagent.stop", "message.send", "approval.wait",
@@ -280,6 +280,17 @@ def _data(kind, data, adapter=None):
     if not isinstance(data, dict):
         raise ValueError("data must be an object")
     _check_data_keys(data)
+    if kind == "handoff":
+        if (set(data) != {"from_pid", "from_tool", "to", "label"}
+                or not _integer(data.get("from_pid")) or not 1 <= data["from_pid"] <= 2147483647
+                or data.get("from_tool") not in ("claude", "codex", "agy")
+                or not isinstance(data.get("to"), str)
+                or re.fullmatch(HOST_PATTERN, data["to"]) is None or not _address_free(data["to"])
+                or not isinstance(data.get("label"), str)
+                or re.fullmatch(r"[A-Za-z0-9 ._:-]{1,64}", data["label"]) is None
+                or not _address_free(data["label"])):
+            raise ValueError("invalid handoff metadata")
+        return dict(data)
     hook_adapter = adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported"
     shared_kinds = ("tool.start", "tool.end", "subagent.start", "subagent.stop", "turn.stop", "compaction")
     if hook_adapter and (data.get("harness") != adapter[:-5] or kind not in shared_kinds):
@@ -371,7 +382,7 @@ def _data(kind, data, adapter=None):
     elif kind == "adapter.unsupported":
         result = required({"adapter": lambda value: value in
                            ("collector", "sampler", "claude-register", "codex-rollout", "claude-hook", "codex-hook", "agy-hook",
-                            "account-reader", "account-statusline"),
+                            "account-reader", "account-statusline", "handoff"),
                            "reason": lambda value: value in ("missing or mistyped field",
                            "first line not session_meta", "line too long")})
     else:  # token.usage: optional fields survive only with their documented types.

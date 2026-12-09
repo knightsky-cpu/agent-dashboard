@@ -119,6 +119,7 @@ class PrivacyTests(CollectorCase):
         hook = dict(harness="claude", session_id="session-a", hook_pid=4242,
                     lab=dict(agent_id="agent-a", role="builder", task_id="task-a", parent="parent-a"))
         events = {
+            "handoff": dict(from_pid=4242, from_tool="codex", to="beta", label="lane-1"),
             "accounts.reading": reading(account=dict(state="signed_in", email_masked="u•••@e•••.com", plan="pro"), meters=[meter()]),
             "collector.start": dict(version="1", python="3.9", os="Linux"), "heartbeat": {},
             "git.worktrees": worktrees(),
@@ -179,6 +180,14 @@ class PrivacyTests(CollectorCase):
             extended["future"] = [{"fixture-user": "drop-with-value", "203.0.113.9": "drop-with-value",
                                    "safe": ["fixture-user", "203.0.113.9"]}]
             with self.subTest(kind=kind), patch.object(self.collector, "_clean_data", return_value=extended):
+                if kind == "handoff":
+                    # This schema is exactly four fields, including after the
+                    # privacy backstop. Future fields must refuse the event.
+                    before = len(self.events())
+                    with self.assertRaises(self.collector.EventRefused):
+                        self.emit(kind, extended, adapter)
+                    self.assertEqual(len(self.events()), before)
+                    continue
                 clean = self.emit(kind, extended, adapter)
                 self.assertEqual(clean["future"], [{"safe": ["", ""]}])
                 self.assert_private_free(clean)

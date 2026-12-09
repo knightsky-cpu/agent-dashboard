@@ -4,7 +4,7 @@
 // The live dot and pulses come only from observed events; stale hosts never pulse.
 // Pure helpers and mounted DOM/canvas behavior have synthetic tests; the lead checks rendered layout.
 import { esc as escape, hex } from './fmt.js';
-import { hookMachines, hookEdges } from './store.js';
+import { hookMachines, hookEdges, travellingTraces } from './store.js';
 import { counters, emptyText } from './derive.js';
 import { dockHeight, SUB_W } from './tiers.js';
 import { STATES, step, gripKey } from './ui-state.js';
@@ -162,7 +162,12 @@ export function lastEvent(state, esc = escape) {
 export function pulseFx(state, model, now, rm) {
   const s = state || {}, out = [], life = rm ? STILL_LIFE : PULSE_LIFE;
   if (!model) return out;
+  for (const trace of travellingTraces(s, model.selection, now, rm)) {
+    const machine = model.machines.find(m => m.id === trace.fromMachine);
+    if (machine) out.push({ ...trace, color: machine.color });
+  }
   for (const p of list(s.pulses)) {
+    if (own(model.selection?.traceEvents, p?.id)) continue;
     if (!p || !Number.isFinite(p.at)) continue;
     const age = Math.max(0, now - p.at);
     if (!(age < life)) continue;
@@ -365,7 +370,7 @@ export function mount(el, ctx) {
     cancel(graphTimer); graphTimer = 0;
     if (!model.selection || !showing()) return;
     const tick = () => { graphTimer = 0; if (last) render(last, new Set(['pulses'])); };
-    if (model.selection.fading && !rm()) graphTimer = later(tick, 16);
+    if ((model.selection.fading || (mode() === 'ring' && fx.some(f => f.kind === 'trace'))) && !rm()) graphTimer = later(tick, 16);
     else if (Number.isFinite(model.selection.nextAt)) graphTimer = later(tick, Math.max(1, model.selection.nextAt - now()));
   }
   function render(st, dirty) {

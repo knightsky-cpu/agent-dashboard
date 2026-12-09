@@ -221,7 +221,7 @@ export function mount(el, ctx) {
   function layout() {
     if (!last || !displayed()) return;
     syncEpoch();
-    mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence: !!mem.resetEvidence, evidence: mem.evidence, selection: ctx.liveGraph?.() }); lastLayout = now();
+    mem.scene = layoutHolo(last, now(), mem.scene, { resetEvidence: !!mem.resetEvidence, evidence: mem.evidence, selection: ctx.liveGraph?.(), reducedMotion: rm() }); lastLayout = now();
     mem.evidence = mem.scene; mem.resetEvidence = false;
     if (mem.focus && !mem.scene.byMachine[mem.focus]) mem.focus = null;
     if (mem.node && !mem.scene.byId[mem.node]) mem.node = null;
@@ -229,7 +229,10 @@ export function mount(el, ctx) {
       const n = mem.scene.byId[id];
       return n && (ctx.liveGraph?.() || n.provenance !== 'inferred') && !mem.scene.byMachine[n.machine].stale;
     };
-    effects = effects.filter(e => valid(e.node) && (!e.fromNode || valid(e.fromNode)) && now() - e.at < 2400);
+    effects = effects.filter(e => e.kind !== 'trace' && valid(e.node) && (!e.fromNode || valid(e.fromNode)) && now() - e.at < 2400);
+    // Link traces are derived from their single receipt clock. Re-layout never
+    // restarts them, including core endpoints and reduced-motion still marks.
+    effects.push(...mem.scene.traces);
     for (const [id, at] of marks) if (!valid(id) || now() - at >= 5000) marks.delete(id);
     if (previousEvent && (!valid(previousEvent.node) || now() - previousEvent.at >= 5000)) previousEvent = null;
     for (const comet of mem.scene.comets.slice().sort((a, b) => a.id - b.id)) {
@@ -404,6 +407,20 @@ export function mount(el, ctx) {
       paint.fillStyle = '#e8ecff'; paint.fillText(label.text, label.x + 7, label.y + 15, label.width - 14);
     }
     for (const e of effects) {
+      if (e.kind === 'trace') {
+        const a = scene.byId[e.fromNode]?.position ?? scene.byMachine[e.fromMachine]?.centre;
+        const b = scene.byId[e.node]?.position ?? scene.byMachine[e.machine]?.centre;
+        if (!a || !b || (e.type !== 'handoff' && mem.links === false)) continue;
+        const k = rm() ? 1 : Math.max(0, Math.min(1, (t - e.at) / 1250));
+        const fade = rm() ? .8 : Math.max(0, 1 - k);
+        const point = p => project(a.map((v, i) => v + (b[i] - v) * p + (i === 1 ? 80 * p * (1 - p) : 0)), mem.cam, view);
+        for (let i = 1; i <= 12; i++) {
+          const start = Math.max(0, k - .25), p = start + (k - start) * i / 12;
+          line(point(start + (k - start) * (i - 1) / 12), point(p), '#ffb454', fade * i / 12, 1.7);
+        }
+        circle(point(k), 2.5, '#ffb454', true, fade);
+        continue;
+      }
       if (e.type === 'message' && mem.links === false) continue;
       const n = scene.byId[e.node], m = scene.byMachine[n.machine];
       const a = e.fromNode ? scene.byId[e.fromNode].position : m.centre, b = n.position;
@@ -680,14 +697,15 @@ export function mount(el, ctx) {
     // still be on screen, so keep their DOM current without canvas work.
     if (!active()) { cancelTap(); stop(); win.clearTimeout(stillTimer); stillTimer = 0; return; }
     measure();
-    if (rm()) { flight = null; velocity = {}; effects = []; stop(); }
+    if (rm()) { flight = null; velocity = {}; effects = effects.filter(e => e.kind === 'trace'); stop(); }
     refresh();
     scheduleMarks();
   }
   function scheduleMarks() {
     win.clearTimeout(stillTimer); stillTimer = 0;
-    if (active() && rm() && marks.size) {
-      const end = Math.min(...marks.values()) + 5000;
+    if (active() && rm() && (marks.size || effects.some(e => e.kind === 'trace'))) {
+      const end = Math.min(...[...marks.values()].map(at => at + 5000),
+        ...effects.filter(e => e.kind === 'trace').map(e => e.at + 1300));
       stillTimer = win.setTimeout(() => {
         stillTimer = 0; if (active()) { layout(); refresh(); scheduleMarks(); }
       }, Math.max(1, end - now()));

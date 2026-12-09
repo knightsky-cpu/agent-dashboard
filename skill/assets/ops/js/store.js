@@ -358,7 +358,7 @@ const BREAK_MAX = 100;
 const PULSE_MS = 5000;
 const NO_LOG = new Set(['heartbeat', 'host.sample', 'host.vitals']);
 const PULSE = new Set(['proc.start', 'proc.exit', 'session.start', 'session.update', 'session.end',
-  'turn.start', 'turn.end', 'compaction', 'gap', 'collector.reset', ...HOOK_KINDS]);
+  'turn.start', 'turn.end', 'compaction', 'gap', 'collector.reset', 'handoff', ...HOOK_KINDS]);
 
 const str = v => (v === undefined || v === null ? '' : String(v));
 const list = (...xs) => xs.map(str).filter(Boolean).join(', ');
@@ -419,12 +419,20 @@ function onSession(sessions, hostId, host, kind, d, agent, ts, seenMs) {
 function eventJoinKey(hostId, kind, d) {
   if (HOOK_KINDS.includes(kind) && idOk(d.session_id)) return { hostId, harness: d.harness,
     hookKey: scope(hostId, d.harness, d.session_id, actorId(d)),
+    ...(kind === 'subagent.start' ? { parentKey: scope(hostId, d.harness, d.parent || d.session_id, '') } : {}),
     ...(kind === 'message.send' && idOk(d.recipient) ? { recipientKey: scope(hostId, d.harness, d.session_id, d.recipient === d.session_id ? '' : d.recipient) } : {}) };
   if (kind.startsWith('session.') && d.harness === 'claude' && fin(d.pid) !== null) {
     return { hostId, harness: 'claude', pid: d.pid };
   }
   if (d.harness === 'codex' && idOk(d.session_id)) return { hostId, harness: 'codex', sessionId: d.session_id };
   return null;
+}
+
+function handoffData(d) {
+  return Object.keys(d).length === 4 && Number.isInteger(d.from_pid) && d.from_pid > 0 && d.from_pid <= 2147483647
+    && ['claude', 'codex', 'agy'].includes(d.from_tool) && typeof d.to === 'string' && /^[a-z0-9-]{1,32}$/.test(d.to)
+    && typeof d.label === 'string' && /^[A-Za-z0-9 ._:-]{1,64}$/.test(d.label)
+    ? { from_pid: d.from_pid, from_tool: d.from_tool, to: d.to, label: d.label } : null;
 }
 
 // env is the P1 stored envelope (plus id and ts_ingest), from SSE data or a /history item.
@@ -446,6 +454,7 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   if (!NO_LOG.has(kind)) {
     next.log = state.log.concat({ id, ts: env.ts, ts_ingest: fin(env.ts_ingest), host, hostId, kind,
       provenance: env.provenance, text: logText(kind, d), joinKey: eventJoinKey(hostId, kind, d),
+      ...(kind === 'handoff' && handoffData(d) ? { handoff: handoffData(d) } : {}),
       ...(hookData(kind, d) ? { hook: hookData(kind, d) } : {}) }).slice(-LOG_MAX);
   }
   if (kind === 'gap' || kind === 'collector.reset') {
@@ -512,4 +521,64 @@ export function reduce(state, action, deps) {
   const kept = entries.filter(([, s]) => !s.ended && (now === null || !Number.isFinite(s.lastSeenMs)
     || now - s.lastSeenMs < SESSION_AGE_MS));
   return kept.length === entries.length ? next : { ...next, sessions: Object.fromEntries(kept) };
+}
+
+// Observed links only. Endpoints are fixed on first receipt, bounded by the log.
+const traceList = v => Array.isArray(v) ? v : [];
+const uniqueTraceNode = ns => ns.length === 1 ? ns[0].id : null;
+const traceFinite = v => typeof v === 'number' && Number.isFinite(v);
+export const TRACE_LIFE = 1250;
+
+export function traceEvents(state, nodes, previous = null) {
+  const machines = new Set(traceList(state?.machines).filter(m => m && typeof m.id === 'string').map(m => m.id)), out = Object.create(null);
+  for (const e of traceList(state?.log)) {
+    if (e?.provenance !== 'observed' || !['handoff', 'subagent.start', 'message.send'].includes(e.kind)) continue;
+    const fromMachine = own(state?.hostMap, e.hostId ?? e.joinKey?.hostId);
+    if (!machines.has(fromMachine) || fromMachine !== e.host) continue;
+    const d = e.handoff, machine = e.kind === 'handoff' ? d?.to : fromMachine;
+    if (!machines.has(machine)) continue;
+    const old = own(previous, e.id);
+    if (old && old.ts === e.ts && old.type === e.kind && old.fromMachine === fromMachine && old.machine === machine) {
+      out[e.id] = { ...old }; continue;
+    }
+    let fromNode, node;
+    if (e.kind === 'handoff') {
+      fromNode = uniqueTraceNode(nodes.filter(n => n.machine === fromMachine &&
+        [...traceList(n.hookPids), ...traceList(n.hooks).map(h => h.pid), ...(n.proc ? [n.proc] : traceList(n.procs)).flatMap(p => traceList(p.pids))].includes(d.from_pid)));
+      node = uniqueTraceNode(nodes.filter(n => n.machine === machine && n.name === d.label));
+    } else {
+      const key = e.joinKey;
+      const fromKey = e.kind === 'subagent.start' ? key?.parentKey : key?.hookKey;
+      const toKey = e.kind === 'subagent.start' ? key?.hookKey : key?.recipientKey;
+      fromNode = uniqueTraceNode(nodes.filter(n => n.machine === fromMachine && n.hookKeys?.includes(fromKey)));
+      node = uniqueTraceNode(nodes.filter(n => n.machine === machine && n.hookKeys?.includes(toKey)));
+      if (!fromNode || !node || fromNode === node) continue;
+    }
+    out[e.id] = { id: e.id, type: e.kind, ts: e.ts, fromMachine, machine, fromNode, node };
+  }
+  return out;
+}
+
+// Host observation time sets the activity clock; receipt sets animation time.
+export function traceTime(state, event, now, previousTime = null) {
+  const offset = own(state?.hosts, event.host)?.offset;
+  const ingest = traceFinite(event.ts_ingest) ? event.ts_ingest * 1000 : null;
+  const receipt = traceList(state?.pulses).find(p => p?.id === event.id)?.at;
+  const cap = traceFinite(receipt) ? receipt : ingest ?? previousTime ?? now;
+  return Math.min(traceFinite(event.ts) ? (event.ts + (traceFinite(offset) ? offset : 0)) * 1000 : ingest ?? cap, cap);
+}
+
+export function travellingTraces(state, selection, now, reduced = false) {
+  const seen = new Set(), out = [];
+  for (const p of traceList(state?.pulses)) {
+    const e = own(selection?.traceEvents, p?.id);
+    if (!e || seen.has(p.id) || e.type !== p.kind || p.host !== e.fromMachine || !traceFinite(p.at)) continue;
+    seen.add(p.id);
+    const age = now - p.at, life = reduced ? 1300 : TRACE_LIFE;
+    if (age < 0 || age >= life || own(state?.hosts, e.fromMachine)?.stale || own(state?.hosts, e.machine)?.stale
+      || !traceFinite(e.observedAt) || p.at - e.observedAt > 15000 || p.at < e.observedAt) continue;
+    out.push({ ...e, kind: 'trace', eventId: p.id, at: p.at, k: reduced ? 1 : age / life, still: reduced,
+      fromNode: own(selection?.byId, e.fromNode) ? e.fromNode : null, node: own(selection?.byId, e.node) ? e.node : null });
+  }
+  return out;
 }
