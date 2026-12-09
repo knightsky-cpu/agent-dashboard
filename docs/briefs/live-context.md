@@ -27,3 +27,12 @@ Review 214 (FAIL on ff644ea) found two code defects and seven minor findings; th
 5. **F8 and F9:** guard `p &&` in `dock.js` pulse filtering; deterministic machine and session tie-break for Claude context rows.
 
 Failing tests first for 1 to 3; every listed mutant must die. Full mutation bar.
+
+## Pass LC1c: review 215 fixes (after LC1b)
+
+Review 215 (FAIL on 7a2c0af) passed every server-side fix and found one page defect; the review is at `.tmp/lane-lc1/review-215.md` in the lane. Files: as LC1.
+
+1. **F1 (defect):** Claude context rows reach `panels.js` `contextHTML` with the machine's display name where the panel indexes machines by id, so Claude rows lose their machine colour, and a machine named like another machine's id is shown as the wrong machine. Carry the machine **id** on every context row (Claude and Codex alike) from the store and accounts model, and resolve name and colour from the id at render time; test with machines whose names collide with other ids.
+2. **F2 to F7:** kill mutants N13 (hub `_INTEGER_TOO_LONG` window exemption only for `context.reading`), N32 (placeholder loop duplicating live Claude rows), N22 (hot class at 80%), N30 (escaping the session label), N26 (collector `_context_data` copying, not mutating, the caller's dict); tie-break Claude rows by machine name then session id with a stable comparison (F5); F7 is a nit, leave it unless trivial.
+
+Failing tests first for 1; every listed mutant must die. Full mutation bar on the hub and collector controls.
