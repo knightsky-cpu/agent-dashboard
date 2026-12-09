@@ -13,9 +13,10 @@ import (
 
 // h5tTmux answers list-sessions with list and fails the commands in fail.
 type h5tTmux struct {
-	list  string
+	list  string // FT2b's form; FT2c's is made from it (fake_ft2c_test.go)
 	fail  map[string]bool
 	calls [][]string
+	ids   map[string]string // FT2c: ids set since, by session id
 }
 
 func (f *h5tTmux) run(_ context.Context, argv []string, _ string) ([]byte, error) {
@@ -24,10 +25,18 @@ func (f *h5tTmux) run(_ context.Context, argv []string, _ string) ([]byte, error
 	if f.fail[argv[1]] || len(argv) > 4 && f.fail[argv[1]+" "+argv[4]] {
 		return nil, errors.New("tmux command failed")
 	}
-	if argv[1] == "list-sessions" {
-		return []byte(f.list), nil
+	list, ids := fromFT2b(f.list)
+	if f.ids == nil {
+		f.ids = map[string]string{}
 	}
-	return nil, nil
+	for k, v := range f.ids {
+		ids[k] = v
+	}
+	out, _ := answer(argv, list, ids, "$90")
+	for k, v := range ids {
+		f.ids[k] = v
+	}
+	return out, nil
 }
 
 func (f *h5tTmux) ran(command string) int {
@@ -82,10 +91,11 @@ func TestH5NamedCreateWidensThatSession(t *testing.T) {
 		t.Fatal(name, err)
 	}
 	// FT2: the id's set-option comes between the two.
-	if want := []string{"/fake/tmux", "new-session", "-d", "-s", "lab-term-x", "-c", "/fake-home", "--", "/bin/sh", "-l"}; !reflect.DeepEqual(f.calls[len(f.calls)-3], want) {
+	// FT2c: new-session prints the new session's id, which names it from then.
+	if want := []string{"/fake/tmux", "new-session", "-d", "-s", "lab-term-x", "-c", "/fake-home", "-P", "-F", "#{session_id} #{pid}", "--", "/bin/sh", "-l"}; !reflect.DeepEqual(f.calls[len(f.calls)-3], want) {
 		t.Fatalf("new-session argv %q", f.calls[len(f.calls)-3])
 	}
-	if want := []string{"/fake/tmux", "set-option", "-t", "=lab-term-x:", "status-left-length", "48"}; !reflect.DeepEqual(f.calls[len(f.calls)-1], want) {
+	if want := []string{"/fake/tmux", "set-option", "-t", "$90", "status-left-length", "48"}; !reflect.DeepEqual(f.calls[len(f.calls)-1], want) {
 		t.Fatalf("set-option argv %q", f.calls[len(f.calls)-1])
 	}
 }
@@ -100,7 +110,7 @@ func TestH5TrailingTabOrCROnLastLine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true, "$1"}}; !reflect.DeepEqual(list, want) {
+		if want := []Shell{{Name: "lab-term-1", ID: "id-lab-term-1-0001", Attached: true, Session: "$1", Server: fakePid}}; !reflect.DeepEqual(list, want) {
 			t.Fatalf("tail %q: list=%v", tail, list)
 		}
 		if h5tManager(t, f).Exists(context.Background(), "lab-term-2") {
@@ -125,7 +135,7 @@ func TestH5ListDropsLinesItCannotPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true, "$1"}, {"lab-term-7", "id-lab-term-7-0001", false, "$7"}, {"lab-term-8", "id-lab-term-8-0001", false, "$8"}, {"lab-term-9", "id-lab-term-9-0001", true, "$9"}}
+	want := []Shell{{Name: "lab-term-1", ID: "id-lab-term-1-0001", Attached: true, Session: "$1", Server: fakePid}, {Name: "lab-term-7", ID: "id-lab-term-7-0001", Attached: false, Session: "$7", Server: fakePid}, {Name: "lab-term-8", ID: "id-lab-term-8-0001", Attached: false, Session: "$8", Server: fakePid}, {Name: "lab-term-9", ID: "id-lab-term-9-0001", Attached: true, Session: "$9", Server: fakePid}}
 	if !reflect.DeepEqual(list, want) {
 		t.Fatalf("list=%v", list)
 	}

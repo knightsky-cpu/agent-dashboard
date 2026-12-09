@@ -686,7 +686,7 @@ func (r *Registry) List(ctx context.Context, machine string) ([]agentproto.Shell
 	}
 	out := make([]agentproto.Shell, 0, len(res.Shells))
 	for _, s := range res.Shells {
-		if shells.Valid(s.Name) && shells.ValidID(s.ID) && shells.ValidSession(s.Session) {
+		if shells.Valid(s.Name) && shells.ValidID(s.ID) && shells.ValidSession(s.Session) && shells.ValidServer(s.Server) {
 			out = append(out, s)
 		}
 	}
@@ -757,8 +757,12 @@ type StreamConn interface {
 // (FT2b: the one the ticket was bound to; the agent attaches only that
 // session, still under that name), and waits, within the stream timeout, for
 // the agent's /agent/stream connection to claim the new stream id.
-func (r *Registry) OpenStream(ctx context.Context, machine, name, session string) (*Stream, error) {
-	if !shells.Valid(name) || !shells.ValidSession(session) {
+//
+// FT2c (review 201 F4): the attach names the whole binding, tmux's server
+// pid, the session id and the shell id; the agent checks all three before it
+// attaches, and again before the PTY starts.
+func (r *Registry) OpenStream(ctx context.Context, machine string, bound agentproto.Shell) (*Stream, error) {
+	if !shells.Valid(bound.Name) || !shells.ValidSession(bound.Session) || !shells.ValidID(bound.ID) || !shells.ValidServer(bound.Server) {
 		return nil, ErrBadRequest
 	}
 	raw := make([]byte, 24)
@@ -795,7 +799,7 @@ func (r *Registry) OpenStream(ctx context.Context, machine, name, session string
 		}
 		return nil, err
 	}
-	if _, err := r.request(ctx, machine, agentproto.Frame{Type: "attach", Name: name, Stream: id, Session: session}); err != nil {
+	if _, err := r.request(ctx, machine, agentproto.Frame{Type: "attach", Name: bound.Name, Stream: id, Session: bound.Session, ShellID: bound.ID, Server: bound.Server}); err != nil {
 		return giveUp(err)
 	}
 	select {
@@ -858,6 +862,29 @@ type Stream struct {
 	// is the last ack sent to the agent (FT2b).
 	received, delivered int64
 	ackedSent           atomic.Int64
+	// writeTimeout, when set (tests), replaces WriteTimeout.
+	writeTimeout time.Duration
+}
+
+// WriteTimeout bounds every write on an agent stream, as the agent bounds
+// its own (review 201 F2): a write the agent has not taken in that time
+// ends the stream as a disconnect, so a paste into a silent agent can never
+// hold the socket, and the acks queued behind it, for good.
+const WriteTimeout = 10 * time.Second
+
+// write sends one frame within the write timeout; a failure ends the stream.
+func (s *Stream) write(kind websocket.MessageType, b []byte) error {
+	limit := s.writeTimeout
+	if limit == 0 {
+		limit = WriteTimeout
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, limit)
+	defer cancel()
+	if err := s.conn.Write(ctx, kind, b); err != nil {
+		s.Close()
+		return err
+	}
+	return nil
 }
 
 func (s *Stream) Done() <-chan struct{} { return s.done }
@@ -874,9 +901,7 @@ func (s *Stream) Delivered(n int) {
 	// Recorded before the write: the agent may send on as soon as it reads
 	// the ack, and Read must allow for that.
 	s.ackedSent.Store(s.delivered)
-	if err := s.conn.Write(s.ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ack", Bytes: uint64(s.delivered)})); err != nil {
-		s.Close()
-	}
+	_ = s.write(websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ack", Bytes: uint64(s.delivered)}))
 }
 
 // SetAllowance sets the pong allowance before Heartbeat starts; zero keeps
@@ -926,8 +951,7 @@ func (s *Stream) Write(b []byte) (int, error) {
 	if !s.live() {
 		return 0, ErrSessionEnded
 	}
-	if err := s.conn.Write(s.ctx, websocket.MessageBinary, b); err != nil {
-		s.Close()
+	if err := s.write(websocket.MessageBinary, b); err != nil {
 		return 0, err
 	}
 	s.progress.Wrote()
@@ -938,8 +962,7 @@ func (s *Stream) Resize(rows, cols uint16) error {
 	if !s.live() {
 		return ErrSessionEnded
 	}
-	if err := s.conn.Write(s.ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "resize", Rows: rows, Cols: cols})); err != nil {
-		s.Close()
+	if err := s.write(websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "resize", Rows: rows, Cols: cols})); err != nil {
 		return err
 	}
 	s.progress.Wrote()

@@ -77,27 +77,10 @@ func setupWeb(t *testing.T, web string) *fixture {
 	f.table.OnEnd(bridge.End)
 	manager, err := shells.New(shells.Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: func(_ context.Context, a []string, _ string) ([]byte, error) {
 		f.commands = append(f.commands, append([]string(nil), a...))
-		switch a[1] {
-		case "list-sessions":
-			// tmux's "<attached> <session id> <id> <session id> <name>"
-			// lines (internal/shells; FT2 added the id and FT2b tmux's own
-			// session id, both fixed per name here).
-			var lines []string
-			for _, n := range f.names {
-				lines = append(lines, "0 "+ft2bSid(n)+" id-of-"+n+" "+ft2bSid(n)+" "+n)
-			}
-			return []byte(strings.Join(lines, "\n")), nil
-		case "new-session":
-			f.names = append(f.names, a[4])
-		case "kill-session":
-			for i, n := range f.names {
-				if "="+n == a[3] {
-					f.names = append(f.names[:i], f.names[i+1:]...)
-					break
-				}
-			}
-		}
-		return nil, nil
+		// FT2c's tmux (fake_ft2c_test.go): ids and session ids fixed per name.
+		out, names := namesTmux(a, f.names)
+		f.names = names
+		return out, nil
 	}})
 	if err != nil {
 		t.Fatal(err)

@@ -315,7 +315,7 @@ func (a *fakeAgent) serve(ctx context.Context, c *websocket.Conn) {
 			if a.noIDs {
 				id = ""
 			}
-			a.shells = append(a.shells, agentproto.Shell{Name: name, ID: id, Session: fmt.Sprintf("$%d", a.made)})
+			a.shells = append(a.shells, agentproto.Shell{Name: name, ID: id, Session: fmt.Sprintf("$%d", a.made), Server: fakePid})
 			res.Name, res.ShellID = name, id
 		case "end":
 			res.Error = "not_found"
@@ -611,7 +611,7 @@ func TestKillClosesUnbridgedStream(t *testing.T) {
 	if err := a.connect(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	s, err := f.api.config.Agents.OpenStream(ctx, "beta", "lab-term-1", "$1")
+	s, err := f.api.config.Agents.OpenStream(ctx, "beta", ft2cShell("lab-term-1", "$1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -737,7 +737,7 @@ func TestAgentHandshakesCapped(t *testing.T) {
 	if err := a.connect(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	s, err := f.api.config.Agents.OpenStream(ctx, "beta", "lab-term-1", "$1")
+	s, err := f.api.config.Agents.OpenStream(ctx, "beta", ft2cShell("lab-term-1", "$1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -926,7 +926,7 @@ func TestKillRefusesClaimAndCode(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatal(err)
 	}
-	go reg.OpenStream(context.Background(), "beta", "lab-term-1", "$1")
+	go reg.OpenStream(context.Background(), "beta", ft2cShell("lab-term-1", "$1"))
 	attach := <-sent
 	f.devices.Kill()
 	if _, err := reg.ClaimStream("beta", attach.Stream, &quietStream{closed: make(chan struct{})}); err == nil {

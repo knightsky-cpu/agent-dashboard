@@ -78,6 +78,13 @@ func TestFT2bSlowReaderWithLargeBuffersKeepsItsSocket(t *testing.T) {
 // ft2bSocket is fix3Socket with the pong allowance set as well.
 func ft2bSocket(t *testing.T, terminal Terminal, buffers int, every, within, allowance time.Duration) *websocket.Conn {
 	t.Helper()
+	c, _ := ft2cSocket(t, terminal, buffers, every, within, allowance)
+	return c
+}
+
+// ft2cSocket is ft2bSocket that also returns the bridge (FT2c: its ping count).
+func ft2cSocket(t *testing.T, terminal Terminal, buffers int, every, within, allowance time.Duration) (*websocket.Conn, *Bridge) {
+	t.Helper()
 	gate := &testGate{}
 	gate.valid.Store(true)
 	var bridge *Bridge
@@ -111,17 +118,19 @@ func ft2bSocket(t *testing.T, terminal Terminal, buffers int, every, within, all
 	}
 	c.SetReadLimit(maxMessage)
 	t.Cleanup(func() { c.CloseNow() })
-	return c
+	return c, bridge
 }
 
 // The window bounds what queues ahead of a ping. This phone acks every 64
 // KiB, as the page does, but reads at 56 KB/s, so its acks come less often
 // than the 1 s interval and it is pinged after each. With at most 256 KiB
-// ahead of the ping, its pong comes within the 5 s allowance; without the
-// window, megabytes sit in the large socket buffers ahead of it.
+// (4.6 s here) ahead of the ping, its pong comes within the allowance;
+// without the window, megabytes sit in the large socket buffers ahead of it.
+// FT2c: the allowance is 8 s (was 5 s, which left 0.4 s for timer jitter),
+// and it is granted whenever output is unacked (review 201 F1).
 func TestFT2bPingQueuesBehindAtMostTheWindow(t *testing.T) {
 	terminal := &floodTerminal{total: 1 << 50}
-	c := ft2bSocket(t, terminal, 4<<20, time.Second, 500*time.Millisecond, 5*time.Second)
+	c, bridge := ft2cSocket(t, terminal, 4<<20, time.Second, 500*time.Millisecond, 8*time.Second)
 	a := &ft2bAcker{c: c}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -138,6 +147,12 @@ func TestFT2bPingQueuesBehindAtMostTheWindow(t *testing.T) {
 	if terminal.closed.Load() {
 		t.Fatal("closed")
 	}
+	// FT2c, review 201 F7: its acks come less often than the interval, so
+	// the heartbeat really pinged it, behind unacked output.
+	if n := bridge.pings.Load(); n < 2 { // about one per 5 s: each pong waits behind the window
+		t.Fatalf("%d pings in 15 s", n)
+	}
+	t.Logf("%d bytes, %d pings", a.got, bridge.pings.Load())
 }
 
 // The window: a phone that reads nothing and acks nothing gets at most 256
@@ -236,6 +251,8 @@ func TestFT2bBadAcksCloseTheSocket(t *testing.T) {
 		"above int64":      {bad: `{"type":"ack","bytes":9223372036854775808}`},
 		"extra field":      {bad: `{"type":"ack","bytes":0,"x":1}`},
 		"with rows":        {bad: `{"type":"ack","bytes":0,"rows":1,"cols":1}`},
+		"rows only":        {bad: `{"type":"ack","bytes":0,"rows":1}`}, // FT2c, review 201 F6 (M36)
+		"cols only":        {bad: `{"type":"ack","bytes":0,"cols":1}`}, // FT2c, review 201 F6 (M33)
 		"two values":       {bad: `{"type":"ack","bytes":0}{}`},
 		"resize and bytes": {bad: `{"type":"resize","rows":24,"cols":80,"bytes":0}`},
 		"beyond sent":      {bad: `{"type":"ack","bytes":1}`},

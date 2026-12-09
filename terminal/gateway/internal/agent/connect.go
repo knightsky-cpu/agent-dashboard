@@ -301,7 +301,7 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 		go func() {
 			defer handlers.Done()
 			defer func() { <-slots }()
-			res := a.handle(conn, ctx, f)
+			res := a.handle(conn, f)
 			wctx, wcancel := context.WithTimeout(conn, writeTimeout)
 			defer wcancel()
 			if c.Write(wctx, websocket.MessageText, agentproto.Encode(res)) == nil {
@@ -345,9 +345,9 @@ func (a *Agent) heartbeat(beat context.Context, c *websocket.Conn, raw *rawConns
 	}
 }
 
-// handle answers one request. conn ends with the control connection; run is
-// the agent's lifetime, which a stream outlives the connection under.
-func (a *Agent) handle(conn, run context.Context, f agentproto.Frame) agentproto.Frame {
+// handle answers one request. conn ends with the control connection, and so
+// does a stream attached under it (FT2c, review 201 F5).
+func (a *Agent) handle(conn context.Context, f agentproto.Frame) agentproto.Frame {
 	res := agentproto.Frame{Type: "result", ID: f.ID}
 	fail := func(code string) agentproto.Frame { res.Error = code; return res }
 	m := a.config.Shells
@@ -361,7 +361,7 @@ func (a *Agent) handle(conn, run context.Context, f agentproto.Frame) agentproto
 			return fail(code(err))
 		}
 		for _, s := range list {
-			res.Shells = append(res.Shells, agentproto.Shell{Name: s.Name, ID: s.ID, Attached: s.Attached, Session: s.Session})
+			res.Shells = append(res.Shells, agentproto.Shell{Name: s.Name, ID: s.ID, Attached: s.Attached, Session: s.Session, Server: s.Server})
 		}
 		return res
 	case "create":
@@ -383,16 +383,19 @@ func (a *Agent) handle(conn, run context.Context, f agentproto.Frame) agentproto
 		}
 		return res
 	case "attach":
-		// The hub names tmux's own session id, bound to the ticket (FT2b,
-		// review 198 F2): only that session, still under that name, is
-		// attached, and by its id, so a later shell of the same name never is.
-		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, Stream: f.Stream, Session: f.Session}) || !shells.Valid(f.Name) || !agentproto.ValidStream(f.Stream) || !shells.ValidSession(f.Session) {
+		// The hub names the binding of the ticket: tmux's server pid, the
+		// session id and the shell id (FT2b, FT2c: reviews 198 F2, 201 F4).
+		// Only exactly that shell is attached, by its session id, and it is
+		// checked again before the PTY starts.
+		bound := shells.Shell{Name: f.Name, ID: f.ShellID, Session: f.Session, Server: f.Server}
+		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, Stream: f.Stream, Session: f.Session, ShellID: f.ShellID, Server: f.Server}) || !shells.Valid(f.Name) || !agentproto.ValidStream(f.Stream) ||
+			!shells.ValidSession(f.Session) || !shells.ValidID(f.ShellID) || !shells.ValidServer(f.Server) {
 			return fail("bad_request")
 		}
-		if s, ok := m.Lookup(conn, f.Name); !ok || s.Session != f.Session {
+		if !m.Verify(conn, bound) {
 			return fail("not_found")
 		}
-		if err := a.attach(conn, run, f.Session, f.Stream); errors.Is(err, errStreams) {
+		if err := a.attach(conn, bound, f.Stream); errors.Is(err, errStreams) {
 			return fail("limit")
 		} else if err != nil {
 			return fail("unavailable")

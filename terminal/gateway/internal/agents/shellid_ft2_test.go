@@ -20,8 +20,8 @@ func TestFT2ListKeepsOnlyShellsWithIDs(t *testing.T) {
 	done := make(chan []agentproto.Shell, 1)
 	go func() { s, _ := r.List(context.Background(), "alpha"); done <- s }()
 	req := f.next(t)
-	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-1", ID: id, Session: "$1"}, {Name: "lab-term-2", Session: "$2"}, {Name: "lab-term-3", ID: "short", Session: "$3"}, {Name: "lab-term-4", ID: id + " x", Session: "$4"}}})
-	if got := <-done; !reflect.DeepEqual(got, []agentproto.Shell{{Name: "lab-term-1", ID: id, Session: "$1"}}) {
+	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-1", ID: id, Session: "$1", Server: "4242"}, {Name: "lab-term-2", Session: "$2", Server: "4242"}, {Name: "lab-term-3", ID: "short", Session: "$3", Server: "4242"}, {Name: "lab-term-4", ID: id + " x", Session: "$4", Server: "4242"}}})
+	if got := <-done; !reflect.DeepEqual(got, []agentproto.Shell{{Name: "lab-term-1", ID: id, Session: "$1", Server: "4242"}}) {
 		t.Fatal(got)
 	}
 }
@@ -63,7 +63,7 @@ func TestFT2LookupGivesTheID(t *testing.T) {
 		done := make(chan out, 1)
 		go func() { s, ok, err := r.Lookup(context.Background(), "alpha", name); done <- out{s, ok, err} }()
 		req := f.next(t)
-		l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-1", ID: id, Session: "$1"}}})
+		l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-1", ID: id, Session: "$1", Server: "4242"}}})
 		got := <-done
 		if got.err != nil || got.ok != (name == "lab-term-1") || got.ok && got.s.ID != id {
 			t.Fatal(name, got)

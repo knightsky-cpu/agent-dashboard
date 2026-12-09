@@ -49,24 +49,9 @@ func TestRealAgentThroughHub(t *testing.T) {
 	manager, err := shells.New(shells.Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: func(_ context.Context, a []string, _ string) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		switch a[1] {
-		case "list-sessions":
-			lines := make([]string, len(names))
-			for i, n := range names {
-				lines[i] = "0 " + ft2bSid(n) + " id-of-" + n + " " + ft2bSid(n) + " " + n // FT2b format
-			}
-			return []byte(strings.Join(lines, "\n")), nil
-		case "new-session":
-			names = append(names, a[4])
-		case "kill-session":
-			for i, n := range names {
-				if "="+n == a[3] {
-					names = append(names[:i], names[i+1:]...)
-					break
-				}
-			}
-		}
-		return nil, nil
+		out, now := namesTmux(a, names) // FT2c's tmux (fake_ft2c_test.go)
+		names = now
+		return out, nil
 	}})
 	if err != nil {
 		t.Fatal(err)

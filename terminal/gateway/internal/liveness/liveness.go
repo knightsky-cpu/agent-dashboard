@@ -138,3 +138,31 @@ func (p *Progress) Ping(parent context.Context, ping func(context.Context) error
 		}
 	}
 }
+
+// PingQueued is Ping for a link with a window (FT2c, review 201 F1): the pong
+// may take allowance whenever queued reports output written to the peer and
+// not yet acked as the ping starts, because that output sits ahead of the
+// ping. A lock timeout pings again, under the same deadline, while the
+// allowance is in force and output is still unacked. Timing plays no part:
+// a frame from the peer after the last write no longer hides the queue.
+// The pong is progress; any other failure, or the deadline or parent
+// ending, is returned at once.
+func (p *Progress) PingQueued(parent context.Context, ping func(context.Context) error, within, allowance time.Duration, queued func() bool) error {
+	limit := within
+	extended := allowance > within && queued()
+	if extended {
+		limit = allowance
+	}
+	ctx, cancel := context.WithTimeout(parent, limit)
+	defer cancel()
+	for {
+		err := ping(ctx)
+		if err == nil {
+			p.Mark()
+			return nil
+		}
+		if ctx.Err() != nil || !extended || !errors.Is(err, context.DeadlineExceeded) || !queued() {
+			return err
+		}
+	}
+}

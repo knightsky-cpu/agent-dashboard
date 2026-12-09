@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/liveness"
 	"agentdashboard/terminal/gateway/internal/shells"
 	"agentdashboard/terminal/gateway/internal/term"
 
@@ -38,10 +39,11 @@ var errStreams = errors.New("the agent has as many streams open as it allows")
 
 // attach opens one stream to the hub for an existing shell, named by tmux's
 // own session id: dial, prove the stream id with the agent key, then pipe in
-// the background until either side ends it. conn bounds the handshake; run
-// bounds the stream's life. A stream holds one of maxStreams slots from
-// before its dial until it ends.
-func (a *Agent) attach(conn, run context.Context, session, stream string) (err error) {
+// the background until either side ends it. conn, the control link the
+// attach came on, bounds both the handshake and the stream's life: a stream
+// ends with its control link (FT2c, review 201 F5). A stream holds one of
+// maxStreams slots from before its dial until it ends.
+func (a *Agent) attach(conn context.Context, bound shells.Shell, stream string) (err error) {
 	select {
 	case a.slots <- struct{}{}:
 	default:
@@ -53,7 +55,7 @@ func (a *Agent) attach(conn, run context.Context, session, stream string) (err e
 			release()
 		}
 	}()
-	argv, err := a.config.Shells.AttachSession(session)
+	argv, err := a.config.Shells.AttachSession(bound.Session)
 	if err != nil {
 		return err
 	}
@@ -70,13 +72,15 @@ func (a *Agent) attach(conn, run context.Context, session, stream string) (err e
 	}
 	c.SetReadLimit(maxInput)
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &pipe{a: a, c: c, raw: raw, argv: argv, ctx: ctx, cancel: cancel,
+	beat, stopBeat := context.WithCancel(context.Background())
+	p := &pipe{a: a, c: c, raw: raw, argv: argv, bound: bound, ctx: ctx, cancel: cancel,
+		beat: beat, stopBeat: stopBeat,
 		queue: make(chan inputItem, maxQueuedFrames), done: make(chan struct{}), acks: make(chan struct{}, 1)}
 	a.streams.Add(1)
 	go func() {
 		defer a.streams.Done()
 		defer release()
-		p.run(run)
+		p.run(conn)
 	}()
 	return nil
 }
@@ -94,6 +98,7 @@ type pipe struct {
 	c      *websocket.Conn
 	raw    *rawConns
 	argv   []string
+	bound  shells.Shell    // checked again just before the PTY starts (FT2c)
 	ctx    context.Context // the read context: cancelling it drops the transport
 	cancel context.CancelFunc
 
@@ -105,6 +110,15 @@ type pipe struct {
 	// ack; acks wakes send waiting for room in the window (FT2b).
 	sent, acked atomic.Int64
 	acks        chan struct{}
+
+	// progress is marked by each frame read from the hub and each pong; the
+	// heartbeat pings the hub once it has been quiet for an interval, and
+	// ends the stream when no pong comes (FT2c, review 201 F5). beat bounds
+	// the heartbeat, which has returned before the close handshake begins.
+	progress liveness.Progress
+	beat     context.Context
+	stopBeat context.CancelFunc
+	beating  sync.WaitGroup
 
 	mu       sync.Mutex
 	terminal Terminal
@@ -122,6 +136,14 @@ type inputItem struct {
 
 func (p *pipe) run(run context.Context) {
 	defer p.cancel()
+	p.beating.Add(1)
+	go func() {
+		defer p.beating.Done()
+		p.heartbeat()
+		if exit := streamBeatExit.Load(); exit != nil {
+			(*exit)()
+		}
+	}()
 	stopped := make(chan struct{})
 	go func() {
 		select {
@@ -148,6 +170,7 @@ func (p *pipe) input() websocket.StatusCode {
 			p.raw.Close()
 			return websocket.StatusNormalClosure
 		}
+		p.progress.Mark()
 		if kind == websocket.MessageText {
 			f, err := agentproto.Decode(b)
 			if err == nil && f.Type == "ack" {
@@ -219,6 +242,11 @@ func (p *pipe) start(rows, cols uint16) (bool, error) {
 	}
 	if p.terminal != nil {
 		return false, nil
+	}
+	// However late the first resize, the shell must still be exactly the
+	// one bound (FT2c, review 201 F4).
+	if !p.a.config.Shells.Verify(p.ctx, p.bound) {
+		return false, errors.New("the shell is no longer the one bound")
 	}
 	t, err := p.a.config.Start(p.ctx, p.argv, term.Options{Rows: rows, Cols: cols})
 	if err != nil {
@@ -334,6 +362,9 @@ func (p *pipe) end(code websocket.StatusCode) {
 		}()
 		go func() {
 			defer p.closing.Done()
+			// A ping must never cut the close handshake short.
+			p.stopBeat()
+			p.beating.Wait()
 			closeWithin(p.c, p.raw, code, p.cancel)
 		}()
 	})
@@ -361,3 +392,37 @@ func closeWithin(c *websocket.Conn, raw *rawConns, code websocket.StatusCode, ca
 	case <-timer.C:
 	}
 }
+
+// heartbeat pings the hub once it has sent nothing (no frame, no pong) for a
+// whole PingInterval, until the stream ends. The pong is read by input, which
+// reads for as long as the stream lasts. A pong later than PingTimeout ends
+// the stream as a disconnect; while output the hub has not acked is ahead of
+// the ping, the pong may take PingAllowance (liveness.Progress.PingQueued),
+// since the hub reads that output first. Without it a hub that vanished
+// silently held the stream, its slot and its tmux attach for good: the
+// window stops output long before the write timeout could notice.
+func (p *pipe) heartbeat() {
+	c := p.a.config
+	queued := func() bool { return p.sent.Load() > p.acked.Load() }
+	ping := func(ctx context.Context) error {
+		if hook := streamPingHook.Load(); hook != nil {
+			(*hook)()
+		}
+		return p.c.Ping(ctx)
+	}
+	for {
+		if !p.progress.Quiet(p.beat.Done(), c.PingInterval) {
+			return
+		}
+		if err := p.progress.PingQueued(p.beat, ping, c.PingTimeout, c.PingAllowance, queued); err != nil {
+			// beat ends only inside end, which runs once: ending again then
+			// changes nothing.
+			p.end(websocket.StatusGoingAway)
+			return
+		}
+	}
+}
+
+// streamPingHook, a test seam, runs before each stream heartbeat ping;
+// streamBeatExit, another, as the heartbeat returns.
+var streamPingHook, streamBeatExit atomic.Pointer[func()]

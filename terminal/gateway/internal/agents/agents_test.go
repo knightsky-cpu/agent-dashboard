@@ -455,9 +455,9 @@ func TestRequests(t *testing.T) {
 		t.Fatal("late reply ended the link")
 	}
 	// FT2: shells carry ids (shellid_ft2_test.go drops those without).
-	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true, Session: "$1"}, {Name: "other", ID: "id-of-other-shell", Session: "$2"}}})
+	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true, Session: "$1", Server: "4242"}, {Name: "other", ID: "id-of-other-shell", Session: "$2", Server: "4242"}}})
 	got := <-done
-	if got.err != nil || len(got.shells) != 1 || got.shells[0] != (agentproto.Shell{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true, Session: "$1"}) {
+	if got.err != nil || len(got.shells) != 1 || got.shells[0] != (agentproto.Shell{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true, Session: "$1", Server: "4242"}) {
 		t.Fatal("list", got)
 	}
 	// Errors from the agent map to the contract's.
@@ -505,7 +505,7 @@ func TestRequests(t *testing.T) {
 	e := make(chan bool, 1)
 	go func() { ok, _ := r.Exists(context.Background(), "alpha", "lab-term-2"); e <- ok }()
 	req = f.next(t)
-	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-2", ID: "id-of-lab-term-2", Session: "$2"}}})
+	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Shells: []agentproto.Shell{{Name: "lab-term-2", ID: "id-of-lab-term-2", Session: "$2", Server: "4242"}}})
 	if !<-e {
 		t.Fatal("exists")
 	}
@@ -654,7 +654,7 @@ func TestStreamRendezvous(t *testing.T) {
 	}
 	opened := make(chan res, 1)
 	go func() {
-		s, err := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1")
+		s, err := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1"))
 		opened <- res{s, err}
 	}()
 	req := f.next(t)
@@ -728,7 +728,7 @@ func TestStreamTimeoutsAndRemoval(t *testing.T) {
 	// Not claimed within the stream timeout: refused, and a late claim fails.
 	r, l, f := connected(t, 200*time.Millisecond)
 	e := make(chan error, 1)
-	go func() { _, err := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); e <- err }()
+	go func() { _, err := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1")); e <- err }()
 	req := f.next(t)
 	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID})
 	if err := <-e; !errors.Is(err, ErrOffline) {
@@ -738,7 +738,7 @@ func TestStreamTimeoutsAndRemoval(t *testing.T) {
 		t.Fatal("late claim accepted")
 	}
 	// The agent refuses the attach: the stream is never offered.
-	go func() { _, err := r.OpenStream(context.Background(), "alpha", "lab-term-9", "$1"); e <- err }()
+	go func() { _, err := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-9", "$1")); e <- err }()
 	req = f.next(t)
 	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID, Error: "not_found"})
 	if err := <-e; !errors.Is(err, ErrNotFound) {
@@ -747,13 +747,16 @@ func TestStreamTimeoutsAndRemoval(t *testing.T) {
 	if _, err := r.ClaimStream("alpha", req.Stream, newFakeStream()); err == nil {
 		t.Fatal("refused stream claimed")
 	}
-	if _, err := r.OpenStream(context.Background(), "alpha", "bad", "$1"); !errors.Is(err, ErrBadRequest) {
+	if _, err := r.OpenStream(context.Background(), "alpha", ft2cShell("bad", "$1")); !errors.Is(err, ErrBadRequest) {
 		t.Fatal(err)
 	}
 	// Removing the agent closes its live streams.
 	r, l, f = connected(t, 2*time.Second)
 	opened := make(chan *Stream, 1)
-	go func() { s, _ := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); opened <- s }()
+	go func() {
+		s, _ := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1"))
+		opened <- s
+	}()
 	req = f.next(t)
 	conn := newFakeStream()
 	if _, err := r.ClaimStream("alpha", req.Stream, conn); err != nil {
@@ -825,7 +828,7 @@ func TestRemovePersistsAndDropsOffers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1")
+	go r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1"))
 	req := f.next(t)
 	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID})
 	if err := r.Remove("alpha"); err != nil {
@@ -842,7 +845,10 @@ func TestRemovePersistsAndDropsOffers(t *testing.T) {
 func TestCloseAllEndsStreams(t *testing.T) {
 	r, l, f := connected(t, 2*time.Second)
 	opened := make(chan *Stream, 1)
-	go func() { s, _ := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); opened <- s }()
+	go func() {
+		s, _ := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1"))
+		opened <- s
+	}()
 	req := f.next(t)
 	conn := newFakeStream()
 	if _, err := r.ClaimStream("alpha", req.Stream, conn); err != nil {
@@ -868,7 +874,7 @@ func TestCloseAllEndsStreams(t *testing.T) {
 func TestCloseAllWakesStreamWaiters(t *testing.T) {
 	r, l, f := connected(t, 5*time.Second)
 	e := make(chan error, 1)
-	go func() { _, err := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); e <- err }()
+	go func() { _, err := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1")); e <- err }()
 	req := f.next(t)
 	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID})
 	r.CloseAll()
@@ -969,7 +975,7 @@ func TestKilledRefusesEverything(t *testing.T) {
 	if _, err := connectAs(t, r, "alpha", k, f); err != nil {
 		t.Fatal(err)
 	}
-	go r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1")
+	go r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1"))
 	req := f.next(t)
 	code, _ := r.NewCode()
 	mu.Lock()
@@ -987,7 +993,7 @@ func TestKilledRefusesEverything(t *testing.T) {
 	if _, err := r.BeginEnroll(code, "beta", agentproto.MarshalPublic(&newKey(t).PublicKey)); !errors.Is(err, ErrForbidden) {
 		t.Fatal("enrollment while killed", err)
 	}
-	if _, err := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); !errors.Is(err, ErrOffline) {
+	if _, err := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1")); !errors.Is(err, ErrOffline) {
 		t.Fatal("stream offered while killed", err)
 	}
 	select {
@@ -1034,7 +1040,7 @@ func TestShutdown(t *testing.T) {
 	if _, err := r.NewCode(); err == nil {
 		t.Fatal("code after Shutdown")
 	}
-	if _, err := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); !errors.Is(err, ErrOffline) {
+	if _, err := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1")); !errors.Is(err, ErrOffline) {
 		t.Fatal("stream after Shutdown", err)
 	}
 	r.CloseAll()
@@ -1047,7 +1053,7 @@ func TestShutdown(t *testing.T) {
 func TestRemoveWakesStreamWaiters(t *testing.T) {
 	r, l, f := connected(t, 5*time.Second)
 	e := make(chan error, 1)
-	go func() { _, err := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); e <- err }()
+	go func() { _, err := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1")); e <- err }()
 	req := f.next(t)
 	l.Deliver(agentproto.Frame{Type: "result", ID: req.ID})
 	if err := r.Remove("alpha"); err != nil {

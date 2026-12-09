@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
@@ -22,7 +21,7 @@ func TestFT2bAttachBySessionID(t *testing.T) {
 	r.tmux.sessions["lab-term-1"] = false
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", Stream: streamID})
+	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID})
 	hs := waitFor(t, h.streams, "verified stream")
 	if res := receive(t, hc); res.Type != "result" || res.ID != "s1" || res.Error != "" {
 		t.Fatalf("attach result %+v", res)
@@ -36,12 +35,15 @@ func TestFT2bAttachBySessionID(t *testing.T) {
 	r.tmux.sids["lab-term-1"] = "$7"
 	r.tmux.mu.Unlock()
 	streamWrite(t, hs, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "resize", Rows: 24, Cols: 80}))
-	waitFor(t, r.starts.terms, "the PTY")
+	// FT2c changes the outcome: the PTY no longer attaches the old "$1" (which
+	// tmux may have given to another session); the check before it starts
+	// refuses, and the stream ends. Attaching by "$1" when nothing changed is
+	// checked by TestAttachStream.
+	streamClosed(t, hs)
 	r.starts.mu.Lock()
-	argv := r.starts.argv[0]
-	r.starts.mu.Unlock()
-	if !reflect.DeepEqual(argv, []string{"/fake/tmux", "attach-session", "-t", "$1"}) {
-		t.Fatalf("attached %q", argv)
+	defer r.starts.mu.Unlock()
+	if len(r.starts.argv) != 0 {
+		t.Fatalf("attached %q", r.starts.argv)
 	}
 }
 
@@ -56,7 +58,7 @@ func TestFT2bAttachRefusals(t *testing.T) {
 		f    agentproto.Frame
 		want string
 	}{
-		{agentproto.Frame{Type: "attach", ID: "r1", Name: "lab-term-1", Session: "$2", Stream: streamID}, "not_found"}, // another session holds the name now
+		{agentproto.Frame{Type: "attach", ID: "r1", Name: "lab-term-1", Session: "$2", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID}, "not_found"}, // another session holds the name now
 		{agentproto.Frame{Type: "attach", ID: "r2", Name: "lab-term-1", Stream: streamID}, "bad_request"},
 		{agentproto.Frame{Type: "attach", ID: "r3", Name: "lab-term-1", Session: "=lab-term-1", Stream: streamID}, "bad_request"},
 		{agentproto.Frame{Type: "attach", ID: "r4", Name: "lab-term-1", Session: "$1;x", Stream: streamID}, "bad_request"},

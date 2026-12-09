@@ -47,6 +47,7 @@ type ticketBinding struct {
 	session, machine, shell string // machine "" is this hub
 	id                      string // the shell's id when the ticket was minted (FT2)
 	tmux                    string // tmux's own session id then ("$N", FT2b)
+	server                  string // and its server's pid (FT2c)
 	expires                 time.Time
 }
 type API struct {
@@ -590,13 +591,13 @@ func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item
 			refuse(w, 404, "not_found")
 			return
 		}
-		a.mintTicket(w, item.ID, "", s.Name, s.ID, s.Session)
+		a.mintTicket(w, item.ID, "", s.Name, s.ID, s.Session, s.Server)
 	}
 }
 
 // mintTicket binds a single-use socket ticket to the session, machine and
 // shell, by its name, its id (FT2) and tmux's own session id (FT2b).
-func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell, id, tmux string) {
+func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell, id, tmux, server string) {
 	value, e := a.config.Sessions.MintTicket(sessionID)
 	switch {
 	case errors.Is(e, session.ErrSessionUnavailable):
@@ -616,7 +617,7 @@ func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell, id, t
 			delete(a.tickets, k)
 		}
 	}
-	a.tickets[sha256.Sum256([]byte(value))] = ticketBinding{sessionID, machine, shell, id, tmux, expires}
+	a.tickets[sha256.Sum256([]byte(value))] = ticketBinding{sessionID, machine, shell, id, tmux, server, expires}
 	a.mu.Unlock()
 	reply(w, 200, map[string]any{"ticket": value, "expiresAt": expires.UnixMilli(), "id": id})
 }
@@ -655,14 +656,15 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Sessio
 			agentError(w, err)
 			return
 		}
-		if !ok || s.ID != binding.id || s.Session != binding.tmux {
+		if !ok || s.ID != binding.id || s.Session != binding.tmux || s.Server != binding.server {
 			refuse(w, 404, "not_found")
 			return
 		}
-		a.agentSocket(w, r, item.ID, machine, name, binding.tmux)
+		a.agentSocket(w, r, item.ID, machine, s)
 		return
 	}
-	if s, ok := a.config.Shells.Lookup(r.Context(), name); !ok || s.ID != binding.id || s.Session != binding.tmux {
+	bound, ok := a.config.Shells.Lookup(r.Context(), name)
+	if !ok || bound.ID != binding.id || bound.Session != binding.tmux || bound.Server != binding.server {
 		refuse(w, 404, "not_found")
 		return
 	}
@@ -675,6 +677,9 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Sessio
 		return
 	}
 	terminal := newLazy(r.Context(), argv, a.config.Start)
+	// Just before the PTY starts, however late the first resize, the shell
+	// must still be exactly the one bound (FT2c, review 201 F4).
+	terminal.check = func() bool { return a.config.Shells.Verify(r.Context(), bound) }
 	// Client input is activity: it keeps the session's idle deadline fresh.
 	terminal.touch = func() bool { return a.config.Sessions.Touch(item.ID) }
 	defer terminal.Close()

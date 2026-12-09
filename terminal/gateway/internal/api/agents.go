@@ -153,7 +153,7 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 			refuse(w, 404, "not_found")
 			return
 		}
-		a.mintTicket(w, sessionID, machine, s.Name, s.ID, s.Session)
+		a.mintTicket(w, sessionID, machine, s.Name, s.ID, s.Session, s.Server)
 	}
 }
 
@@ -479,12 +479,12 @@ func (a *API) agentStream(w http.ResponseWriter, r *http.Request) {
 
 // agentSocket is /ws for another machine: the agent's stream is the terminal,
 // behind the same bridge and session checks as this hub's own shells.
-func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, machine, name, tmux string) {
+func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, machine string, bound agentproto.Shell) {
 	if values := r.Header.Values("Origin"); len(values) != 1 || values[0] != "https://"+a.config.Host {
 		refuse(w, 403, "forbidden")
 		return
 	}
-	s, err := a.config.Agents.OpenStream(r.Context(), machine, name, tmux)
+	s, err := a.config.Agents.OpenStream(r.Context(), machine, bound)
 	if err != nil {
 		agentError(w, err)
 		return

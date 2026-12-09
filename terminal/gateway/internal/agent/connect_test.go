@@ -27,6 +27,7 @@ type fakeTmux struct {
 	sessions map[string]bool
 	ids      map[string]string // FT2: @lab-term-id options set; else "id-of-<name>"
 	sids     map[string]string // FT2b: tmux's session ids set; else sidOf(name)
+	pid      string            // FT2c: the server's pid; "4242" when empty
 	fail     bool
 	calls    [][]string
 	// gate, when set before a request, holds every tmux call until it closes.
@@ -46,6 +47,32 @@ func (f *fakeTmux) run(_ context.Context, argv []string, dir string) ([]byte, er
 	if f.fail {
 		return nil, errors.New("tmux command failed")
 	}
+	// FT2c's tmux: the name last after the server's pid; ids read and set,
+	// sessions ended and verified by the session's own id.
+	pid := f.pid
+	if pid == "" {
+		pid = "4242"
+	}
+	sid := func(name string) string {
+		if s := f.sids[name]; s != "" {
+			return s
+		}
+		return sidOf(name)
+	}
+	id := func(name string) string {
+		if v := f.ids[name]; v != "" {
+			return v
+		}
+		return "id-of-" + name
+	}
+	nameOf := func(session string) string {
+		for name := range f.sessions {
+			if sid(name) == session {
+				return name
+			}
+		}
+		return ""
+	}
 	switch argv[1] {
 	case "list-sessions":
 		var lines []string
@@ -54,37 +81,39 @@ func (f *fakeTmux) run(_ context.Context, argv []string, dir string) ([]byte, er
 			if attached {
 				n = "1"
 			}
-			id := f.ids[name]
-			if id == "" {
-				id = "id-of-" + name
-			}
-			sid := f.sids[name]
-			if sid == "" {
-				sid = sidOf(name)
-			}
-			lines = append(lines, format(argv, name, n, id, sid))
+			lines = append(lines, format(argv, name, n, pid, sid(name)))
 		}
 		sort.Strings(lines)
-		return []byte(strings.Join(append(lines, format(argv, "unrelated", "1", "id-of-unrelated", "$99")), "\n")), nil
+		return []byte(strings.Join(append(lines, format(argv, "unrelated", "1", pid, "$99")), "\n")), nil
+	case "show-options":
+		if name := nameOf(argv[3]); name != "" {
+			return []byte(id(name) + "\n"), nil
+		}
 	case "new-session":
 		f.sessions[argv[4]] = false
 		delete(f.ids, argv[4])
+		return []byte(sid(argv[4]) + " " + pid + "\n"), nil
 	case "kill-session":
-		delete(f.sessions, strings.TrimPrefix(argv[3], "="))
+		delete(f.sessions, nameOf(argv[3]))
 	case "set-option":
-		if argv[4] == "@lab-term-id" {
+		if name := nameOf(argv[3]); name != "" && argv[4] == "@lab-term-id" {
 			if f.ids == nil {
 				f.ids = map[string]string{}
 			}
-			f.ids[strings.TrimSuffix(strings.TrimPrefix(argv[3], "="), ":")] = argv[5]
+			f.ids[name] = argv[5]
 		}
+	case "display-message":
+		if name := nameOf(argv[4]); name != "" {
+			return []byte(pid + " " + argv[4] + " " + id(name) + "\n"), nil
+		}
+		return []byte(pid + " \n"), nil
 	}
 	return nil, nil
 }
 
 // format answers list-sessions in exactly the -F format the shells package asked for.
-func format(argv []string, name, attached, id, sid string) string {
-	return strings.NewReplacer("#{session_name}", name, "#{session_attached}", attached, "#{@lab-term-id}", id, "#{session_id}", sid).Replace(argv[len(argv)-1])
+func format(argv []string, name, attached, pid, sid string) string {
+	return strings.NewReplacer("#{session_name}", name, "#{session_attached}", attached, "#{pid}", pid, "#{session_id}", sid).Replace(argv[len(argv)-1])
 }
 
 // sidOf is a shell's tmux session id unless a test set another: "$N" for
@@ -291,7 +320,7 @@ func TestRequests(t *testing.T) {
 		}
 		return got
 	}
-	if got := ask(agentproto.Frame{Type: "list", ID: "a1"}); !reflect.DeepEqual(got.Shells, []agentproto.Shell{{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true, Session: "$1"}}) || got.Error != "" {
+	if got := ask(agentproto.Frame{Type: "list", ID: "a1"}); !reflect.DeepEqual(got.Shells, []agentproto.Shell{{Name: "lab-term-1", ID: "id-of-lab-term-1", Attached: true, Session: "$1", Server: "4242"}}) || got.Error != "" {
 		t.Fatalf("list %+v", got)
 	}
 	if got := ask(agentproto.Frame{Type: "create", ID: "a2"}); got.Name != "lab-term-2" || got.Error != "" {
@@ -320,12 +349,12 @@ func TestRequests(t *testing.T) {
 		{agentproto.Frame{Type: "create", ID: "e5", Name: "lab-term-1"}, "limit"},
 		{agentproto.Frame{Type: "list", ID: "e6", Name: "lab-term-1"}, "bad_request"},
 		{agentproto.Frame{Type: "end", ID: "e7", Name: "lab-term-1", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "bad_request"},
-		{agentproto.Frame{Type: "attach", ID: "e8", Name: "lab-term-9", Session: "$9", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "not_found"},
-		{agentproto.Frame{Type: "attach", ID: "e9", Name: "lab-term-1", Session: "$1", Stream: "short"}, "bad_request"},
+		{agentproto.Frame{Type: "attach", ID: "e8", Name: "lab-term-9", Session: "$9", ShellID: "id-of-lab-term-9", Server: "4242", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "not_found"},
+		{agentproto.Frame{Type: "attach", ID: "e9", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: "short"}, "bad_request"},
 		{agentproto.Frame{Type: "attach", ID: "e10", Name: "lab-term-1"}, "bad_request"},
 		{agentproto.Frame{Type: "attach", ID: "e11", Name: "lab", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "bad_request"},
 		{agentproto.Frame{Type: "create", ID: "e12", Name: "lab-term-7", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "bad_request"},
-		{agentproto.Frame{Type: "attach", ID: "e13", Name: "lab-term-1", Session: "$1", Stream: "c3RyZWFtLWlkLTAwMDAwMQ", Machine: "alpha"}, "bad_request"},
+		{agentproto.Frame{Type: "attach", ID: "e13", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: "c3RyZWFtLWlkLTAwMDAwMQ", Machine: "alpha"}, "bad_request"},
 	} {
 		if got := ask(c.f); got.Error != c.want || got.Name != "" || got.Shells != nil {
 			t.Fatalf("%+v: got %+v, want %s", c.f, got, c.want)

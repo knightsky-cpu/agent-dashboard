@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -68,14 +67,9 @@ func TestFT2bFloodThroughAnAgentFlowsAndStaysBounded(t *testing.T) {
 	manager, err := shells.New(shells.Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: func(_ context.Context, a []string, _ string) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if a[1] == "list-sessions" {
-			lines := make([]string, len(names))
-			for i, n := range names {
-				lines[i] = "0 " + ft2bSid(n) + " id-of-" + n + " " + ft2bSid(n) + " " + n
-			}
-			return []byte(strings.Join(lines, "\n")), nil
-		}
-		return nil, nil
+		out, now := namesTmux(a, names) // FT2c's tmux (fake_ft2c_test.go)
+		names = now
+		return out, nil
 	}})
 	if err != nil {
 		t.Fatal(err)

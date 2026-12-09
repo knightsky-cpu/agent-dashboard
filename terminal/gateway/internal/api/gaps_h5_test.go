@@ -680,10 +680,8 @@ func setupCustom(t *testing.T, saved []byte, out *[]byte, gate wsterm.Gate) *fix
 		bridge, _ = wsterm.New(origin, gate)
 	}
 	manager, err := shells.New(shells.Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: func(_ context.Context, a []string, _ string) ([]byte, error) {
-		if a[1] == "list-sessions" {
-			return []byte("0 $1 id-of-lab-term-1 $1 lab-term-1\n"), nil
-		}
-		return nil, nil
+		out, _ := namesTmux(a, []string{"lab-term-1"}) // FT2c's tmux
+		return out, nil
 	}})
 	if err != nil {
 		t.Fatal(err)

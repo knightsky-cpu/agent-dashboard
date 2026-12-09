@@ -25,7 +25,7 @@ func attached(t *testing.T, h *fakeHub, tweak func(*Config)) (*running, *hubConn
 	r.tmux.sessions["lab-term-1"] = false
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", Stream: streamID})
+	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID})
 	hs := waitFor(t, h.streams, "verified stream")
 	if res := receive(t, hc); res.Type != "result" || res.ID != "s1" || res.Error != "" {
 		t.Fatalf("attach result %+v", res)
@@ -190,7 +190,7 @@ func TestAttachUnavailable(t *testing.T) {
 	r.tmux.sessions["lab-term-1"] = false
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", Stream: streamID})
+	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID})
 	if res := receive(t, hc); res.Error != "unavailable" {
 		t.Fatalf("refused stream: %+v", res)
 	}
@@ -200,14 +200,14 @@ func TestAttachUnavailable(t *testing.T) {
 	}
 }
 
-// A stream outlives its control connection; stopping the agent ends both.
+// Stopping the agent ends its streams. (Until FT2c a stream also outlived
+// its control connection; it now ends with it: review 201 F5,
+// TestFT2cStreamEndsWithItsControlLink.)
 func TestStopEndsStreams(t *testing.T) {
 	h := startHub(t)
-	r, hc, hs := attached(t, h, nil)
+	r, _, hs := attached(t, h, nil)
 	streamWrite(t, hs, websocket.MessageText, []byte(`{"type":"resize","rows":24,"cols":80}`))
 	e := waitFor(t, r.starts.terms, "PTY start")
-	hc.c.CloseNow()
-	waitFor(t, h.controls, "reconnected control connection")
 	streamWrite(t, hs, websocket.MessageBinary, []byte("still"))
 	if got := streamRead(t, hs, 5); string(got) != "still" {
 		t.Fatal(string(got))

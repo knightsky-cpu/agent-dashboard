@@ -24,19 +24,38 @@ type ft2Tmux struct {
 	sessions map[string]string // name: id option
 	sids     map[string]string // FT2b: name: tmux's own session id
 	next     int
+	pid      string // FT2c: the server's pid; fakePid when empty
 }
 
 func (x *ft2Tmux) run(_ context.Context, a []string, _ string) ([]byte, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if x.pid == "" {
+		x.pid = fakePid
+	}
+	// FT2c's tmux: sessions are named by their own id.
+	nameOf := func(sid string) string {
+		for name, s := range x.sids {
+			if s == sid {
+				if _, ok := x.sessions[name]; ok {
+					return name
+				}
+			}
+		}
+		return ""
+	}
 	switch a[1] {
 	case "list-sessions":
 		var lines []string
-		for name, id := range x.sessions {
-			lines = append(lines, strings.NewReplacer("#{session_attached}", "0", "#{@lab-term-id}", id, "#{session_name}", name, "#{session_id}", x.sids[name]).Replace(a[3]))
+		for name := range x.sessions {
+			lines = append(lines, strings.NewReplacer("#{session_attached}", "0", "#{session_name}", name, "#{session_id}", x.sids[name], "#{pid}", x.pid).Replace(a[3]))
 		}
 		sort.Strings(lines)
 		return []byte(strings.Join(lines, "\n")), nil
+	case "show-options":
+		if name := nameOf(a[3]); name != "" && x.sessions[name] != "" {
+			return []byte(x.sessions[name] + "\n"), nil
+		}
 	case "new-session":
 		x.sessions[a[4]] = ""
 		if x.sids == nil {
@@ -44,16 +63,22 @@ func (x *ft2Tmux) run(_ context.Context, a []string, _ string) ([]byte, error) {
 		}
 		x.sids[a[4]] = "$" + strconv.Itoa(x.next)
 		x.next++
+		return []byte(x.sids[a[4]] + " " + x.pid + "\n"), nil
 	case "kill-session":
-		delete(x.sessions, strings.TrimPrefix(a[3], "="))
+		delete(x.sessions, nameOf(a[3]))
 	case "set-option":
-		name := strings.TrimSuffix(strings.TrimPrefix(a[3], "="), ":")
-		if _, ok := x.sessions[name]; !ok {
+		name := nameOf(a[3])
+		if name == "" {
 			return nil, errors.New("no session")
 		}
 		if a[4] == "@lab-term-id" {
 			x.sessions[name] = a[5]
 		}
+	case "display-message":
+		if name := nameOf(a[4]); name != "" {
+			return []byte(x.pid + " " + a[4] + " " + x.sessions[name] + "\n"), nil
+		}
+		return []byte(x.pid + " \n"), nil
 	}
 	return nil, nil
 }

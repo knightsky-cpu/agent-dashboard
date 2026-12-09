@@ -24,6 +24,7 @@ var (
 	validName   = regexp.MustCompile(`^lab-term-[a-z0-9-]{1,32}$`)
 	validID     = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 	validTmuxID = regexp.MustCompile(`^\$[0-9]{1,10}$`)
+	validServer = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 )
 
 const Max = 8
@@ -46,6 +47,11 @@ type Shell struct {
 	ID       string `json:"id"`
 	Attached bool   `json:"attached"`
 	Session  string `json:"-"`
+	// Server is the tmux server's process id (FT2c, review 201 F4): when
+	// the last session ends tmux exits, and the next server numbers its
+	// sessions from "$0" again, so a session id alone does not name one
+	// shell for good.
+	Server string `json:"-"`
 }
 type Runner func(context.Context, []string, string) ([]byte, error)
 type Config struct {
@@ -74,6 +80,9 @@ func Valid(name string) bool { return validName.MatchString(name) }
 // ValidSession: tmux's own session id, "$" and 1 to 10 digits.
 func ValidSession(s string) bool { return validTmuxID.MatchString(s) }
 
+// ValidServer: a tmux server's process id, a positive decimal number.
+func ValidServer(s string) bool { return validServer.MatchString(s) }
+
 // ValidID: 16 to 64 characters from [A-Za-z0-9_-].
 func ValidID(id string) bool { return validID.MatchString(id) }
 
@@ -86,16 +95,27 @@ func newID() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// assign stores a fresh id on the named session (by exact name) and returns it.
-func (m *Manager) assign(ctx context.Context, name string) (string, error) {
+// assign stores a fresh id on the session with tmux's id session and
+// returns it.
+func (m *Manager) assign(ctx context.Context, session string) (string, error) {
 	id, err := newID()
 	if err != nil {
 		return "", err
 	}
-	if _, err := m.command(ctx, "set-option", "-t", "="+name+":", idOption, id); err != nil {
+	if _, err := m.command(ctx, "set-option", "-t", session, idOption, id); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+// idOf reads the id stored on the session with tmux's id session ("" when
+// none is set).
+func (m *Manager) idOf(ctx context.Context, session string) (string, error) {
+	out, err := m.command(ctx, "show-options", "-t", session, "-qv", idOption)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(string(out), "\n"), nil
 }
 func (m *Manager) command(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -107,14 +127,12 @@ func (m *Manager) command(ctx context.Context, args ...string) ([]byte, error) {
 	return out, err
 }
 func (m *Manager) list(ctx context.Context) ([]Shell, error) {
-	// "<attached> <session id> <id> <session id> <name>": tmux 3.8 prints
-	// control characters such as a tab as "_", so the separator is a space,
-	// and the name comes last so it is the whole rest of the line (a session
-	// called "lab-term-1 x" stays invalid). The id is the option's value as
-	// set, which may be empty, or hold spaces if set by hand, so it is
-	// whatever lies between the session id and its last repeat (review 198
-	// F4): an id that is not valid is replaced below, never dropped.
-	out, err := m.command(ctx, "list-sessions", "-F", "#{session_attached} #{session_id} #{"+idOption+"} #{session_id} #{session_name}")
+	// "<attached> <session id> <server pid> <name>": none of the first three
+	// can hold a space, and the name is the whole rest of the line, which
+	// must be a lab name exactly (FT2c, review 201 F3: tmux allows spaces,
+	// ':', '.' and "$N" in names, so nothing may follow the name). tmux 3.8
+	// prints control characters such as a tab as "_".
+	out, err := m.command(ctx, "list-sessions", "-F", "#{session_attached} #{session_id} #{pid} #{session_name}")
 	var absent *NoServerError
 	if errors.As(err, &absent) {
 		return []Shell{}, nil
@@ -126,43 +144,39 @@ func (m *Manager) list(ctx context.Context) ([]Shell, error) {
 	// Only line breaks are trimmed: a name is the rest of its line exactly, so a
 	// session called "lab-term-1 " (trailing space) never lists as lab-term-1.
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		// Only a line in the format asked for, with a decimal count and the
-		// same session id twice, is placed. Anything else (under tmux 3.6, the
-		// rest of a name that holds a line break) is dropped (review 155 F3).
-		fields := strings.SplitN(line, " ", 3)
-		if len(fields) != 3 || !ValidSession(fields[1]) {
+		// Only a line in the format asked for is placed. Anything else (under
+		// tmux 3.6, the rest of a name that holds a line break) is dropped
+		// (review 155 F3).
+		fields := strings.SplitN(line, " ", 4)
+		if len(fields) != 4 || !ValidSession(fields[1]) || !ValidServer(fields[2]) || !Valid(fields[3]) {
 			continue
 		}
 		count, err := strconv.ParseUint(fields[0], 10, 32)
 		if err != nil {
 			continue
 		}
-		cut := strings.LastIndex(fields[2], " "+fields[1]+" ")
-		if cut < 0 {
-			continue
-		}
-		name := fields[2][cut+len(fields[1])+2:]
-		if !Valid(name) {
-			continue
-		}
-		result = append(result, Shell{Name: name, ID: fields[2][:cut], Attached: count > 0, Session: fields[1]})
+		result = append(result, Shell{Name: fields[3], Attached: count > 0, Session: fields[1], Server: fields[2]})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
-	// A shell with no valid id, or one an earlier shell already holds (an
-	// option set by hand, or a global one), gets a fresh id now. One whose id
-	// cannot be stored is left out: an id is never answered unless the
-	// session holds it.
+	// Each lab shell's id is read from that session alone, by tmux's own
+	// session id. One with no valid id, or one an earlier shell already
+	// holds, gets a fresh id now (review 198 F4: never dropped for it). One
+	// whose id cannot be read or stored is left out: an id is never answered
+	// unless the session holds it.
 	held := make(map[string]bool)
 	kept := result[:0]
 	for _, s := range result {
-		if !ValidID(s.ID) || held[s.ID] {
-			id, err := m.assign(ctx, s.Name)
-			if err != nil {
+		id, err := m.idOf(ctx, s.Session)
+		if err != nil {
+			continue
+		}
+		if !ValidID(id) || held[id] {
+			if id, err = m.assign(ctx, s.Session); err != nil {
 				continue
 			}
-			s.ID = id
 		}
-		held[s.ID] = true
+		s.ID = id
+		held[id] = true
 		kept = append(kept, s)
 	}
 	return kept, nil
@@ -209,21 +223,28 @@ func (m *Manager) CreateShell(ctx context.Context, name string) (Shell, error) {
 	if used[name] {
 		return Shell{}, ErrLimit
 	}
-	if _, err = m.command(ctx, "new-session", "-d", "-s", name, "-c", m.config.Home, "--", m.config.LoginShell, "-l"); err != nil {
+	// tmux prints the new session's own id and its server's pid (FT2c):
+	// from here on the session is named by its id, never by its name.
+	out, err := m.command(ctx, "new-session", "-d", "-s", name, "-c", m.config.Home, "-P", "-F", "#{session_id} #{pid}", "--", m.config.LoginShell, "-l")
+	if err != nil {
 		return Shell{Name: name}, err
 	}
-	id, err := m.assign(ctx, name)
-	if err != nil {
+	session, server, _ := strings.Cut(strings.TrimSuffix(string(out), "\n"), " ")
+	if !ValidSession(session) || !ValidServer(server) {
 		_, _ = m.command(ctx, "kill-session", "-t", "="+name)
+		return Shell{}, errors.New("tmux new-session answer")
+	}
+	id, err := m.assign(ctx, session)
+	if err != nil {
+		_, _ = m.command(ctx, "kill-session", "-t", session)
 		return Shell{}, err
 	}
 	// tmux cuts the status bar's session name at 10 characters by default, so
-	// "[lab-term-1]" showed as "[lab-term-". Widen only this session, by exact
-	// name ("=name:" is the session form set-option accepts, checked against
-	// tmux 3.8); the owner's other sessions keep their settings. A failure here is
+	// "[lab-term-1]" showed as "[lab-term-". Widen only this session; the
+	// owner's other sessions keep their settings. A failure here is
 	// cosmetic, so the new shell is still returned.
-	_, _ = m.command(ctx, "set-option", "-t", "="+name+":", "status-left-length", "48")
-	return Shell{Name: name, ID: id}, nil
+	_, _ = m.command(ctx, "set-option", "-t", session, "status-left-length", "48")
+	return Shell{Name: name, ID: id, Session: session, Server: server}, nil
 }
 func (m *Manager) Exists(ctx context.Context, name string) bool {
 	_, ok := m.Lookup(ctx, name)
@@ -258,17 +279,25 @@ func (m *Manager) End(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	found := false
 	for _, s := range list {
 		if s.Name == name {
-			found = true
+			_, err = m.command(ctx, "kill-session", "-t", s.Session)
+			return err
 		}
 	}
-	if !found {
-		return ErrNotFound
+	return ErrNotFound
+}
+
+// Verify reports whether s, as bound to a ticket, is still exactly that
+// shell: the same tmux server, the same session id and the same shell id, in
+// one query of that session (FT2c, review 201 F4). An attach checks it just
+// before it starts, however late the first resize comes.
+func (m *Manager) Verify(ctx context.Context, s Shell) bool {
+	if !ValidServer(s.Server) || !ValidSession(s.Session) || !ValidID(s.ID) {
+		return false
 	}
-	_, err = m.command(ctx, "kill-session", "-t", "="+name)
-	return err
+	out, err := m.command(ctx, "display-message", "-p", "-t", s.Session, "#{pid} #{session_id} #{"+idOption+"}")
+	return err == nil && string(out) == s.Server+" "+s.Session+" "+s.ID+"\n"
 }
 
 // AttachSession is the argv that attaches tmux's own session id ("$N").

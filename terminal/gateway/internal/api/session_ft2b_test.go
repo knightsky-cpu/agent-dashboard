@@ -45,8 +45,11 @@ func (s *ft2bStarts) start(_ context.Context, argv []string, _ term.Options) (ws
 	return newEcho(), nil
 }
 
-// 198 F2's reproduction on the hub: the shell is replaced by one of the same
-// name after the socket opened and before the first resize.
+// 198 F2 on the hub: the PTY attaches the ticket's session by tmux's own id.
+// FT2c changes this test: it no longer replaces the shell before the first
+// resize, because a replaced shell is now never attached at all (the check
+// before the PTY starts refuses it: TestFT2cHubDelayedResizeRefusesAReplacedShell
+// and the restart tests in restart_ft2c_test.go).
 func TestFT2bHubAttachesTheTicketsSession(t *testing.T) {
 	f, x := ft2Setup(t)
 	starts := &ft2bStarts{ch: make(chan struct{}, 4)}
@@ -64,10 +67,6 @@ func TestFT2bHubAttachesTheTicketsSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.CloseNow()
-	x.mu.Lock() // ended and made again, same name, before the first resize
-	x.sessions["lab-term-1"] = strings.Repeat("n", 24)
-	x.sids["lab-term-1"] = "$9"
-	x.mu.Unlock()
 	if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","rows":24,"cols":80}`)); err != nil {
 		t.Fatal(err)
 	}

@@ -400,7 +400,7 @@ func TestH5AgentStreamRefusals(t *testing.T) {
 	}
 	opened := make(chan error, 1)
 	go func() {
-		s, err := reg.OpenStream(ctx, "beta", "lab-term-1", "$1")
+		s, err := reg.OpenStream(ctx, "beta", ft2cShell("lab-term-1", "$1"))
 		if err == nil {
 			s.Close()
 		}

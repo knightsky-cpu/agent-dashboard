@@ -115,7 +115,7 @@ func TestH5RedirectsRefused(t *testing.T) {
 		r.tmux.sessions["lab-term-1"] = false
 		r.tmux.mu.Unlock()
 		hc := waitFor(t, h.controls, "control connection")
-		send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", Stream: streamID})
+		send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID})
 		if res := receive(t, hc); res.Error != "unavailable" {
 			t.Fatalf("redirected stream: %+v", res)
 		}
@@ -185,7 +185,7 @@ func TestH5BadStreamChallenge(t *testing.T) {
 			r.tmux.sessions["lab-term-1"] = false
 			r.tmux.mu.Unlock()
 			hc := waitFor(t, h.controls, "control connection")
-			send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", Stream: streamID})
+			send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID})
 			if res := receive(t, hc); res.Error != "unavailable" {
 				t.Fatalf("attach over a bad challenge: %+v", res)
 			}

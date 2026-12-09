@@ -147,7 +147,7 @@ func TestFixSilentAgentStreamEnds(t *testing.T) {
 	defer cancel()
 	a := newFakeAgent(t, server, "beta", k)
 	fixQuietStreams(t, ctx, a)
-	s, err := f.api.config.Agents.OpenStream(ctx, "beta", "lab-term-1", "$1")
+	s, err := f.api.config.Agents.OpenStream(ctx, "beta", ft2cShell("lab-term-1", "$1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestFixAnsweringAgentStreamStaysOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.conn.CloseNow()
-	s, err := f.api.config.Agents.OpenStream(ctx, "beta", "lab-term-1", "$1")
+	s, err := f.api.config.Agents.OpenStream(ctx, "beta", ft2cShell("lab-term-1", "$1"))
 	if err != nil {
 		t.Fatal(err)
 	}

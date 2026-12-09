@@ -194,7 +194,10 @@ func TestH5OfferWithdrawnDuringAttach(t *testing.T) {
 				err error
 			}
 			done := make(chan res, 1)
-			go func() { s, err := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); done <- res{s, err} }()
+			go func() {
+				s, err := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1"))
+				done <- res{s, err}
+			}()
 			req := f.next(t) // the attach is out; the agent never answers it
 			if req.Type != "attach" {
 				t.Fatal(req)
@@ -404,7 +407,10 @@ func TestH5StreamRefusesInputWhenTouchFails(t *testing.T) {
 		t.Run(first, func(t *testing.T) {
 			r, l, f := connected(t, 2*time.Second)
 			opened := make(chan *Stream, 1)
-			go func() { s, _ := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); opened <- s }()
+			go func() {
+				s, _ := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1"))
+				opened <- s
+			}()
 			req := f.next(t)
 			conn := newFakeStream()
 			if _, err := r.ClaimStream("alpha", req.Stream, conn); err != nil {
@@ -453,7 +459,10 @@ func TestH5StreamRefusesInputWhenTouchFails(t *testing.T) {
 func TestH5UnsavedRemoveLeavesStreamsAndOffers(t *testing.T) {
 	r, l, f := connected(t, 2*time.Second)
 	opened := make(chan *Stream, 2)
-	go func() { s, _ := r.OpenStream(context.Background(), "alpha", "lab-term-1", "$1"); opened <- s }()
+	go func() {
+		s, _ := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-1", "$1"))
+		opened <- s
+	}()
 	req := f.next(t)
 	conn := newFakeStream()
 	if _, err := r.ClaimStream("alpha", req.Stream, conn); err != nil {
@@ -467,7 +476,7 @@ func TestH5UnsavedRemoveLeavesStreamsAndOffers(t *testing.T) {
 	}
 	waiting := make(chan res, 1)
 	go func() {
-		s, err := r.OpenStream(context.Background(), "alpha", "lab-term-2", "$1")
+		s, err := r.OpenStream(context.Background(), "alpha", ft2cShell("lab-term-2", "$1"))
 		waiting <- res{s, err}
 	}()
 	offer := f.next(t) // the offer is pending; nothing has claimed it

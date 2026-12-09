@@ -41,6 +41,15 @@ func (f *ft2Tmux) run(_ context.Context, argv []string, _ string) ([]byte, error
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, append([]string(nil), argv...))
+	// FT2c: sessions are named by their own id; see fake_ft2c_test.go.
+	bySession := func(sid string) (string, *ft2Session) {
+		for name, s := range f.sessions {
+			if s.tmuxID == sid {
+				return name, s
+			}
+		}
+		return "", nil
+	}
 	switch argv[1] {
 	case "list-sessions":
 		format := argv[len(argv)-1]
@@ -54,18 +63,27 @@ func (f *ft2Tmux) run(_ context.Context, argv []string, _ string) ([]byte, error
 				s.tmuxID = "$" + strconv.Itoa(f.next)
 				f.next++
 			}
-			lines = append(lines, strings.NewReplacer("#{session_attached}", n, "#{@lab-term-id}", s.id, "#{session_name}", name, "#{session_id}", s.tmuxID).Replace(format))
+			lines = append(lines, strings.NewReplacer("#{session_attached}", n, "#{session_name}", name, "#{session_id}", s.tmuxID, "#{pid}", fakePid).Replace(format))
 		}
 		sort.Strings(lines)
 		return []byte(strings.Join(lines, "\n")), nil
+	case "show-options":
+		if _, s := bySession(argv[3]); s != nil && s.id != "" {
+			return []byte(s.id + "\n"), nil
+		}
+		return nil, nil
 	case "new-session":
 		if _, taken := f.sessions[argv[4]]; taken {
 			return nil, errors.New("duplicate session")
 		}
-		f.sessions[argv[4]] = &ft2Session{tmuxID: "$" + strconv.Itoa(f.next)}
+		sid := "$" + strconv.Itoa(f.next)
 		f.next++
+		f.sessions[argv[4]] = &ft2Session{tmuxID: sid}
+		return []byte(sid + " " + fakePid + "\n"), nil
 	case "kill-session":
-		delete(f.sessions, strings.TrimPrefix(argv[3], "="))
+		if name, _ := bySession(argv[3]); name != "" {
+			delete(f.sessions, name)
+		}
 	case "set-option":
 		if argv[4] != "@lab-term-id" {
 			return nil, nil
@@ -73,11 +91,16 @@ func (f *ft2Tmux) run(_ context.Context, argv []string, _ string) ([]byte, error
 		if f.failID {
 			return nil, errors.New("tmux command failed")
 		}
-		s := f.sessions[strings.TrimSuffix(strings.TrimPrefix(argv[3], "="), ":")]
+		_, s := bySession(argv[3])
 		if s == nil {
 			return nil, errors.New("no such session")
 		}
 		s.id = argv[5]
+	case "display-message":
+		if _, s := bySession(argv[4]); s != nil {
+			return []byte(fakePid + " " + s.tmuxID + " " + s.id + "\n"), nil
+		}
+		return []byte(fakePid + " \n"), nil
 	}
 	return nil, nil
 }
@@ -125,7 +148,7 @@ func TestFT2CreateGivesAStableID(t *testing.T) {
 	if err != nil || s.Name != "lab-term-1" || !ValidID(s.ID) {
 		t.Fatal(s, err)
 	}
-	want := []string{"/fake/tmux", "set-option", "-t", "=lab-term-1:", "@lab-term-id", s.ID}
+	want := []string{"/fake/tmux", "set-option", "-t", "$0", "@lab-term-id", s.ID} // FT2c: by session id
 	found := false
 	for _, c := range f.calls {
 		found = found || reflect.DeepEqual(c, want)
@@ -135,7 +158,7 @@ func TestFT2CreateGivesAStableID(t *testing.T) {
 	}
 	for range 3 {
 		list, err := m.List(context.Background())
-		if err != nil || !reflect.DeepEqual(list, []Shell{{Name: "lab-term-1", ID: s.ID, Session: "$0"}}) {
+		if err != nil || !reflect.DeepEqual(list, []Shell{{Name: "lab-term-1", ID: s.ID, Session: "$0", Server: fakePid}}) {
 			t.Fatal(list, err)
 		}
 	}
@@ -154,8 +177,9 @@ func TestFT2ListFormat(t *testing.T) {
 	if _, err := ft2Manager(t, f).List(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// FT2b: tmux's own session id, before and after the id (review 198 F2, F4).
-	want := []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{session_id} #{@lab-term-id} #{session_id} #{session_name}"}
+	// FT2c: the name last, after fields that cannot hold a space (review
+	// 201 F3); ids are read per session (show-options).
+	want := []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{session_id} #{pid} #{session_name}"}
 	if !reflect.DeepEqual(f.calls[0], want) {
 		t.Fatalf("list argv %q", f.calls[0])
 	}
@@ -262,13 +286,14 @@ func TestFT2CreateWithoutAStorableIDFails(t *testing.T) {
 	}
 }
 
-// Lines in the old two-field form, or with extra fields, are not placed.
+// Lines in an older form, or with extra fields, are not placed. FT2c's form
+// is "<count> <session id> <server pid> <name>" (written here as FT2b's,
+// which fake_ft2c_test.go turns into it).
 func TestFT2ListPlacesOnlyThreeFields(t *testing.T) {
 	id := strings.Repeat("i", 20)
-	// FT2b: "<count> <session id> <id> <session id> <name>".
-	f := &h5tTmux{list: "0 lab-term-1\n1 $2 " + id + " $2 lab-term-2\n0 $3 " + id + "x $3 lab-term-3 x\n0 a b lab-term-4\n0 " + id + " lab-term-5"}
+	f := &h5tTmux{list: "0 lab-term-1\n1 $2 " + id + " $2 lab-term-2\n0 $3 " + id + "x $3 lab-term-3 x\n0 a b lab-term-4\n0 " + id + " lab-term-5\n0 $6 x lab-term-6\n0 $7 0 lab-term-7"}
 	list, err := h5tManager(t, f).List(context.Background())
-	if err != nil || !reflect.DeepEqual(list, []Shell{{Name: "lab-term-2", ID: id, Session: "$2", Attached: true}}) {
+	if err != nil || !reflect.DeepEqual(list, []Shell{{Name: "lab-term-2", ID: id, Session: "$2", Attached: true, Server: fakePid}}) {
 		t.Fatal(list, err)
 	}
 }

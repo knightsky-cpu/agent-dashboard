@@ -71,6 +71,8 @@ type Bridge struct {
 	// pingEvery, pongWithin and pongAllowance, guarded by mu, pace the
 	// heartbeat; a test may shorten them.
 	pingEvery, pongWithin, pongAllowance time.Duration
+	// pings counts the heartbeat pings sent, so tests can show they ran.
+	pings atomic.Int64
 }
 
 func New(origin string, gate Gate) (*Bridge, error) {
@@ -132,7 +134,8 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		chunks := make(chan outputChunk) // No unbounded application output queue.
 		var workers sync.WaitGroup
 		workers.Add(6)
-		go func() { defer workers.Done(); s.heartbeat(conn.Ping, every, within, allowance) }()
+		ping := func(ctx context.Context) error { b.pings.Add(1); return conn.Ping(ctx) }
+		go func() { defer workers.Done(); s.heartbeat(ping, every, within, allowance) }()
 		go func() { defer workers.Done(); s.readInput() }()
 		go func() { defer workers.Done(); s.writeInput() }()
 		go func() { defer workers.Done(); s.readOutput(chunks) }()
@@ -293,7 +296,9 @@ func (s *socket) heartbeat(ping func(context.Context) error, every, within, allo
 		if !s.progress.Quiet(s.stopping, every) {
 			return
 		}
-		if _, err := s.progress.Ping(s.ctx, ping, every, within, allowance); err != nil {
+		// The allowance follows the window: output not yet acked sits ahead
+		// of the ping (FT2c, review 201 F1).
+		if err := s.progress.PingQueued(s.ctx, ping, within, allowance, s.unacked); err != nil {
 			s.stop(websocket.StatusGoingAway)
 			return
 		}
@@ -358,6 +363,10 @@ func (s *socket) ack(n uint64) bool {
 	}
 	return true
 }
+
+// unacked reports output handed to the socket that the client has not yet
+// acked.
+func (s *socket) unacked() bool { return s.sent.Load() > s.acked.Load() }
 
 // room waits until n more output bytes fit in the window, or the stream
 // stops (false). While it waits, writeOutput takes no more output, so the

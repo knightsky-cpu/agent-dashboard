@@ -10,7 +10,10 @@ import (
 	"agentdashboard/terminal/gateway/internal/wsterm"
 )
 
-var errSessionEnded = errors.New("terminal session ended")
+var (
+	errSessionEnded = errors.New("terminal session ended")
+	errShellGone    = errors.New("the shell is no longer the one the ticket was for")
+)
 
 // The bridge accepts the socket before opening a PTY. Its first resize supplies
 // the initial size; malformed or abandoned upgrades never start a command.
@@ -22,7 +25,10 @@ type lazyTerminal struct {
 	ready chan struct{}
 	// touch records client input on the session and reports whether the
 	// session is still live; input is refused once it is not (R133-1).
-	touch    func() bool
+	touch func() bool
+	// check, when set, runs just before the PTY starts; false refuses it
+	// (FT2c: the shell is no longer the one the ticket was bound to).
+	check    func() bool
 	terminal wsterm.Terminal
 	closed   bool
 	once     sync.Once
@@ -43,6 +49,9 @@ func (l *lazyTerminal) Resize(rows, cols uint16) error {
 	}
 	if l.terminal != nil {
 		return l.terminal.Resize(rows, cols)
+	}
+	if l.check != nil && !l.check() {
+		return errShellGone
 	}
 	p, err := l.start(l.ctx, l.argv, term.Options{Rows: rows, Cols: cols})
 	if err != nil {

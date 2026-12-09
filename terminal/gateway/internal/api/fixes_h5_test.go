@@ -91,7 +91,7 @@ func TestH5MintTicketErrorsMapToTheirOwnStatus(t *testing.T) {
 	}
 	// A session that ended between the route's check and the mint.
 	w := httptest.NewRecorder()
-	f.api.mintTicket(w, "no-such-session", "", "lab-term-1", "id-of-lab-term-1", "$1")
+	f.api.mintTicket(w, "no-such-session", "", "lab-term-1", "id-of-lab-term-1", "$1", "4242")
 	check("ended session", w, 401, "unauthorized")
 	// The session table cannot draw a ticket value.
 	random := &failingRandom{}
@@ -106,7 +106,7 @@ func TestH5MintTicketErrorsMapToTheirOwnStatus(t *testing.T) {
 	random.fail.Store(true)
 	f.api.config.Sessions = table
 	w = httptest.NewRecorder()
-	f.api.mintTicket(w, item.ID, "", "lab-term-1", "id-of-lab-term-1", "$1")
+	f.api.mintTicket(w, item.ID, "", "lab-term-1", "id-of-lab-term-1", "$1", "4242")
 	check("entropy", w, 503, "unavailable")
 	if len(f.api.tickets) != 4 {
 		t.Fatal("a refused mint left a binding", len(f.api.tickets))

@@ -24,10 +24,9 @@ func TestLifecycle(t *testing.T) {
 			t.Fatal("wrong working directory")
 		}
 		calls = append(calls, append([]string(nil), argv...))
-		if argv[1] == "list-sessions" {
-			return []byte(existing), nil
-		}
-		return nil, nil
+		list, ids := fromFT2b(existing) // FT2c's form (fake_ft2c_test.go)
+		out, _ := answer(argv, list, ids, "$90")
+		return out, nil
 	}
 	m, err := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: run})
 	if err != nil {
@@ -42,23 +41,25 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal("next name", name, err)
 	}
 	// FT2: new-session, then the new shell's id, then its status width.
-	want := []string{"/fake/tmux", "new-session", "-d", "-s", "lab-term-2", "-c", "/fake-home", "--", "/bin/sh", "-l"}
+	// FT2c: new-session prints the new session's own id, and the rest name
+	// the session by that id, never by name.
+	want := []string{"/fake/tmux", "new-session", "-d", "-s", "lab-term-2", "-c", "/fake-home", "-P", "-F", "#{session_id} #{pid}", "--", "/bin/sh", "-l"}
 	if !reflect.DeepEqual(calls[len(calls)-3], want) {
 		t.Fatalf("create argv=%q", calls[len(calls)-3])
 	}
-	if id := calls[len(calls)-2]; len(id) != 6 || !reflect.DeepEqual(id[:5], []string{"/fake/tmux", "set-option", "-t", "=lab-term-2:", "@lab-term-id"}) || !ValidID(id[5]) {
+	if id := calls[len(calls)-2]; len(id) != 6 || !reflect.DeepEqual(id[:5], []string{"/fake/tmux", "set-option", "-t", "$90", "@lab-term-id"}) || !ValidID(id[5]) {
 		t.Fatalf("id argv=%q", id)
 	}
 	// The owner saw "[lab-term-" cut off: tmux's default status-left-length is
-	// 10. Only the session just created is widened, by exact name.
-	status := []string{"/fake/tmux", "set-option", "-t", "=lab-term-2:", "status-left-length", "48"}
+	// 10. Only the session just created is widened.
+	status := []string{"/fake/tmux", "set-option", "-t", "$90", "status-left-length", "48"}
 	if !reflect.DeepEqual(calls[len(calls)-1], status) {
 		t.Fatalf("status argv=%q", calls[len(calls)-1])
 	}
 	if err := m.End(context.Background(), "lab-term-1"); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(calls[len(calls)-1], []string{"/fake/tmux", "kill-session", "-t", "=lab-term-1"}) {
+	if !reflect.DeepEqual(calls[len(calls)-1], []string{"/fake/tmux", "kill-session", "-t", "$1"}) { // FT2c: by session id
 		t.Fatal("unsafe end argv")
 	}
 	for _, bad := range []string{"other", "lab-term-", "lab-term-UP", "lab-term-../x", "lab-term-" + strings.Repeat("a", 33)} {
@@ -109,18 +110,17 @@ func TestCommandLimitsAndEmptyServer(t *testing.T) {
 func TestConcurrentCreateCap(t *testing.T) {
 	var names []string
 	m, _ := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: func(_ context.Context, a []string, _ string) ([]byte, error) {
-		if a[1] == "list-sessions" {
-			// FT2: "<attached> <id> <name>"; each name's id is fixed.
-			var lines []string
-			for i, n := range names {
-				lines = append(lines, "0 $"+strconv.Itoa(i)+" id-of-"+n+" $"+strconv.Itoa(i)+" "+n)
-			}
-			return []byte(strings.Join(lines, "\n")), nil
+		// FT2: each name's id is fixed; FT2c's form (fake_ft2c_test.go).
+		var lines []string
+		for i, n := range names {
+			lines = append(lines, "0 $"+strconv.Itoa(i)+" id-of-"+n+" $"+strconv.Itoa(i)+" "+n)
 		}
+		list, ids := fromFT2b(strings.Join(lines, "\n"))
 		if a[1] == "new-session" {
 			names = append(names, a[4])
 		}
-		return nil, nil
+		out, _ := answer(a, list, ids, "$"+strconv.Itoa(len(names)-1))
+		return out, nil
 	}})
 	var wg sync.WaitGroup
 	for range 12 {
@@ -143,8 +143,12 @@ func TestConcurrentCreateCap(t *testing.T) {
 func TestListReportsAttached(t *testing.T) {
 	var lastArgs []string
 	run := func(_ context.Context, argv []string, _ string) ([]byte, error) {
-		lastArgs = append([]string(nil), argv...)
-		return []byte("1 $1 id-lab-term-1-0001 $1 lab-term-1\n0 $2 id-lab-term-2-0001 $2 lab-term-2\n2 $3 id-lab-term-3-0001 $3 lab-term-3\n1 $10 id-unrelated-0001 $10 unrelated\n0 $4 id-lab-term-4-0001 $4 lab-term-4\n"), nil
+		if argv[1] == "list-sessions" {
+			lastArgs = append([]string(nil), argv...)
+		}
+		list, ids := fromFT2b("1 $1 id-lab-term-1-0001 $1 lab-term-1\n0 $2 id-lab-term-2-0001 $2 lab-term-2\n2 $3 id-lab-term-3-0001 $3 lab-term-3\n1 $10 id-unrelated-0001 $10 unrelated\n0 $4 id-lab-term-4-0001 $4 lab-term-4\n")
+		out, _ := answer(argv, list, ids, "$90")
+		return out, nil
 	}
 	m, err := New(Config{Tmux: "/fake/tmux", Home: "/fake-home", LoginShell: "/bin/sh", Run: run})
 	if err != nil {
@@ -154,11 +158,11 @@ func TestListReportsAttached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Shell{{"lab-term-1", "id-lab-term-1-0001", true, "$1"}, {"lab-term-2", "id-lab-term-2-0001", false, "$2"}, {"lab-term-3", "id-lab-term-3-0001", true, "$3"}, {"lab-term-4", "id-lab-term-4-0001", false, "$4"}}
+	want := []Shell{{Name: "lab-term-1", ID: "id-lab-term-1-0001", Attached: true, Session: "$1", Server: fakePid}, {Name: "lab-term-2", ID: "id-lab-term-2-0001", Attached: false, Session: "$2", Server: fakePid}, {Name: "lab-term-3", ID: "id-lab-term-3-0001", Attached: true, Session: "$3", Server: fakePid}, {Name: "lab-term-4", ID: "id-lab-term-4-0001", Attached: false, Session: "$4", Server: fakePid}}
 	if !reflect.DeepEqual(list, want) {
 		t.Fatalf("list=%v", list)
 	}
-	if !reflect.DeepEqual(lastArgs, []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{session_id} #{@lab-term-id} #{session_id} #{session_name}"}) {
+	if !reflect.DeepEqual(lastArgs, []string{"/fake/tmux", "list-sessions", "-F", "#{session_attached} #{session_id} #{pid} #{session_name}"}) { // FT2c
 		t.Fatalf("list argv=%q", lastArgs)
 	}
 }
@@ -173,12 +177,21 @@ func TestListSurvivesTmux38Formatting(t *testing.T) {
 		attached int
 	}{{"lab-term-1", 0}, {"lab-term-2", 1}, {"lab-term-1 x", 0}, {"notes", 2}, {" lab-term-3", 0}, {"lab-term-4\u00a0", 0}, {"lab-term-5 ", 1}}
 	run := func(_ context.Context, argv []string, _ string) ([]byte, error) {
+		// FT2c: each session's id is read by show-options of its session id.
+		if argv[1] == "show-options" {
+			for _, s := range sessions {
+				if argv[3] == "$"+strconv.Itoa(len(s.name))+strconv.Itoa(s.attached) {
+					return []byte("id-session-" + strconv.Itoa(len(s.name)) + "-" + strconv.Itoa(s.attached) + "-0001\n"), nil
+				}
+			}
+			return nil, nil
+		}
 		if argv[1] != "list-sessions" || len(argv) != 4 || argv[2] != "-F" {
 			return nil, nil
 		}
 		var out strings.Builder
 		for _, s := range sessions {
-			line := strings.NewReplacer("#{session_name}", s.name, "#{session_attached}", strconv.Itoa(s.attached), "#{@lab-term-id}", "id-session-"+strconv.Itoa(len(s.name))+"-"+strconv.Itoa(s.attached)+"-0001", "#{session_id}", "$"+strconv.Itoa(len(s.name))+strconv.Itoa(s.attached)).Replace(argv[3])
+			line := strings.NewReplacer("#{session_name}", s.name, "#{session_attached}", strconv.Itoa(s.attached), "#{pid}", fakePid, "#{session_id}", "$"+strconv.Itoa(len(s.name))+strconv.Itoa(s.attached)).Replace(argv[3])
 			out.WriteString(strings.Map(func(r rune) rune {
 				if r < 0x20 {
 					return '_'
@@ -196,7 +209,7 @@ func TestListSurvivesTmux38Formatting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []Shell{{"lab-term-1", "id-session-10-0-0001", false, "$100"}, {"lab-term-2", "id-session-10-1-0001", true, "$101"}}; !reflect.DeepEqual(list, want) {
+	if want := []Shell{{Name: "lab-term-1", ID: "id-session-10-0-0001", Attached: false, Session: "$100", Server: fakePid}, {Name: "lab-term-2", ID: "id-session-10-1-0001", Attached: true, Session: "$101", Server: fakePid}}; !reflect.DeepEqual(list, want) {
 		t.Fatalf("list=%v", list)
 	}
 	if !m.Exists(context.Background(), "lab-term-2") {

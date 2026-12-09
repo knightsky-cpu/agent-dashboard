@@ -104,6 +104,9 @@ type Shell struct {
 	ID       string `json:"id"`
 	Attached bool   `json:"attached"`
 	Session  string `json:"session,omitempty"`
+	// Server is the tmux server's process id (FT2c): with Session and ID
+	// it names one shell for good, across a tmux restart.
+	Server string `json:"server,omitempty"`
 }
 
 // Frame is every JSON text frame on /agent/connect and /agent/stream. Binary
@@ -121,6 +124,7 @@ type Frame struct {
 	ShellID   string  `json:"shellId,omitempty"` // a create result's new shell id (FT2)
 	Session   string  `json:"session,omitempty"` // an attach's tmux session id (FT2b)
 	Bytes     uint64  `json:"bytes,omitempty"`   // an ack's cumulative stream bytes (FT2b)
+	Server    string  `json:"server,omitempty"`  // an attach's tmux server pid (FT2c)
 	Rows      uint16  `json:"rows,omitempty"`
 	Cols      uint16  `json:"cols,omitempty"`
 }
