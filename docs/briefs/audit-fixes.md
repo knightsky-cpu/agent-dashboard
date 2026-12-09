@@ -687,3 +687,16 @@ Review 197 failed FC2 (9580268) on two code defects, both confirmed by the lead.
 6. **Tests that kill review 197's surviving mutants** on the named controls: F5 (M03, M04, M05: create real executable fixtures named with the disallowed bytes), F6 (M07, M10, M12, M13, M14, M16), F7.1 (M38, a foreign-owned home in `_open_home`). Also make the five older observer test modules use `os.path.realpath` of their temporary folders (F7.2).
 
 Keep every FC1 to FC2 test green, keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2b.md` and repeat it as your final message.
+
+## Pass FC2c · FC2b item 2, settled (lane FC)
+
+FC2b stopped correctly on item 2: its guard contradicted FC2's rule that malformed input (for example a `host.vitals` sample, or a hook field that fails its syntax check) is refused before privacy filtering. The lead settles the rule. **Files:** lane FC's files and tests; new tests in `tests/test_fix_fc2c_*.py`.
+
+**The rule:** for every planted private value, `Spool.emit` either **refuses** the event (raises; nothing written, no sequence used), or **writes** an event that `hub_store.Store.ingest` accepts and that stores no planted value. It never writes an event the hub then rejects. Refusal before filtering stays exactly as FC2 has it.
+
+**Required, RED first:**
+1. The worktree defect (review 197 F2): in `git.worktrees`, a repo whose `repo` fails the filter is dropped with its worktrees; a worktree whose `name` fails is dropped; a `branch` that fails becomes `hidden`; the clean repos and worktrees stay. Review 197's reproduction (a clean `lab` repo next to `alice-dotfiles`, and `feature/alice/wip`) ingests with `lab` kept.
+2. Every other kind where the filter's blanking would make the hub reject an event that emit would otherwise write: drop the smallest enclosing item or use a placeholder the hub accepts. Say per kind what you chose; where no kind needs it, say so.
+3. **The guard (required):** for every `DATA_KEYS` kind, take a valid event and, one field (and key) at a time, plant an address, a user name (any case) and an email; call emit; then either emit raised and nothing was written, or `read_command` plus `Store.ingest` accepts the event and no planted value appears in what the hub stored. Any third outcome fails the test.
+
+Keep every earlier test green (including FC2's refusal-before-filtering regression), keep Python 3.9 syntax, never run the real probe or a real account command. Report to `.tmp/lane-fc/report-fc2c.md` and repeat it as your final message.
