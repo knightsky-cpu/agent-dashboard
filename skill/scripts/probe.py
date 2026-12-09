@@ -144,9 +144,9 @@ def _address_free(value):
 
 def sh(cmd, timeout=15, partial=False):
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
         return out.stdout if (out.returncode == 0 or partial) else ""
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
         return ""
 
 
@@ -754,6 +754,20 @@ SAMPLED = {}
 NET_SKIP = re.compile(r"^(lo|docker|veth|br-|virbr|tailscale|utun|tun|wg|awdl|llw|bridge|gif|stf|anpi|ap\d)")
 
 
+_MACH_HOST = None
+
+
+def _mach_host(lib):
+    """Keep one host send right per process, shared by all Mach readers."""
+    global _MACH_HOST
+    pid = os.getpid()
+    if _MACH_HOST is None or _MACH_HOST[0] != pid:
+        import ctypes
+        lib.mach_host_self.restype = ctypes.c_uint
+        _MACH_HOST = (pid, lib.mach_host_self())
+    return _MACH_HOST[1]
+
+
 def core_ticks(darwin):
     """[(busy, total)] cumulative ticks per core."""
     if darwin:
@@ -765,7 +779,7 @@ def core_ticks(darwin):
                                                 ctypes.POINTER(ctypes.POINTER(ctypes.c_uint)), ctypes.POINTER(ctypes.c_uint)]
             count, ninfo, info = ctypes.c_uint(), ctypes.c_uint(), ctypes.POINTER(ctypes.c_uint)()
             # PROCESSOR_CPU_LOAD_INFO = 2: per core, user / system / idle / nice ticks.
-            if lib.host_processor_info(lib.mach_host_self(), 2, ctypes.byref(count), ctypes.byref(info), ctypes.byref(ninfo)) != 0:
+            if lib.host_processor_info(_mach_host(lib), 2, ctypes.byref(count), ctypes.byref(info), ctypes.byref(ninfo)) != 0:
                 return []
             out = []
             for i in range(count.value):
@@ -782,10 +796,12 @@ def core_ticks(darwin):
             return []
     out = []
     try:
-        with open("/proc/stat") as f:
+        with open("/proc/stat", errors="replace") as f:
             for line in f:
                 if line.startswith("cpu") and line[3:4].isdigit():
-                    v = [int(x) for x in line.split()[1:9]]
+                    v = [_vint(x) for x in line.split()[1:9]]
+                    if len(v) != 8 or any(x < 0 for x in v):
+                        return []
                     out.append((sum(v) - v[3] - v[4], sum(v)))  # idle and iowait are not busy
     except (OSError, ValueError):
         return []
@@ -796,25 +812,31 @@ def net_bytes(darwin, timeout=15):
     """(received, sent) byte totals across physical interfaces, or None."""
     rx = tx = 0
     if darwin:
-        text = sh(["netstat", "-ibn"], timeout=timeout)
+        text = _vsh(["/usr/sbin/netstat", "-ibn"], timeout=timeout)
         if not text:
             return None
         for line in text.splitlines()[1:]:
             b = line.split()
             if len(b) >= 10 and "<Link#" in line and not NET_SKIP.match(b[0]):
                 try:
-                    rx, tx = rx + int(b[-5]), tx + int(b[-2])
+                    a, b = _vint(b[-5]), _vint(b[-2])
+                    if a < 0 or b < 0:
+                        return None
+                    rx, tx = rx + a, tx + b
                 except ValueError:
-                    pass
+                    return None
         return rx, tx
     try:
-        with open("/proc/net/dev") as f:
+        with open("/proc/net/dev", errors="replace") as f:
             for line in f.readlines()[2:]:
                 name, _, rest = line.partition(":")
                 if NET_SKIP.match(name.strip()):
                     continue
                 v = rest.split()
-                rx, tx = rx + int(v[0]), tx + int(v[8])
+                a, b = _vint(v[0]), _vint(v[8])
+                if a < 0 or b < 0:
+                    return None
+                rx, tx = rx + a, tx + b
     except (OSError, ValueError, IndexError):
         return None
     return rx, tx
@@ -822,7 +844,7 @@ def net_bytes(darwin, timeout=15):
 
 def read_text(path):
     try:
-        with open(path) as f:
+        with open(path, errors="replace") as f:
             return f.read().strip()
     except OSError:
         return None
@@ -830,8 +852,11 @@ def read_text(path):
 
 def read_num(path, scale=1.0):
     try:
-        return float(read_text(path)) / scale
-    except (TypeError, ValueError):
+        value = read_text(path)
+        if value is None or len(value) > 64:
+            return None
+        return float(value) / scale
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -992,13 +1017,53 @@ def system_detail(darwin):
 VITALS_CACHE = {}
 
 
+_VITALS_DEADLINE = None
+
+
+def _vpath(darwin, name):
+    """Resolve once from trusted absolute paths, never ambient PATH."""
+    state = VITALS_CACHE.setdefault(bool(darwin), {}).setdefault("paths", {})
+    if name not in state:
+        fixed = {"pmset": "/usr/bin/pmset", "route": "/sbin/route", "ping": "/sbin/ping"}
+        if darwin:
+            state[name] = fixed.get(name)
+        else:
+            candidates = {"nvidia-smi": ("/usr/bin/nvidia-smi",),
+                          "ping": ("/usr/bin/ping", "/bin/ping", "/sbin/ping", "/usr/sbin/ping")}
+            state[name] = next((path for path in candidates.get(name, ()) if shutil.which(path) == path), None)
+    return state[name]
+
+
+def _vsh(args, timeout=1):
+    """All vitals subprocesses share one second of wall time per tick."""
+    if not args[0]:
+        return ""
+    if _VITALS_DEADLINE is not None:
+        timeout = min(timeout, _VITALS_DEADLINE - time.monotonic())
+    if timeout <= 0:
+        return ""
+    return sh(args, timeout=timeout)
+
+
+def _vint(value, base=10):
+    """Bound every integer token before conversion (also on Python 3.9)."""
+    if not isinstance(value, str) or len(value) > 64:
+        raise ValueError("invalid numeric token")
+    return int(value, base)
+
+
 def _vnum(value, integer=False, maximum=None, signed=False):
     """An unreadable sensor stays unknown, including NaN and negative counters."""
     try:
-        number = float(value)
+        if isinstance(value, (str, bytes)) and len(value) > 64:
+            return None
+        if integer and isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+            number = _vint(value)
+        else:
+            number = value if type(value) is int else float(value)
         if not math.isfinite(number) or (number < 0 and not signed) or (maximum is not None and number > maximum):
             return None
-        if integer and not number.is_integer():
+        if integer and type(number) is not int and not number.is_integer():
             return None
         return int(number) if integer else number
     except (TypeError, ValueError, OverflowError):
@@ -1008,7 +1073,10 @@ def _vnum(value, integer=False, maximum=None, signed=False):
 def _vcached(state, key, now, seconds, reader):
     previous = state.get(key)
     if previous is None or now - previous[0] >= seconds:
-        value = reader()
+        try:
+            value = reader()
+        except Exception:  # A failed attempt is cached just like a missing reading.
+            value = None
         state[key] = (now, value)
     return state[key][1]
 
@@ -1017,9 +1085,15 @@ def _vrates(state, key, now, counters):
     previous = state.get(key)
     state[key] = (now, counters)
     if (counters is None or previous is None or previous[1] is None
-            or now <= previous[0] or any(a < b for a, b in zip(counters, previous[1]))):
+            or now - previous[0] < 0.5 or any(a < b for a, b in zip(counters, previous[1]))):
         return None, None
-    return tuple(round((a - b) / (now - previous[0])) for a, b in zip(counters, previous[1]))
+    def rate(a, b):
+        try:
+            value = _vnum((a - b) / (now - previous[0]), maximum=2**60)
+            return round(value) if value is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return tuple(rate(a, b) for a, b in zip(counters, previous[1]))
 
 
 def _sysctl_raw(name):
@@ -1047,9 +1121,9 @@ def _darwin_stats():
         lib.mach_host_self.restype = ctypes.c_uint
         lib.host_statistics64.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_uint),
                                          ctypes.POINTER(ctypes.c_uint)]
-        lib.host_page_size.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
-        info, count, page = (ctypes.c_uint * 38)(), ctypes.c_uint(38), ctypes.c_uint()
-        host = lib.mach_host_self()
+        lib.host_page_size.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t)]
+        info, count, page = (ctypes.c_uint * 38)(), ctypes.c_uint(38), ctypes.c_size_t()
+        host = _mach_host(lib)
         # HOST_VM_INFO64 = 4; active, wired and compressor page counts.
         if (lib.host_statistics64(host, 4, info, ctypes.byref(count)) != 0 or count.value < 38
                 or lib.host_page_size(host, ctypes.byref(page)) != 0 or not page.value):
@@ -1114,8 +1188,8 @@ def _vroot_counters(state):
         major, minor = os.major(device), os.minor(device)
         for line in (read_text("/proc/diskstats") or "").splitlines():
             fields = line.split()
-            if len(fields) >= 10 and int(fields[0]) == major and int(fields[1]) == minor:
-                read, write = int(fields[5]), int(fields[9])
+            if len(fields) >= 10 and _vint(fields[0]) == major and _vint(fields[1]) == minor:
+                read, write = _vint(fields[5]), _vint(fields[9])
                 if read >= 0 and write >= 0:
                     return read * 512, write * 512
     except (OSError, ValueError):
@@ -1134,7 +1208,8 @@ def _vlinux_battery():
         if status == "Discharging":
             watts = read_num(path + "/power_now", 1e6)
             if watts is None:
-                current, voltage = read_num(path + "/current_now", 1e6), read_num(path + "/voltage_now", 1e6)
+                current = _vnum(read_num(path + "/current_now", 1e6))
+                voltage = _vnum(read_num(path + "/voltage_now", 1e6))
                 if current is not None and voltage is not None:
                     watts = current * voltage
         watts = _vnum(watts)
@@ -1143,23 +1218,23 @@ def _vlinux_battery():
 
 
 def _vdarwin_battery():
-    text = sh(["pmset", "-g", "batt"], timeout=1)
-    match = re.search(r"(\d+)%;\s*(charging|discharging|charged|finishing charge);", text)
-    if not match or int(match[1]) > 100:
+    text = _vsh([_vpath(True, "pmset"), "-g", "batt"], timeout=1)
+    match = re.search(r"(?<![\w.+-])([0-9]{1,3})%;\s*(charging|discharging|charged|finishing charge);", text)
+    if not match or len(match[1]) > 3 or _vint(match[1]) > 100:
         return None
-    return {"pct": int(match[1]), "charging": match[2] in ("charging", "finishing charge")}
+    return {"pct": _vint(match[1]), "charging": match[2] in ("charging", "finishing charge")}
 
 
 def _vnvidia():
     query = "utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw"
-    lines = sh(["nvidia-smi", "--query-gpu=" + query, "--format=csv,noheader,nounits"], timeout=1).splitlines()
+    lines = _vsh([_vpath(False, "nvidia-smi"), "--query-gpu=" + query, "--format=csv,noheader,nounits"], timeout=1).splitlines()
     fields = lines[0].split(",") if lines else []
     if len(fields) != 5:
         return {"kind": "nvidia"}, None, None
     util, used, total, temp, power = [_vnum(value, signed=(i == 3)) for i, value in enumerate(fields)]
     return ({"kind": "nvidia", "util_pct": _vnum(util, integer=True, maximum=100),
-             "vram_used": int(used * 2 ** 20) if used is not None else None,
-             "vram_total": int(total * 2 ** 20) if total is not None else None}, temp,
+             "vram_used": _vnum(used * 2 ** 20, integer=True) if used is not None else None,
+             "vram_total": _vnum(total * 2 ** 20, integer=True) if total is not None else None}, temp,
             {"w": power, "source": "gpu"} if power is not None else None)
 
 
@@ -1194,8 +1269,8 @@ def _vlinux_sensors(state, now):
             if watts is not None:
                 power = {"w": watts, "source": "gpu"}
         break
-    if shutil.which("nvidia-smi"):
-        gpu, temp, power = _vcached(state, "nvidia", now, 10, _vnvidia)
+    if _vpath(False, "nvidia-smi"):
+        gpu, temp, power = _vcached(state, "nvidia", now, 10, _vnvidia) or ({"kind": "nvidia"}, None, None)
     return {"cpu_c": cpu, "gpu_c": temp, "fans_rpm": fans or None}, gpu, power
 
 
@@ -1203,7 +1278,7 @@ def _vgateway(darwin):
     """The transient address is never cached or returned, only the latency is."""
     gateway = None
     if darwin:
-        text = sh(["route", "-n", "get", "default"], timeout=1)
+        text = _vsh([_vpath(True, "route"), "-n", "get", "default"], timeout=1)
         match = re.search(r"^\s*gateway:\s*(\S+)\s*$", text, re.M)
         if match:
             gateway = match[1]
@@ -1211,23 +1286,80 @@ def _vgateway(darwin):
         for line in (read_text("/proc/net/route") or "").splitlines()[1:]:
             fields = line.split()
             try:
-                if len(fields) >= 4 and fields[1] == "00000000" and int(fields[3], 16) & 3 == 3:
-                    gateway = str(ipaddress.IPv4Address(int(fields[2], 16).to_bytes(4, "little")))
+                if len(fields) >= 4 and fields[1] == "00000000" and _vint(fields[3], 16) & 3 == 3:
+                    gateway = str(ipaddress.IPv4Address(_vint(fields[2], 16).to_bytes(4, "little")))
                     break
             except (ValueError, OverflowError):
                 continue
     try:
-        address = ipaddress.ip_address(gateway)
-        if address.is_unspecified or address.is_multicast or address.is_loopback:
+        if type(gateway) is not str or "%" in gateway:
+            return None
+        address = ipaddress.IPv4Address(gateway)
+        # RFC 1918 private IPv4 ranges, expressed as integer network addresses.
+        lan = any(address in ipaddress.IPv4Network(net) for net in
+                  ((0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16)))
+        if (not lan or not address.is_private or address.is_unspecified or address.is_multicast
+                or address.is_loopback or address.is_link_local or int(address) == 0xffffffff):
             return None
     except ValueError:
         return None
-    text = sh(["ping", "-c", "1", "-W", "1", str(address)], timeout=1)
+    text = _vsh([_vpath(darwin, "ping"), "-c", "1", "-t" if darwin else "-W", "1", str(address)], timeout=1)
     match = re.search(r"time=([\d.]+)\s*ms", text)
     return _vnum(match[1]) if match else None
 
 
+def _vbounded(result):
+    """Inclusive emission bounds, mirrored by collector._vitals_data.
+
+    Bytes/Bps <= 2**60, MHz <= 20,000, temperatures -50..150 C,
+    fans <= 30,000 RPM, watts <= 5,000, latency <= 60,000 ms,
+    uptime <= 100 Julian years, load <= 10,000; percentages 0..100.
+    A bad numeric field is a gap, preserving its valid siblings.
+    """
+    limits = {
+        "cpu": {"pct": (100, False), "mhz": (20000, True)},
+        "mem": dict.fromkeys(("used", "total", "swap_used", "swap_total"), (2**60, True)),
+        "disk": dict.fromkeys(("used", "total", "read_bps", "write_bps"), (2**60, True)),
+        "net": dict.fromkeys(("rx_bps", "tx_bps"), (2**60, True)),
+        "temp": {"cpu_c": (150, False), "gpu_c": (150, False)},
+        "gpu": {"util_pct": (100, True), "vram_used": (2**60, True), "vram_total": (2**60, True)},
+        "power": {"w": (5000, False)}, "battery": {"pct": (100, False)},
+    }
+    for group, fields in limits.items():
+        part = result.get(group)
+        if part is None:
+            continue
+        for key, (maximum, integer) in fields.items():
+            if key not in part:
+                continue
+            value = _vnum(part[key], integer=integer, maximum=maximum, signed=(group == "temp"))
+            part[key] = None if group == "temp" and value is not None and value < -50 else value
+    for group, key, maximum, integer in (("cpu", "cores", 100, False), ("temp", "fans_rpm", 30000, True)):
+        values = result[group].get(key)
+        if values is not None:
+            values = [_vnum(x, integer=integer, maximum=maximum) for x in values]
+            result[group][key] = values if all(x is not None for x in values) else None
+    result["gw_ms"] = _vnum(result.get("gw_ms"), maximum=60000)
+    result["uptime_s"] = _vnum(result.get("uptime_s"), integer=True, maximum=3155760000)
+    load = result.get("load")
+    if load is not None:
+        load = [_vnum(x, maximum=10000) for x in load]
+        result["load"] = load if len(load) == 3 and all(x is not None for x in load) else None
+    return result
+
+
 def vitals(darwin):
+    """Limit synchronous command work to one second, restoring on every exit."""
+    global _VITALS_DEADLINE
+    previous = _VITALS_DEADLINE
+    _VITALS_DEADLINE = time.monotonic() + 1
+    try:
+        return _vitals(darwin)
+    finally:
+        _VITALS_DEADLINE = previous
+
+
+def _vitals(darwin):
     """Cheap, address-free MV1 readings. First/reset deltas are honest gaps."""
     now = time.monotonic()
     state = VITALS_CACHE.setdefault(bool(darwin), {})
@@ -1259,9 +1391,9 @@ def vitals(darwin):
         rx, tx = state["net_rates"]
     else:
         result["mem"] = _vlinux_memory()
-        mhz = [_vnum(x) for x in re.findall(r"^cpu MHz\s*:\s*(\S+)", read_text("/proc/cpuinfo") or "", re.M)]
+        mhz = [_vnum(x, maximum=20000) for x in re.findall(r"^cpu MHz\s*:\s*(\S+)", read_text("/proc/cpuinfo") or "", re.M)]
         mhz = [x for x in mhz if x is not None]
-        result["cpu"]["mhz"] = round(sum(mhz) / len(mhz)) if mhz else None
+        result["cpu"]["mhz"] = round(sum(x / len(mhz) for x in mhz)) if mhz else None
         uptime = (read_text("/proc/uptime") or "").split()
         seconds = _vnum(uptime[0]) if uptime else None
         result["uptime_s"] = int(seconds) if seconds is not None else None
@@ -1273,19 +1405,22 @@ def vitals(darwin):
     result["disk"] = {"used": None, "total": None, "read_bps": None, "write_bps": None}
     try:
         disk = shutil.disk_usage("/")
-        result["disk"].update(used=disk.total - disk.free, total=disk.total)
-    except OSError:
+        total = _vnum(disk.total, integer=True, maximum=2**60)
+        free = _vnum(disk.free, integer=True, maximum=2**60)
+        used = total - free if total is not None and free is not None and free <= total else None
+        result["disk"].update(used=used, total=total)
+    except (OSError, TypeError, ValueError, OverflowError):
         pass
     if not darwin:
         read, write = _vrates(state, "disk", now, _vroot_counters(state))
         result["disk"].update(read_bps=read, write_bps=write)
     try:
         result["load"] = list(os.getloadavg())
-    except OSError:
+    except (OSError, TypeError, ValueError, OverflowError):
         result["load"] = None
     # Resolving and pinging together every 60 s avoids retaining the address.
     result["gw_ms"] = _vcached(state, "gateway_ms", now, 60, lambda: _vgateway(darwin))
-    return result
+    return _vbounded(result)
 
 
 def main():

@@ -306,27 +306,29 @@ def _vitals_data(data):
     if not isinstance(data, dict):
         raise ValueError("invalid vitals")
 
-    def number(value, maximum=None, integer=False):
-        return (_finite_number(value) and value >= 0 and
-                (not integer or type(value) is int) and
-                (maximum is None or value <= maximum))
+    # Inclusive physical ceilings, deliberately above plausible machines:
+    # bytes and B/s 2**60; MHz 20,000; C -50..150; fans 30,000 RPM;
+    # watts 5,000; gateway 60,000 ms; uptime 100 Julian years; load 10,000.
+    def number(value, maximum, integer=False, minimum=0):
+        return (_finite_number(value) and minimum <= value <= maximum and
+                (not integer or type(value) is int))
 
-    integer = lambda x: number(x, integer=True)
+    integer = lambda x: number(x, 2**60, integer=True)
     percent = lambda x: number(x, 100)
-    scalar = lambda x: number(x)
+    temperature = lambda x: number(x, 150, minimum=-50)
     def array(value, cap, check, exact=False):
         return (isinstance(value, list) and (len(value) == cap if exact else len(value) <= cap)
                 and all(check(item) for item in value))
 
     schema = {
-        "cpu": {"pct": percent, "cores": lambda x: array(x, 256, percent), "mhz": integer},
+        "cpu": {"pct": percent, "cores": lambda x: array(x, 256, percent), "mhz": lambda x: number(x, 20000, integer=True)},
         "mem": dict.fromkeys(("used", "total", "swap_used", "swap_total"), integer),
         "disk": dict.fromkeys(("used", "total", "read_bps", "write_bps"), integer),
         "net": dict.fromkeys(("rx_bps", "tx_bps"), integer),
-        "temp": {"cpu_c": _finite_number, "gpu_c": _finite_number, "fans_rpm": lambda x: array(x, 8, integer)},
+        "temp": {"cpu_c": temperature, "gpu_c": temperature, "fans_rpm": lambda x: array(x, 8, lambda n: number(n, 30000, integer=True))},
         "gpu": {"kind": lambda x: x in ("nvidia", "amd", "none"),
                 "util_pct": lambda x: integer(x) and x <= 100, "vram_used": integer, "vram_total": integer},
-        "power": {"w": scalar, "source": lambda x: x in ("gpu", "package", "battery")},
+        "power": {"w": lambda x: number(x, 5000), "source": lambda x: x in ("gpu", "package", "battery")},
         "battery": {"pct": percent, "charging": lambda x: type(x) is bool},
     }
     schema["mem"]["pressure"] = lambda x: x in ("normal", "warn", "critical")
@@ -342,8 +344,8 @@ def _vitals_data(data):
                 result[key] = {k: v for k, v in value.items() if k in schema[key]
                                and (v is None or schema[key][k](v))}
         elif key in ("gw_ms", "uptime_s", "load"):
-            check = {"gw_ms": scalar, "uptime_s": integer,
-                     "load": lambda x: array(x, 3, scalar, exact=True)}[key]
+            check = {"gw_ms": lambda x: number(x, 60000), "uptime_s": lambda x: number(x, 3155760000, integer=True),
+                     "load": lambda x: array(x, 3, lambda n: number(n, 10000), exact=True)}[key]
             if value is None or check(value):
                 result[key] = value
     return result

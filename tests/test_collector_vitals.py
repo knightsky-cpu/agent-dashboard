@@ -105,6 +105,32 @@ class ContractTests(VitalsCollectorCase):
                         cleaned = self.clean(data)
                         self.assertNotIn(group, cleaned) if key is None else self.assertNotIn(key, cleaned.get(group, {}))
 
+    def test_documented_numeric_bounds_at_edges_and_outside(self):
+        bounds = {
+            "cpu": {"pct": (0, 100), "cores": (0, 100), "mhz": (0, 20000)},
+            "mem": dict.fromkeys(("used", "total", "swap_used", "swap_total"), (0, 2**60)),
+            "disk": dict.fromkeys(("used", "total", "read_bps", "write_bps"), (0, 2**60)),
+            "net": dict.fromkeys(("rx_bps", "tx_bps"), (0, 2**60)),
+            "temp": {"cpu_c": (-50, 150), "gpu_c": (-50, 150), "fans_rpm": (0, 30000)},
+            "gpu": {"util_pct": (0, 100), "vram_used": (0, 2**60), "vram_total": (0, 2**60)},
+            "power": {"w": (0, 5000)}, "battery": {"pct": (0, 100)},
+            "gw_ms": {None: (0, 60000)}, "uptime_s": {None: (0, 3155760000)},
+            "load": {None: (0, 10000)},
+        }
+        for group, fields in bounds.items():
+            for key, (lo, hi) in fields.items():
+                for value in (lo - 1, lo, hi, hi + 1):
+                    with self.subTest(group=group, key=key, value=value):
+                        item = [value] * 3 if group == "load" else [value] if key in ("cores", "fans_rpm") else value
+                        data = {group: {key: item} if key else item}
+                        cleaned = self.clean(data)
+                        if lo <= value <= hi:
+                            self.assertEqual(cleaned, data)
+                        elif key:
+                            self.assertNotIn(key, cleaned.get(group, {}))
+                        else:
+                            self.assertNotIn(group, cleaned)
+
     def test_finite_below_zero_temperatures_are_valid_numbers(self):
         data = {"temp": {"cpu_c": -5.5, "gpu_c": -1}}
         self.assertEqual(self.clean(data), data)
@@ -140,7 +166,7 @@ class ContractTests(VitalsCollectorCase):
         for interval in (1, 1.5, 60):
             self.config(vitals_interval=interval)
             self.spool().close()
-        for interval in (True, "2", 0, 61, None, float("inf"), float("nan")):
+        for interval in (True, "2", 0, 61, 999, None, float("inf"), float("nan")):
             self.config(vitals_interval=interval)
             with self.subTest(interval=interval), self.assertRaises(ValueError):
                 self.spool()
