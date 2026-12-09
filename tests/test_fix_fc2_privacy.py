@@ -155,7 +155,7 @@ class PrivacyTests(CollectorCase):
 
     def test_every_kind_every_string_field_rejects_planted_private_metadata(self):
         for kind, good in self.valid_events().items():
-            adapter = "sampler" if kind == "git.worktrees" else "collector"
+            adapter = {"git.worktrees": "sampler", "handoff": "handoff"}.get(kind, "collector")
             self.emit(kind, good, adapter)
             for path in self.string_locations(good):
                 for dirty in ("203.0.113.9", "fixture-user"):
@@ -175,7 +175,7 @@ class PrivacyTests(CollectorCase):
     def test_future_fields_and_keys_at_any_depth_are_filtered_for_every_kind(self):
         clean_data = self.collector._clean_data
         for kind, good in self.valid_events().items():
-            adapter = "sampler" if kind == "git.worktrees" else "collector"
+            adapter = {"git.worktrees": "sampler", "handoff": "handoff"}.get(kind, "collector")
             extended = clean_data(kind, good, adapter=adapter)
             extended["future"] = [{"fixture-user": "drop-with-value", "203.0.113.9": "drop-with-value",
                                    "safe": ["fixture-user", "203.0.113.9"]}]

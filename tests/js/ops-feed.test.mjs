@@ -247,8 +247,9 @@ const es = h => h.sources[h.sources.length - 1];
 
 test('F15 SSE_KINDS includes all P1, P2 and vitals kinds exactly once', () => {
   assert.equal(P1_KINDS.length, 15);
-  assert.equal(SSE_KINDS.length, 25);
-  assert.equal(new Set(SSE_KINDS).size, 25);
+  assert.equal(SSE_KINDS.length, 26);
+  assert.equal(new Set(SSE_KINDS).size, 26);
+  assert.ok(SSE_KINDS.includes('handoff'));
   assert.ok(SSE_KINDS.includes('host.vitals'));
   assert.deepEqual(SSE_KINDS.filter(k => P1_KINDS.includes(k)).sort(), [...P1_KINDS].sort());
 });
@@ -797,4 +798,28 @@ test('P2 SSE receives every real hook event name for all harnesses, then history
   reloaded.feed.start(); await flush();
   assert.deepEqual(reloaded.actions.filter(a => a.type === 'history').flatMap(a => a.body.events), envelopes);
   reloaded.feed.stop();
+});
+
+test('LG3b named handoff SSE reaches the store and fires one graph trace immediately', async () => {
+  const { initial, reduce } = await import('../../skill/assets/ops/js/store.js');
+  const { graphModel, pulseFx } = await import('../../skill/assets/ops/js/dock.js');
+  let state = initial();
+  const h = harness(p1({
+    '/live.json': res(200, { machines: [{ id: 'alpha' }, { id: 'beta' }] }),
+    '/snapshot': res(200, { ...SNAP, hosts: { 'source-1': { machine_id: 'alpha' }, 'source-2': { machine_id: 'beta' } } }),
+  }), { onAction: a => { state = reduce(state, a, {}); } });
+  h.feed.start(); await flush();
+  const env = { kind: 'handoff', host_id: 'source-1', ts: NOW / 1000, ts_ingest: NOW / 1000,
+    provenance: 'observed', data: { from_pid: 42, from_tool: 'codex', to: 'beta', label: 'lane-1' } };
+  es(h).emit('handoff', 1600, JSON.stringify(env));
+  assert.equal(state.lastId, 1600);
+  assert.equal(state.log.at(-1).kind, 'handoff');
+  const model = graphModel(state, { live: true, now: NOW });
+  const effects = pulseFx(state, model, NOW, false);
+  assert.deepEqual(effects.map(e => e.kind), ['trace']);
+  assert.equal(effects[0].fromMachine, 'alpha'); assert.equal(effects[0].machine, 'beta');
+  es(h).emit('handoff', 1600, JSON.stringify(env));
+  assert.equal(pulseFx(state, model, NOW, false).length, 1);
+  assert.equal(h.feed.stats().consumerErrors, 0);
+  h.feed.stop();
 });

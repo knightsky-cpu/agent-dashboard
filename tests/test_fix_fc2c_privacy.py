@@ -85,7 +85,7 @@ class RoundTripTests(CollectorCase):
         for kind, data in events.items():
             if kind == "accounts.reading":
                 data["account"]["email_masked"] = "u•••@e•••.invalid"
-            yield kind, data, "sampler" if kind == "git.worktrees" else "collector"
+            yield kind, data, {"git.worktrees": "sampler", "handoff": "handoff"}.get(kind, "collector")
         # Cover the alternate schemas selected by harness/adapter as well.
         yield "session.start", dict(harness="codex", session_id="session-b", version="1.0"), "codex-rollout"
         for kind in self.collector.HOOK_FIELDS:

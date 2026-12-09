@@ -108,7 +108,7 @@ class HandoffCommandTests(unittest.TestCase):
 
     def test_parent_reads_only_parent_pid_and_short_command_with_remaining_timeout(self):
         def run(argv, **kw):
-            self.assertEqual(argv, ['ps', '-p', '12', '-o', 'ppid=', '-o', 'ucomm='])
+            self.assertEqual(argv, ['ps', '-p', '12', '-o', 'ppid=', '-o', 'comm='])
             self.assertGreater(kw['timeout'], 0)
             self.assertLessEqual(kw['timeout'], 1)
             self.assertIs(kw['stderr'], subprocess.DEVNULL)
@@ -116,6 +116,25 @@ class HandoffCommandTests(unittest.TestCase):
         with patch.object(self.command.time, 'monotonic', return_value=10), \
                 patch.object(self.command.subprocess, 'run', side_effect=run):
             self.assertEqual(self.command._parent(12, 11), (4, 'codex'))
+
+    def test_agent_command_uses_basename_of_comm_without_reading_arguments(self):
+        for tool in ('claude', 'codex', 'agy'):
+            with self.subTest(tool=tool), patch.object(self.command.os, 'getppid', return_value=12), \
+                    patch.object(self.command.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                        ['ps'], 0, ('  0 /invented/bin/' + tool + '\n').encode())):
+                self.invoke()
+        path = self.home / 'inbox/handoff.jsonl'
+        self.assertTrue(path.exists(), 'each comm basename must identify an agent ancestor')
+        lines = path.read_text().splitlines()
+        self.assertEqual([json.loads(line)['from_tool'] for line in lines], ['claude', 'codex', 'agy'])
+
+    def test_negative_parent_after_a_lower_agent_fails_closed_and_quiet(self):
+        with patch.object(self.command.os, 'getppid', return_value=12), \
+                patch.object(self.command.subprocess, 'run', side_effect=[
+                    subprocess.CompletedProcess(['ps'], 0, b'  4 codex\n'),
+                    subprocess.CompletedProcess(['ps'], 0, b' -1 claude\n')]):
+            self.invoke()
+        self.assertFalse(self.home.exists())
 
     def test_short_parent_command_may_contain_spaces_or_nonascii(self):
         for command in ('Editor Helper', 'caf\u00e9 helper'):

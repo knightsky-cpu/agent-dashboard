@@ -280,7 +280,13 @@ def _data(kind, data, adapter=None):
     if not isinstance(data, dict):
         raise ValueError("data must be an object")
     _check_data_keys(data)
+    hook_adapter = adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported"
+    shared_kinds = ("tool.start", "tool.end", "subagent.start", "subagent.stop", "turn.stop", "compaction")
+    if hook_adapter and (data.get("harness") != adapter[:-5] or kind not in shared_kinds):
+        raise ValueError("invalid hook source")
     if kind == "handoff":
+        if adapter != "handoff":
+            raise ValueError("invalid handoff source")
         if (set(data) != {"from_pid", "from_tool", "to", "label"}
                 or not _integer(data.get("from_pid")) or not 1 <= data["from_pid"] <= 2147483647
                 or data.get("from_tool") not in ("claude", "codex", "agy")
@@ -291,10 +297,6 @@ def _data(kind, data, adapter=None):
                 or not _address_free(data["label"])):
             raise ValueError("invalid handoff metadata")
         return dict(data)
-    hook_adapter = adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported"
-    shared_kinds = ("tool.start", "tool.end", "subagent.start", "subagent.stop", "turn.stop", "compaction")
-    if hook_adapter and (data.get("harness") != adapter[:-5] or kind not in shared_kinds):
-        raise ValueError("invalid hook source")
     # Observer outcomes and sub-agent types are optional for these harnesses.
     # Rollout compaction retains its earlier window_number schema.
     if (data.get("harness") in ("codex", "agy")

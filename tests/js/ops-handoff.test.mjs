@@ -58,13 +58,49 @@ test('LG3 hook-only sender pid joins; missing nodes use the correct machine core
   assert.equal(model(s, NOW + 300, m.selection).selection.traceEvents[1].node, null);
 });
 
+test('LG3b session-only Claude sender resolves using hookPids without a tool hook', () => {
+  let s = state(); s.hosts.alpha.sample.procs = [];
+  s = send(s, { kind: 'session.start', data: { harness: 'claude', pid: 42 } });
+  s = send(s, { id: 2 });
+  const m = model(s), tr = m.selection.traceEvents[2], sender = m.selection.byId[tr.fromNode];
+  assert.ok(sender);
+  assert.deepEqual(sender.hookPids, [42]);
+  assert.equal(sender.hooks, undefined);
+  assert.equal(sender.name.includes('claude hook'), true);
+});
+
 test('LG3 unknown machines, inferred events and timing alone produce no traces', () => {
   for (const s of [state(), send(state(), { provenance: 'inferred' }),
     send(state(), { data: { from_pid: 42, from_tool: 'codex', to: 'gamma', label: 'lane-1' } }),
     send({ ...state(), hostMap: {} })]) {
     const m = model(s);
-    assert.deepEqual(pulseFx(s, m, NOW, false).filter(f => f.kind === 'trace'), []);
+    assert.deepEqual(pulseFx(s, m, NOW, false), []);
+    const scene = layoutHolo(s, NOW, null, { selection: m.selection });
+    assert.deepEqual(scene.traces, []); assert.deepEqual(scene.comets, []);
   }
+});
+
+test('LG3b malformed and evicted handoffs draw no stray effects in either view; bursts stay bounded', () => {
+  for (const data of [null, {}, { from_pid: 42, from_tool: 'codex', to: 'beta', label: 'lane-1', extra: 'bad' }]) {
+    const s = send(state(), { data }), m = model(s);
+    for (const reduced of [false, true]) {
+      assert.deepEqual(pulseFx(s, m, NOW, reduced), []);
+      const scene = layoutHolo(s, NOW, null, { selection: m.selection, reducedMotion: reduced });
+      assert.deepEqual(scene.traces, []); assert.deepEqual(scene.comets, []);
+    }
+  }
+  let s = state();
+  for (let id = 1; id <= 1000; id++) s = send(s, { id });
+  const m = model(s), scene = layoutHolo(s, NOW, null, { selection: m.selection });
+  assert.equal(s.log.length, 400);
+  assert.equal(scene.traces.length, 400); assert.deepEqual(scene.comets, []);
+  const fx = pulseFx(s, m, NOW, false);
+  assert.equal(fx.length, 400); assert.ok(fx.every(f => f.kind === 'trace'));
+  s = { ...s, log: [] };
+  const empty = model(s, NOW + 1, m.selection);
+  assert.deepEqual(pulseFx(s, empty, NOW + 1, false), []);
+  const gone = layoutHolo(s, NOW + 1, scene, { selection: empty.selection });
+  assert.deepEqual(gone.traces, []); assert.deepEqual(gone.comets, []);
 });
 
 test('LG3 ambiguous pid or duplicate exact label falls back to a core', () => {
@@ -119,6 +155,11 @@ for (const kind of ['subagent.start', 'message.send']) test('LG3 ' + kind + ' fi
   assert.ok(m.edges.some(e => e.from === tr.fromNode && e.to === tr.node));
   assert.equal(m.selection.byId[tr.fromNode].lastObserved, NOW);
   assert.equal(m.selection.byId[tr.node].lastObserved, NOW);
+  const scene = layoutHolo(s, NOW, null, { selection: m.selection });
+  const ids = new Set(Object.keys(m.selection.traceEvents).map(Number));
+  assert.ok(scene.comets.every(c => !ids.has(c.id)), 'linked events draw no second comet');
+  const all = pulseFx(s, m, NOW, false);
+  for (const id of ids) assert.deepEqual(all.filter(f => f.eventId === id).map(f => f.kind), ['trace']);
 });
 
 for (const harness of ['claude', 'codex', 'agy']) test(`LG3 explicit ${harness} parent is the parent session root`, () => {
@@ -149,6 +190,31 @@ test('LG3 stale hosts suppress traces and cannot acquire fresh endpoint activity
   assert.equal(pulseFx(s, m, NOW, false).filter(f => f.kind === 'trace').length, 0);
   const receiver = m.agents.find(a => a.name === 'lane-1');
   assert.equal(m.selection.byId[receiver.id].lastObserved, null);
+});
+
+for (const stale of ['alpha', 'beta']) for (const delta of [-1, 0, 1]) {
+  test(`LG3b ${stale} stale boundary ${delta}: handoff clocks are accepted together or neither`, () => {
+    const boundary = NOW - 1000;
+    const s = send(state(), { ts: (boundary + delta) / 1000 });
+    s.hosts[stale].stale = true; s.hosts[stale].staleSinceMs = boundary;
+    const m = model(s);
+    for (const name of ['sender', 'lane-1']) {
+      const node = Object.values(m.selection.byId).find(a => a.name === name);
+      assert.equal(node.lastObserved, delta < 0 ? boundary - 1 : null, name);
+    }
+    assert.deepEqual(pulseFx(s, m, NOW, false), []);
+    const scene = layoutHolo(s, NOW, null, { selection: m.selection });
+    assert.deepEqual(scene.traces, []); assert.deepEqual(scene.comets, []);
+  });
+}
+
+for (const stale of ['alpha', 'beta']) test(`LG3b ${stale} stale without a boundary refreshes neither endpoint`, () => {
+  const s = send(state()); s.hosts[stale].stale = true;
+  const m = model(s);
+  assert.ok(Object.values(m.selection.byId).every(a => a.lastObserved === null));
+  assert.deepEqual(pulseFx(s, m, NOW, false), []);
+  const scene = layoutHolo(s, NOW, null, { selection: m.selection });
+  assert.deepEqual(scene.traces, []); assert.deepEqual(scene.comets, []);
 });
 
 test('LG3 malformed log and pulse entries cannot hide a valid observed trace', () => {

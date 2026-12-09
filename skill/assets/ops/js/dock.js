@@ -167,6 +167,8 @@ export function pulseFx(state, model, now, rm) {
     if (machine) out.push({ ...trace, color: machine.color });
   }
   for (const p of list(s.pulses)) {
+    // Hand-offs only draw as validated, log-retained traces, never a fallback pulse.
+    if (p?.kind === 'handoff') continue;
     if (own(model.selection?.traceEvents, p?.id)) continue;
     if (!p || !Number.isFinite(p.at)) continue;
     const age = Math.max(0, now - p.at);

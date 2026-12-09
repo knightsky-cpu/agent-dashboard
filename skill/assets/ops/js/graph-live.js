@@ -149,6 +149,12 @@ export function selectGraph(state, now, previous = null) {
   const links = traceEvents(state, Object.values(byId), previous?.traceEvents);
   for (const link of Object.values(links)) {
     link.observedAt = traceTime(state, log.get(link.id), now, link.observedAt);
+    // A hand-off observes the pair together. Evidence at or after either
+    // host's stale boundary cannot refresh the other endpoint's clock.
+    if (link.type === 'handoff' && [link.fromMachine, link.machine].some(machine => {
+      const host = own(state?.hosts, machine);
+      return host?.stale && (!Number.isFinite(host.staleSinceMs) || link.observedAt >= host.staleSinceMs);
+    })) continue;
     for (const id of new Set([link.fromNode, link.node])) {
       const a = own(byId, id), host = own(state?.hosts, a?.machine);
       if (!a || (host?.stale && (!Number.isFinite(host.staleSinceMs) || link.observedAt > host.staleSinceMs))) continue;

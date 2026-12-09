@@ -318,7 +318,13 @@ def _finite_number(value):
 
 
 def _clean_data(kind, data, adapter=None):
+    if adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported":
+        if data.get("harness") != adapter[:-5]:
+            raise ValueError("invalid hook source")
+        return _hook_data(kind, data)
     if kind == "handoff":
+        if adapter != "handoff":
+            raise ValueError("invalid handoff source")
         return _handoff_data(data)
     if kind == "host.vitals":
         return _vitals_data(data)
@@ -330,10 +336,6 @@ def _clean_data(kind, data, adapter=None):
         return _worktree_data(data)
     if kind == "host.sample":
         _worktree_links(data)
-    if adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported":
-        if data.get("harness") != adapter[:-5]:
-            raise ValueError("invalid hook source")
-        return _hook_data(kind, data)
     if kind in HOOK_FIELDS and (kind != "compaction" or data.get("harness") != "codex"
                                or "window_number" not in data):
         return _hook_data(kind, data)

@@ -26,13 +26,13 @@ def _parent(pid, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError()
-    result = subprocess.run(['ps', '-p', str(pid), '-o', 'ppid=', '-o', 'ucomm='],
+    result = subprocess.run(['ps', '-p', str(pid), '-o', 'ppid=', '-o', 'comm='],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=remaining, check=True)
     parent, command = result.stdout.decode('utf-8', errors='replace').strip().split(None, 1)
     if not parent.isdecimal():
         raise ValueError()
-    return int(parent), command
+    return int(parent), os.path.basename(command.strip())
 
 
 def _ancestor(deadline):

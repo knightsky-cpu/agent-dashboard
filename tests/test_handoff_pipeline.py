@@ -68,8 +68,41 @@ class HandoffCollectorTests(CollectorCase):
         self.assertEqual(writer.state.get('inbox_refused', {}).get('handoff_inbox'), len(bad))
         self.assertEqual([e['data'] for e in self.events() if e['kind'] == 'handoff'], [GOOD])
         self.assertNotIn('invented-discard-marker', json.dumps(self.events()))
+        diagnostics = [e for e in self.events() if e['kind'] == 'adapter.unsupported']
+        self.assertEqual(len(diagnostics), len(bad))
+        self.assertTrue(all(e['source']['adapter'] == 'handoff' and e['data'] ==
+            dict(adapter='handoff', reason='missing or mistyped field') for e in diagnostics))
         adapter.poll(writer, 1001)
         self.assertEqual(writer.state['inbox_refused']['handoff_inbox'], len(bad))
+
+    def test_hook_adapters_cannot_emit_handoff_or_reserve_a_sequence(self):
+        writer = self.spool()
+        for adapter in ('codex-hook', 'agy-hook', 'claude-hook', 'collector', 'sampler', 'codex-rollout', None):
+            with self.subTest(adapter=adapter, layer='clean'), self.assertRaises(ValueError):
+                self.collector._clean_data('handoff', GOOD, adapter=adapter)
+            with self.subTest(adapter=adapter, layer='emit'), self.assertRaises(self.collector.EventRefused):
+                writer.emit('handoff', GOOD, 1000, 10, adapter=adapter)
+        self.assertEqual(writer.state['host_seq'], 0)
+        self.assertEqual(self.events(), [])
+
+    def test_restart_rejects_nonobject_handoff_state_and_prunes_bad_checkpoints(self):
+        writer = self.spool()
+        baseline = dict(writer.state)
+        writer.close()
+        for bad in (None, [], 'bad', 1):
+            (self.home / 'state.json').write_text(json.dumps(dict(baseline, handoff_inbox=bad)))
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, 'state unreadable'):
+                self.spool()
+        entry = dict(offset=1, dev=2, ino=3, size=4, mtime_ns=5, quiet_since=1000)
+        valid = {'handoff.jsonl': entry, '.draining-0123456789abcdef-handoff.jsonl': entry}
+        bad = {'claude-other.jsonl': entry, 'handoff-other.jsonl': entry,
+               'bad': None, '.draining-abcdef-handoff.jsonl': entry,
+               '.draining-1111111111111111-handoff.jsonl': dict(entry, offset=-1),
+               '.draining-2222222222222222-handoff.jsonl': dict(entry, extra=True)}
+        (self.home / 'state.json').write_text(json.dumps(dict(baseline, handoff_inbox={**valid, **bad})))
+        restarted = self.spool()
+        self.assertEqual(restarted.state['handoff_inbox'], valid)
+        self.assertEqual(json.loads((self.home / 'state.json').read_text())['handoff_inbox'], valid)
 
     def test_spool_revalidates_direct_emits_and_privacy_backstop(self):
         writer = self.spool()
@@ -131,15 +164,32 @@ class HandoffHubTests(unittest.TestCase):
         self.hub = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.hub)
 
+    def test_hook_adapters_cannot_ingest_handoff(self):
+        for adapter in ('codex-hook', 'agy-hook', 'claude-hook', 'collector', 'sampler', 'codex-rollout', None):
+            with self.subTest(adapter=adapter), self.assertRaises(ValueError):
+                self.hub._data('handoff', GOOD, adapter=adapter)
+            with self.subTest(adapter=adapter, layer='ingest'), tempfile.TemporaryDirectory() as directory:
+                store = self.hub.Store(Path(directory) / 'hub.sqlite')
+                try:
+                    header = dict(v=1, host_id='alpha', epoch='a' * 32, boot_id='boot-1',
+                                  first_seq=1, last_seq=1, now=1000.0)
+                    row = dict(v=1, kind='handoff', host_id='alpha', epoch='a' * 32,
+                        boot_id='boot-1', host_seq=1, ts=999.0, mono=10.0, provenance='observed',
+                        source=dict(adapter=adapter, version='1'), data=GOOD)
+                    self.assertEqual(store.ingest('alpha', header, [json.dumps(row)], 0, 1000), (0, 1, False))
+                    self.assertEqual(store.events_since(0, 100), [])
+                finally:
+                    store.db.close()
+
     def test_hub_accepts_exact_fields_and_refuses_every_malformed_field(self):
-        self.assertEqual(self.hub._data('handoff', GOOD), GOOD)
+        self.assertEqual(self.hub._data('handoff', GOOD, adapter='handoff'), GOOD)
         for tool in ('claude', 'codex', 'agy'):
             for pid in (1, 2147483647):
                 good = dict(from_pid=pid, from_tool=tool, to='b' * 32, label='a' * 64)
-                self.assertEqual(self.hub._data('handoff', good), good)
+                self.assertEqual(self.hub._data('handoff', good, adapter='handoff'), good)
         for bad in invalid_data():
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                self.hub._data('handoff', bad)
+                self.hub._data('handoff', bad, adapter='handoff')
 
     def test_refusal_diagnostic_from_handoff_inbox_is_accepted_without_content(self):
         data = dict(adapter='handoff', reason='missing or mistyped field')
