@@ -1,5 +1,6 @@
 """Invented vitals through the real hub boundary, with no external readers."""
 import json
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -127,6 +128,105 @@ class HubVitalsTests(unittest.TestCase):
         self.assertEqual(self.store.id_range(), (0, 0))
         self.assertEqual(self.store.snapshot(1010, 3)["hosts"], {})
         self.assertEqual(self.ingest(reading())[:2], (1, 0))
+
+    def test_prune_retires_unknown_and_old_vitals_but_keeps_fresh_hosts(self):
+        self.ingest(reading(), host="alpha")
+        self.ingest(reading(), host="beta")
+        self.ingest(reading(), host="gamma")
+        now = 1001 + 30 * 86400
+        self.store.mark_ok("beta", now, now, now, now)
+        self.store.db.execute("DELETE FROM hosts WHERE host_id='gamma'")
+        self.store.db.commit()
+        self.store.prune(now)
+        self.assertEqual(set(self.store.vitals), {"alpha", "beta"})
+        self.store.prune(now + 1)
+        self.assertEqual(set(self.store.vitals), {"beta"})
+        self.assertEqual(len(self.store.snapshot(now + 1, 3)["hosts"]["beta"]["vitals"]), 1)
+        self.store.prune(now + 30 * 86400 + 1)
+        self.assertEqual(self.store.vitals, {})
+
+    def test_direct_ingest_after_ring_eviction_never_rewinds_cursor(self):
+        for seq in range(1, 155):
+            self.ingest({}, seq)
+        # Older non-vitals events retain their existing history semantics.
+        self.assertEqual(self.ingest({}, 1, kind="heartbeat", since=0)[:2], (1, 0))
+        self.assertEqual(self.store.last_seq("alpha"), 154)
+        self.assertEqual([event["host_seq"] for event in self.store.events_since(0, 1000)], [1])
+        self.store.db.close()
+        self.store = hub_store.Store(self.path)
+        self.assertEqual(self.ingest({}, 1, kind="heartbeat", since=0)[:2], (0, 0))
+        self.assertEqual(self.store.last_seq("alpha"), 154)
+        self.assertEqual(self.ingest({}, 2, kind="heartbeat", since=0)[:2], (1, 0))
+        self.assertEqual(self.store.last_seq("alpha"), 154)
+        self.assertEqual([event["host_seq"] for event in self.store.events_since(0, 1000)], [1, 2])
+        self.assertEqual(self.ingest({}, 155, kind="heartbeat")[:2], (1, 0))
+        self.assertEqual(self.store.last_seq("alpha"), 155)
+
+    def test_evicted_vitals_replay_is_ignored_before_and_after_reopen(self):
+        for seq in range(1, 155):
+            self.ingest({}, seq)
+        self.assertEqual(self.ingest({}, 1, since=0)[:2], (0, 0))
+        self.assertEqual(self.store.last_seq("alpha"), 154)
+        self.assertEqual(self.store.events_since(0, 1000), [])
+        self.store.db.close()
+        self.store = hub_store.Store(self.path)
+        self.assertEqual(self.ingest({}, 1, since=0)[:2], (0, 0))
+        self.assertEqual(self.store.last_seq("alpha"), 154)
+        self.assertEqual(self.store.stream_events_since(0, 1000), [])
+
+    def test_vitals_float_limits_reject_implausible_readings_atomically(self):
+        cases = [("temp", "cpu_c", -273.16), ("temp", "gpu_c", 10000.1),
+                 ("power", "w", 1000000000.1), (None, "gw_ms", 86400000.1),
+                 (None, "load", [1000000.1, 0, 0])]
+        for group, field in (("temp", "cpu_c"), ("temp", "gpu_c"), ("power", "w"), (None, "gw_ms")):
+            cases.extend((group, field, value) for value in (1e308, -1e308, float("nan"), float("inf"), -float("inf")))
+        cases.extend((None, "load", [value, 0, 0]) for value in (1e308, -1e308, float("nan"), float("inf")))
+        for seq, (group, field, value) in enumerate(cases, 1):
+            with self.subTest(group=group, field=field, value=value):
+                data = reading()
+                (data[group] if group else data)[field] = value
+                before = self.store.snapshot(1000 + seq, 3)
+                self.assertEqual(self.ingest(data, seq)[:2], (0, 1))
+                self.assertEqual(self.store.snapshot(1000 + seq, 3)["hosts"]["alpha"]["vitals"],
+                                 before["hosts"].get("alpha", {}).get("vitals", []))
+        boundaries = {"temp": {"cpu_c": -273.15, "gpu_c": 10000}, "power": {"w": 1000000000},
+                      "gw_ms": 86400000, "load": [0, 1000000, 1]}
+        self.assertEqual(self.ingest(boundaries, len(cases) + 1)[:2], (1, 0))
+
+    def test_vitals_integer_and_type_boundaries(self):
+        for seq, data in enumerate(({"disk": {"used": 2 ** 63}}, {"gpu": {"util_pct": -1}},
+                                    {"temp": {"gpu_c": "private"}}, {"cpu": {"mhz": -1}}), 1):
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError):
+                    hub_store._data("host.vitals", data, "sampler")
+                self.assertEqual(self.ingest(data, seq)[:2], (0, 1))
+        self.assertEqual(self.ingest({"disk": {"used": 2 ** 63 - 1}}, 5)[:2], (1, 0))
+
+    def test_history_http_excludes_vitals_while_snapshot_and_stream_keep_them(self):
+        self.ingest({}, 1, kind="heartbeat")
+        self.ingest(reading(), 2)
+        self.ingest({}, 3, kind="heartbeat")
+        self.assertEqual([e["id"] for e in self.store.stream_events_since(0, 10)], [1, 2, 3])
+        def request(path):
+            handler = live.Handler.__new__(live.Handler)
+            handler.path = path + "?k=invented-key"
+            handler.headers = {"Host": "alpha"}
+            handler.wfile = io.BytesIO()
+            handler.send_error = mock.Mock(side_effect=AssertionError("HTTP error"))
+            handler.send_response = mock.Mock()
+            handler.send_header = mock.Mock()
+            handler.end_headers = mock.Mock()
+            handler.do_GET()
+            handler.send_response.assert_called_once_with(200)
+            return json.loads(handler.wfile.getvalue())
+        puller = type("Puller", (), {"interval": 3, "machines": []})()
+        with mock.patch.dict(live.STATE, hub=(self.store, puller), key="invented-key", hosts={"alpha"}):
+            history = request("/history")
+            snapshot = request("/snapshot")
+        self.assertEqual([e["kind"] for e in history["events"]], ["heartbeat", "heartbeat"])
+        self.assertEqual([e["id"] for e in history["events"]], [1, 3])
+        self.assertEqual(history["next"], 3)
+        self.assertEqual([e["id"] for e in snapshot["hosts"]["alpha"]["vitals"]], [2])
 
     def test_replayed_vitals_sequence_cannot_become_durable_history(self):
         self.ingest(reading())

@@ -106,6 +106,7 @@ class Puller:
         self.machines = list(machines)
         self.runner = runner
         self.tailnet = None
+        self.tailnet_thread = None
         self.interval = interval
         self.clock = time.time if clock is None else clock
         self.last_housekeeping = self.clock()
@@ -205,7 +206,20 @@ class Puller:
             due = [state["next_due"] for state in self.states.values() if not state["in_flight"]]
         return max(0.5, min(due) - now if due else self.interval)
 
+    def _tailnet_worker(self, stop):
+        # Sequential CLI polls have their own timer. Feed.snapshot hands results
+        # to HTTP readers under its lock; collector cadence never waits for CLI.
+        while not stop.is_set():
+            try:
+                self.tailnet.tick(self.clock())
+            except Exception:
+                pass
+            stop.wait(0.5)
+
     def run(self, stop):
+        if self.tailnet is not None and (self.tailnet_thread is None or not self.tailnet_thread.is_alive()):
+            self.tailnet_thread = threading.Thread(target=self._tailnet_worker, args=(stop,), daemon=True)
+            self.tailnet_thread.start()
         while not stop.is_set():
             self.wake.clear()
             now = self.clock()
@@ -213,11 +227,6 @@ class Puller:
                 delay = self.tick(now)
             except Exception:
                 delay = max(0.5, self.interval)
-            if self.tailnet is not None:
-                try:
-                    self.tailnet.tick(now)
-                except Exception:
-                    pass
             if now - self.last_housekeeping >= 600:
                 self.last_housekeeping = now
                 try:

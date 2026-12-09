@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -67,7 +68,7 @@ class TailnetTests(unittest.TestCase):
         value = feed.snapshot()
         self.assertEqual(value["at"], NOW)
         self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (True, True))
-        self.assertEqual(value["health"], ["all good", "health warning", "health warning"])
+        self.assertEqual(value["health"], ["Tailscale health warning"])
         self.assertEqual(value["netcheck"], {"udp": True, "nat": "easy", "relays": [
             {"label": "Relay 1", "ms": 10.0}, {"label": "Relay 2", "ms": 20.0}, {"label": "Relay 3", "ms": 30.0}]})
         rows = value["peers"]
@@ -171,7 +172,7 @@ class TailnetTests(unittest.TestCase):
         feed = self.feed()
         feed.tick(NOW)
         value = feed.snapshot()
-        self.assertEqual(len(value["health"]), 8)
+        self.assertEqual(value["health"], ["Tailscale health warning"])
         self.assertTrue(all(len(item) <= 120 for item in value["health"]))
         self.assertIsNone(value["peers"][0]["version"])
         self.assertEqual(value["peers"][0]["path"], "none")
@@ -213,7 +214,208 @@ class TailnetTests(unittest.TestCase):
         self.status["Health"] = ["a" * 1000]
         feed = self.feed()
         feed.tick(NOW)
-        self.assertEqual(feed.snapshot()["health"], ["health warning"])
+        self.assertEqual(feed.snapshot()["health"], ["Tailscale health warning"])
+
+    def test_health_is_only_owned_constants_and_deduplicated(self):
+        hostile = ["nodekey:" + "a" * 64, "tskey-auth-invented", "/synthetic/home/.ssh/key",
+                   "logged in as person@corp", "cannot reach workstation", "host_.local",
+                   "http://localhost:41641/secret", "[::]:41641", "0x7f000001",
+                   "2001:db8::1", "aa:bb:cc:dd:ee:ff", "203-0-113-1", "é", "bad\ntext",
+                   "x" * 200, "x" * 1000, None, {}, 42]
+        self.status["Health"] = hostile + ["not logged in " + "a" * 140,
+                                           "not logged in é", "not logged in\n", "not logged in\x00"]
+        feed = self.feed()
+        feed.tick(NOW)
+        self.assertEqual(feed.snapshot()["health"], ["Tailscale health warning"])
+        self.status["Health"] = ["not logged in: private", "key expired: private",
+                                 "DERP private trouble", "relay private trouble"] * 4
+        feed.tick(NOW + 5)
+        self.assertEqual(feed.snapshot()["health"], ["Tailscale not logged in",
+            "Tailscale key expired", "Tailscale relay warning"])
+        for health in (None, {}, "warning", []):
+            self.status["Health"] = health
+            feed.tick(feed.due["status"])
+            self.assertEqual(feed.snapshot()["health"], [])
+
+    def test_version_publishes_only_strict_numeric_prefix(self):
+        cases = [("1.2.3-private.example.test", "1.2.3"), ("0.0.0+private", "0.0.0"),
+                 ("1234.1234.1234-suffix", "1234.1234.1234"), ("0001.02.3", "0001.02.3"),
+                 ("12345.1.2", None), ("1.12345.2", None), ("1.2.12345", None),
+                 ("1.2.3.4", None), ("1.2.3private", None), ("1.2.3\n", None),
+                 ("١.2.3", None), (123, None), (None, None)]
+        for version, expected in cases:
+            with self.subTest(version=version):
+                self.status["Peer"]["a"]["Version"] = version
+                feed = self.feed()
+                feed.tick(NOW)
+                self.assertEqual(feed.snapshot()["peers"][0]["version"], expected)
+
+    def test_ping_large_adversarial_line_has_bounded_parse_time(self):
+        self.pong = b"pong from a" + b" via b" * 20000 + b"\n"
+        feed = self.feed()
+        start = time.perf_counter()
+        feed._ping([("lane-1", self.status["Peer"]["a"])], NOW)
+        elapsed = time.perf_counter() - start
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(feed.latencies, {})
+
+    def test_netcheck_large_blank_input_has_bounded_parse_time(self):
+        def runner(argv, **kwargs):
+            if argv[1:] == ["netcheck", "--json"]:
+                raise subprocess.CalledProcessError(1, argv)
+            return b"\n" * 100000
+        start = time.perf_counter()
+        result = self.feed(runner)._netcheck()
+        elapsed = time.perf_counter() - start
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(result, {"udp": None, "nat": "unknown", "relays": []})
+
+    def test_ping_rejects_scoped_and_nonstring_targets_at_both_boundaries(self):
+        for target in ("2001:db8::1%zone", "2001:db8::1%--flag text", 12345, True, None, {}, []):
+            with self.subTest(target=target):
+                calls = []
+                feed = self.feed(lambda argv, **kw: calls.append(argv) or b"")
+                with self.assertRaises(ValueError):
+                    feed._run(["ping", "-c", "1", "--timeout", "2s", target])
+                self.assertEqual(calls, [])
+
+    def test_ping_filters_scoped_and_nonstring_peer_addresses(self):
+        for target in ("2001:db8::1%zone", "2001:db8::1%--flag text", 12345, True, None, {}, []):
+            with self.subTest(target=target):
+                calls = []
+                feed = self.feed(lambda argv, **kw: calls.append(argv) or b"")
+                item = peer("alpha", TailscaleIPs=[target])
+                with mock.patch.object(feed, "_run", side_effect=AssertionError("unsafe target")):
+                    feed._ping([("lane-1", item)], NOW)
+                self.assertEqual(calls, [])
+        for target in ("192.0.2.1", "2001:db8::1"):
+            calls = []
+            feed = self.feed(lambda argv, **kw: calls.append(argv) or b"pong from x via direct in 1ms")
+            feed._ping([("lane-1", peer("alpha", TailscaleIPs=[target]))], NOW)
+            self.assertEqual(calls[0][1:], ["ping", "-c", "1", "--timeout", "2s", target])
+            self.assertEqual(feed.latencies["lane-1"], (NOW, 1.0))
+
+    def test_serve_unknown_keys_and_wrong_types_fail_closed(self):
+        bad = [{"Services": {}}, {"error": "denied"}, {"unknown": False},
+               {"TCP": []}, {"TCP": {"443": {"HTTPS": "yes"}}},
+               {"TCP": {"443": {"HTTPS": True, "unknown": False}}},
+               {"Web": []}, {"Web": {"alpha.example.test:443": {"Handlers": []}}},
+               {"Web": {"alpha.example.test:443": {"unknown": {}}}},
+               {"AllowFunnel": []}, {"AllowFunnel": {"alpha": 0}},
+               {"Foreground": {"task": {"Services": {}}}}]
+        for config in bad:
+            with self.subTest(config=config):
+                self.serve = config
+                feed = self.feed()
+                feed.tick(NOW)
+                self.assertEqual((feed.snapshot()["funnel_off"], feed.snapshot()["serve_tailnet_only"]),
+                                 (False, False))
+        for config in ({}, {"TCP": {"443": {"HTTPS": True}}, "AllowFunnel": {"alpha": False}},
+                       {"Foreground": {"task": {"AllowFunnel": {}}}}):
+            self.serve = config
+            feed = self.feed()
+            feed.tick(NOW)
+            self.assertEqual((feed.snapshot()["funnel_off"], feed.snapshot()["serve_tailnet_only"]),
+                             (True, True))
+
+    def test_serve_failure_after_success_clears_both_flags(self):
+        feed = self.feed()
+        feed.tick(NOW)
+        self.assertTrue(feed.snapshot()["funnel_off"])
+        def runner(argv, **kwargs):
+            if argv[1] == "serve":
+                raise subprocess.TimeoutExpired(argv, 5)
+            return self.runner(argv, **kwargs)
+        feed.runner = runner
+        feed.tick(NOW + 60)
+        self.assertEqual((feed.snapshot()["funnel_off"], feed.snapshot()["serve_tailnet_only"]),
+                         (False, False))
+
+    def test_relay_cache_is_bounded_expires_and_keeps_active_labels_stable(self):
+        self.netcheck["DERPLatency"] = {}
+        self.status["Peer"] = {"a": peer("alpha", CurAddr="", Relay="steady"),
+                               "b": peer("beta", CurAddr="", Relay="rotating-0")}
+        feed = self.feed()
+        feed.tick(NOW)
+        stable = feed.snapshot()["peers"][0]["relay"]
+        for index in range(1, 501):
+            self.status["Peer"]["b"]["Relay"] = "rotating-" + str(index)
+            feed.tick(NOW + 5 * index)
+            self.assertEqual(feed.snapshot()["peers"][0]["relay"], stable)
+            self.assertIsNotNone(feed.snapshot()["peers"][1]["relay"])
+            self.assertLessEqual(len(feed.labels), 128)
+            self.assertEqual(len(set(feed.labels.values())), len(feed.labels))
+        self.status["Peer"] = {}
+        feed.tick(NOW + 4000)
+        self.assertEqual(feed.labels, {})
+        self.status["Peer"] = {"a": peer("alpha", Relay="temporary")}
+        feed.tick(NOW + 4010)
+        feed.runner = mock.Mock(side_effect=FileNotFoundError())
+        feed.tick(NOW + 5000)
+        self.assertEqual(feed.labels, {})
+
+    def test_one_peer_cannot_claim_two_configured_machines(self):
+        self.status["Peer"] = {"a": peer("alpha", DNSName="beta.example.test.")}
+        feed = self.feed()
+        feed.tick(NOW)
+        self.assertEqual(feed.snapshot()["peers"], [])
+        self.assertFalse(any(argv[1] == "ping" for argv, _, _ in self.calls))
+
+    def test_valid_json_over_byte_limit_never_reaches_parser(self):
+        raw = b'{"Peer":{}}' + b" " * (4 * 1024 * 1024)
+        feed = self.feed(mock.Mock(return_value=raw))
+        with self.assertRaises(ValueError):
+            feed._run(["status", "--json"])
+        feed.tick(NOW)
+        self.assertIsNone(feed.snapshot())
+
+    def test_runner_rejects_unapproved_commands_before_invocation(self):
+        calls = []
+        feed = self.feed(lambda argv, **kw: calls.append(argv) or b"{}")
+        for args in (["up"], ["serve", "--bg"], ["funnel", "status"],
+                     ["status"], ["netcheck", "--json", "extra"],
+                     ["ping", "-c", "2", "--timeout", "2s", "192.0.2.1"],
+                     ["ping", "-c", "1", "--timeout", "2s", "192.0.2.1", "extra"]):
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    feed._run(args)
+                self.assertEqual(calls, [])
+
+    def test_every_runner_invocation_has_fixed_deadline_and_byte_limit(self):
+        feed = self.feed()
+        feed.tick(NOW)
+        self.assertEqual([(argv[1], timeout, limit) for argv, timeout, limit in self.calls],
+                         [("status", 5, 4194304), ("netcheck", 5, 4194304),
+                          ("serve", 5, 4194304), ("ping", 3, 4194304)])
+
+    def test_new_netcheck_labels_cannot_evict_labels_still_in_use(self):
+        machines = [{"id": "m-" + str(i), "host": "h-" + str(i)} for i in range(127)]
+        self.status["Peer"] = {str(i): peer("h-" + str(i), Relay="r-" + str(i), CurAddr="")
+                               for i in range(127)}
+        self.netcheck["DERPLatency"] = {}
+        feed = self.module.Feed(machines, self.runner)
+        feed.tick(NOW)
+        before = [p["relay"] for p in feed.snapshot()["peers"]]
+        self.netcheck["DERPLatency"] = {"new-a": 1000000, "new-b": 2000000, "new-c": 3000000}
+        feed.tick(NOW + 300)
+        value = feed.snapshot()
+        self.assertEqual([p["relay"] for p in value["peers"]], before)
+        self.assertEqual(len(value["netcheck"]["relays"]), 1)
+        self.assertNotIn(value["netcheck"]["relays"][0]["label"], before)
+        self.assertLessEqual(len(feed.labels), 128)
+
+    def test_command_text_overlong_lines_are_ignored_before_token_parsing(self):
+        self.pong = b"pong from x via " + b"a" * 3000 + b" in 1ms"
+        feed = self.feed()
+        feed._ping([("lane-1", self.status["Peer"]["a"])], NOW)
+        self.assertEqual(feed.latencies, {})
+        def runner(argv, **kwargs):
+            if argv[1:] == ["netcheck", "--json"]:
+                raise subprocess.CalledProcessError(1, argv)
+            return (b" * UDP:" + b" " * 3000 + b"true\n- region-a:" + b" " * 3000 +
+                    b"1ms\n * MappingVariesByDestIP: false\n- region-b: 2ms\n")
+        self.assertEqual(self.feed(runner)._netcheck(), {"udp": None, "nat": "easy",
+            "relays": [{"label": "Relay 1", "ms": 2.0}]})
 
     def test_sources_parse_with_python39_grammar(self):
         for name in ("tailnet.py", "hub_store.py", "hub_pull.py", "live.py"):

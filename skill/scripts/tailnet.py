@@ -1,6 +1,7 @@
 """Bounded, address-free tailnet telemetry; commands run only on explicit ticks."""
 import copy
 import ipaddress
+import heapq
 import json
 import math
 import re
@@ -8,9 +9,11 @@ import subprocess
 import threading
 
 import presence
-from lab_address import _address_free
 
 MAX_BYTES = 4 * 1024 * 1024
+MAX_LINE = 2048
+MAX_LABELS = 128
+LABEL_AGE = 600
 
 
 def _number(value):
@@ -20,18 +23,64 @@ def _number(value):
         return False
 
 
+def _milliseconds(text):
+    # Fixed-token decimal grammar, bounded by the caller's per-line cap.
+    if not text.endswith("ms"):
+        return None
+    parts = text[:-2].split(".")
+    if len(parts) > 2 or not all(part and part.isascii() and part.isdigit() for part in parts):
+        return None
+    value = float(text[:-2])
+    return value if _number(value) else None
+
+
+def _ping_address(value):
+    if not isinstance(value, str) or "%" in value:
+        raise ValueError("invalid ping target")
+    address = ipaddress.ip_address(value)
+    if getattr(address, "scope_id", None) is not None:
+        raise ValueError("invalid ping target")
+
+
 def _counter(value):
     return value if type(value) is int and 0 <= value < 2 ** 63 else None
 
 
+def _serve_fields(value, fields):
+    return (isinstance(value, dict) and not set(value) - set(fields)
+            and all(type(item) is fields[key] for key, item in value.items()))
+
+
 def _funnel_off(config, depth=0):
-    if not isinstance(config, dict) or depth > 8:
+    # Recognise only this schema. A future CLI field requires a fresh audit;
+    # in particular Services must never silently bypass the Funnel check.
+    if (not isinstance(config, dict) or depth > 8
+            or set(config) - {"TCP", "Web", "AllowFunnel", "Foreground"}):
         return False
+    for key in config:
+        if not isinstance(config[key], dict):
+            return False
+    tcp = config.get("TCP", {})
+    for port, handler in tcp.items():
+        if (not isinstance(port, str) or not port.isascii() or not port.isdigit()
+                or len(port) > 5 or not 1 <= int(port) <= 65535
+                or not _serve_fields(handler, {"HTTPS": bool, "HTTP": bool,
+                                               "TCPForward": str, "TerminateTLS": str})):
+            return False
+    for endpoint, web in config.get("Web", {}).items():
+        if (not isinstance(endpoint, str) or not isinstance(web, dict)
+                or set(web) != {"Handlers"} or not isinstance(web["Handlers"], dict)):
+            return False
+        for path, handler in web["Handlers"].items():
+            if (not isinstance(path, str) or not _serve_fields(handler,
+                    {"Proxy": str, "Path": str, "Text": str})):
+                return False
     flags = config.get("AllowFunnel", {})
     foreground = config.get("Foreground", {})
-    return (isinstance(flags, dict) and all(type(v) is bool and not v for v in flags.values())
-            and isinstance(foreground, dict)
-            and all(_funnel_off(child, depth + 1) for child in foreground.values()))
+    return (all(isinstance(key, str) and type(value) is bool and not value
+                for key, value in flags.items())
+            and all(isinstance(key, str) and _funnel_off(child, depth + 1)
+                    for key, child in foreground.items()))
 
 
 def _names(machine):
@@ -56,6 +105,9 @@ class Feed:
         self.binary = None
         self.due = {"status": 0, "netcheck": 0, "ping": 0, "serve": 0}
         self.labels = {}
+        self.label_seen = {}
+        self.label_active = set()
+        self.label_now = 0
         self.counters = {}
         self.latencies = {}
         self.next_peer = 0
@@ -73,7 +125,7 @@ class Feed:
                         ["serve", "status", "--json"]):
             if args[:5] != ["ping", "-c", "1", "--timeout", "2s"] or len(args) != 6:
                 raise ValueError("unapproved tailnet command")
-            ipaddress.ip_address(args[5])
+            _ping_address(args[5])
         binaries = (self.binary,) if self.binary else presence.BINARIES
         for binary in binaries:
             try:
@@ -97,11 +149,33 @@ class Feed:
             raise ValueError("tailnet object required")
         return value
 
+    def _prune_labels(self, now, matches):
+        self.label_now = now
+        published = {item["label"] for item in self.netcheck["relays"]}
+        self.label_active = {peer.get("Relay") for _, peer in matches
+                             if isinstance(peer.get("Relay"), str)}
+        self.label_active.update(region for region, label in self.labels.items() if label in published)
+        for region in list(self.labels):
+            if region not in self.label_active and now - self.label_seen[region] >= LABEL_AGE:
+                del self.labels[region]
+                del self.label_seen[region]
+
     def _label(self, region):
         if not isinstance(region, str) or not region or len(region) > 128:
             return None
         if region not in self.labels:
-            self.labels[region] = "Relay " + str(len(self.labels) + 1)
+            if len(self.labels) >= MAX_LABELS:
+                unused = [key for key in self.labels if key not in self.label_active]
+                if not unused:
+                    return None
+                oldest = min(unused, key=self.label_seen.get)
+                del self.labels[oldest]
+                del self.label_seen[oldest]
+            used = set(self.labels.values())
+            self.labels[region] = next("Relay " + str(index) for index in range(1, MAX_LABELS + 1)
+                                       if "Relay " + str(index) not in used)
+        self.label_seen[region] = self.label_now
+        self.label_active.add(region)
         return self.labels[region]
 
     def _netcheck(self):
@@ -115,17 +189,32 @@ class Feed:
                          and _number(ms)] if isinstance(latencies, dict) else []
         except subprocess.CalledProcessError:
             text = self._run(["netcheck"]).decode("utf-8", errors="replace")
-            udp_match = re.search(r"\bUDP:\s*(true|false)\b", text)
-            mapping_match = re.search(r"\bMappingVariesByDestIP:\s*(true|false)\b", text)
-            udp = udp_match[1] == "true" if udp_match else None
-            mapping = mapping_match[1] == "true" if mapping_match else None
-            latencies = [(name, float(ms)) for name, ms in re.findall(
-                r"(?m)^\s*-\s*([A-Za-z0-9-]{1,128}):\s*([0-9]+(?:\.[0-9]+)?)ms\b", text)]
+            udp = mapping = None
+            latencies = []
+            for line in text.splitlines():
+                if len(line) > MAX_LINE:
+                    continue
+                line = line.strip().lstrip("*").strip()
+                key, separator, value = line.partition(":")
+                value = value.strip()
+                if separator and key in ("UDP", "MappingVariesByDestIP") and value in ("true", "false"):
+                    if key == "UDP":
+                        udp = value == "true"
+                    else:
+                        mapping = value == "true"
+                if not line.startswith("-") or not separator:
+                    continue
+                name = key[1:].strip()
+                tokens = value.split()
+                ms = _milliseconds(tokens[0]) if tokens else None
+                if re.fullmatch(r"[A-Za-z0-9-]{1,128}", name) and ms is not None:
+                    latencies.append((name, ms))
         result["udp"] = udp if type(udp) is bool else None
         result["nat"] = ("hard" if mapping else "easy") if type(mapping) is bool else "unknown"
-        result["relays"] = [{"label": self._label(name), "ms": ms}
-                            for name, ms in sorted(latencies, key=lambda row: row[1])[:3]
-                            if _number(ms)]
+        for name, ms in heapq.nsmallest(3, latencies, key=lambda row: row[1]):
+            label = self._label(name)
+            if label is not None and _number(ms):
+                result["relays"].append({"label": label, "ms": ms})
         return result
 
     def _matches(self, status):
@@ -160,19 +249,21 @@ class Feed:
         addresses = peer.get("TailscaleIPs")
         for address in addresses if isinstance(addresses, list) else []:
             try:
-                if not isinstance(address, str):
-                    continue
-                ipaddress.ip_address(address)
+                _ping_address(address)
             except ValueError:
                 continue
             self.latencies.pop(machine, None)
             raw = self._run(["ping", "-c", "1", "--timeout", "2s", address], timeout=3)
             for line in reversed(raw.decode("utf-8", errors="replace").splitlines()):
-                match = re.fullmatch(r"pong from .+ via (.+) in ([0-9]+(?:\.[0-9]+)?)ms", line)
-                if match:
-                    ms = float(match[2])
-                    if _number(ms):
-                        self.latencies[machine] = (now, ms)
+                if len(line) > MAX_LINE or not line.startswith("pong from "):
+                    continue
+                path, separator, duration = line.rpartition(" in ")
+                source, via, route = path.partition(" via ")
+                if not separator or not via or not source[10:] or not route:
+                    continue
+                ms = _milliseconds(duration)
+                if ms is not None:
+                    self.latencies[machine] = (now, ms)
                     return
             return
 
@@ -193,9 +284,8 @@ class Feed:
                 return int((value - previous[index]) / (now - previous[0]))
             expiry = presence.last_seen(peer.get("KeyExpiry"), now + 36500 * 86400)
             version = peer.get("Version")
-            if (not isinstance(version, str) or len(version) > 16 or
-                    re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?", version) is None
-                    or not _address_free(version)):
+            version = version.split("-", 1)[0].split("+", 1)[0] if isinstance(version, str) else None
+            if version is None or re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", version) is None:
                 version = None
             latency = self.latencies.get(machine)
             rows.append({"machine": machine, "online": online,
@@ -207,19 +297,32 @@ class Feed:
                 "version": version})
         self.counters = counters
         health = status.get("Health")
-        health = health[:8] if isinstance(health, list) else []
-        health = [text if isinstance(text, str) and len(text) <= 120 and text.isascii() and
-                  all(c.isprintable() for c in text) and _address_free(text) and
-                  not re.search(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", text) else "health warning"
-                  for text in health]
+        # Only code-owned constants leave this boundary, never CLI text.
+        warnings = []
+        for text in health if isinstance(health, list) else []:
+            label = "Tailscale health warning"
+            if isinstance(text, str) and len(text) <= 120 and text.isascii() and text.isprintable():
+                lowered = text.lower()
+                for literal, constant in (("not logged in", "Tailscale not logged in"),
+                        ("key expired", "Tailscale key expired"),
+                        ("derp", "Tailscale relay warning"), ("relay", "Tailscale relay warning")):
+                    if literal in lowered:
+                        label = constant
+                        break
+            if label not in warnings:
+                warnings.append(label)
+            if len(warnings) == 8:
+                break
+        health = warnings
         return {"at": now, "funnel_off": self.funnel_off, "serve_tailnet_only": self.serve_only,
                 "health": health, "netcheck": copy.deepcopy(self.netcheck), "peers": rows}
 
     def tick(self, now):
-        """One bounded, sequential poll from the hub loop; independent due times."""
+        """One bounded, sequential poll on the dedicated timer thread."""
         if now < self.due["status"]:
             return
         self.due["status"] = now + 5
+        self.label_now = now
         try:
             status = self._json(["status", "--json"])
             matches = self._matches(status)
@@ -228,7 +331,10 @@ class Feed:
                 self.value = None
             self.counters = {}
             self.latencies = {}
+            self.netcheck = {"udp": None, "nat": "unknown", "relays": []}
+            self._prune_labels(now, [])
             return
+        self._prune_labels(now, matches)
         if now >= self.due["netcheck"]:
             self.due["netcheck"] = now + 300
             try:
@@ -250,5 +356,6 @@ class Feed:
             except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
                 pass
         value = self._build(status, matches, now)
+        self._prune_labels(now, matches)
         with self.lock:
             self.value = value

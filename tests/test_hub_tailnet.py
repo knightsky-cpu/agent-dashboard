@@ -34,23 +34,73 @@ class HubTailnetTests(unittest.TestCase):
         self.assertIsNone(puller.tailnet.snapshot())
         self.assertEqual(puller.tailnet.machines, [("lane-1", {"alpha", "lane-1"})])
 
-    def test_existing_loop_ticks_tailnet_beside_collector_and_survives_poll_failure(self):
-        store = hub_store.Store(self.temp / "state" / "hub.sqlite")
-        self.addCleanup(store.db.close)
-        puller = hub_pull.Puller(store, [], mock.Mock(), clock=lambda: 1000)
+    def test_tailnet_timer_survives_poll_failure_and_publishes_next_reading(self):
+        puller = hub_pull.Puller(mock.Mock(), [], mock.Mock(), clock=lambda: 1000)
         feed = tailnet.Feed([], runner=mock.Mock(return_value=b'{"Peer":{}}'))
         puller.tailnet = feed
         stop = threading.Event()
-        def wake(delay):
-            stop.set()
-        with mock.patch.object(puller.wake, "wait", side_effect=wake):
-            puller.run(stop)
+        original = feed.tick
+        ticks, waits = [], []
+        def tick(now):
+            ticks.append(now)
+            if len(ticks) == 1:
+                raise ValueError("invented failure")
+            original(now)
+        def wait(delay):
+            waits.append(delay)
+            if len(waits) == 2:
+                stop.set()
+        with mock.patch.object(feed, "tick", side_effect=tick):
+            with mock.patch.object(stop, "wait", side_effect=wait):
+                puller._tailnet_worker(stop)
+        self.assertEqual(ticks, [1000, 1000])
+        self.assertEqual(waits, [0.5, 0.5])
         self.assertIsNotNone(feed.snapshot())
-        stop.clear()
-        with mock.patch.object(feed, "tick", side_effect=ValueError("private detail")):
-            with mock.patch.object(puller.wake, "wait", side_effect=wake):
+
+    def test_blocked_tailnet_reader_does_not_stall_collector_loop_or_stop(self):
+        store = hub_store.Store(self.temp / "state" / "hub.sqlite")
+        self.addCleanup(store.db.close)
+        entered, release, done = threading.Event(), threading.Event(), threading.Event()
+        def slow_reader(argv, **kwargs):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("invented slow reader")
+            return b'{"Peer":{}}'
+        puller = hub_pull.Puller(store, [], mock.Mock(), clock=lambda: 1000)
+        feed = tailnet.Feed([], slow_reader)
+        puller.tailnet = feed
+        stop = threading.Event()
+        iterations = []
+        def schedule(now):
+            iterations.append(now)
+            return 0.5
+        def wake(delay):
+            entered.wait(1)
+            if len(iterations) >= 2:
+                stop.set()
+        def run():
+            try:
                 puller.run(stop)
-        self.assertTrue(stop.is_set())
+            finally:
+                done.set()
+        thread = threading.Thread(target=run)
+        try:
+            with mock.patch.object(puller, "tick", side_effect=schedule):
+                with mock.patch.object(puller.wake, "wait", side_effect=wake):
+                    thread.start()
+                    self.assertTrue(entered.wait(1))
+                    self.assertTrue(done.wait(1), "tailnet blocked the collector scheduling loop")
+                    self.assertGreaterEqual(len(iterations), 2)
+                    self.assertIsNone(feed.snapshot())
+        finally:
+            stop.set()
+            release.set()
+            thread.join(3)
+            worker = getattr(puller, "tailnet_thread", None)
+            if worker is not None:
+                worker.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertIsNotNone(feed.snapshot())
 
     def test_refresh_publishes_cached_tailnet_preserves_config_and_never_runs_cli(self):
         feed = tailnet.Feed([], runner=mock.Mock(return_value=b'{"Peer":{}}'))

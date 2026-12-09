@@ -226,7 +226,15 @@ def _worktree_links(data):
 
 def _vitals_data(data):
     """Reject a malformed reading atomically; never carry arbitrary text."""
-    nonnegative = lambda value: _number(value) and value >= 0
+    # Deliberately generous physical/resource ceilings: absolute zero to
+    # 10,000 C, 1 GW power, a full day of gateway latency, and one million
+    # runnable tasks. These are validation limits, never substituted readings.
+    def bounded(low, high):
+        return lambda value: _number(value) and low <= value <= high
+    temperature = bounded(-273.15, 10000)
+    watts = bounded(0, 1000000000)
+    latency = bounded(0, 86400000)
+    load = bounded(0, 1000000)
     integer = lambda value: _integer(value) and 0 <= value < 2 ** 63
     pct = lambda value: _number(value) and 0 <= value <= 100
     def array(check, cap, exact=False):
@@ -239,13 +247,13 @@ def _vitals_data(data):
                 "swap_used": integer, "swap_total": integer},
         "disk": {key: integer for key in ("used", "total", "read_bps", "write_bps")},
         "net": {"rx_bps": integer, "tx_bps": integer},
-        "temp": {"cpu_c": _number, "gpu_c": _number, "fans_rpm": array(integer, 8)},
+        "temp": {"cpu_c": temperature, "gpu_c": temperature, "fans_rpm": array(integer, 8)},
         "gpu": {"kind": lambda v: v in ("nvidia", "amd", "none"),
                 "util_pct": lambda v: _integer(v) and 0 <= v <= 100,
                 "vram_used": integer, "vram_total": integer},
-        "power": {"w": nonnegative, "source": lambda v: v in ("gpu", "package", "battery")},
+        "power": {"w": watts, "source": lambda v: v in ("gpu", "package", "battery")},
         "battery": {"pct": pct, "charging": lambda v: type(v) is bool},
-        "gw_ms": nonnegative, "uptime_s": integer, "load": array(nonnegative, 3, exact=True)}
+        "gw_ms": latency, "uptime_s": integer, "load": array(load, 3, exact=True)}
     def check(value, fields):
         if not isinstance(value, dict) or set(value) - set(fields):
             raise ValueError("invalid vitals fields")
@@ -621,6 +629,9 @@ class Store:
                                 {"from_seq": since + 1, "to_seq": header["first_seq"] - 1}, now)
                 cursor = max(cursor, header["first_seq"] - 1)
 
+            # Keep the epoch cursor monotonic without rejecting older history.
+            prior_seq = 0 if changed else host["last_seq"]
+            cursor = max(cursor, prior_seq)
             inserted = 0
             for body, serialized, sample in prepared:
                 seq = body["host_seq"]
@@ -628,7 +639,7 @@ class Store:
                 if any(event["host_seq"] == seq for event in self.vitals.get(host_id, ())):
                     continue
                 if body["kind"] == "host.vitals":
-                    if seq <= (0 if changed else host["last_seq"]):
+                    if seq <= prior_seq:
                         continue
                     if self.db.execute("SELECT 1 FROM events WHERE host_id=? AND epoch=? AND host_seq=?",
                                        (host_id, body["epoch"], seq)).fetchone():
@@ -785,6 +796,14 @@ class Store:
 
     def prune(self, now):
         with self.lock, self.db:
+            # Match the 30-day non-sample history retention. Removed hosts and
+            # hosts stale beyond that age no longer own ephemeral sensor rings.
+            retained = {row["host_id"] for row in self.db.execute(
+                "SELECT host_id FROM hosts WHERE COALESCE(last_ok, stale_since) >= ?",
+                (now - 30 * 86400,))}
+            for host_id in list(self.vitals):
+                if host_id not in retained:
+                    del self.vitals[host_id]
             self.db.execute("DELETE FROM events WHERE kind = 'host.sample' AND ts_ingest < ?",
                             (now - 86400,))
             self.db.execute("DELETE FROM events WHERE kind != 'host.sample' AND ts_ingest < ?",
