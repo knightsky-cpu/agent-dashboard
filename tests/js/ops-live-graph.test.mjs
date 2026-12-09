@@ -139,3 +139,13 @@ test('LG1 an unrelated replacement cannot inherit idle grace through a reused ex
   s.machines[0].agents = [record('lane-2', 'idle', { id: 'same-id' })];
   assert.equal(live(s, NOW + 2000, first.selection).agents.length, 0);
 });
+
+test('LG1b Holo carries selector activity separately from status and fade phase', () => {
+  const s = state([record('lab', 'idle')], [proc('lab', 42, 'idle')]); event(s);
+  const first = live(s);
+  const scene = layoutHolo(s, NOW, null, { selection: first.selection });
+  assert.equal(scene.nodes[0].active, true, 'recent event makes an idle-status node twinkle');
+  const next = live(s, NOW + 60000, first.selection);
+  assert.equal(layoutHolo(s, NOW + 60000, scene, { selection: next.selection }).nodes[0].active, false,
+    'retained idle grace is drawn without twinkling');
+});

@@ -237,7 +237,7 @@ export function layoutHolo(state, now, previous = null, { resetEvidence = false,
       for (const agent of agents) {
         if (!agent || typeof agent !== 'object') continue;
         const node = nodeOf(agent, cluster, inferred);
-        if (selection) Object.assign(node, { phase: agent.phase, opacity: agent.opacity });
+        if (selection) Object.assign(node, { active: agent.active, phase: agent.phase, opacity: agent.opacity });
         if (own(byId, node.id)) continue; // first occurrence wins, like allocRing
         nodes.push(node); byId[node.id] = node;
       }

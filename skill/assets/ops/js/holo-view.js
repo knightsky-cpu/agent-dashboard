@@ -19,6 +19,19 @@ const refOf = n => ({ type: n.provenance === 'inferred' ? 'unrecorded' : 'agent'
 const controls = [['left', 'Orbit left', '←'], ['right', 'Orbit right', '→'], ['up', 'Orbit up', '↑'],
   ['down', 'Orbit down', '↓'], ['in', 'Zoom in', '+'], ['out', 'Zoom out', '−'], ['reset', 'Reset view', 'Reset view']];
 
+// Canvas-only light: identity and the page clock own its phase, never a render
+// or a placement slot. The secondary wave softens the regular breathing rhythm.
+export function haloFor(node, at, reduced = false) {
+  if (!node.active) return { radius: 1.55, alpha: .26 };
+  let hash = 2166136261;
+  for (const c of node.id) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+  const period = 1800 + (hash >>> 0) % 1201;
+  const phase = (Math.imul(hash ^ (hash >>> 16), 2246822519) >>> 0) / 4294967296 * TAU;
+  const angle = at / period * TAU + phase;
+  const wave = reduced ? .5 : .5 + .38 * Math.sin(angle) + .12 * Math.sin(angle * 1.73 + phase);
+  return { radius: 1.55 + .4 * wave, alpha: .45 + .35 * wave };
+}
+
 // CPU footprints are fitted once in world space by layoutHolo; perspective alone
 // changes their screen size. Never recompute a fit from camera-dependent gaps.
 export function projectNodes(scene, cam, viewport) {
@@ -347,14 +360,15 @@ export function mount(el, ctx) {
       const breathe = n.status === 'busy' && !m.stale && !rm() ? .5 + .5 * Math.sin(t / 950 + n.slot) : .5;
       paint.lineWidth = 1; paint.shadowColor = col;
       paint.shadowBlur = 0;
-      if (!m.stale && !inferred && n.status !== 'off') {
+      if (!m.stale && (n.active !== undefined || (!inferred && n.status !== 'off'))) {
         // Soft light can overlap; the CPU-encoded solid footprint never breathes.
+        const halo = n.active !== undefined ? haloFor(n, t, rm()) : null;
         const lightRadius = Math.max(2.5, n.size * p.scale);
-        const glow = lightRadius * (n.status === 'busy' ? 5.4 + 1.6 * breathe : n.status === 'idle' ? 3.6 : 4.6);
+        const glow = halo ? p.radius * halo.radius : lightRadius * (n.status === 'busy' ? 5.4 + 1.6 * breathe : n.status === 'idle' ? 3.6 : 4.6);
         const gradient = paint.createRadialGradient(p.x, p.y, 0, p.x, p.y, glow);
         const rgb = col.length === 4 ? '#' + [...col.slice(1)].map(c => c + c).join('') : col;
         gradient.addColorStop(0, rgb + 'c0'); gradient.addColorStop(.2, rgb + '60'); gradient.addColorStop(1, rgb + '00');
-        paint.fillStyle = gradient; paint.globalAlpha = (rm() ? 1 : n.opacity ?? 1) * fog * (n.status === 'busy' ? .55 + .35 * breathe : n.status === 'idle' ? .26 : .65);
+        paint.fillStyle = gradient; paint.globalAlpha = (rm() ? 1 : n.opacity ?? 1) * fog * (halo ? halo.alpha : n.status === 'busy' ? .55 + .35 * breathe : n.status === 'idle' ? .26 : .65);
         paint.fillRect(p.x - glow, p.y - glow, glow * 2, glow * 2);
       }
       paint.setLineDash(inferred ? [3, 3] : []);
@@ -408,7 +422,7 @@ export function mount(el, ctx) {
     if (!width || !height) return false;
     return drawWanted || labelsSettling() || !!flight || Math.abs(velocity.azimuth || 0) + Math.abs(velocity.elevation || 0) > 1e-7 || effects.length
       || (mem.auto && !touched && mem.scene?.clusters.some(m => !m.stale))
-      || mem.scene?.nodes.some(n => n.status === 'busy' && !mem.scene.byMachine[n.machine].stale);
+      || mem.scene?.nodes.some(n => (n.active ?? (n.status === 'busy')) && !mem.scene.byMachine[n.machine].stale);
   }
   function frame(at) {
     raf = 0;

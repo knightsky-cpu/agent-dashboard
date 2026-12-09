@@ -2810,3 +2810,114 @@ for (const [width, height] of [[382,562], [669,951], [786,669], [951,669], [1440
       const vars = { visibleHeight: height, layoutHeight: height + 100, '--hv-scene-top': sceneTop + 'px', 'safe-area-inset-bottom': safe + 'px' };
       assert.equal(style['max-height'] ? hp2Length(style['max-height'], vars) : Infinity, cap);
     });
+
+// LG1b observes canvas-owned values directly: no halo attribute is stored in
+// patchHTML markup. Refresh tests gate the next paint, as the PG4c regression does.
+function haloPaints(x) {
+  const paint = x.q('canvas').getContext('2d');
+  paint.createRadialGradient = (...args) => ({ args, addColorStop() {} });
+  return () => x.draws.filter(d => d.op === 'fillRect' && d.fill?.args).map(d => ({
+    radius: d.fill.args[5], alpha: d.alpha, x: d.fill.args[0], y: d.fill.args[1],
+  }));
+}
+
+test('LG1b id-derived halo rhythm is stable, bounded, gentle and independent per node', () => {
+  assert.equal(typeof holo.haloFor, 'function');
+  const node = { id: 'lane-1', active: true };
+  const first = holo.haloFor(node, NOW);
+  assert.deepEqual(holo.haloFor({ ...node }, NOW), first);
+  const other = holo.haloFor({ ...node, id: 'lane-2' }, NOW);
+  assert.notDeepEqual(other, first, 'ids supply independent phase and rhythm');
+  let prior = first, peaks = 0, rising = false;
+  for (let dt = 20; dt <= 30000; dt += 20) {
+    const h = holo.haloFor(node, NOW + dt);
+    assert.ok(h.radius >= 1.5 && h.radius <= 2, 'halo stays within twice the solid radius');
+    assert.ok(h.alpha >= .4 && h.alpha <= .85, 'light never disappears or flashes');
+    assert.ok(Math.abs(h.alpha - prior.alpha) < .025, 'brightness changes softly');
+    if (rising && h.alpha < prior.alpha) peaks++;
+    rising = h.alpha > prior.alpha; prior = h;
+  }
+  assert.ok(peaks >= 10 && peaks <= 20, 'roughly 1.5–3 second rhythm');
+  for (const active of [false, true]) {
+    const n = { ...node, active };
+    if (!active) assert.deepEqual(holo.haloFor(n, NOW), holo.haloFor(n, NOW + 700), 'idle halo is steady');
+    assert.deepEqual(holo.haloFor(n, NOW, true), holo.haloFor(n, NOW + 700, true), 'reduced-motion halo is steady');
+  }
+});
+
+for (const status of ['busy', 'wait', 'review', 'event', 'inferred'])
+  test(`LG1b mounted live ${status} halo twinkles locally without changing its CPU core`, t => {
+    const x = setup({ docked: true, initialRender: false }); t.after(() => x.handle.destroy());
+    const a = x.s.machines[0].agents[0]; a.status = status;
+    x.s.machines[0].agents = [a]; x.s.machines[0].unrecorded = [];
+    if (status === 'event') { a.status = 'idle'; seenEvent(x.s); }
+    if (status === 'inferred') {
+      x.s.machines[0].agents = [];
+      x.s.hosts.alpha = { sample: { procs: [{ label: 'lane-inferred', tool: 'codex', act: 'busy', pids: [42], cpu: 4 }] } };
+    }
+    x.render(); const halos = haloPaints(x);
+    click(x, '[data-action="auto"]');
+    x.tick(1200); x.render(); x.tick(20); x.draws.length = 0; x.tick(20);
+    const first = halos(); assert.equal(first.length, 1, 'each active node has a halo, including inferred and event-only nodes');
+    const core = x.draws.filter(d => d.op === 'arc').at(-1).args[2];
+    assert.ok(first[0].radius <= core * 2 && first[0].radius > core, 'halo uses the fitted solid radius');
+    x.draws.length = 0; x.tick(300);
+    assert.notEqual(halos()[0]?.alpha, first[0].alpha, 'the active halo breathes');
+    if (status !== 'event') assert.equal(x.draws.filter(d => d.op === 'arc').at(-1).args[2], core, 'CPU footprint stays fixed');
+    // Event age still moves its node in depth; that existing perspective change
+    // can resize the projected core even with the camera stationary.
+  });
+
+test('LG1b idle halo is steady, follows the LG1 fade, and stops requesting frames', t => {
+  const x = setup({ docked: true, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents = [x.s.machines[0].agents[0]]; x.s.machines[0].unrecorded = [];
+  x.render(); const halos = haloPaints(x); click(x, '[data-action="auto"]');
+  x.tick(1200); x.render(); x.tick(20);
+  x.s.machines[0].agents[0].status = 'idle'; x.render(); x.tick(20);
+  assert.equal(x.queue.size, 0, 'idle node does not sustain the painter loop');
+  x.draws.length = 0; x.tick(1000);
+  assert.equal(x.draws.length, 0, 'no frame repaint while no node twinkles or fades');
+  x.render(); x.tick(20); const steady = halos().at(-1);
+  x.tick(58960); x.tick(500); x.draws.length = 0; x.render(); x.tick(20);
+  const leaving = halos().at(-1);
+  assert.ok(leaving && leaving.alpha > 0 && leaving.alpha < steady.alpha * .6, 'halo fades out with the retained node');
+  x.tick(500); x.draws.length = 0; x.tick(1000);
+  assert.equal(halos().length, 0); assert.equal(x.queue.size, 0);
+});
+
+test('LG1b entering halo follows LG1 opacity and reduced motion keeps a steady light', t => {
+  const x = setup({ docked: true, initialRender: false, reduced: true }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents = [x.s.machines[0].agents[0]]; x.s.machines[0].unrecorded = [];
+  const halos = haloPaints(x); x.render(); const first = halos().at(-1);
+  assert.ok(first && first.alpha > 0, 'reduced motion keeps a steady visible halo');
+  x.draws.length = 0; x.tick(1700); x.render(); assert.deepEqual(halos().at(-1), first);
+  assert.equal(x.queue.size, 0);
+  x.rm = false; x.s.machines[0].agents.push({ id: 'new-node', name: 'lane-new', kind: 'build', status: 'busy' });
+  x.draws.length = 0; x.render(); x.tick(20);
+  assert.ok(halos().some(h => h.alpha < .05), 'new node halo starts at its fade opacity');
+});
+
+for (const dirty of ['machines', 'hosts', 'ui']) test(`LG1b ${dirty} refresh between paints preserves twinkle phase and canvas identity`, t => {
+  const run = refresh => {
+    const x = setup({ docked: true, initialRender: false });
+    try {
+      x.s.machines[0].agents = [x.s.machines[0].agents[0]]; x.s.machines[0].unrecorded = [];
+      x.render(); const halos = haloPaints(x); click(x, '[data-action="auto"]');
+      x.tick(1200); x.render(); x.tick(20); x.draws.length = 0; x.tick(20);
+      const canvas = x.q('canvas'), before = halos().at(-1);
+      assert.ok(before);
+      x.draws.length = 0;
+      if (refresh) {
+        x.s.machines[0].name = 'Updated';
+        x.handle.render(x.s, new Set([dirty]));
+        assert.match(x.q('.hv-machines').textContent, /Updated/, 'refresh updates real page content');
+        assert.ok(x.q('canvas') === canvas, 'refresh retains the painter canvas');
+        assert.equal(x.draws.length, 0, 'gated painter leaves the visible halo untouched between frames');
+      }
+      x.tick(20);
+      return { before: { radius: before.radius, alpha: before.alpha },
+        after: halos().map(h => ({ radius: h.radius, alpha: h.alpha })) };
+    } finally { x.handle.destroy(); }
+  };
+  assert.deepEqual(run(true), run(false), 'refresh does not restart or reset id-derived motion');
+});
