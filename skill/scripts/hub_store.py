@@ -34,6 +34,7 @@ COLLECTOR_KINDS = {"handoff", "git.worktrees", "collector.start", "heartbeat", "
                    "subagent.start", "subagent.stop", "message.send", "approval.wait",
                    "task.create", "task.done", "turn.stop", "accounts.reading", "context.reading"}
 _INTEGER_TOO_LONG = object()
+MAX_CONTEXT_WINDOW = 10000000
 
 
 class BadHeader(ValueError):
@@ -286,9 +287,12 @@ def _data(kind, data, adapter=None):
                 or set(data) - {"harness", "session_id", "used_percent", "window"}
                 or data["harness"] != "claude" or not _hook_check(data["session_id"], "id")
                 or not _number(data["used_percent"]) or not 0 <= data["used_percent"] <= 100
-                or ("window" in data and (not _integer(data["window"]) or data["window"] <= 0))):
+                or ("window" in data and not _integer(data["window"]))):
             raise ValueError("invalid context metadata")
-        return dict(data)
+        result = dict(data)
+        if "window" in result and not 1 <= result["window"] <= MAX_CONTEXT_WINDOW:
+            del result["window"]
+        return result
     hook_adapter = adapter in ("codex-hook", "agy-hook") and kind != "adapter.unsupported"
     shared_kinds = ("tool.start", "tool.end", "subagent.start", "subagent.stop", "turn.stop", "compaction")
     if hook_adapter and (data.get("harness") != adapter[:-5] or kind not in shared_kinds):
@@ -618,6 +622,11 @@ class Store:
                 seq = event.get("host_seq")
                 if _integer(seq) and since < seq <= header["last_seq"]:
                     cursor = max(cursor, seq)
+                # Oversized optional context windows are omitted even when the
+                # bounded integer parser represents them with its sentinel.
+                if (event.get("kind") == "context.reading" and isinstance(event.get("data"), dict)
+                        and event["data"].get("window") is _INTEGER_TOO_LONG):
+                    del event["data"]["window"]
                 _check_finite(event)
                 body = _envelope(event, host_id, header, since, previous)
                 serialized = _json(body)

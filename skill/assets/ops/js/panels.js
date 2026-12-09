@@ -171,7 +171,15 @@ export function contextHTML(state) {
       + '<span class="v">' + esc(r.text) + '</span></div>';
   });
   if (!codex.length) out.push('<p class="note">' + esc(emptyText.noCodex) + '</p>');
-  for (const r of rows.filter(x => x.harness !== 'codex')) {
+  for (const r of rows.filter(x => x.harness === 'claude' && x.pct !== null).slice(0, CTX_ROWS)) {
+    const m = who(idx, machineOf(state, r.machine));
+    const pct = Math.max(0, Math.min(100, r.pct));
+    out.push('<div class="cr' + (r.estimate === true ? ' dsh' : '') + '" data-c="' + m.c + '"><span class="n">'
+      + glyph('claude') + 'Claude · ' + esc(m.name) + ' · ' + esc(String(r.session).slice(0, 8)) + '…</span>'
+      + '<span class="gb"><i' + (pct >= 80 ? ' class="hot"' : '') + ' data-w="' + pct + '"></i></span>'
+      + '<span class="v">' + esc(r.text) + '</span></div>');
+  }
+  for (const r of rows.filter(x => x.harness !== 'codex' && x.pct === null)) {
     const label = r.harness === 'claude' ? 'Claude' : 'agy';
     out.push('<div class="cr na"><span class="n">' + glyph(r.harness) + label + ' context</span><span class="nt">' + esc(r.text) + '</span></div>');
   }

@@ -409,7 +409,7 @@ export function mount(el, ctx) {
     if (q('[data-k="flight"] b')) q('[data-k="flight"] b').textContent = String(flights);
     cancel(flightTimer); flightTimer = 0;
     if (flights) {
-      const end = Math.min(...list(st?.pulses).filter(p => p.kind === 'handoff' && Number.isFinite(p.at))
+      const end = Math.min(...list(st?.pulses).filter(p => p && p.kind === 'handoff' && Number.isFinite(p.at))
         .map(p => p.at + (rm() ? STILL_LIFE : 1250)).filter(t => t > now()));
       if (Number.isFinite(end)) flightTimer = later(() => {
         flightTimer = 0; if (last) render(last, new Set(['pulses']));

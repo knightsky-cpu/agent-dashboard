@@ -318,7 +318,9 @@ export function contexts(state) {
   const sessions = isObj(st.sessions) ? Object.values(st.sessions) : [];
   const claude = sessions.filter(s => isObj(s) && s.harness === 'claude' && isObj(s.context)
     && str(s.sessionId) && num(s.context.used_percent) !== null && s.context.used_percent >= 0 && s.context.used_percent <= 100)
-    .sort((a, b) => (num(b.contextTs) ?? -Infinity) - (num(a.contextTs) ?? -Infinity));
+    .sort((a, b) => (num(b.contextTs) ?? -Infinity) - (num(a.contextTs) ?? -Infinity)
+      || String(a.machine ?? a.host ?? '').localeCompare(String(b.machine ?? b.host ?? ''))
+      || a.sessionId.localeCompare(b.sessionId));
   for (const s of claude) {
     const machineId = str(s.machine) ?? str(s.host);
     const record = machineId && Array.isArray(st.machines) ? st.machines.find(m => isObj(m) && m.id === machineId) : null;

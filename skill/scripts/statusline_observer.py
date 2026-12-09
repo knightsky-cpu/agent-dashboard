@@ -20,13 +20,17 @@ APPEND_CEILING = 1.0
 RETRY_SLEEP = 0.0005
 CACHE_LOCK_CEILING = 2.0
 CACHE_LOCK_SLEEP = 0.01
+MAX_CONTEXT_WINDOW = 10000000
 
 _spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__).resolve().with_name("accounts_feed.py"))
 af = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(af)
-_address_spec = importlib.util.spec_from_file_location("context_address", Path(__file__).resolve().with_name("lab_address.py"))
-_address = importlib.util.module_from_spec(_address_spec)
-_address_spec.loader.exec_module(_address)
+try:
+    _address_spec = importlib.util.spec_from_file_location("context_address", Path(__file__).resolve().with_name("lab_address.py"))
+    _address = importlib.util.module_from_spec(_address_spec)
+    _address_spec.loader.exec_module(_address)
+except BaseException:
+    _address = None
 
 
 def _reject_constant(value):
@@ -34,7 +38,7 @@ def _reject_constant(value):
 
 
 def _context_metadata(provider, payload):
-    if provider != "claude":
+    if provider != "claude" or _address is None:
         return None
     session = payload.get("session_id")
     context = payload.get("context_window")
@@ -52,7 +56,7 @@ def _context_metadata(provider, payload):
         percent = min(1, tokens / window) * 100
         provenance = "inferred"
     data = dict(harness="claude", session_id=session, used_percent=percent)
-    if type(window) is int and window > 0:
+    if type(window) is int and 1 <= window <= MAX_CONTEXT_WINDOW:
         data["window"] = window
     return data, provenance
 
@@ -340,6 +344,8 @@ def _deduplicated_append(home, provider, raw, data, now):
 
 def main(provider=None, stream=None, environ=None, clock=time.time):
     try:
+        if _address is None:
+            return 0
         if provider is None:
             provider = sys.argv[1] if len(sys.argv) == 2 else None
         if provider not in ("claude", "agy"):

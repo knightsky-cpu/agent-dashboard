@@ -5,6 +5,9 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -32,7 +35,7 @@ def bad_data():
         yield dict(GOOD, session_id=value)
     for value in (-0.01, 100.01, float("nan"), float("inf")):
         yield dict(GOOD, used_percent=value)
-    for value in (0, -1, 1.5, float("inf")):
+    for value in (1.5, float("inf")):
         yield dict(GOOD, window=value)
     yield dict(GOOD, text="invented-discard-marker")
 
@@ -84,6 +87,31 @@ class ContextObserverTests(unittest.TestCase):
                 expected["window"] = window
             self.assertEqual(self.rows()[-1]["data"], expected)
             self.assertEqual(self.rows()[-1]["provenance"], provenance)
+
+    def test_window_bound_keeps_valid_percent_and_token_fallback(self):
+        for i, window in enumerate((1, 10000000, 10000001, 10**20, 10**4000)):
+            self.send(dict(used_percentage=25, context_window_size=window), session="bound-" + str(i))
+            self.assertEqual(len(self.rows()), i + 1)
+            data = self.rows()[-1]["data"]
+            self.assertEqual(data["used_percent"], 25)
+            self.assertEqual(data.get("window"), window if window <= 10000000 else None)
+        self.send(dict(total_input_tokens=10**20, context_window_size=10**20), session="fallback")
+        self.assertEqual(self.rows()[-1]["data"], dict(harness="claude", session_id="fallback", used_percent=100))
+
+    def test_missing_address_module_fails_closed_for_both_readings_silently(self):
+        install = Path(self.temp.name) / "install"
+        install.mkdir()
+        for name in ("statusline_observer.py", "accounts_feed.py"):
+            shutil.copyfile(Path(self.observer.__file__).with_name(name), install / name)
+        for provider in ("claude", "agy"):
+            payload = dict(session_id="session-1", context_window=dict(used_percentage=25),
+                rate_limits=dict(five_hour=dict(used_percentage=10)),
+                quota=dict(gemini=dict(remaining_fraction=0.5)))
+            result = subprocess.run([sys.executable, "-I", str(install / "statusline_observer.py"), provider],
+                input=json.dumps(payload).encode(), capture_output=True,
+                env={"LAB_COLLECTOR_HOME": str(self.home)}, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+            self.assertFalse(self.home.exists())
 
     def test_invalid_windows_are_never_retained_and_zero_tokens_never_fabricate_context(self):
         for i, window in enumerate((None, True, False, 0, -1, 2.5, "100", [], {})):
@@ -148,11 +176,24 @@ class ContextObserverTests(unittest.TestCase):
         self.home.mkdir(mode=0o700)
         target = self.home / "target"
         target.write_bytes(b"sentinel")
+        target.chmod(0o600)
         cache = self.home / "context-claude.last"
         cache.symlink_to(target)
-        self.send(dict(used_percentage=25))
+        opened_target = []
+        original_open = os.open
+        target_identity = (target.stat().st_dev, target.stat().st_ino)
+        def observe_open(*args, **kwargs):
+            descriptor = original_open(*args, **kwargs)
+            info = os.fstat(descriptor)
+            if (info.st_dev, info.st_ino) == target_identity:
+                opened_target.append(True)
+            return descriptor
+        with patch.object(self.observer.os, "open", side_effect=observe_open):
+            self.send(dict(used_percentage=25))
+        self.assertEqual(opened_target, [], "private symlink target must never be opened")
         self.assertEqual(target.read_bytes(), b"sentinel")
         self.assertEqual(self.rows(), [])
+
         cache.unlink()
         os.mkfifo(cache, 0o600)
         self.send(dict(used_percentage=25))
@@ -168,6 +209,45 @@ class ContextObserverTests(unittest.TestCase):
             with patch.object(self.observer, "CACHE_LOCK_CEILING", 0):
                 self.send(dict(used_percentage=25))
         self.assertEqual(self.rows(), [])
+
+    def test_inbox_symlink_to_private_target_is_never_followed(self):
+        self.home.mkdir(mode=0o700)
+        inbox = self.home / "inbox"
+        inbox.mkdir(mode=0o700)
+        target = self.home / "target"
+        target.write_bytes(b"sentinel")
+        target.chmod(0o600)
+        (inbox / "context-claude.jsonl").symlink_to(target)
+        self.send(dict(used_percentage=25))
+        self.assertEqual(target.read_bytes(), b"sentinel")
+
+    def test_failed_append_does_not_update_cache_or_suppress_retry(self):
+        self.send(dict(used_percentage=10))
+        cache = self.home / "context-claude.last"
+        before = cache.read_bytes()
+        with patch.object(self.observer, "_append", return_value=None) as append:
+            self.send(dict(used_percentage=25), now=101)
+        append.assert_called_once()
+        self.assertEqual(cache.read_bytes(), before)
+        self.send(dict(used_percentage=25), now=102)
+        self.assertEqual([r["data"]["used_percent"] for r in self.rows()], [10, 25])
+
+    def test_two_cache_inode_races_do_not_fallback_append_context(self):
+        original = self.observer.os.stat
+        races = []
+        def stat_race(name, *args, **kwargs):
+            info = original(name, *args, **kwargs)
+            if name == "context-claude.last":
+                races.append(name)
+                parts = list(info)
+                parts[1] += 1
+                return os.stat_result(parts)
+            return info
+        with patch.object(self.observer.os, "stat", side_effect=stat_race), \
+                patch.object(self.observer, "_append") as append:
+            self.send(dict(used_percentage=25))
+        self.assertEqual(len(races), 2)
+        append.assert_not_called()
 
 
 class ContextCollectorTests(CollectorCase):
@@ -189,6 +269,54 @@ class ContextCollectorTests(CollectorCase):
     def adapter(self):
         self.assertTrue(hasattr(self.collector, "ContextInbox"), "context inbox missing")
         return self.collector.ContextInbox(self.inbox, mono=lambda: 10)
+
+    def test_window_bound_omits_out_of_range_without_refusing_percent(self):
+        windows = (1, 10000000, 10000001, 0, -1, 10**20, 10**100)
+        (self.inbox / "context-claude.jsonl").write_text("".join(self.line(dict(GOOD, window=w)) for w in windows))
+        writer = self.spool()
+        self.adapter().poll(writer, 101)
+        rows = [e["data"] for e in self.events() if e["kind"] == "context.reading"]
+        self.assertEqual(rows, [dict(GOOD, window=w) if 1 <= w <= 10000000 else
+            {k: v for k, v in GOOD.items() if k != "window"} for w in windows])
+        self.assertEqual(writer.state.get("inbox_refused", {}).get("context_inbox", 0), 0)
+
+    def test_restart_context_state_container_and_checkpoints_are_validated(self):
+        writer = self.spool()
+        state = dict(writer.state)
+        for value in (None, [], "bad", 1):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.collector._validate_state(dict(state, context_inbox=value))
+        good = dict(offset=0, dev=1, ino=2, size=3, mtime_ns=4, quiet_since=0)
+        entries = {"context-claude.jsonl": good,
+            ".draining-" + "a" * 16 + "-context-claude.jsonl": good,
+            "accounts-claude.jsonl": good, "context-agy.jsonl": good}
+        for i, key in enumerate(good):
+            entries[".draining-" + format(i, "016x") + "-context-claude.jsonl"] = dict(good, **{key: -1})
+        entries[".draining-" + "b" * 16 + "-context-claude.jsonl"] = dict(good, offset=True)
+        entries[".draining-" + "c" * 16 + "-context-claude.jsonl"] = dict(good, quiet_since="0")
+        state["context_inbox"] = entries
+        (self.home / "state.json").write_text(json.dumps(state))
+        writer.close()
+        restarted = self.spool()
+        self.assertEqual(restarted.state["context_inbox"], {
+            "context-claude.jsonl": good, ".draining-" + "a" * 16 + "-context-claude.jsonl": good})
+
+    def test_refused_context_emits_hub_accepted_unsupported_diagnostic(self):
+        (self.inbox / "context-claude.jsonl").write_text(self.line(dict(GOOD, text="discard")))
+        writer = self.spool()
+        self.adapter().poll(writer, 101)
+        events = self.events()
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event["kind"], "adapter.unsupported")
+        self.assertEqual(event["data"]["adapter"], "context-statusline")
+        hub = load("hub_store")
+        store = hub.Store(self.home / "hub.sqlite")
+        self.addCleanup(store.db.close)
+        header = dict(v=1, host_id="alpha", epoch=writer.state["epoch"], boot_id="boot-alpha",
+            first_seq=1, last_seq=1, now=101)
+        self.assertEqual(store.ingest("alpha", header, [json.dumps(event)], 0, 101), (1, 0, False))
+        self.assertEqual(store.events_since(0, 10)[0]["data"], event["data"])
 
     def test_source_emits_exact_fields_and_preserves_derived_provenance(self):
         path = self.inbox / "context-claude.jsonl"
@@ -265,6 +393,26 @@ class ContextCollectorTests(CollectorCase):
 class ContextHubTests(unittest.TestCase):
     def setUp(self):
         self.hub = load("hub_store")
+
+    def test_window_bound_at_schema_and_wire_boundaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = self.hub.Store(Path(directory) / "hub.sqlite")
+            self.addCleanup(store.db.close)
+            windows = (1, 10000000, 10000001, 0, -1, 10**20, 10**100)
+            header = dict(v=1, host_id="alpha", epoch="a" * 32, boot_id="boot-1", first_seq=1,
+                last_seq=len(windows), now=100)
+            lines, expected = [], []
+            for seq, window in enumerate(windows, 1):
+                data = dict(GOOD, window=window)
+                clean = data if 1 <= window <= 10000000 else {k: v for k, v in GOOD.items() if k != "window"}
+                self.assertEqual(self.hub._data("context.reading", data, adapter="context-statusline"), clean)
+                self.assertEqual(data["window"], window)
+                expected.append(clean)
+                lines.append(json.dumps(dict(v=1, kind="context.reading", host_id="alpha", epoch="a" * 32,
+                    boot_id="boot-1", host_seq=seq, ts=99, mono=10, provenance="observed",
+                    source=dict(adapter="context-statusline", version="1"), data=data)))
+            self.assertEqual(store.ingest("alpha", header, lines, 0, 100), (len(windows), 0, False))
+            self.assertEqual([e["data"] for e in store.events_since(0, 20)], expected)
 
     def test_exact_schema_boundaries_and_source(self):
         for pct in (0, 12.5, 100):

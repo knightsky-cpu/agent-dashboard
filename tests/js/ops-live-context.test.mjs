@@ -6,6 +6,8 @@ import { contexts } from '../../skill/assets/ops/js/accounts-model.js';
 import { contexts as panelContexts } from '../../skill/assets/ops/js/derive.js';
 import * as dock from '../../skill/assets/ops/js/dock.js';
 import { SSE_KINDS } from '../../skill/assets/ops/js/feed.js';
+import { contextHTML } from '../../skill/assets/ops/js/panels.js';
+import { dom } from './board-dom.mjs';
 
 const NOW = 1800000000000, AGE = 30 * 60 * 1000;
 const reading = (id, session, pct, ts = NOW, provenance = 'observed', host = 'wire-a') => ({
@@ -16,6 +18,49 @@ const apply = (s, e, now = NOW) => reduce(s, { type: 'event', id: e.id, env: e, 
 const base = () => ({ ...initial(), hostMap: { 'wire-a': 'alpha', 'wire-b': 'beta' },
   machines: [{ id: 'alpha', name: 'Alpha', agents: [] }, { id: 'beta', name: 'Beta', agents: [] }] });
 const claude = s => contexts(s).filter(r => r.provider === 'claude');
+
+test('LC1b main panel labels and caps Claude gauges newest first, with inferred-only dashes', () => {
+  let s = base();
+  for (let i = 0; i < 10; i++) s = apply(s, reading(i + 1, `session${i}-long`, 20 + i,
+    NOW + i * 1000, i === 8 ? 'inferred' : 'observed', i % 2 ? 'wire-a' : 'wire-b'));
+  const html = contextHTML(s);
+  const rows = html.match(/<div class="cr[\s\S]*?<\/div>/g).filter(r => /class="gb"/.test(r));
+  assert.equal(rows.length, 6);
+  for (let i = 0; i < 6; i++) {
+    const n = 9 - i;
+    assert.match(rows[i], new RegExp(`session${n}…`));
+    assert.match(rows[i], new RegExp(n % 2 ? 'Alpha' : 'Beta'));
+    assert.match(rows[i], new RegExp(`data-w="${20 + n}"`));
+    assert.doesNotMatch(rows[i], /class="cr na/);
+    if (n === 8) { assert.match(rows[i], /class="cr dsh"/); assert.match(rows[i], /≈ 28%/); }
+    else { assert.doesNotMatch(rows[i], /dsh|≈/); assert.match(rows[i], new RegExp(`${20 + n}%`)); }
+  }
+  assert.match(contextHTML(base()), /No Claude context reading yet/);
+  assert.match(contextHTML(base()), /agy does not report context/);
+});
+
+test('LC1b Claude context timestamp ties use machine then session consistently', () => {
+  let s = apply(base(), reading(1, 'session-z', 25, NOW, 'observed', 'wire-b'));
+  s = apply(s, reading(2, 'session-z', 25));
+  s = apply(s, reading(3, 'session-a', 25));
+  assert.deepEqual(claude(s).map(r => [r.machine, r.session]),
+    [['Alpha', 'session-a'], ['Alpha', 'session-z'], ['Beta', 'session-z']]);
+});
+
+test('LC1b dock ignores null pulses while a handoff is travelling', () => {
+  const { el, doc } = dom();
+  doc.defaultView.setTimeout = () => 1;
+  doc.defaultView.clearTimeout = () => {};
+  const handle = dock.mount(el, { ui: { state: 'collapsed', mode: 'holo' }, now: () => NOW });
+  try {
+    const s = base();
+    s.log = [{ id: 1, kind: 'handoff', host: 'alpha', hostId: 'wire-a', provenance: 'observed', ts: NOW / 1000,
+      handoff: { from_pid: 12, from_tool: 'claude', to: 'beta', label: 'lane-1' } }];
+    s.pulses = [null, { id: 1, kind: 'handoff', host: 'alpha', at: NOW }];
+    assert.equal(dock.flightCount(s, null, NOW), 1);
+    assert.doesNotThrow(() => handle.render(s, new Set(['machines', 'pulses'])));
+  } finally { handle.destroy(); }
+});
 
 test('LC1 keeps newest context per host/session, sorts newest first and marks only computed percentages', () => {
   let s = apply(base(), reading(1, 'session-a', 25));

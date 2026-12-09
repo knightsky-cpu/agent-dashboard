@@ -318,14 +318,20 @@ def _finite_number(value):
         return False
 
 
+MAX_CONTEXT_WINDOW = 10000000
+
+
 def _context_data(data):
     if (not isinstance(data, dict) or not {"harness", "session_id", "used_percent"} <= set(data)
             or set(data) - DATA_KEYS["context.reading"] or data["harness"] != "claude"
             or not _hook_check(data["session_id"], "id")
             or not _finite_number(data["used_percent"]) or not 0 <= data["used_percent"] <= 100
-            or ("window" in data and (type(data["window"]) is not int or data["window"] <= 0))):
+            or ("window" in data and type(data["window"]) is not int)):
         raise ValueError("invalid context metadata")
-    return dict(data)
+    result = dict(data)
+    if "window" in result and not 1 <= result["window"] <= MAX_CONTEXT_WINDOW:
+        del result["window"]
+    return result
 
 
 def _clean_data(kind, data, adapter=None):
