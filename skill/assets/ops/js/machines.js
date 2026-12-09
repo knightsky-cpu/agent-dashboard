@@ -240,21 +240,17 @@ export function trackCount(el) {
 // DOM and keyboard order both run down each column, then across to the next.
 export function stackColumns(el, nodes, count, positions, className) {
   if (!nodes.length) return;
-  const phones = nodes.filter(n => n.classList?.contains('presence'));
-  const regular = nodes.filter(n => !phones.includes(n));
-  for (const node of regular) {
+  for (const node of nodes) {
     const key = node.dataset.m ?? node.dataset.id ?? node.dataset.role;
     if (!positions.has(key)) positions.set(key, positions.size);
   }
   const ordinal = node => positions.get(node.dataset.m ?? node.dataset.id ?? node.dataset.role);
   const buckets = Array.from({ length: Math.max(1, count) }, () => []);
-  for (const node of regular.slice().sort((a, b) => ordinal(a) - ordinal(b))) buckets[ordinal(node) % buckets.length].push(node);
+  for (const node of nodes.slice().sort((a, b) => ordinal(a) - ordinal(b))) buckets[ordinal(node) % buckets.length].push(node);
   // Compact empty buckets after removals without splitting the surviving stacks.
   const groups = buckets.filter(group => group.length);
-  if (phones.length) groups.push(phones);
-  const columnClass = group => className + (group === phones ? ' presence-column' : '');
   const old = [...el.children];
-  if (old.length === groups.length && old.every((col, i) => col.className === columnClass(groups[i])
+  if (old.length === groups.length && old.every((col, i) => col.className === className
       && col.children.length === groups[i].length && groups[i].every((n, j) => col.children[j] === n))) return;
   const active = el.ownerDocument.activeElement;
   const restore = active && el.contains(active);
@@ -262,7 +258,7 @@ export function stackColumns(el, nodes, count, positions, className) {
   for (const col of [...el.children]) col.remove();
   for (const group of groups) {
     const col = el.ownerDocument.createElement('div');
-    col.className = columnClass(group);
+    col.className = className;
     col.append(...group);
     el.append(col);
   }
