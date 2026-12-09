@@ -1,12 +1,7 @@
 import { esc } from './fmt.js';
 import { patchHTML } from './patch-html.js';
-import { TERMINAL_ORIGIN, originOf } from './terminal-view.js';
 import { telemetryModel, performanceLanes, number, percent, bytes, rate, reading, uptime } from './telemetry-model.js';
 import { ribbonSVG, canvasSize, drawWave, createMotion } from './telemetry-draw.js';
-export function btopHref(origin, machine) {
-  const base = originOf(origin);
-  return base && typeof machine === 'string' && machine ? base + '#open=' + encodeURIComponent(machine) + '&run=btop' : null;
-}
 export const panel = (title, body, cls = '') => '<section class="pg-panel ' + cls + '"><h3>' + esc(title) + '</h3>' + body + '</section>';
 export const row = (label, value) => '<div class="pg-row"><span>' + esc(label) + '</span><b>' + esc(value) + '</b></div>';
 function gauge(label, value, extra, cls) {
@@ -16,16 +11,14 @@ function gauge(label, value, extra, cls) {
       + ' 100" transform="rotate(135 60 58)"/>' : '') + '<text x="60" y="64" text-anchor="middle">' + esc(reading(value, '%', 0))
     + '</text><text class="g-label" x="60" y="91" text-anchor="middle">' + esc(label) + '</text></svg><p>' + esc(extra) + '</p></section>';
 }
-export function telemetryHTML(state, machine, now, origin = TERMINAL_ORIGIN) {
+export function telemetryHTML(state, machine, now) {
   const machines = state?.machines || [];
   if (!machines.length) return '<p class="pg-empty">No machines configured.</p>';
   const chosen = machines.find(m => m.id === machine) || machines[0];
-  const m = telemetryModel(state, chosen.id, now), d = m.data, href = btopHref(origin, chosen.id);
+  const m = telemetryModel(state, chosen.id, now), d = m.data;
   const tabs = machines.map(n => '<button type="button" data-act="machine-' + esc(n.id) + '" data-machine-tab="' + esc(n.id)
     + '" aria-pressed="' + (n.id === chosen.id) + '">' + esc(n.name || n.id) + '</button>').join('');
-  let h = '<div class="pg-toolbar"><nav class="pg-switch pg-machine-tabs" aria-label="Machine">' + tabs + '</nav>'
-    + (href ? '<a class="pg-btop" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">btop ↗</a>'
-      : '<button type="button" class="pg-btop" disabled title="Terminal origin is not configured">btop ↗</button>') + '</div>'
+  let h = '<div class="pg-toolbar"><nav class="pg-switch pg-machine-tabs" aria-label="Machine">' + tabs + '</nav></div>'
     + '<div class="pg-telemetry-head"><h2>' + esc(chosen.name || chosen.id) + '<span> / telemetry</span></h2><p class="pg-age' + (m.stale ? ' pg-warn' : '') + '">'
     + (m.at === null ? 'No vitals received' : (m.stale ? 'Stale · last reading ' : 'Reading ') + Math.floor(m.age) + ' s ago') + '</p></div>'
     + '<div class="pg-gauges">' + gauge('CPU', m.cpu, reading(d.cpu?.mhz, ' MHz', 0), 'lane-0')

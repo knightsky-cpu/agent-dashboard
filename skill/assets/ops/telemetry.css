@@ -1,10 +1,10 @@
 /* Telemetry console; content scrolls naturally at every size. Overview retains machines.css. */
 .pg-machines,.pg-telemetry{position:relative;min-width:0}
 .pg-switch{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
-.pg-switch button,.pg-btop{display:inline-flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--edge);border-radius:6px;
+.pg-switch button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--edge);border-radius:6px;
   padding:.45rem .9rem;background:#0c1525;color:var(--dim);font:600 .8rem var(--mono);text-decoration:none;cursor:pointer}
 .pg-switch button[aria-pressed="true"]{color:var(--n1);border-color:#00e5ff66;background:#00e5ff10;box-shadow:inset 0 -2px var(--n1)}
-.pg-view-switch{margin-bottom:.8rem}.pg-btop{color:var(--n3);white-space:nowrap}.pg-btop:disabled{opacity:.5;cursor:default}
+.pg-view-switch{margin-bottom:.8rem}
 .pg-toolbar{display:flex;align-items:start;justify-content:space-between;gap:.5rem}
 .pg-machine-tabs{flex:1}.pg-telemetry-head{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;flex-wrap:wrap}
 .pg-telemetry-head h2{font:600 1.15rem var(--disp);margin:.9rem 0 .4rem}.pg-telemetry-head h2 span{color:var(--dim);font-weight:400}

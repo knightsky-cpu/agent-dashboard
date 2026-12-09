@@ -22,12 +22,14 @@ test('PG1 navigation and view plans boot the focused telemetry wrapper and netwo
   for (const [w, h] of [[786, 669], [669, 951], [382, 562], [1440, 900]]) assert.ok(viewLayout('network', w, h).bodyW <= w);
 });
 
-test('PG1 btop uses the configured terminal origin and encodes machine, without dashboard key', () => {
-  assert.equal(typeof telemetry.btopHref, 'function', 'btop link builder must exist');
-  assert.equal(telemetry.btopHref('https://terminal.example.test', 'alpha'), 'https://terminal.example.test/#open=alpha&run=btop');
-  assert.equal(telemetry.btopHref('https://terminal.example.test', 'a&run=other'), 'https://terminal.example.test/#open=a%26run%3Dother&run=btop');
-  for (const origin of ['', 'http://terminal.example.test', 'javascript:alert(1)', 'https://terminal.example.test/path'])
-    assert.equal(telemetry.btopHref(origin, 'alpha'), null);
+test('PG2 telemetry has no btop action or terminal-only helper, import or styles', () => {
+  for (const machine of ['alpha', 'beta'])
+    assert.doesNotMatch(telemetry.telemetryHTML(fixture(), machine, NOW), /btop|run=/);
+  assert.equal(telemetry.btopHref, undefined);
+  const source = readFileSync(new URL('../../skill/assets/ops/js/telemetry.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../../skill/assets/ops/telemetry.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /terminal-view|TERMINAL_ORIGIN|originOf|btop/);
+  assert.doesNotMatch(css, /pg-btop/);
 });
 
 test('PG1 telemetry displays all named panels, measured zero and honest gaps safely', () => {
@@ -49,6 +51,7 @@ test('PG1 Machines switch defaults to existing Overview, keeps selection and tea
   const overview = el.querySelector('[data-machines-panel="overview"]');
   assert.ok(overview.querySelector('.mc'));
   fire(el.querySelector('[data-machines-view="telemetry"]'), 'click');
+  assert.equal(!!el.querySelector('.pg-btop'), false);
   assert.ok(el.querySelector('[data-machine-tab="alpha"]'));
   fire(el.querySelector('[data-machine-tab="beta"]'), 'click');
   assert.equal(el.querySelector('[data-machine-tab="beta"]').getAttribute('aria-pressed'), 'true');

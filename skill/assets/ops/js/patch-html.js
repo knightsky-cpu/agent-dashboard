@@ -13,7 +13,11 @@ function children(parent, next) {
     if (same(old, fresh)) {
       if (old.nodeType === 1) {
         // Generated markup omits styles for CSP; the painter owns CSSOM styles on reused nodes.
-        for (const a of [...old.attributes]) if (a.name !== 'style' && !fresh.hasAttribute(a.name)) old.removeAttribute(a.name);
+        // Canvas backing dimensions also belong to the painter: removing either clears its pixels.
+        for (const a of [...old.attributes]) {
+          if (a.name === 'style' || (old.nodeName === 'CANVAS' && (a.name === 'width' || a.name === 'height'))) continue;
+          if (!fresh.hasAttribute(a.name)) old.removeAttribute(a.name);
+        }
         for (const a of [...fresh.attributes]) if (old.getAttribute(a.name) !== a.value) old.setAttribute(a.name, a.value);
         children(old, fresh);
       } else if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
