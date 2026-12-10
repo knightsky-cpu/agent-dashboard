@@ -35,6 +35,7 @@ Files: `skill/assets/ops/js/{store,accounts-model,accounts-panel,header,feed}.js
    - A tap requests `/accounts.json?refresh=1` (with the page's key, the way the page already fetches `/accounts.json`) and shows "Reading…" (disabled, `aria-busy`) until a newer `accounts.reading` arrives or 20 seconds pass; then it shows "Token Meter" again.
    - Opening the page makes the same request once, after the first `/snapshot` has loaded; the page first shows the readings the snapshot already holds (at most about 5 minutes old).
    - No other automatic requests: the page never repeats the refresh on a timer.
-3. Sizes: 786×669, 669×951, 382×562 and 1440×900, and the Duo; the button must not crowd the header at 382 wide.
+3. The Accounts panel's existing Refresh button (`accounts-panel.js`) makes the same request and shows "Requested" until a newer `accounts.reading` arrives or 20 seconds pass, never "Refreshed" before a reading has come in (source audit finding 6).
+4. Sizes: 786×669, 669×951, 382×562 and 1440×900, and the Duo; the button must not crowd the header at 382 wide.
 
 Failing tests first: the command reading kept and preferred when newer; "last check failed"; the button's request, busy state and its end on a new reading or after 20 s; one request on load after the first snapshot and none on a timer.
