@@ -95,3 +95,53 @@ The `Show N off` / `Hide off` toggle (`[data-board-off-toggle]`) renders as the 
   - the existing `.pv-card button:focus-visible` outline.
 - **Exception granted:** a style-only change, checked visually by the lead, so no failing test is required.
 - Run the JS suite to show nothing else changed.
+
+## SP4c: the live view becomes a real stream (owner, 2026-12-10; replaces SP4b's live drawing)
+
+The owner's words: "why are we not just feeding this specific graph the live Run log data and agents starting. this should be similar to the holo graph when an agent starts it put on the line as a plot but all activity runs the rise and fall, the rise and fall of the wave should be more distinguishable … there is not that many agents running … it shouldnt be repeating the same agents over and over … this should be as close to live poll as possible for activity and stream the data not in slices, i asked for it to be live stream".
+
+SP4b's live drawing (one-second slices, busy floor, a busy point per slice) read as a flat glowing bar with a beaded line, so it is replaced. Keep SP4b's card changes and SP4b2's toggle style. The 60-minute view is unchanged.
+
+Files: `skill/assets/ops/js/spectrum.js`, `skill/assets/ops/js/store.js` (the live stream fields only), and tests under `tests/js/`.
+
+1. **Events, not slices.**
+   - For every Run Log activity event (`ACTIVITY_KINDS`) on a lab machine, the store keeps `[t, kind, id]` per wire for the last 100 s. Deduplicate by id. Cap: 600 per wire, keeping the newest.
+   - `t` is when the event happened, on the hub clock: the event's host time `ts` plus that host's `offset_s` from the snapshot, clamped into `[ts_ingest - 10, ts_ingest]`. If either value is missing, use `ts_ingest`.
+   - This places events at their real moments instead of in the hub's 3-second pull clumps.
+   - Replace the per-second `streamActivity` counts and the `streamBusy` use in the live view. Remove the live arrival sparks.
+2. **A continuous wave.**
+   - Each channel's height along the time axis is the sum of a smooth bump per event: a raised cosine 6 s wide (3 s each side), peak 1.
+   - Sample it at the drawing's resolution, at least every 0.25 s of time across the 90 s window; never in 1 s slices.
+   - Draw height = `0.075 + 0.925 * min(1, v / max(LIVE_WAVE_FLOOR, peak))`, where `v` is the summed value, `peak` is the largest summed value on any channel in the window, and `LIVE_WAVE_FLOOR = 4`. One event is then a visible small crest, and a burst rises clearly above it.
+   - The right edge is the hub's now (the existing median offset). The whole line moves left continuously, sub-pixel per frame, as SP3 already does.
+   - An event appears at its real time, a second or so inside the edge, fading in over 300 ms.
+3. **Plots only for agents starting.**
+   - Each `session.start` and `subagent.start` event in the window is one plot, drawn on its channel's line at its time and height, flowing left with the line. Nothing else draws a point: no busy points and no per-slice dots.
+   - Each plot twinkles with its own phase: opacity between 0.55 and 1 over about 1.6 s.
+   - At most 40 plots per channel, newest first.
+4. **Stale and quiet.**
+   - A stale channel keeps today's dimming. Its wave stops at its `staleSince`.
+   - A channel with no events shows the quiet floor (0.075).
+5. **Note text:** `Height: Run Log activity, live · points: agents starting · live 90 s`.
+6. **Motion and performance.**
+   - `requestAnimationFrame` only while mounted and visible, as today.
+   - Reduced motion: a still frame each second, with no twinkle.
+   - Work per frame is bounded by the caps above.
+   - The no-flicker rule applies to any DOM the view patches.
+
+**Tests:**
+- `t` placement: the offset, the clamp and the fallback;
+- the 100 s retention, the cap and dedupe;
+- kernel values (peak 1 at the event, 0 at ±3 s, the sum of two close events);
+- the height formula with `LIVE_WAVE_FLOOR`;
+- the curve sampled at sub-second resolution;
+- plots only for the two start kinds, each placed at its event's time and height, capped at 40;
+- no busy points;
+- stale cut-off;
+- the note text;
+- reduced motion;
+- the existing 60-minute Spectrum, Board and card tests still pass.
+
+The lead checks the page visually against the owner's description before merging.
+
+Not in SP4c: the hub's 3 s pull interval and the 0.5 s stream poll. Both are server settings and an owner decision.
