@@ -83,3 +83,15 @@ The 60-minute view, the hub, and the Board's stage layout. Do not touch `live.py
   - after the group ends, the same pid with the same key read while active stays ignored;
   - add the companion case: the same pid with a different key afterward is not ignored (reuse).
 - Leave every other existing assertion as it is.
+
+## SP4b2: toggle style (lead, after the visual check, 2026-12-10)
+
+The `Show N off` / `Hide off` toggle (`[data-board-off-toggle]`) renders as the browser's default grey button.
+
+- In `skill/assets/ops/pipeline.css` only, style it like the card's own controls:
+  - dark (`#0a0d1c`, or transparent with a `1px solid #1c2340` border, radius 8px);
+  - text in `var(--c)` at 12px mono;
+  - `min-height:44px`, with a little vertical margin;
+  - the existing `.pv-card button:focus-visible` outline.
+- **Exception granted:** a style-only change, checked visually by the lead, so no failing test is required.
+- Run the JS suite to show nothing else changed.
