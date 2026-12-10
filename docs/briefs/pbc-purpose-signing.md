@@ -132,3 +132,25 @@ Hub, agents and page deploy together with the new app build, because agents refu
 - The lead backs up `devices.json` before the hub upgrade.
 
 Not in PBc: the native terminal and end-to-end encryption, which are a later step.
+
+## PBc2: only real input resets the idle lock (review 237 F1, lead ruling, 2026-12-10)
+
+**The defect** (review 237 F1, code defect).
+- xterm answers status queries (cursor position `ESC[6n`, device attributes `ESC[c`, focus reports) through the same `onData` channel as typing.
+- `terminal/web/terminal.mjs` calls `onInput()` for every `onData`, so these automatic replies restart the page's 15-minute idle timer.
+- A program, or injected output, that prints a status query at least every 15 minutes keeps the lock from ever firing.
+- Reproduction: no user input, yet `onInput` fired twice, for `\x1b[24;1R` and `\x1b[?1;2c`.
+
+**Ruling.**
+1. **Page (`terminal/web/` and `tests/js/terminal-*` only).** The idle timer restarts only on real user input:
+   - an xterm `onKey` event;
+   - a key-bar tap;
+   - a paste;
+   - an `onBinary` that a key event or paste produced;
+   - a new tab.
+
+   An `onData` not caused by a key event or paste in the same turn is still sent to the shell unchanged, but never restarts the idle timer. Typed text that arrives through `onData` (IME, dictation) must still count: tie it to the key, composition or paste event that produced it. Add tests:
+   - the review's reproduction (status replies with no key event leave the timer alone);
+   - typed keys, the key bar, paste and IME composition each restart it.
+2. **Shared vectors (review 237 finding 2).** Add a JS test that loads `terminal/gateway/internal/agentproto/testdata/pbc-vectors.json` and checks the page's statements, hashes, version 2 request contents and matching codes against it.
+3. **Hub idle clock (review 237 finding 6).** Unchanged in PBc2. It counts any client activity, including socket reconnects and auto-replies. It goes on `docs/hardening-followups.md`. The page lock is the effective one: without the page's session key, no tab can be signed for an agent.
