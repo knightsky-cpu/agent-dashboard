@@ -22,6 +22,7 @@ import pwd
 import re
 import stat
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -370,11 +371,10 @@ def parse_agy_reading(raw):
 FIXED_COMMANDS = (CLAUDE_ACCOUNT_ARGV, CLAUDE_USAGE_ARGV, AGY_USAGE_ARGV)
 
 
-def _private_group(user):
+def _private_group(user, entries):
     """Return a primary gid only when its sole possible member is this user."""
     try:
         group = grp.getgrgid(user.pw_gid)
-        entries = pwd.getpwall()
         if (group.gr_name != user.pw_name
                 or not user.pw_name
                 or any(member != user.pw_name for member in group.gr_mem)
@@ -388,20 +388,52 @@ def _private_group(user):
         return None
 
 
-def _trusted_mode(info, private_gid):
+def _group_trust(user):
+    """Snapshot membership once, before walking any candidate's files."""
+    try:
+        entries = pwd.getpwall()
+    except (KeyError, OSError, ValueError):
+        return None, frozenset()
+    private_gid = _private_group(user, entries)
+    try:
+        groups = grp.getgrall()
+    except (KeyError, OSError, ValueError):
+        return private_gid, frozenset()
+
+    def allowed(entry):
+        return ((entry.pw_name == user.pw_name and entry.pw_uid == user.pw_uid)
+                or (entry.pw_name == "root" and entry.pw_uid == 0)
+                or (sys.platform == "darwin" and entry.pw_name == "_mbsetupuser"
+                    and entry.pw_uid < 500))
+
+    by_name = {}
+    for entry in entries:
+        by_name.setdefault(entry.pw_name, []).append(entry)
+    owner_only = set()
+    # grp cannot expose macOS nested groups; accepted for single-user machines.
+    for group in groups:
+        if (all(member in by_name and all(allowed(entry) for entry in by_name[member])
+                for member in group.gr_mem)
+                and all(allowed(entry) for entry in entries if entry.pw_gid == group.gr_gid)):
+            owner_only.add(group.gr_gid)
+    return private_gid, frozenset(owner_only)
+
+
+def _trusted_mode(info, private_gid, owner_only):
     return (not info.st_mode & 0o002
-            and (not info.st_mode & 0o020 or info.st_gid == private_gid))
+            and (not info.st_mode & 0o020 or info.st_gid == private_gid
+                 or info.st_gid in owner_only))
 
 
-def _trusted_directory(info, uid, private_gid):
+def _trusted_directory(info, uid, private_gid, owner_only):
     return (stat.S_ISDIR(info.st_mode) and info.st_uid in (0, uid)
-            and _trusted_mode(info, private_gid))
+            and _trusted_mode(info, private_gid, owner_only))
 
 
-def _command_target(candidate, uid, private_gid, directory=False):
+def _command_target(candidate, uid, private_gid, directory=False, owner_only=frozenset()):
     """Walk links without normalizing away any unchecked parent directory."""
     current = Path("/")
-    if not _trusted_directory(current.lstat(), uid, private_gid):
+    if not _trusted_directory(current.lstat(), uid, private_gid, owner_only):
         return None
     pending = deque(str(candidate).split("/"))
     hops = 0
@@ -424,15 +456,15 @@ def _command_target(candidate, uid, private_gid, directory=False):
                 current = Path("/")
             pending.extendleft(reversed(link.split("/")))
         elif pending:
-            if not _trusted_directory(info, uid, private_gid):
+            if not _trusted_directory(info, uid, private_gid, owner_only):
                 return None
             current = target
         else:
             if directory:
-                return str(target) if _trusted_directory(info, uid, private_gid) else None
+                return str(target) if _trusted_directory(info, uid, private_gid, owner_only) else None
             if (not stat.S_ISREG(info.st_mode)
                     or info.st_uid not in (0, uid)
-                    or not _trusted_mode(info, private_gid)
+                    or not _trusted_mode(info, private_gid, owner_only)
                     or not os.access(target, os.X_OK)):
                 return None
             return str(target)
@@ -451,9 +483,10 @@ def resolve_command(name):
     folders = [Path(part) for part in os.get_exec_path()
                if part.startswith("/") and not any(piece in (".", "..") for piece in part.split("/"))]
     private_gid = None
+    owner_only = frozenset()
     try:
         user = pwd.getpwuid(uid)
-        private_gid = _private_group(user)
+        private_gid, owner_only = _group_trust(user)
         home = user.pw_dir
         if home.startswith("/"):
             folders.append(Path(home) / ".local/bin")
@@ -462,7 +495,7 @@ def resolve_command(name):
     folders.extend((Path("/opt/homebrew/bin"), Path("/usr/local/bin")))
     for folder in folders:
         try:
-            target = _command_target(folder / name, uid, private_gid)
+            target = _command_target(folder / name, uid, private_gid, owner_only=owner_only)
             if target is not None:
                 return target
         except (OSError, ValueError, RuntimeError):
@@ -479,9 +512,10 @@ def command_environment():
     """Restore login names and give interpreters/helpers only trusted PATH dirs."""
     child_env = dict(os.environ)
     uid, private_gid = os.getuid(), None
+    owner_only = frozenset()
     try:
         user = pwd.getpwuid(uid)
-        private_gid = _private_group(user)
+        private_gid, owner_only = _group_trust(user)
         child_env.update(USER=user.pw_name, LOGNAME=user.pw_name)
     except (KeyError, OSError, ValueError):
         pass
@@ -490,7 +524,7 @@ def command_environment():
         if not _path_folder(part):
             continue
         try:
-            target = _command_target(part, uid, private_gid, directory=True)
+            target = _command_target(part, uid, private_gid, directory=True, owner_only=owner_only)
             if target is not None and _path_folder(target):
                 folders.append(target)
         except (OSError, ValueError, RuntimeError):
@@ -527,10 +561,11 @@ def _command_execution(executable, argv, environment):
             return None
         uid = os.getuid()
         try:
-            private_gid = _private_group(pwd.getpwuid(uid))
+            private_gid, owner_only = _group_trust(pwd.getpwuid(uid))
         except (KeyError, OSError, ValueError):
             private_gid = None
-        interpreter = _command_target(os.fsdecode(words[0]), uid, private_gid)
+            owner_only = frozenset()
+        interpreter = _command_target(os.fsdecode(words[0]), uid, private_gid, owner_only=owner_only)
         if interpreter is None:
             return None
         if os.path.basename(words[0]) == b"env" or os.path.basename(interpreter) == "env":
@@ -542,7 +577,7 @@ def _command_execution(executable, argv, environment):
                     continue
                 candidate = os.path.join(folder, os.fsdecode(words[1]))
                 if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                    interpreter = _command_target(candidate, uid, private_gid)
+                    interpreter = _command_target(candidate, uid, private_gid, owner_only=owner_only)
                     break
             else:
                 return None
