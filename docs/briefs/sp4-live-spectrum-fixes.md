@@ -157,3 +157,15 @@ Not in SP4c: the hub's 3 s pull interval and the 0.5 s stream poll. Both are ser
   - Add a regression test that opening an off agent's card shows that agent and its Inspect button.
   - This adds `skill/assets/ops/js/board.js` (card only) to SP4c's files.
 - **Review of SP4b, n1:** the live `model.summary` matches the new note: `Run Log activity, live · points: agents starting`.
+
+## SP4d: idle flow glow (owner, 2026-12-10; after SP4c lands)
+
+The owner's words: "no river when its quiet as long as density differs the wave heights so it looks like flowing data when it is happening, not make it look like its always on … when there is activity there is, when there isnt there isnt the graph should be idle (idle can have a softly glowing very small animation like a flowing river to show the time still moving so you know that its not stale or static".
+
+- **No ambient height.** Height comes only from Run Log events, as SP4c builds it. Quiet stays flat at 0.075.
+- **Idle glow.** On every live, non-stale channel, a soft, faint light travels along the line from the TIME edge to the far edge, a few seconds per crossing.
+  - It is drawn as brightness only (a short gradient on the stroke, low alpha). It never changes the line's height.
+  - It runs whether or not there is activity, so the river visibly moves even when flat.
+  - Stale channels get no glow.
+  - Reduced motion: none.
+- **Tests:** the glow never changes any sampled height. It is absent on stale channels and under reduced motion, and its position advances with time.
