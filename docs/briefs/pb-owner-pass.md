@@ -147,7 +147,7 @@ Review 231 failed PB on two code defects. One fix pass, two lanes with disjoint 
    - **F4:** for `SignInWithPasskeyPassFrom`, `StepUpPass` and `DeviceKeyStepUpPass`, a refused pass still burns the issued challenge, as `TestPBSignInWithKeyAndPass` already shows for the key sign-in.
    - **F5:** `owner.json` must be a regular file with mode exactly 0600. A 0600 FIFO, a directory, or a file with setuid or sticky bits is refused.
    - Each of these tests must kill the reviewer's mutant: M25, M32c, M32h, M32i and M26 in review 231.
-- **Verify:** `gofmt -l`, `go vet ./...`, `go test -count=1 ./...`, `-race` on api, device and agent, and both builds. `TestStateDirSymlinkWithTrailingSlash` in `cmd/labterm` already fails on macOS on `main` (a temp-path check). Do not touch it; note it in the report.
+- **Verify:** `gofmt -l`, `go vet ./...`, `go test -count=1 ./...`, `-race` on api, device and agent, and both builds. Give Go clean absolute temp paths (no `..`): `cmd/labterm` `TestStateDirSymlinkWithTrailingSlash` compares cleaned paths with the temp root and fails if that root contains `..`.
 
 **PBb-web** (`terminal/web/` and `tests/js/terminal-*` only)
 1. **F1, page side.** In `Connection` (`terminal/web/socket.mjs`), a close event with code 4403 stops the connection with no retry and reports `{code: 'owner_unverified'}` through `onError`. The app then shows the not-approved words already used for the HTTP case. Any other close code keeps today's retry.
