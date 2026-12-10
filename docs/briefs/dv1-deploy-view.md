@@ -22,3 +22,7 @@ Files: `skill/scripts/{collector,hub_store,live}.py` (and a small shared helper 
 Failing tests first: the fingerprint (fixed vector over invented files; order, names and lengths matter; unreadable file gives "unknown"); the hub's acceptance of the three version forms and refusal of others; newest `collector.start` kept and served per host; harness versions kept newest per harness and nothing else kept; `deploy.collector_code` from the hub's own files; the page's matches / differs / unknown / old collector rows, the version comparison and soft marking, the summary line, stale dimming, and no flicker on update. Mutants of every named control (the 12-character cut, the name/length framing, the accepted version forms, newest-wins) must die. Never run the real probe; invented fixtures only. Run JS test files directly; the lead runs the full `node --test` before merge.
 
 Sizes: 786×669, 669×951, 382×562 and 1440×900; the lead checks them visually and on the Duo.
+
+## Lead ruling after the builder's first stop (2026-12-10)
+
+Item 3 uses only the session events the hub already accepts; the event contract does not change. Today that is Claude `session.start` / `session.update` and Codex `session.start` (each with its cleaned `version`); Codex `session.update` and every agy session event are refused upstream and stay refused. So the hub keeps `harness.claude` and `harness.codex` from those accepted events only; agy never gets a version in DV1, and the page shows "—" for agy (and for any harness with no reading). No collector or hook-adapter change for item 3.
