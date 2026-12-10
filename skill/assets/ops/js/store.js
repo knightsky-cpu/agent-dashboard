@@ -33,6 +33,9 @@ export const initial = () => ({
   activity: {}, // wire host id -> bounded [minute, count] rows, independent of log truncation
   activitySince: {}, // wire -> first received event's ingestion time, including history
   busySamples: {}, // wire -> bounded [minute, sum of busy groups, valid sample count] rows
+  streamActivity: {}, // wire -> last 120 [five-second bucket, action count] rows
+  streamBusy: {}, // wire -> last 120 [five-second bucket, busy sum, valid samples] rows
+  streamSparks: [], // live receipt times only; history never animates
   pulses: [],
   breaks: [],
   sessions: {},
@@ -105,6 +108,9 @@ function excludePresence(state, phones) {
     activity: map(state.activity || {}, k => !wires.has(k) && !ids.has(k)),
     activitySince: map(state.activitySince || {}, k => !wires.has(k) && !ids.has(k)),
     busySamples: map(state.busySamples || {}, k => !wires.has(k) && !ids.has(k)),
+    streamActivity: map(state.streamActivity || {}, k => !wires.has(k) && !ids.has(k)),
+    streamBusy: map(state.streamBusy || {}, k => !wires.has(k) && !ids.has(k)),
+    streamSparks: (state.streamSparks || []).filter(e => !wires.has(e.hostId) && !ids.has(e.hostId)),
     sessions: map(state.sessions, (k, v) => !belongs(v)),
     ...replayHooks(log, state.lastId),
   };
@@ -579,6 +585,27 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
   if (hostId && fin(env.ts_ingest) !== null) {
+    const bucket = Math.floor(env.ts_ingest / 5) * 5;
+    const cutoff = Math.floor((fin(now) ?? env.ts_ingest * 1000) / 5000) * 5 - 119 * 5;
+    if (bucket >= cutoff) {
+      const action = ACTIVITY_KINDS.includes(kind);
+      const sample = kind === 'host.sample' && Array.isArray(d.procs);
+      if (action || sample) {
+        const field = action ? 'streamActivity' : 'streamBusy';
+        const rows = new Map((own(state[field], hostId) || []).map(([t, sum, n]) => [t, sample ? [sum, n] : sum]));
+        if (action) rows.set(bucket, (rows.get(bucket) || 0) + 1);
+        else {
+          const [sum, n] = rows.get(bucket) || [0, 0];
+          rows.set(bucket, [sum + d.procs.filter(p => p?.act === 'busy').length, n + 1]);
+        }
+        next[field] = { ...(state[field] || {}), [hostId]: [...rows].filter(([t]) => t >= cutoff)
+          .sort((a,b) => a[0]-b[0]).slice(-120).map(([t,v]) => sample ? [t, ...v] : [t,v]) };
+      }
+      if (animate && action && fin(now) !== null) next.streamSparks = (state.streamSparks || [])
+        .filter(p => now-p.at >= 0 && now-p.at < 1200).concat({ id, hostId, at: now }).slice(-24);
+    }
+  }
+  if (hostId && fin(env.ts_ingest) !== null) {
     if (own(state.activitySince, hostId) === undefined) next.activitySince = { ...(state.activitySince || {}), [hostId]: env.ts_ingest };
     const bucket = Math.floor(env.ts_ingest / 60) * 60;
     const cutoff = Math.floor((fin(now) ?? env.ts_ingest * 1000) / 60000) * 60 - 59 * 60;
@@ -679,8 +706,9 @@ export function reduce(state, action, deps) {
   const now = fin(action && action.now);
   let bounded = next;
   if (now !== null) {
-    const cutoff = Math.floor(now / 60000) * 60 - 59 * 60;
-    for (const field of ['activity', 'busySamples']) {
+    for (const field of ['activity', 'busySamples', 'streamActivity', 'streamBusy']) {
+      const stream = field.startsWith('stream'), step = stream ? 5 : 60;
+      const cutoff = Math.floor(now / (step*1000)) * step - (stream ? 119 : 59)*step;
       let series = next[field];
       for (const [wire, rows] of Object.entries(series || {})) if (rows.some(([t]) => t < cutoff)) {
         if (series === next[field]) series = { ...series };

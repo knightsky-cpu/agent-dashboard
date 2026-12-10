@@ -67,6 +67,8 @@ function mounted(reduced = false, fetchJSON) {
   x.doc.defaultView.scrollY = 0; x.doc.defaultView.performance = { now: () => now };
   x.doc.defaultView.setTimeout = (fn, ms) => { timers.set(++nextId, { fn, ms }); return nextId; };
   x.doc.defaultView.clearTimeout = id => timers.delete(id);
+  // These mount regressions exercise the retained SP2 view explicitly.
+  x.doc.defaultView.sessionStorage = { getItem: () => '60', setItem() {} };
   x.el.clientWidth = 669; x.el.clientHeight = 700;
   const ctx = { now: () => now, reducedMotion: () => reduced, invalidate: r => invalidations.push(r),
     fetchJSON: p => { calls.push(p); return fetchJSON ? fetchJSON(p) : Promise.resolve(rollups); }, openInspector: ref => inspected.push(ref) };
@@ -131,6 +133,7 @@ test('SP2 mount stops history when hidden or swapped; focused Pipeline can repea
 });
 test('SP2 modal inert attributes declare ownership, and a real markup patch never resets a solo legend', () => {
   const x = patchDOM(); x.el.clientWidth = 669; x.el.clientHeight = 700;
+  x.doc.defaultView.setTimeout = () => 1; x.doc.defaultView.clearTimeout = () => {};
   const h = sp.mount(x.el, { now: () => NOW, reducedMotion: () => true });
   try {
     h.render(fixture());

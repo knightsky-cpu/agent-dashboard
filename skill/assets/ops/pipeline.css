@@ -237,3 +237,9 @@
 .sp-note{position:absolute;bottom:38px;left:10px;right:10px;margin:0;text-align:center;pointer-events:none;color:#8d96bf;font:10px/1.4 var(--mono)}
 .pw-spectrum .pw-a11y:focus-within{z-index:3}
 @media (prefers-reduced-motion:reduce){.pw-spectrum *{animation:none!important;transition:none!important}}
+/* SP3: compact session window choice, reachable above the terrain. */
+.sp-modes{display:flex;align-items:center;gap:4px;pointer-events:auto;background:#0b0b0b;border-radius:8px}
+.sp-modes button{border:1px solid transparent;border-radius:7px;min-height:32px;padding:3px 8px;background:none;color:#8d96bf;font:11px/1.4 var(--mono);cursor:pointer;white-space:nowrap}
+.sp-modes button[aria-pressed="true"]{color:#e8ecff;border-color:#454d70;background:#181b2a}
+.sp-modes button:focus-visible{outline:2px solid #00e5ff;outline-offset:-2px}
+@media(max-width:519px){.sp-title{justify-content:flex-start}.sp-title>[data-spectrum-count]{flex-basis:100%}.sp-legend{top:70px}}
