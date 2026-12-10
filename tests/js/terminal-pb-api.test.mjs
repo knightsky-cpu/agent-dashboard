@@ -11,7 +11,6 @@ import { Connection } from '../../terminal/web/socket.mjs';
 const ORIGIN = 'https://hub.example:8443';
 const ISSUED = 'aXNzdWVkLWNoYWxsZW5nZQ';
 const sha = text => createHash('sha256').update(Buffer.from(text, 'utf8')).digest();
-const b64 = bytes => Buffer.from(bytes).toString('base64url');
 const bytes = (...values) => Uint8Array.from(values);
 
 function testOwner(clock = { now: 1767225600000 }) {
@@ -38,7 +37,7 @@ function hub(routes, { credentials = {}, bridge = null, owner = testOwner() } = 
 }
 const passFields = pass => pass.split('\n');
 
-test('in the app, unlock sends C = SHA-256(pass) to the bridge and the pass with the issued challenge', async () => {
+test('in the app, unlock sends the pass to the bridge (PBc: version 2 unlock) and the pass with the issued challenge', async () => {
   const bridge = appBridge();
   const f = hub({ '/api/challenge': [{ body: { challenge: ISSUED } }], '/api/stepup/key': [{ body: { stepUpUntil: 1 } }] }, { bridge });
   assert.deepEqual(await f.api.unlock(), { stepUpUntil: 1 });
@@ -49,7 +48,7 @@ test('in the app, unlock sends C = SHA-256(pass) to the bridge and the pass with
   assert.equal(finish.signature, 'MEU');
   assert.equal(passFields(finish.pass)[4], ISSUED, 'the pass nonce is the issued challenge');
   assert.equal(passFields(finish.pass)[1], ORIGIN);
-  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: b64(sha(finish.pass)) }]);
+  assert.deepEqual(bridge.posts, [{ action: 'sign', purpose: 'unlock', statement: finish.pass }]);
   assert.equal((await f.owner.current()).pass, finish.pass, 'kept once the hub accepts it');
 });
 
@@ -61,7 +60,7 @@ test('in the app, sign-in does the same on the sign-in routes', async () => {
   const finish = f.calls[1][1];
   assert.equal(finish.challenge, ISSUED);
   assert.equal(passFields(finish.pass)[4], ISSUED);
-  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: b64(sha(finish.pass)) }]);
+  assert.deepEqual(bridge.posts, [{ action: 'sign', purpose: 'unlock', statement: finish.pass }]);
   assert.equal((await f.owner.current()).pass, finish.pass);
 });
 
@@ -198,30 +197,23 @@ test('dropPass deletes the pass', async () => {
 
 const POINT = 'BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A';
 const TARGET_KEY = { kind: 'passkey', credentialId: 'Y3JlZA', publicKey: POINT };
-const endorse = key => `lab-term-endorse-v1\n${ORIGIN}\n${JSON.stringify(key)}`;
+const endorse = (key, label) => `lab-term-endorse-v2\n${ORIGIN}\n${JSON.stringify(key)}\n${label}`;
 
-test('in the app, Approve signs C of the Endorse statement for the target key and sends the proof', async () => {
+test('in the app, Approve has the app sign the Endorse statement (PBc: version 2 approve) and sends the proof', async () => {
   const bridge = appBridge({ publicKey: 'BAE', signature: 'MEU' });
   const f = hub({ '/api/devices/endorse': [{ status: 204 }] }, { bridge });
-  await f.api.endorse('device-b', TARGET_KEY, []);
-  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: b64(sha(endorse(TARGET_KEY))) }]);
+  await f.api.endorse('device-b', TARGET_KEY, 'Phone');
+  assert.deepEqual(bridge.posts, [{ action: 'sign', purpose: 'approve', statement: endorse(TARGET_KEY, 'Phone') }]);
   assert.deepEqual(f.calls, [['/api/devices/endorse', { target: 'device-b', proof: { kind: 'devicekey', publicKey: 'BAE', signature: 'MEU' } }]]);
 });
 
-test("in a browser, Approve asks for this device's own passkeys with C and sends a passkey proof", async () => {
+// PBc: a browser never approves; its passkeys are kept for unlock.
+test('in a browser, Approve is refused with approve_in_app and asks for no passkey', async () => {
   const seen = [];
-  const f = hub({ '/api/devices/endorse': [{ status: 204 }] }, { credentials: passkey(seen) });
-  const own = [{ kind: 'passkey', credentialId: 'BQ', publicKey: POINT }, { kind: 'devicekey', publicKey: POINT }, { kind: 'passkey', credentialId: 'Bg', publicKey: POINT }];
-  await f.api.endorse('device-b', { kind: 'devicekey', publicKey: POINT }, own);
-  assert.deepEqual(seen, [{ challenge: new Uint8Array(sha(endorse({ kind: 'devicekey', publicKey: POINT }))), rpId: 'hub.example',
-    timeout: 60000, userVerification: 'required', allowCredentials: [{ type: 'public-key', id: bytes(5) }, { type: 'public-key', id: bytes(6) }] }]);
-  assert.deepEqual(f.calls, [['/api/devices/endorse', { target: 'device-b', proof: { kind: 'passkey', credentialId: 'BQ',
-    clientDataJSON: 'Bg', authenticatorData: 'Bw', signature: 'CA' } }]]);
-  const none = hub({}, { credentials: { get: async () => null } });
-  await assert.rejects(none.api.endorse('device-b', TARGET_KEY, []), e => e.name === 'NotAllowedError');
-  assert.equal(none.calls.length, 0);
-  const missing = hub({}, { credentials: {} });
-  await assert.rejects(missing.api.endorse('device-b', TARGET_KEY, []), e => e.code === 'passkeys_unavailable');
+  const f = hub({}, { credentials: passkey(seen) });
+  await assert.rejects(f.api.endorse('device-b', { kind: 'devicekey', publicKey: POINT }, 'Phone'), e => e.code === 'approve_in_app');
+  assert.deepEqual(seen, []);
+  assert.equal(f.calls.length, 0);
 });
 
 test('a connection stops, without retrying, on owner_unverified or key_reset', async () => {

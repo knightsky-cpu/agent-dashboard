@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, webcrypto } from 'node:crypto';
-import { passStatement, tabStatement, endorseStatement, challengeOf, OwnerPass, IdbStore, MemoryStore, PASS_LIFETIME }
+import { passStatement, tabStatement, endorseStatementV2, challengeOf, OwnerPass, IdbStore, MemoryStore, PASS_LIFETIME }
   from '../../terminal/web/owner.mjs';
 
 const ORIGIN = 'https://hub.example:8443';
@@ -41,16 +41,17 @@ test('a statement refuses a field that could split it or an unknown purpose', ()
   assert.throws(() => passStatement({ origin: ORIGIN, publicKey: POINT, expires: '1', nonce: NONCE }));
 });
 
+// PBc: the endorse statement is version 2, with the target's label after its key.
 test('the endorse statement names the owner key as canonical JSON in the fixed key order', async () => {
   const passkey = { publicKey: POINT, credentialId: 'Y3JlZA', kind: 'passkey' };
-  const statement = endorseStatement(ORIGIN, passkey);
-  assert.equal(statement, `lab-term-endorse-v1\nhttps://hub.example:8443\n{"kind":"passkey","credentialId":"Y3JlZA","publicKey":"${POINT}"}`);
-  assert.equal(hex(await challengeOf(statement, webcrypto.subtle)), '1729e8f4bd306df89056a81c3aab08df77aa3201afb389f6fcb9306a6ebdfd34');
-  assert.equal(endorseStatement(ORIGIN, { publicKey: POINT, kind: 'devicekey' }),
-    `lab-term-endorse-v1\nhttps://hub.example:8443\n{"kind":"devicekey","publicKey":"${POINT}"}`);
+  const statement = endorseStatementV2(ORIGIN, passkey, 'Phone');
+  assert.equal(statement, `lab-term-endorse-v2\nhttps://hub.example:8443\n{"kind":"passkey","credentialId":"Y3JlZA","publicKey":"${POINT}"}\nPhone`);
+  assert.equal(hex(await challengeOf(statement, webcrypto.subtle)), hex(sha(statement)));
+  assert.equal(endorseStatementV2(ORIGIN, { publicKey: POINT, kind: 'devicekey' }, 'Phone'),
+    `lab-term-endorse-v2\nhttps://hub.example:8443\n{"kind":"devicekey","publicKey":"${POINT}"}\nPhone`);
   for (const bad of [null, { kind: 'devicekey' }, { kind: 'passkey', publicKey: POINT }, { kind: 'other', publicKey: POINT },
     { kind: 'devicekey', publicKey: 'a"b' }, { kind: 'devicekey', publicKey: POINT, extra: 1 }])
-    assert.throws(() => endorseStatement(ORIGIN, bad), JSON.stringify(bad));
+    assert.throws(() => endorseStatementV2(ORIGIN, bad, 'Phone'), JSON.stringify(bad));
 });
 
 function owner({ store = new MemoryStore(), clock = { now: 1767225600000 }, randoms = [] } = {}) {
@@ -61,11 +62,11 @@ function owner({ store = new MemoryStore(), clock = { now: 1767225600000 }, rand
   return { pass, store, clock, randoms, timers };
 }
 
-test('a ceremony makes a non-extractable P-256 key and a 12-hour pass whose nonce is the hub challenge', async () => {
+test('a ceremony makes a non-extractable P-256 key and a 1-hour pass (PBc) whose nonce is the hub challenge', async () => {
   const f = owner();
   const draft = await f.pass.begin(NONCE);
-  assert.equal(PASS_LIFETIME, 12 * 60 * 60 * 1000);
-  assert.equal(draft.expires, 1767225600000 + 12 * 60 * 60 * 1000);
+  assert.equal(PASS_LIFETIME, 60 * 60 * 1000);
+  assert.equal(draft.expires, 1767225600000 + 60 * 60 * 1000);
   const fields = draft.pass.split('\n');
   assert.deepEqual([fields[0], fields[1], fields[3], fields[4]], ['lab-term-pass-v1', ORIGIN, String(draft.expires), NONCE]);
   assert.equal(fields.length, 5);

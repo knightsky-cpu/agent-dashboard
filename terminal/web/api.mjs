@@ -1,4 +1,4 @@
-import { OwnerPass, endorseStatement, challengeOf } from './owner.mjs';
+import { OwnerPass, endorseStatementV2 } from './owner.mjs';
 export function encode64(value) {
   const bytes = ArrayBuffer.isView(value)
     ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value);
@@ -24,6 +24,8 @@ const messages = {
   passkeys_unavailable: 'This browser cannot use passkeys. Open this page in a browser that supports them.',
   // PB item 10: an agent did not accept this device's owner proof.
   owner_unverified: "This device isn't approved for your machines yet. Approve it from another device: Devices → Approve.",
+  // PBc: approvals come only from the Lab Ops app's own key.
+  approve_in_app: 'Approve from the Lab Ops app',
 };
 export function friendlyError(error) {
   if (error?.name === 'NotAllowedError') return 'Passkey request cancelled. Please try again.';
@@ -49,8 +51,12 @@ export class Api {
   }
   // Only a handler that can post is the app (review 139 F4).
   get inApp() { return typeof this.bridge?.postMessage === 'function'; }
-  async appSign(ceremony, challenge) {
-    try { return await this.bridge.postMessage({ action: 'sign', ceremony, challenge }); }
+  // Version 1, kept for register (pairing) only.
+  appSign(ceremony, challenge) { return this.post({ action: 'sign', ceremony, challenge }); }
+  // PBc, version 2: the app reads the statement, shows its purpose, hashes it and signs; the page never hashes.
+  appSignStatement(purpose, statement) { return this.post({ action: 'sign', purpose, statement }); }
+  async post(message) {
+    try { return await this.bridge.postMessage(message); }
     catch (error) {
       // The app deleted a key that stopped working (fingerprints changed): pair again.
       if (error?.message === 'reset') throw new ApiError('key_reset');
@@ -103,8 +109,8 @@ export class Api {
   async signIn() {
     if (this.inApp) {
       const { challenge } = await this.request('/api/signin/challenge', { ceremony: 'devicekey' });
-      const draft = await this.owner.begin(challenge);
-      const { publicKey, signature } = await this.appSign('assert', draft.challenge64);
+      const draft = await this.owner.begin(challenge, { hash: false });
+      const { publicKey, signature } = await this.appSignStatement('unlock', draft.pass);
       return this.finish(draft, '/api/signin/key', { challenge, publicKey, signature });
     }
     const options = await this.request('/api/signin/challenge', { ceremony: 'assert' });
@@ -122,8 +128,8 @@ export class Api {
   async unlock() {
     if (this.inApp) {
       const { challenge } = await this.request('/api/challenge', { ceremony: 'devicekey' });
-      const draft = await this.owner.begin(challenge);
-      const { publicKey, signature } = await this.appSign('assert', draft.challenge64);
+      const draft = await this.owner.begin(challenge, { hash: false });
+      const { publicKey, signature } = await this.appSignStatement('unlock', draft.pass);
       return this.finish(draft, '/api/stepup/key', { challenge, publicKey, signature });
     }
     const options = await this.request('/api/challenge', { ceremony: 'assert' });
@@ -169,25 +175,12 @@ export class Api {
       throw error;
     }
   }
-  // PB item 10 and ruling Q2: Approve is this device's owner proof of the Endorse statement for the
-  // target's first owner key. own: this device's owner keys, whose passkeys the browser may use.
-  async endorse(target, key, own = []) {
-    const challenge = await challengeOf(endorseStatement(this.owner.origin, key), this.owner.subtle);
-    let proof;
-    if (this.inApp) {
-      const { publicKey, signature } = await this.appSign('assert', encode64(challenge));
-      proof = { kind: 'devicekey', publicKey, signature };
-    } else {
-      if (!this.credentials?.get) throw new ApiError('passkeys_unavailable');
-      const credential = await this.credentials.get({ publicKey: {
-        challenge, rpId: new URL(this.owner.origin).hostname, timeout: 60000, userVerification: 'required',
-        allowCredentials: own.filter(item => item?.kind === 'passkey').map(item => ({ type: 'public-key', id: decode64(item.credentialId) })),
-      } });
-      if (!credential) throw { name: 'NotAllowedError' };
-      proof = { kind: 'passkey', credentialId: encode64(credential.rawId), clientDataJSON: encode64(credential.response.clientDataJSON),
-        authenticatorData: encode64(credential.response.authenticatorData), signature: encode64(credential.response.signature) };
-    }
-    return this.request('/api/devices/endorse', { target, proof });
+  // PBc: Approve is the Lab Ops app's own key signing the version 2 Endorse statement for the target's
+  // first owner key and its label, as /api/devices lists them. A browser never approves.
+  async endorse(target, key, label) {
+    if (!this.inApp) throw new ApiError('approve_in_app');
+    const { publicKey, signature } = await this.appSignStatement('approve', endorseStatementV2(this.owner.origin, key, label));
+    return this.request('/api/devices/endorse', { target, proof: { kind: 'devicekey', publicKey, signature } });
   }
   me() { return this.request('/api/me'); }
   devices() { return this.request('/api/devices'); }

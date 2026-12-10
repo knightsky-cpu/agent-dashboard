@@ -192,7 +192,7 @@ test('inside the app, pairing signs a register challenge with the app key and fi
   ]);
 });
 
-test('inside the app, unlock signs an assert challenge with the app key', async () => {
+test('inside the app, unlock has the app key sign its pass (PBc: version 2 unlock)', async () => {
   const bridge = appBridge();
   const calls = [];
   const replies = [{ body: { challenge: 'AP_-', rpId: 'terminal.example', timeoutMs: 60000 } }, { body: { stepUpUntil: 123000 } }];
@@ -201,7 +201,7 @@ test('inside the app, unlock signs an assert challenge with the app key', async 
     const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body };
   }, { get: async () => assert.fail('no web passkey inside the app') }, 'Browser', bridge);
   assert.deepEqual(await api.unlock(), { stepUpUntil: 123000 });
-  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'CQk' }]);
+  assert.deepEqual(bridge.posts, [{ action: 'sign', purpose: 'unlock', statement: 'fake-pass-AP_-' }]);
   assert.deepEqual(calls, [['/api/challenge', { ceremony: 'devicekey' }],
     ['/api/stepup/key', { challenge: 'AP_-', publicKey: 'BAE', signature: 'MEU', pass: 'fake-pass-AP_-' }]]);
 });
@@ -223,7 +223,7 @@ test('a reset app key asks the owner to pair this phone again', async () => {
 });
 
 // Pass W8: a paired device signs in again with no code.
-test('inside the app, signing in again signs a sign-in challenge with the app key', async () => {
+test('inside the app, signing in again has the app key sign its pass (PBc: version 2 unlock)', async () => {
   const bridge = appBridge();
   const calls = [];
   const replies = [{ body: { challenge: 'AP_-', rpId: 'terminal.example', timeoutMs: 60000, allowCredentials: [] } }, { body: { stepUpUntil: 1 } }];
@@ -232,7 +232,7 @@ test('inside the app, signing in again signs a sign-in challenge with the app ke
     const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body };
   }, {}, 'Browser', bridge);
   await api.signIn();
-  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'CQk' }]);
+  assert.deepEqual(bridge.posts, [{ action: 'sign', purpose: 'unlock', statement: 'fake-pass-AP_-' }]);
   assert.deepEqual(calls, [['/api/signin/challenge', { ceremony: 'devicekey' }],
     ['/api/signin/key', { challenge: 'AP_-', publicKey: 'BAE', signature: 'MEU', pass: 'fake-pass-AP_-' }]]);
 });
@@ -359,7 +359,7 @@ test('the default bridge is the app\'s labDeviceKey message handler', async () =
     const api = new Api(async () => { const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; }, {}, 'Browser');
     assert.equal(api.inApp, true);
     await api.unlock();
-    assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'CQk' }]);
+    assert.deepEqual(bridge.posts, [{ action: 'sign', purpose: 'unlock', statement: 'fake-pass-AP_-' }]);
     globalThis.webkit = { messageHandlers: { otherHandler: appBridge() } };
     assert.equal(new Api(async () => ({}), {}, 'Browser').inApp, false);
     delete globalThis.webkit;

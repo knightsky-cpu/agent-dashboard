@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { TerminalApp } from '../../terminal/web/app.mjs';
+import { TerminalApp, IDLE_LOCK } from '../../terminal/web/app.mjs';
 
 class Element {
   children = []; hidden = false; textContent = ''; value = ''; disabled = false; attributes = {};
@@ -1140,6 +1140,8 @@ test('an invalid tab key is ignored instead of throwing', async () => {
 });
 
 // Review 156 R4: a "+ new" that never answers gives up after 20 seconds and works again.
+// PBc: the page's idle-lock timer is not one of these.
+const startTimers = f => [...f.timeouts.values()].filter(t => t.delay !== IDLE_LOCK);
 test('a + new that never answers gives up after 20 seconds with a message, and works again', async () => {
   const f = fixture(); await f.app.start(); await f.app.picker();
   const held = [];
@@ -1148,8 +1150,8 @@ test('a + new that never answers gives up after 20 seconds with a message, and w
   const first = create.click();
   await settle();
   assert.equal(create.disabled, true);
-  assert.deepEqual([...f.timeouts.values()].map(t => t.delay), [20000]);
-  for (const { fn } of [...f.timeouts.values()]) fn();
+  assert.deepEqual(startTimers(f).map(t => t.delay), [20000]);
+  for (const { fn } of startTimers(f)) fn();
   await first;
   assert.match(f.nodes.message.textContent, /did not start in time/);
   assert.equal(create.disabled, false);
@@ -1161,7 +1163,7 @@ test('a + new that never answers gives up after 20 seconds with a message, and w
   assert.ok(!f.stored().includes('alpha/lab-term-8'), 'the abandoned start opened a tab');
   held[1].resolve({ name: 'lab-term-9' }); await second;
   assert.deepEqual(f.stored(), ['alpha/lab-term-9']);
-  assert.equal(f.timeouts.size, 0, 'the timer is cleared once the shell opens');
+  assert.equal(startTimers(f).length, 0, 'the timer is cleared once the shell opens');
 });
 test('a + new that times out after a lock and unlock shows nothing in the new session', async () => {
   const f = fixture({ saved: ['alpha/lab-term-1'] }); await f.app.start(); await f.app.picker();
@@ -1170,7 +1172,7 @@ test('a + new that times out after a lock and unlock shows nothing in the new se
   await settle();
   f.connections[0].options.onError({ code: 'stepup_required' });
   await f.app.start();
-  for (const { fn } of [...f.timeouts.values()]) fn();
+  for (const { fn } of startTimers(f)) fn();
   await old;
   assert.equal(f.app.mode, 'ready');
   assert.equal(f.nodes.message.hidden, true);

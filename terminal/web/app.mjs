@@ -3,6 +3,10 @@ import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, 
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
+import { matchingCode } from './owner.mjs';
+// PBc (owner, 2026-12-10): with no input to any pane and no new tab for 15 minutes, the page drops its pass.
+export const IDLE_LOCK = 15 * 60 * 1000;
+const IDLE_WORDS = 'Locked after 15 minutes idle';
 // Session refusals lock the page; only other failures mark a machine offline.
 const locks = error => ['unauthorized', 'stepup_required', 'killed', 'key_reset', 'not_paired'].includes(error?.code);
 // What a tab whose shell has gone says (audit terminal-web-1; FT2).
@@ -16,9 +20,11 @@ const NOT_SAVED = "Revoked for now, but not saved: a restart could bring this de
 
 export class TerminalApp {
   constructor({ document, window, api = new Api(), storage, confirm = message => window.confirm(message),
-    createPane, makeConnection = options => new Connection(options), now = () => Date.now() }) {
-    Object.assign(this, { document, window, api, storage, confirm, createPane, makeConnection, now });
+    createPane, makeConnection = options => new Connection(options), now = () => Date.now(), subtle = globalThis.crypto?.subtle }) {
+    Object.assign(this, { document, window, api, storage, confirm, createPane, makeConnection, now, subtle });
     this.pairTimer = null;
+    this.idleTimer = null;
+    this.idleGen = 0;
     this.panelGen = 0;
     this.mintingGen = null;
     this.tabs = new Tabs();
@@ -141,11 +147,48 @@ export class TerminalApp {
     if (error?.code === 'killed') this.signin('killed');
     // A paired device going back to "Unlock with Touch ID" needs no code banner.
     this.message(error?.code === 'unauthorized' && this.mode === 'signin' ? '' : friendlyError(error));
+    if (error?.code === 'owner_unverified') void this.showOwnCode();
+  }
+  // PBc: the not-approved words add this device's own code, to match on the approving app's sheet.
+  // Only while those words are still the message, in the same session.
+  async showOwnCode() {
+    const epoch = this.epoch, words = friendlyError({ code: 'owner_unverified' });
+    let code;
+    try { code = await this.ownCode(); } catch { return; }
+    if (code && epoch === this.epoch && this.$('message').textContent === words) this.message(`${words} This device's code: ${code}`);
+  }
+  async ownCode(devices) {
+    devices ??= (await this.api.devices()).devices;
+    const key = devices.find(device => device.self)?.ownerKeys?.[0];
+    return key ? matchingCode(key, this.subtle) : null;
+  }
+  // PBc: the idle clock runs while the page is ready; input to any pane or a new tab starts it again.
+  armIdle() {
+    this.stopIdle();
+    if (this.mode !== 'ready') return;
+    const gen = this.idleGen;
+    this.idleTimer = this.window.setTimeout(() => this.idleLock(gen), IDLE_LOCK);
+  }
+  stopIdle() {
+    this.idleGen++;
+    if (this.idleTimer !== null) this.window.clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+  // The pass and its session key are deleted; the page stays open and the next agent action unlocks
+  // with one Touch ID. The clock starts again, for a pass minted later without input. Every way out
+  // of the ready page (stopPanes) and every restart bumps idleGen, so a stale timer does nothing.
+  async idleLock(gen) {
+    if (gen !== this.idleGen) return;
+    await this.api.dropPass?.();
+    if (gen !== this.idleGen) return;
+    this.message(IDLE_WORDS);
+    this.armIdle();
   }
   stopPanes() {
     this.epoch++;
     this.panelGen++;
     this.stopPairTimer();
+    this.stopIdle();
     this.$('panel').hidden = true;
     this.mode = 'suspended';
     for (const { pane, host } of this.panes.values()) { pane.dispose(); host.remove(); }
@@ -199,6 +242,7 @@ export class TerminalApp {
       if (!me.stepUpFresh) { this.signin('unlock'); return; }
       this.machine = me.machine;
       this.mode = 'ready';
+      this.armIdle();
       // BT1d (review 190): the ready page takes the link in this same step; nothing puts it back.
       // It opens after the saved tabs are restored: opening it first would let its persist()
       // overwrite the saved list before the restore reads it, and take one of the six places.
@@ -281,6 +325,7 @@ export class TerminalApp {
     // An open tab is saved as open, so a later detach forgets it (review 156 R7).
     this.offline = this.offline.filter(entry => tabKey(entry.machine, entry.name) !== name);
     if (!this.tabs.open(name)) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
+    this.armIdle();
     // A pane whose connection stopped for good (its shell ended) is replaced, so reopening
     // the name, or a "+ new" that gets the same name back, attaches afresh (audit terminal-web-1);
     // so is one for another shell id (FT2).
@@ -305,7 +350,7 @@ export class TerminalApp {
         // PB item 10: a machine that does not accept this device's owner proof says so; the shell has not ended.
         onError: error => { if (!locks(error)) setState(error?.code === 'owner_unverified' ? friendlyError(error) : ENDED); this.handleError(error); },
       });
-      const pane = this.createPane({ host, connection, fontSize: this.fontSize,
+      const pane = this.createPane({ host, connection, fontSize: this.fontSize, onInput: () => this.armIdle(),
         onLatest: show => { if (this.tabs.current === name) this.$('latest').hidden = !show; },
         onKeys: () => { if (this.tabs.current === name) this.renderKeys(); },
       });
@@ -477,17 +522,21 @@ export class TerminalApp {
   async devices() {
     const epoch = this.epoch;
     const { devices } = await this.api.devices();
+    const code = await this.ownCode(devices).catch(() => null);
     if (epoch !== this.epoch || this.mode !== 'ready') return;
     const body = this.panel('Devices');
     // PB item 10, rulings Q2 and Q3: another device the hub says is not endorsed is not approved for
-    // the machines yet; Approve endorses its first owner key with this device's own key.
-    const own = devices.find(device => device.self)?.ownerKeys ?? [];
+    // the machines yet; Approve endorses its first owner key. PBc: only the Lab Ops app approves.
     for (const device of devices) {
       const row = this.element('div', undefined, 'list-row');
       row.append(this.element('span', `${device.label}${device.self ? ' · this device' : ''}`, 'row-main'));
+      if (device.self && code) row.append(this.element('span', `This device's code: ${code}`, 'muted'));
       if (!device.self && device.endorsed === false) {
         row.append(this.element('span', 'Not approved for machines', 'muted'));
-        if (device.ownerKeys?.length) row.append(this.button('Approve', () => this.approve(device, own)));
+        if (device.ownerKeys?.length) {
+          row.append(this.api.inApp ? this.button('Approve', () => this.approve(device))
+            : this.element('span', friendlyError({ code: 'approve_in_app' }), 'muted'));
+        }
       }
       row.append(this.button('Revoke', () => this.revoke(device), 'danger'));
       body.append(row);
@@ -545,15 +594,16 @@ export class TerminalApp {
   }
   // One Touch ID while the session is fresh; a stale step-up unlocks in place first, so the open
   // terminals stay attached, as for a pairing code. Nothing asks for Touch ID once the panel is gone.
-  async approve(device, own) {
+  // PBc: the app's sheet names the device by the label the hub lists.
+  async approve(device) {
     const epoch = this.epoch, gen = this.panelGen;
     const current = () => epoch === this.epoch && gen === this.panelGen && this.mode === 'ready';
-    try { await this.api.endorse(device.id, device.ownerKeys[0], own); } catch (error) {
+    try { await this.api.endorse(device.id, device.ownerKeys[0], device.label); } catch (error) {
       if (error?.code !== 'stepup_required') throw error;
       if (!current()) return;
       await this.api.unlock();
       if (!current()) return;
-      await this.api.endorse(device.id, device.ownerKeys[0], own);
+      await this.api.endorse(device.id, device.ownerKeys[0], device.label);
     }
     if (epoch === this.epoch && this.mode === 'ready') await this.devices();
   }

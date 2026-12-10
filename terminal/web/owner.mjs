@@ -2,7 +2,8 @@
 // session key and a pass that the owner's Touch ID or passkey signs in the same ceremony. The agents
 // check the pass, and the session key signs each attach and end, so a hub cannot open shells alone.
 // The statements are the fixed protocol both the page and the gateway build byte for byte.
-export const PASS_LIFETIME = 12 * 60 * 60 * 1000;
+// PBc (owner, 2026-12-10): a pass lasts one hour.
+export const PASS_LIFETIME = 60 * 60 * 1000;
 export const TAB_NONCE_BYTES = 16;
 const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' };
 const SIGN = { name: 'ECDSA', hash: 'SHA-256' };
@@ -37,12 +38,22 @@ export function canonicalKey(key) {
   for (const name of names.slice(1)) if (typeof key[name] !== 'string' || !B64URL.test(key[name])) throw new TypeError('bad owner key');
   return JSON.stringify(Object.fromEntries(names.map(name => [name, key[name]])));
 }
-export function endorseStatement(origin, key) {
-  return ['lab-term-endorse-v1', field(origin), canonicalKey(key)].join('\n');
+// A device label as the hub stores it (its validLabel rules): 1 to 40 of these characters.
+const LABEL = /^[A-Za-z0-9 ._-]{1,40}$/;
+// PBc: the Approve statement the app reads, shows and signs for the purpose "approve".
+export function endorseStatementV2(origin, key, label) {
+  if (typeof label !== 'string' || !LABEL.test(label)) throw new TypeError('bad statement label');
+  return ['lab-term-endorse-v2', field(origin), canonicalKey(key), label].join('\n');
 }
 // C = SHA-256(statement), the challenge the owner's key signs.
 export async function challengeOf(statement, subtle) {
   return new Uint8Array(await subtle.digest('SHA-256', new TextEncoder().encode(statement)));
+}
+// PBc: an owner key's matching code, the first 4 bytes of SHA-256(canonical key) as XXXX-XXXX.
+export async function matchingCode(key, subtle) {
+  const hex = [...(await challengeOf(canonicalKey(key), subtle)).subarray(0, 4)]
+    .map(byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase();
+  return `${hex.slice(0, 4)}-${hex.slice(4)}`;
 }
 
 // Where the key pair and pass are kept: IndexedDB for this origin, so a reload keeps them.
@@ -92,12 +103,14 @@ export class OwnerPass {
     this.memory = null;
     this.timer = null;
   }
-  async begin(nonce) {
+  // hash: false for the Lab Ops app, which hashes the pass it reads itself (PBc); a passkey signs C.
+  async begin(nonce, { hash = true } = {}) {
     const generation = this.generation;
     const keyPair = await this.subtle.generateKey(ECDSA, false, ['sign', 'verify']);
     const publicKey = b64url(await this.subtle.exportKey('raw', keyPair.publicKey));
     const expires = this.now() + PASS_LIFETIME;
     const pass = passStatement({ origin: this.origin, publicKey, expires, nonce });
+    if (!hash) return { pass, expires, keyPair, generation };
     const challenge = await challengeOf(pass, this.subtle);
     return { pass, expires, keyPair, challenge, challenge64: b64url(challenge), generation };
   }

@@ -17,9 +17,10 @@ export const OPTIONS = {
 };
 export class TerminalPane {
   constructor({ host, Terminal, FitAddon, WebglAddon, ResizeObserver = globalThis.ResizeObserver,
-    viewport = globalThis.visualViewport, connection, onLatest = () => {}, onKeys = () => {}, fontSize = OPTIONS.fontSize,
+    viewport = globalThis.visualViewport, connection, onLatest = () => {}, onKeys = () => {}, onInput = () => {}, fontSize = OPTIONS.fontSize,
     hardwareKeys = touchKeyboard() }) {
-    Object.assign(this, { host, connection, viewport, onLatest, onKeys });
+    // onInput: anything this pane sends, or a key bar tap, restarts the page's idle clock (PBc).
+    Object.assign(this, { host, connection, viewport, onLatest, onKeys, onInput });
     this.keys = new KeyMap();
     this.scrollVersion = 0;
     this.term = new Terminal({ ...OPTIONS, fontSize, theme: { ...OPTIONS.theme } });
@@ -35,6 +36,7 @@ export class TerminalPane {
     // they go out unchanged, never use up a sticky Ctrl or Alt and never move the view
     // (audit terminal-web-3). Only other input is the user's typing.
     this.term.onData(data => {
+      this.onInput();
       if (/^[\x1b\x9b]/.test(data)) { this.connection.send(data); return; }
       this.latest(); this.connection.send(this.keys.input(data)); this.onKeys();
     });
@@ -52,6 +54,7 @@ export class TerminalPane {
       });
     }
     this.term.onBinary(data => {
+      this.onInput();
       this.latest(); this.connection.send(Uint8Array.from(data, char => char.charCodeAt(0)));
     });
     this.term.onScroll(() => {
@@ -87,6 +90,7 @@ export class TerminalPane {
     });
   }
   key(value) {
+    this.onInput();
     this.latest();
     if (value === 'ctrl' || value === 'alt') this.keys.toggle(value);
     else this.connection.send(this.keys.encode(value, this.term.modes.applicationCursorKeysMode));

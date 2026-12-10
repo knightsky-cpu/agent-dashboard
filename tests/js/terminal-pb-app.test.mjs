@@ -30,7 +30,8 @@ const buttons = (element, text) => all(element).filter(e => e.tagName === 'butto
 
 const KEY_B = { kind: 'passkey', credentialId: 'Yi1rZXk', publicKey: 'BAFAKE' };
 const KEY_SELF = { kind: 'passkey', credentialId: 'c2VsZg', publicKey: 'BASELF' };
-function page({ me = { stepUpFresh: true }, devices, endorseErrors = [] } = {}) {
+// PBc: only the Lab Ops app approves, so the Approve tests run as the app (inApp).
+function page({ me = { stepUpFresh: true }, devices, endorseErrors = [], inApp = false } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const calls = [], connections = [];
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }), styleSheets: [] };
@@ -42,7 +43,7 @@ function page({ me = { stepUpFresh: true }, devices, endorseErrors = [] } = {}) 
     { id: 'device-b', label: 'Phone', self: false, endorsed: false, ownerKeys: [KEY_B, { kind: 'devicekey', publicKey: 'BAOTHER' }] },
     { id: 'device-c', label: 'Laptop', self: false, endorsed: true, ownerKeys: [KEY_B] },
     { id: 'device-d', label: 'Older', self: false, ownerKeys: [KEY_B] }];
-  const api = { platform: 'Browser', inApp: false,
+  const api = { platform: 'Browser', inApp,
     async me() { calls.push(['me']); if (me.error) throw { code: me.error }; return { stepUpFresh: me.stepUpFresh, machine: 'alpha' }; },
     async shells(machine) { return { machine: machine ?? 'alpha', max: 8, shells: [] }; },
     async machines() { return { machines: [] }; },
@@ -108,7 +109,7 @@ test('owner_unverified on a machine says the device is not approved and leaves t
 });
 
 test('the Devices panel marks other devices that are not approved, with Approve', async () => {
-  const p = page(); await p.app.start(); await p.app.devices();
+  const p = page({ inApp: true }); await p.app.start(); await p.app.devices();
   const body = p.nodes['panel-body'];
   const rows = body.children.filter(c => c.className === 'list-row');
   const rowOf = label => rows.find(r => texts(r).some(t => t.startsWith(label)));
@@ -120,18 +121,18 @@ test('the Devices panel marks other devices that are not approved, with Approve'
   }
 });
 
-test('Approve endorses the first owner key of that device with this device\'s keys, then shows the list again', async () => {
-  const p = page(); await p.app.start(); await p.app.devices();
+test('Approve endorses the first owner key of that device with its label (PBc), then shows the list again', async () => {
+  const p = page({ inApp: true }); await p.app.start(); await p.app.devices();
   const before = p.calls.filter(c => c[0] === 'devices').length;
   await buttons(p.nodes['panel-body'], 'Approve')[0].click();
-  assert.deepEqual(p.calls.filter(c => c[0] === 'endorse'), [['endorse', 'device-b', KEY_B, [KEY_SELF]]]);
+  assert.deepEqual(p.calls.filter(c => c[0] === 'endorse'), [['endorse', 'device-b', KEY_B, 'Phone']]);
   assert.equal(p.calls.filter(c => c[0] === 'devices').length, before + 1);
   assert.equal(p.calls.some(c => c[0] === 'unlock'), false, 'one Touch ID: no unlock when the session is fresh');
   assert.equal(p.nodes.message.hidden, true);
 });
 
 test('Approve unlocks in place when the hub asks for a fresh step-up, then endorses', async () => {
-  const p = page({ endorseErrors: ['stepup_required'] }); await p.app.start();
+  const p = page({ endorseErrors: ['stepup_required'], inApp: true }); await p.app.start();
   await p.app.open('beta/lab-term-1', { id: 'fake-shell-id-0001' });
   await p.app.devices();
   await buttons(p.nodes['panel-body'], 'Approve')[0].click();
@@ -142,11 +143,11 @@ test('Approve unlocks in place when the hub asks for a fresh step-up, then endor
 });
 
 test('a refused Approve shows its error; a device with no owner key offers no Approve', async () => {
-  const p = page({ endorseErrors: ['forbidden'] }); await p.app.start(); await p.app.devices();
+  const p = page({ endorseErrors: ['forbidden'], inApp: true }); await p.app.start(); await p.app.devices();
   await buttons(p.nodes['panel-body'], 'Approve')[0].click();
   assert.equal(p.nodes.message.textContent, friendlyError({ code: 'forbidden' }));
   const q = page({ devices: [{ id: 'device-a', label: 'This one', self: true, endorsed: true, ownerKeys: [KEY_SELF] },
-    { id: 'device-b', label: 'Phone', self: false, endorsed: false, ownerKeys: [] }] });
+    { id: 'device-b', label: 'Phone', self: false, endorsed: false, ownerKeys: [] }], inApp: true });
   await q.app.start(); await q.app.devices();
   assert.ok(texts(q.nodes['panel-body']).includes('Not approved for machines'));
   assert.equal(buttons(q.nodes['panel-body'], 'Approve').length, 0);
