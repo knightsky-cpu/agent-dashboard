@@ -38,6 +38,11 @@ ACTIVITY_KINDS = ("tool.start", "tool.end", "turn.start", "turn.end", "turn.stop
                   "task.create", "task.done", "session.start", "session.end", "handoff", "compaction")
 _INTEGER_TOO_LONG = object()
 MAX_CONTEXT_WINDOW = 10000000
+# Partial indexes exclude the high-volume telemetry before snapshot reads.
+ATTENTION_WHERE = """(kind IN ('approval.wait', 'task.done', 'session.end')
+    OR (kind = 'turn.stop' AND json_type(body, '$.data.ok') = 'false'))"""
+CLOSE_WAIT_WHERE = """kind IN ('tool.start', 'tool.end', 'subagent.start',
+    'subagent.stop', 'message.send', 'task.create', 'task.done', 'turn.stop', 'session.end')"""
 
 
 class BadHeader(ValueError):
@@ -499,6 +504,13 @@ class Store:
             # activity reads skip that history without scanning it first.
             self.db.execute("""CREATE INDEX IF NOT EXISTS rollups_activity
                 ON rollups(host_id, res, bucket) WHERE events IS NOT NULL""")
+            self.db.execute("CREATE INDEX IF NOT EXISTS events_attention "
+                            "ON events(ts_ingest DESC, id DESC) WHERE " + ATTENTION_WHERE)
+            self.db.execute("""CREATE INDEX IF NOT EXISTS events_wait_closers ON events(
+                host_id, json_extract(body, '$.data.harness'),
+                json_extract(body, '$.data.session_id'),
+                coalesce(json_extract(body, '$.data.agent_id'), ''), id DESC)
+                WHERE """ + CLOSE_WAIT_WHERE)
             self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('store_id', ?)",
                             (secrets.token_hex(8),))
 
@@ -766,7 +778,29 @@ class Store:
                     hosts[row["host_id"]].setdefault("accounts", {}).setdefault(row["provider"], {})[
                         row["source"]] = json.loads(row["body"])
             maximum = self.id_range()[1]
-            return {"last_id": maximum, "store_id": self.store_id(), "hosts": hosts}
+            attention = [dict(json.loads(row["body"]), id=row["id"], ts_ingest=row["ts_ingest"])
+                         for row in self.db.execute(
+                             "SELECT id, ts_ingest, body FROM events WHERE " + ATTENTION_WHERE
+                             + " AND ts_ingest >= ? AND ts_ingest <= ? "
+                               "ORDER BY ts_ingest DESC, id DESC LIMIT 200", (now - 86400, now))]
+            closers = []
+            for wait in attention:
+                if wait["kind"] != "approval.wait":
+                    continue
+                data = wait["data"]
+                row = self.db.execute("""SELECT id, ts_host, body FROM events WHERE """
+                    + CLOSE_WAIT_WHERE + """ AND host_id = ?
+                    AND json_extract(body, '$.data.harness') = ?
+                    AND json_extract(body, '$.data.session_id') = ?
+                    AND coalesce(json_extract(body, '$.data.agent_id'), '') = ?
+                    AND id > ? ORDER BY id DESC LIMIT 1""",
+                    (wait["host_id"], data.get("harness"), data.get("session_id"),
+                     data.get("agent_id", ""), wait["id"])).fetchone()
+                if row is not None:
+                    closers.append({"wait_id": wait["id"], "closer_id": row["id"],
+                                    "closer_ts": row["ts_host"]})
+            return {"last_id": maximum, "store_id": self.store_id(), "hosts": hosts,
+                    "attention": attention, "attention_closers": closers}
 
     def events_since(self, since, limit):
         with self.lock:

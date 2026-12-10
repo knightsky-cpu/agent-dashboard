@@ -42,6 +42,9 @@ export const initial = () => ({
   accountReadingAt: null, // newest account attempt observed, epoch seconds
   edges: [],
   awaiting: [],
+  attention: [],
+  attentionClosers: [],
+  attentionSeedIds: [], // Only snapshot evidence extends the existing hook replay window.
   hookAgents: {},
   tasks: [],
   collector: null,
@@ -106,7 +109,7 @@ function excludePresence(state, phones) {
     activitySince: map(state.activitySince || {}, k => !wires.has(k) && !ids.has(k)),
     busySamples: map(state.busySamples || {}, k => !wires.has(k) && !ids.has(k)),
     sessions: map(state.sessions, (k, v) => !belongs(v)),
-    ...replayHooks(log, state.lastId),
+    ...replayHooks(log, state.lastId, retainedAttention(state), state.attentionClosers),
   };
 }
 
@@ -306,6 +309,27 @@ function onSnapshot(state, { body, seen }) {
   }
   next.claudeAccounts = accounts;
   next.codexAccounts = codexAccounts;
+  if (Array.isArray(body.attention)) {
+    const incoming = body.attention.map(cleanAttention).filter(Boolean);
+    const newer = (base.attention || []).filter(e => e.id > body.last_id);
+    next.attention = [...new Map([...incoming, ...newer].map(e => [e.id, e])).values()]
+      .sort((a, b) => b.ts_ingest - a.ts_ingest || b.id - a.id).slice(0, 200);
+    const ids = new Set(next.attention.map(e => e.id));
+    const closers = new Map();
+    next.attentionSeedIds = incoming.map(e => e.id);
+    for (const c of [...(base.attentionClosers || []), ...(Array.isArray(body.attention_closers) ? body.attention_closers : [])]) {
+      if (ids.has(c?.wait_id) && Number.isInteger(c.closer_id) && c.closer_id > c.wait_id
+        && (!closers.has(c.wait_id) || closers.get(c.wait_id).closer_id < c.closer_id)) closers.set(c.wait_id, c);
+    }
+    // A polling reply can arrive after SSE has already delivered its closer.
+    for (const wait of next.attention) for (const e of base.log) {
+      if (attentionCloses(wait, e.kind, e.hostId, e.hook, e.id, e.ts)
+        && (!closers.has(wait.id) || closers.get(wait.id).closer_id < e.id))
+        closers.set(wait.id, { wait_id: wait.id, closer_id: e.id, closer_ts: e.ts });
+    }
+    next.attentionClosers = [...closers.values()];
+  }
+  Object.assign(next, replayHooks(next.log, next.lastId, retainedAttention(next), next.attentionClosers));
   return same ? next : rehome(next);
 }
 
@@ -328,7 +352,32 @@ function hookData(kind, d) {
     ...(typeof d.ok === 'boolean' ? { ok: d.ok } : {}),
     ...(Object.keys(lab).length ? { lab } : {}) };
 }
-function replayHooks(log, lastId) {
+function cleanAttention(e) {
+  if (!isObj(e) || !Number.isInteger(e.id) || !idOk(e.host_id) || fin(e.ts_ingest) === null
+    || !['approval.wait', 'task.done', 'session.end', 'turn.stop'].includes(e.kind)
+    || (e.kind === 'turn.stop' && e.data?.ok !== false)) return null;
+  const data = hookData(e.kind, e.data || {});
+  if (!data) return null;
+  // Display only the hub's structured kind fields, never arbitrary event text.
+  if (typeof data.tool_name === 'string' && !/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/.test(data.tool_name)) delete data.tool_name;
+  if (typeof e.data.error_type === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(e.data.error_type)) data.error_type = e.data.error_type;
+  return { id: e.id, kind: e.kind, host_id: e.host_id, ts: fin(e.ts), ts_ingest: e.ts_ingest,
+    provenance: e.provenance, data };
+}
+function retainedAttention(state) {
+  const ids = new Set(state.attentionSeedIds || []);
+  return (state.attention || []).filter(e => ids.has(e.id));
+}
+function attentionCloses(wait, kind, hostId, data, id, ts) {
+  return data && CLOSE_WAIT.has(kind) && wait.kind === 'approval.wait' && id > wait.id
+    && (fin(wait.ts) === null || fin(ts) === null || ts >= wait.ts)
+    && wait.host_id === hostId && wait.data.harness === data.harness
+    && wait.data.session_id === data.session_id && (wait.data.agent_id || '') === (data.agent_id || '');
+}
+function replayHooks(log, lastId, attention = [], attentionClosers = []) {
+  const retained = new Set(attention.map(e => e.id));
+  log = [...new Map([...attention.map(e => ({ ...e, hostId: e.host_id, hook: e.data })), ...log]
+    .map(e => [e.id, e])).values()].sort((a, b) => a.id - b.id);
   const agents = new Map(), edges = new Map(), tasks = new Map();
   // Terminal ids belong to this replay/window only. A late start cannot undo
   // an end already received for that identifier, regardless of arrival order.
@@ -352,7 +401,7 @@ function replayHooks(log, lastId) {
       first: prior ? prior.first : fin(e.ts), last: fin(e.ts), firstId: prior?.firstId ?? e.id, lastId: e.id });
   };
   for (const e of log) {
-    if (e.id <= lastId - LOG_MAX) continue;
+    if (e.id <= lastId - LOG_MAX && !retained.has(e.id)) continue;
     const d = e.hook;
     if (!d || e.provenance !== 'observed') continue;
     // P1 telemetry alone does not create a hook agent. It can update an existing one.
@@ -418,6 +467,8 @@ function replayHooks(log, lastId) {
         first: prev ? prev.first : fin(e.ts), last: fin(e.ts) });
     }
   }
+  const closed = new Set(attentionClosers.map(c => c.wait_id));
+  for (const a of agents.values()) if (a.wait && closed.has(a.wait.id)) a.wait = null;
   return { hookAgents: Object.fromEntries(agents), edges: [...edges.values()],
     awaiting: [...agents.values()].flatMap(a => a.wait ? [a.wait] : []), tasks: [...tasks.values()] };
 }
@@ -578,6 +629,14 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   const host = machineOf(state, hostId);
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
+  const attention = cleanAttention({ ...env, id, kind });
+  if (attention) next.attention = [attention, ...(state.attention || []).filter(e => e.id !== id)]
+    .sort((a, b) => b.ts_ingest - a.ts_ingest || b.id - a.id).slice(0, 200);
+  if (CLOSE_WAIT.has(kind)) {
+    const closed = (next.attention || []).filter(w => attentionCloses(w, kind, hostId, d, id, env.ts));
+    next.attentionClosers = [...(state.attentionClosers || []).filter(c => !closed.some(w => w.id === c.wait_id)),
+      ...closed.map(w => ({ wait_id: w.id, closer_id: id, closer_ts: env.ts }))];
+  }
   if (hostId && fin(env.ts_ingest) !== null) {
     if (own(state.activitySince, hostId) === undefined) next.activitySince = { ...(state.activitySince || {}), [hostId]: env.ts_ingest };
     const bucket = Math.floor(env.ts_ingest / 60) * 60;
@@ -609,7 +668,7 @@ function applyEvent(state, { id, kind, env }, now, animate) {
     claudeAccounts: keepClaudeReading(state.claudeAccounts, host, d),
     codexAccounts: keepCodexCommand(state.codexAccounts, host, d),
     accountReadingAt: host === null ? state.accountReadingAt : accountAttempt(state.accountReadingAt, d),
-    ...(Object.keys(state.hookAgents || {}).length ? replayHooks(state.log, id) : {}) };
+    ...(Object.keys(state.hookAgents || {}).length ? replayHooks(state.log, id, retainedAttention(next), next.attentionClosers) : {}) };
   if (kind === 'host.vitals') next.vitals = { ...state.vitals,
     [hostId]: vitalsSeries(own(state.vitals, hostId) || [], [{ ...env, id, kind }]) };
   if (kind === 'host.sample') {
@@ -635,7 +694,7 @@ function applyEvent(state, { id, kind, env }, now, animate) {
     next.pulses = state.pulses.filter(p => now - p.at < PULSE_MS).concat({ id, kind, host, hostId, agent, session, at: now });
   }
   return next.log !== state.log || Object.keys(state.hookAgents || {}).length
-    ? { ...next, ...replayHooks(next.log, next.lastId) } : next;
+    ? { ...next, ...replayHooks(next.log, next.lastId, retainedAttention(next), next.attentionClosers) } : next;
 }
 
 // /history items are flat P1 envelopes (plus id and ts_ingest); the older {id, kind, env} wrapper
