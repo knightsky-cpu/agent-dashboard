@@ -688,3 +688,7 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 8. 242-F8 (minor): the test guard covers only the module copies passed to `guard_registry`; other loaders rely on the HOME patch alone.
 9. 242-F9 (nit): M5, M6, M18, M28, M29 and M34 survive but are equivalent or speed-only.
 10. 242-F10 (nit): the Codex path in `account_reader`'s runner does not register; only the collector runs Codex checks today and ignores its own groups.
+
+## Keyboard list after a tap, KF1/KF1b (`skill/assets/ops/js/{board,spectrum}.js`, `pipeline.css`; page only; lead review and visual check)
+
+1. KF1-m1: the panel rule depends on `:focus-visible` heuristics. A programmatic focus after a keyboard interaction can still open it, which is intended for keyboard users. Re-check on the iPhone Duo with a hardware keyboard attached.
