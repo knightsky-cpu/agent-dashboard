@@ -99,3 +99,25 @@ Rules, each emitted at most once per lane and chain:
 - Rule 3, merge, requires a review that the **hub itself inferred** for that lane. A recorded (BC1) review does not count in the hub.
 - Rule 5, one link per step, moves to the **page**. The page already has `hostMap` (host id to machine id). When a recorded and an inferred hand-off share a chain lane, a stage, and the same sender and receiver machines after mapping, it draws one solid link.
 - `Store` gets no mapping, and no caller files change. The hub tests for rules 1 to 4 use host ids only. The page tests cover deduplication.
+
+## BC2b (review 243 on fae3561: two code defects)
+
+**R6. The lane head comes from the home only.** A branch's head is the latest `head` reported by its home worktree. Builder clones never set it: their work stays uncommitted, so their reports carry the old base, and the collector re-sends unchanged reports every 60 s. (Review 243 F1: a re-sent builder report flipped the head back to the base, which equalled `main_head`, and fired `merge` before `main` moved.)
+
+**R7. A merge needs `main` to move after the review.** The hub records `main_head` at the moment it infers a lane's review. `merge-<lane>` is inferred only when `main_head` later **changes** to equal the lane head. If `main_head` already equalled the lane head at review time, no merge is inferred for that chain.
+
+**R8. A review needs a build, and a shared commit is ambiguous.**
+- A review is inferred only for a lane whose current chain has an inferred build.
+- If two or more lanes with an inferred build share the head that a review clone is at, nothing is inferred for any of them. (Review 243 F4: stacked lanes at one commit.)
+- This replaces rule 2's "or the home if there is none".
+
+**R9. Bounded state.** `meta.inferred_chains` keeps at most 64 lanes. A complete chain is dropped 24 h after its merge. A lane whose branch has not appeared in any report for 24 h is dropped. When the cap is reached, the least recently seen lane goes first. Inference runs only when a host's inventory or process links actually change, never on an unchanged re-send.
+
+**R10. The packed-refs limit.** `packed-refs` may be up to 256 KiB, read in one bounded read and parsed line by line under the same character rules. Loose refs keep the 4096-byte limit. (Review 243 F6: real repos easily pass 4 KiB.)
+
+**Tests (RED first):**
+- review 243's reproductions F1, F2 and F4 as regressions;
+- provenance, source and `host_seq` asserted for review and merge events too (S17);
+- R7: `main` already at the head gives no merge;
+- each R9 bound: the cap, the 24-hour drops, and no re-inference on an unchanged re-send;
+- R10: a packed-refs file over 4 KiB is read, and one over 256 KiB gives null.
