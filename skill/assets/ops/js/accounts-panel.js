@@ -14,7 +14,7 @@ let realModel = null;
 try { realModel = await import('./accounts-model.js'); } catch (_) { realModel = null; }
 
 const POLL_MS = 5 * 60 * 1000; // D-A4: usage every 5 min
-const COOLDOWN_MS = 60 * 1000; // D-A4: on-demand refresh at most once per 60 s
+const REQUEST_MS = 20 * 1000; // The server owns the 60-second floor; the page waits for a reading.
 const PATH = '/accounts.json';
 const OFF_TEXT = 'Account readings are off on this server';
 const FAIL_TEXT = 'Account readings unavailable right now';
@@ -143,10 +143,14 @@ function safe(fn, fallback) {
 
 // The shell passes the same fetch boundary to both slots. Own one reading/poller until its last slot leaves.
 const sources = new WeakMap();
-function sourceFor(ctx) {
+function sourceFor(ctx, headerOnly = false) {
   // Invalid fetch boundaries still fail inside load's promise and render the fallback.
   const key = typeof ctx.fetchJSON === 'function' ? ctx.fetchJSON : {};
-  if (sources.has(key)) return sources.get(key);
+  if (sources.has(key)) {
+    const source = sources.get(key);
+    if (!headerOnly) source.startPolling();
+    return source;
+  }
   const timers = {
     si: ctx.setInterval || ((f, ms) => globalThis.setInterval(f, ms)),
     ci: ctx.clearInterval || ((id) => globalThis.clearInterval(id)),
@@ -168,22 +172,44 @@ function sourceFor(ctx) {
       .then(b => { if (!fresh()) return; s.body = b && typeof b === 'object' ? b : null; s.failed = !s.body; s.loaded = true; repaint(); },
         () => { if (!fresh()) return; s.failed = true; s.loaded = true; repaint(); });
   };
-  const iv = timers.si(() => { load(PATH); }, POLL_MS);
-  const source = { s, load, repaint, listeners, release() {
+  let iv = null;
+  const source = { s, load, repaint, listeners,
+    startPolling() {
+      if (iv !== null) return;
+      iv = timers.si(() => { load(PATH); }, POLL_MS);
+      load(PATH);
+    },
+    request() {
+      if (s.pending != null || s.dead) return;
+      s.requestAt = Math.max((ctx.now ? ctx.now() : Date.now()) / 1000, ctx.getState?.()?.accountReadingAt ?? 0);
+      s.pending = timers.st(() => { s.pending = null; repaint(); }, REQUEST_MS);
+      repaint();
+      load(PATH + '?refresh=1');
+    },
+    observe(state, auto) {
+      if (s.pending != null && state?.accountReadingAt > s.requestAt) {
+        timers.ct(s.pending); s.pending = null; repaint();
+      }
+      if (auto && state?.snapshotLoaded && !s.autoDone) {
+        s.autoDone = true;
+        source.request();
+      }
+    },
+    release() {
     if (listeners.size) return;
     s.dead = true;
-    timers.ci(iv);
-    if (s.cooldown != null) timers.ct(s.cooldown);
+    if (iv !== null) timers.ci(iv);
+    if (s.pending != null) timers.ct(s.pending);
     sources.delete(key);
   } };
   sources.set(key, source);
-  load(PATH);
+  if (!headerOnly) source.startPolling();
   return source;
 }
 
-function controller(el, ctx, render, onAct) {
+function controller(el, ctx, render, onAct, headerOnly = false) {
   const model = ctx.model || realModel || {};
-  const source = sourceFor(ctx), { s, load } = source;
+  const source = sourceFor(ctx, headerOnly), { s, load } = source;
   const now = () => (ctx.now ? ctx.now() : Date.now());
   let dead = false, shown = null;
   const view = () => {
@@ -193,6 +219,7 @@ function controller(el, ctx, render, onAct) {
   };
   const paint = () => {
     if (dead) return;
+    source.observe(safe(() => ctx.getState?.(), undefined), headerOnly && ctx.feed !== false);
     const html = render(s, view(), model);
     if (html === shown) return;
     patchHTML(el, html);
@@ -204,7 +231,7 @@ function controller(el, ctx, render, onAct) {
   const onClick = evt => {
     const t = evt && evt.target && typeof evt.target.closest === 'function' ? evt.target.closest('[data-act]') : null;
     const act = t && typeof t.getAttribute === 'function' ? t.getAttribute('data-act') : null;
-    if (act) onAct(act, { s, load, paint: source.repaint, repaint: source.repaint });
+    if (act) onAct(act, { s, load, request: source.request, paint: source.repaint, repaint: source.repaint });
   };
   el.addEventListener('click', onClick);
   const unsub = ctx.subscribe ? ctx.subscribe(() => paint()) : null;
@@ -222,6 +249,17 @@ function controller(el, ctx, render, onAct) {
   };
 }
 
+export function tokenMeterHTML(pending = false) {
+  return '<button type="button" class="token-meter" data-act="token-meter" title="Token Meter"'
+    + (pending ? ' disabled aria-busy="true"' : '') + '>' + (pending ? 'Reading…' : 'Token Meter') + '</button>';
+}
+
+export function mountTokenMeter(el, ctx) {
+  return controller(el, ctx, s => tokenMeterHTML(s.pending != null), (act, { request }) => {
+    if (act === 'token-meter') request();
+  }, true);
+}
+
 export function mountAccountsChip(el, ctx) {
   return controller(el, ctx, (s, v, model) => {
     const text = str(safe(() => (typeof model.chip === 'function' ? model.chip(v.cards) : ''), '')) || 'Accounts';
@@ -233,7 +271,7 @@ export function mountAccountsChip(el, ctx) {
 
 export function mountAccountsPanel(el, ctx) {
   return controller(el, ctx, (s, v, model) => {
-    const cooling = s.cooldown != null;
+    const cooling = s.pending != null;
     let msg = '';
     if (s.body && s.body.enabled === false) msg = OFF_TEXT;
     else if (s.failed) msg = FAIL_TEXT;
@@ -244,8 +282,8 @@ export function mountAccountsPanel(el, ctx) {
     const otherCards = v.cards.filter(c => c.provider !== 'claude');
     return '<section class="acc-panel" aria-label="Accounts and usage">'
       + '<header class="acc-head"><h2 class="acc-ttl">Accounts &amp; usage</h2>'
-      + `<button type="button" class="acc-refresh" data-act="refresh"${cooling ? ' disabled aria-disabled="true"' : ''}>`
-      + (cooling ? 'Refreshed' : 'Refresh') + '</button></header>'
+      + `<button type="button" class="acc-refresh" data-act="refresh"${cooling ? ' disabled aria-disabled="true" aria-busy="true"' : ''}>`
+      + (cooling ? 'Requested' : 'Refresh') + '</button></header>'
       + (msg ? `<p class="acc-msg" role="status">${esc(msg)}</p>` : '')
       + '<div class="acc-cards">'
       + (v.cards.length || signedOut ? claudeCards.map(cardHtml).join('')
@@ -255,10 +293,7 @@ export function mountAccountsPanel(el, ctx) {
       + (list.length ? '<section class="acc-ctxs" aria-label="Context per session"><h3>Context per session</h3><ul>'
         + list.map(x => contextHtml(x, v.state)).join('') + '</ul></section>' : '')
       + '</section>';
-  }, (act, { s, load, paint, repaint }) => {
-    if (act !== 'refresh' || s.cooldown != null || s.dead) return;
-    s.cooldown = s.timers.st(() => { s.cooldown = null; repaint(); }, COOLDOWN_MS);
-    paint();
-    load(PATH + '?refresh=1');
+  }, (act, { request }) => {
+    if (act === 'refresh') request();
   });
 }
