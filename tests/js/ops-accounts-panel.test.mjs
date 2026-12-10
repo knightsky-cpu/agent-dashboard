@@ -10,7 +10,7 @@ const { mountAccountsChip, mountAccountsPanel } = await import(panelUrl);
 
 const OFF_TEXT = 'Account readings are off on this server';
 const FIVE_MIN = 5 * 60 * 1000;
-const COOLDOWN = 60 * 1000;
+const COOLDOWN = 20 * 1000;
 
 // ---------- fakes ----------
 
@@ -234,7 +234,7 @@ test('contexts: Codex percent is a meter marked ≈; others show their text', as
   p.destroy();
 });
 
-test('refresh button fetches ?refresh=1, then stays disabled for 60 s', async () => {
+test('refresh button fetches ?refresh=1, then waits up to 20 s', async () => {
   const el = fakeEl(); const h = makeCtx();
   const p = mountAccountsPanel(el, h.ctx);
   await flush();
@@ -247,7 +247,7 @@ test('refresh button fetches ?refresh=1, then stays disabled for 60 s', async ()
   assert.equal(cd.length, 1); assert.equal(cd[0].ms, COOLDOWN);
   el.click('refresh');
   await flush();
-  assert.equal(h.fetched.length, 2, 'no second refresh within 60 s');
+  assert.equal(h.fetched.length, 2, 'no second refresh while awaiting a reading');
   h.timers.fireTimeouts();
   assert.match(el.innerHTML, /<button[^>]*data-act="refresh"(?![^>]*disabled)[^>]*>/);
   el.click('refresh');

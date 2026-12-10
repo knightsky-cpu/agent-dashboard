@@ -31,6 +31,8 @@ export const initial = () => ({
   sessions: {},
   claudeAccounts: {}, // machine id -> newest validated reading per source
   codexAccounts: {}, // machine id -> newest supported windows, independent of session lifetime
+  snapshotLoaded: false,
+  accountReadingAt: null, // newest account attempt observed, epoch seconds
   edges: [],
   awaiting: [],
   hookAgents: {},
@@ -144,8 +146,8 @@ const METER_GROUPS = new Set(['weekly', 'session', 'claude', 'codex', 'Gemini Mo
 const METER_LABELS = new Set(['all', 'primary', 'secondary', 'Gemini', 'Claude and GPT', 'Sonnet', 'Opus', 'Haiku',
   'Model-A', 'Model-B', 'Claude Sonnet', 'Claude Opus', 'Claude Haiku', 'Fable', 'Claude Fable', 'Gemini Pro', 'Gemini Flash']);
 const accountNumber = (v, high = 1e11) => fin(v) !== null && v >= 0 && v <= high;
-function cleanClaudeReading(d) {
-  if (!isObj(d) || d.provider !== 'claude' || !['command', 'statusline'].includes(d.source)
+function cleanClaudeReading(d, provider = 'claude') {
+  if (!isObj(d) || d.provider !== provider || !(provider === 'claude' ? ['command', 'statusline'] : ['command']).includes(d.source)
     || !isObj(d.account) || !['signed_in', 'signed_out', 'unknown'].includes(d.account.state)
     || !accountNumber(d.attempt_at) || !(d.read_at === null || (accountNumber(d.read_at) && d.read_at <= d.attempt_at))
     || !Array.isArray(d.meters) || d.meters.length > 64 || (d.account.state === 'signed_out' && d.meters.length)
@@ -165,7 +167,7 @@ function cleanClaudeReading(d) {
     }
     meters.push(row);
   }
-  return { provider: 'claude', source: d.source, account, meters, read_at: d.read_at, attempt_at: d.attempt_at,
+  return { provider, source: d.source, account, meters, read_at: d.read_at, attempt_at: d.attempt_at,
     ...('error' in d ? { error: d.error } : {}) };
 }
 function keepClaudeReading(accounts, machine, data, source = data?.source) {
@@ -186,7 +188,7 @@ function keepCodexReading(accounts, machine, rows, readAt, windowKey) {
   if (machine === null || !positive(readAt) || !Array.isArray(rows)) return accounts;
   const prev = own(accounts, machine);
   if (prev && prev.read_at >= readAt) return accounts;
-  const reading = { read_at: readAt };
+  const reading = { read_at: readAt, ...(prev?.command ? { command: prev.command } : {}) };
   for (const row of rows) {
     if (!isObj(row)) continue;
     const key = row[windowKey] === 10080 ? 'weekly' : row[windowKey] === 300 ? 'fiveHour' : null;
@@ -197,6 +199,23 @@ function keepCodexReading(accounts, machine, rows, readAt, windowKey) {
     reading[key] = meter;
   }
   return reading.weekly || reading.fiveHour ? { ...accounts, [machine]: reading } : accounts;
+}
+
+function keepCodexCommand(accounts, machine, data) {
+  const r = cleanClaudeReading(data, 'codex');
+  if (machine === null || !r) return accounts;
+  const prev = own(accounts, machine), command = prev?.command;
+  if (command && (command.attempt_at > r.attempt_at || (command.attempt_at === r.attempt_at
+    && (command.read_at ?? -Infinity) >= (r.read_at ?? -Infinity)))) return accounts;
+  const updated = keepCodexReading(accounts, machine, r.meters, r.read_at, 'window');
+  const best = own(updated, machine);
+  return { ...updated, [machine]: { ...best, ...(best !== prev ? { source: 'command' } : {}), command: r } };
+}
+
+function accountAttempt(previous, data) {
+  const r = cleanClaudeReading(data, data?.provider);
+  return r && ['claude', 'codex', 'agy'].includes(r.provider)
+    ? Math.max(previous ?? 0, r.attempt_at) : previous;
 }
 
 // Point every host-tagged entry at the machine its hostId maps to now.
@@ -245,7 +264,7 @@ function onSnapshot(state, { body, seen }) {
   const { snapshot, ...errors } = base.errors;
   const same = Object.keys(hostMap).length === Object.keys(base.hostMap).length
     && Object.entries(hostMap).every(([k, v]) => own(base.hostMap, k) === v);
-  const next = { ...base, hostMap, hosts, unknown, vitals, storeId: storeId ?? base.storeId, errors };
+  const next = { ...base, hostMap, hosts, unknown, vitals, storeId: storeId ?? base.storeId, errors, snapshotLoaded: true };
   let accounts = Object.fromEntries(Object.entries(base.claudeAccounts).filter(([id]) => Object.values(hostMap).includes(id)));
   let codexAccounts = Object.fromEntries(Object.entries(base.codexAccounts).filter(([id]) => Object.values(hostMap).includes(id)));
   for (const [id, h] of Object.entries(body.hosts)) {
@@ -257,6 +276,10 @@ function onSnapshot(state, { body, seen }) {
     const codex = own(own(h.accounts, 'codex'), 'session');
     if (isObj(codex) && codex.provider === 'codex' && codex.source === 'session') {
       codexAccounts = keepCodexReading(codexAccounts, machine, codex.meters, codex.read_at, 'window');
+    }
+    codexAccounts = keepCodexCommand(codexAccounts, machine, own(own(h.accounts, 'codex'), 'command'));
+    if (machine !== null) for (const provider of ['claude', 'codex', 'agy']) {
+      for (const r of Object.values(own(h.accounts, provider) || {})) next.accountReadingAt = accountAttempt(next.accountReadingAt, r);
     }
   }
   next.claudeAccounts = accounts;
@@ -540,6 +563,8 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   }
   if (kind === 'accounts.reading') return { ...next,
     claudeAccounts: keepClaudeReading(state.claudeAccounts, host, d),
+    codexAccounts: keepCodexCommand(state.codexAccounts, host, d),
+    accountReadingAt: host === null ? state.accountReadingAt : accountAttempt(state.accountReadingAt, d),
     ...(Object.keys(state.hookAgents || {}).length ? replayHooks(state.log, id) : {}) };
   if (kind === 'host.vitals') next.vitals = { ...state.vitals,
     [hostId]: vitalsSeries(own(state.vitals, hostId) || [], [{ ...env, id, kind }]) };

@@ -251,12 +251,13 @@ function codexCards(state, now) {
       if (!isObj(w)) continue;
       const reset = num(w.resets_at) !== null && w.resets_at * 1000 <= now;
       const row = meter({ label, percent: reset ? null : w.used_percent, resetsAt: w.resets_at, window }, now);
-      if (reset) row.resets = 'reset · no Codex turn since';
+      if (reset) row.resets = r.source === 'command' ? 'reset · no reading since' : 'reset · no Codex turn since';
       meters.push(row);
     }
     return [{ provider: 'codex', name: NAMES.codex, machines: [name], order,
       account: { email: null, plan: null, org: null }, meters, status: 'ok', asOf,
-      asOfText: `from the last Codex turn on ${name}, ${ago(asOf, now)}`,
+      asOfText: (r.source === 'command' ? `as of ${ago(asOf, now)}` : `from the last Codex turn on ${name}, ${ago(asOf, now)}`)
+        + (r.command?.error && r.command.attempt_at > r.read_at ? ' · last check failed' : ''),
       stale: now - asOf > 15 * 60 * 1000, note: '' }];
   });
   return cs.length ? cs.sort((a, b) => weeklyUse(b) - weeklyUse(a) || a.order - b.order)
