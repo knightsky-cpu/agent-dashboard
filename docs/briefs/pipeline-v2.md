@@ -28,7 +28,7 @@ Failing tests first: both counts from invented samples and events, including emp
 
 ## Pass SP2: the Activity Spectrum (page only; page bar; after SP1)
 
-Files: `skill/assets/ops/js/{views,pipeline,feed,store}.js` as needed, a new `spectrum.js`, `skill/assets/ops/pipeline.css`, tests.
+Files: `skill/assets/ops/js/{views,pipeline,feed,store}.js` as needed, a new `spectrum.js`, `skill/assets/ops/pipeline.css`, `skill/assets/ops/index.html` (add `spectrum` to `data-modules`, remove the leftover `circuit`), tests.
 
 1. `PIPELINE_VIEWS` becomes `['board','spectrum']`; the switch shows Board, Spectrum, Run Log.
 2. The drawing as in the prototype: five glowing mesh ridges (one per machine, page order back to front as the prototype), floor grid, "TIME →", left legend, event strip. Window: the last 60 minutes.
@@ -36,6 +36,16 @@ Files: `skill/assets/ops/js/{views,pipeline,feed,store}.js` as needed, a new `sp
 4. Tap a legend entry or a ridge: solo it and open the top-centre card with that machine's agents (as the Board's card). The event strip shows the newest events coloured by machine.
 
 Failing tests first: rollup merge with the live edge; height scaling and the floor; points from busy counts and the cap; stale dimming; solo and card; data-anim; reduced motion.
+
+## Pass PV1b: review fixes (after PV1, 0b4f441; page bar)
+
+The lead's Claude review of 0b4f441 FAILED on one code defect. Files: as PV1.
+
+1. **D1 (defect), `board.js` ~330, ~339, ~380:** `.find` is called directly on `querySelectorAll` results. A browser returns a NodeList (no `.find`), so the call throws: with focus in the keyboard list, `render` throws every frame (canvas, summary and card stop updating); closing a card (× or Escape) throws before focus returns to the list and `invalidate` is skipped; refreshing a card while an "Inspect agent" button has focus throws. Spread each result into an array (`[...x.querySelectorAll(...)]`), as the old board and the new Tab trap already do. Regression test: make the fake DOM's `querySelectorAll` return a NodeList-like object without array methods (in `tests/js/board-dom.mjs` or a test-local double) and cover render with focus in the list, closing a card, and refreshing a card with an inspect button focused.
+2. **Test gaps (kill these mutants):** M13 (Reviews counts only active agents), M14 (Blocked excludes tool-failure tiles), M21 (the card shows the tool), M7 (no hand-off curve when source and target are the same machine), M24 (Blocked shows red when above 0).
+3. **Nit:** `skill/assets/ops/js/main.js` line ~21 comment still says "(#board, #circuit)": update it to the current views (main.js joins this pass's files for that comment only).
+
+Failing test first for D1.
 
 ## Pass SP1b: review 220 fixes (after SP1, e72ad44; security bar)
 

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { initial, reduce } from '../../skill/assets/ops/js/store.js';
-import { buildBoard, layoutBoard, drawBoard, accessibleHTML } from '../../skill/assets/ops/js/board.js';
+import { buildBoard, accessibleHTML } from '../../skill/assets/ops/js/board.js';
 
 const WT = 'aaaaaaaaaaaa', ORPHAN = 'bbbbbbbbbbbb', NOW = 1000000;
 function source(procs = [{ label: 'lane-1' }]) {
@@ -14,14 +14,6 @@ function source(procs = [{ label: 'lane-1' }]) {
     { id: 'cccccccccccc', name: 'lab', kind: 'main', branch: 'main', head_mtime: 700 },
   ] }] } } } };
 }
-function recording() {
-  const calls = [];
-  const g = new Proxy({ measureText: s => ({ width: String(s).length * 6.6 }),
-    fillText(text, x, y) { calls.push({ op: 'text', text, x, y, font: this.font, align: this.textAlign }); },
-  }, { get(o, k) { return k in o ? o[k] : (...args) => calls.push({ op: k, args, color: o.strokeStyle }); } });
-  return { g, calls };
-}
-
 test('PW3b latest samples without wt keep all bays neutral, including absent and empty samples', () => {
   for (const sample of [undefined, null, {}, { procs: [] }, { procs: [{ label: 'lane-1' }] }]) {
     const s = source(); s.hosts.alpha.sample = sample;
@@ -30,7 +22,7 @@ test('PW3b latest samples without wt keep all bays neutral, including absent and
     assert.equal(m.rows[0].pods.length, 1);
     assert.ok(m.rows[0].bays.every(b => b.orphan === false), 'unknown is not unlinked');
     assert.doesNotMatch(accessibleHTML(m), /dry dock/i);
-    assert.match(accessibleHTML(m), /links not reported/);
+    assert.match(accessibleHTML(m), /lane-1/); // PV1 lists agents, without the removed bay annotations.
     assert.equal(m.rows[0].bays[1].missing, true);
   }
 });
@@ -61,40 +53,6 @@ test('PW3b link knowledge follows each latest sample through snapshot and event 
   assert.equal(m.rows[0].bays[1].orphan, true);
   assert.ok(m.rows[1].bays.every(b => !b.orphan), 'support on another machine proves nothing here');
 });
-
-for (const [w, h] of [[382,562],[669,951],[786,669],[1440,900]]) {
-  test(`PW3b unknown row labels and neutral bays fit without overlapping at ${w}x${h}`, () => {
-    const s = source(); s.machines = Array.from({ length: 5 }, (_, i) => ({ ...s.machines[0], id: 'machine-' + i }));
-    s.hosts = Object.fromEntries(s.machines.map(m => [m.id, s.hosts.alpha]));
-    const model = buildBoard(s, NOW), layout = layoutBoard(model, w - (w < 520 ? 16 : 24), h - (w < 520 ? 132 : 136));
-    const { g, calls } = recording(); drawBoard(g, model, layout, NOW, true);
-    assert.equal(layout.moreMachines, 0);
-    const labels = calls.filter(c => c.op === 'text' && c.text === 'links not reported');
-    assert.equal(labels.length, 5, 'every unknown machine row explains neutral bays');
-    assert.equal(calls.some(c => c.op === 'clip'), false, 'neutral bays have no dry-dock hatching');
-    assert.equal(calls.some(c => c.text === 'DRY'), false);
-    assert.ok(layout.items.some(b => b.kind === 'bay'));
-    for (const t of labels) {
-      const right = t.x + g.measureText(t.text).width;
-      assert.ok(t.x >= 0 && right <= layout.width);
-      assert.ok(t.y >= 6 && t.y <= layout.height - 4);
-      assert.match(t.font, /11px/);
-      for (const b of layout.items) assert.ok(right + 4 <= b.x || b.x + b.w <= t.x
-        || t.y + 6 <= b.y || b.y + b.h <= t.y - 6, 'row label does not overlap a target');
-    }
-    for (const b of layout.items) assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.w <= layout.width && b.y + b.h <= layout.height);
-  });
-  test(`PW3b needs-you tile says waiting without a start and retains known ages at ${w}x${h}`, () => {
-    const s = source();
-    for (const since of [null, 940]) {
-      s.machines[0].agents[0].hooks = since === null ? [] : [{ key: 'wait-1', wait: { since } }];
-      const model = buildBoard(s, NOW), layout = layoutBoard(model, w - 24, h - 136);
-      const { g, calls } = recording(); drawBoard(g, model, layout, NOW, true);
-      assert.ok(calls.some(c => c.text === 'Alpha · ' + (since === null ? 'waiting' : '1m')));
-      assert.equal(calls.some(c => c.text?.includes('?')), false);
-    }
-  });
-}
 
 test('PW3b event fixture links match inventory and replay leaves one machine unknown and real dry docks', () => {
   const snapshot = JSON.parse(readFileSync(new URL('../fixtures/p4/snapshot-basic.json', import.meta.url)));

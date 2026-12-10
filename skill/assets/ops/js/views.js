@@ -44,9 +44,9 @@ export function planFor(view) {
     scroll: v !== 'ops' && v !== 'pipeline' && v !== 'terminal' && v !== 'runlog', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
 }
 
-// PW4: the Pipeline's drawn views, chosen by the URL hash (#board or #circuit). Board is the default.
-export const PIPELINE_VIEWS = Object.freeze(['board', 'circuit']);
-const VIEW_NAMES = Object.freeze({ board: 'Board', circuit: 'Circuit' });
+// PV1: Board is the Pipeline drawing; old view hashes fall back to it.
+export const PIPELINE_VIEWS = Object.freeze(['board']);
+const VIEW_NAMES = Object.freeze({ board: 'Board' });
 export function pipelineViewOf(hash) {
   const v = typeof hash === 'string' && hash[0] === '#' ? hash.slice(1) : '';
   return PIPELINE_VIEWS.includes(v) ? v : 'board';

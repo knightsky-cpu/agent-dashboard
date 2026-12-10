@@ -1,4 +1,4 @@
-// PW4: the Pipeline view switch (Board, Circuit), its URL hash and the focused mount.
+// PW4: the Pipeline view switch (Board), its URL hash and the focused mount.
 // Invented machines and names only; no network, no browser.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,24 +22,24 @@ function state() {
 }
 
 test('PW4 the hash names the Pipeline view; anything else is Board', () => {
-  assert.deepEqual(views.PIPELINE_VIEWS, ['board', 'circuit']);
-  for (const [hash, view] of [['#board', 'board'], ['#systems', 'board'], ['#circuit', 'circuit'], ['', 'board'],
+  assert.deepEqual(views.PIPELINE_VIEWS, ['board']);
+  for (const [hash, view] of [['#board', 'board'], ['#systems', 'board'], ['#circuit', 'board'], ['', 'board'],
     ['#', 'board'], ['#Systems', 'board'], ['#systems2', 'board'], ['#state=max', 'board'], [undefined, 'board'],
     ['#__proto__', 'board'], ['#constructor', 'board']]) assert.equal(views.pipelineViewOf(hash), view, String(hash));
 });
 
-test('PW4 header switch shows Board and Circuit beside Run Log, keyed, with the current one marked', () => {
-  for (const current of ['board', 'circuit']) {
+test('PW4 header switch shows Board beside Run Log, keyed, with the current one marked', () => {
+  for (const current of ['board']) {
     const html = views.viewLinkHTML('pipeline', keyed, current);
     const links = [...html.matchAll(/<a ([^>]*)>([^<]*)<\/a>/g)].map(([, attrs, text]) => ({ attrs, text }));
-    assert.deepEqual(links.map(l => l.text), ['Board', 'Circuit', 'Run Log']);
-    for (const [i, view] of ['board', 'circuit'].entries()) {
+    assert.deepEqual(links.map(l => l.text), ['Board', 'Run Log']);
+    for (const [i, view] of ['board'].entries()) {
       assert.match(links[i].attrs, new RegExp('href="/view/pipeline\\?k=demo#' + view + '"'));
       assert.match(links[i].attrs, new RegExp('data-pipeline-view="' + view + '"'));
-      assert.equal(/aria-current="page"/.test(links[i].attrs), view === current, view + ' when ' + current);
+      assert.equal(/aria-current="page"/.test(links[i].attrs), view === 'board', view + ' when ' + current);
     }
-    assert.match(links[2].attrs, /href="\/view\/runlog\?k=demo"/);
-    assert.doesNotMatch(links[2].attrs, /aria-current/);
+    assert.match(links[1].attrs, /href="\/view\/runlog\?k=demo"/);
+    assert.doesNotMatch(links[1].attrs, /aria-current/);
   }
   assert.match(views.viewLinkHTML('pipeline', keyed), /data-pipeline-view="board" aria-current="page"/, 'Board is the default');
   assert.match(views.viewLinkHTML('pipeline', keyed, 'nonsense'), /data-pipeline-view="board" aria-current="page"/);
@@ -50,7 +50,7 @@ test('PW4 marking the switch moves aria-current to the chosen view only', () => 
   el.innerHTML = views.viewLinkHTML('pipeline', keyed, 'board');
   views.markPipelineView(el, 'circuit');
   const current = el.querySelectorAll('[data-pipeline-view]').filter(a => a.getAttribute('aria-current') === 'page');
-  assert.deepEqual(current.map(a => a.dataset.pipelineView), ['circuit']);
+  assert.deepEqual(current.map(a => a.dataset.pipelineView), ['board']);
   views.markPipelineView(el, 'bogus');
   assert.deepEqual(el.querySelectorAll('[data-pipeline-view]').filter(a => a.getAttribute('aria-current') === 'page')
     .map(a => a.dataset.pipelineView), ['board']);
@@ -67,7 +67,7 @@ test('PW4 load and revisit keep a valid view hash and replace anything else with
       plan: { view }, location: { hash, pathname: '/view/' + view }, search: '?k=demo', pipelineViewOf: views.pipelineViewOf,
       history: { replaceState(state, title, url) { next = url; } }, pipelineViewChange: v => { told = v; },
     });
-    const valid = ['#board', '#circuit'].includes(hash);
+    const valid = ['#board'].includes(hash);
     assert.equal(next, view === 'pipeline' && !valid ? '/view/pipeline?k=demo#board' : null, view + hash);
     assert.equal(told, view === 'pipeline' ? valid ? hash.slice(1) : 'board' : null, view + hash);
   }
@@ -107,15 +107,14 @@ test('PW4 the focused Pipeline mounts the hash view and swaps views in the same 
   const x = focused('circuit');
   try {
     const only = () => { assert.equal(x.el.children.length, 1, 'one view at a time'); return x.el.children[0]; };
-    assert.match(only().className, /pw-board/); assert.match(only().className, /pw-circuit/);
-    assert.equal(x.el.dataset.pipelineView, 'circuit'); assert.match(x.el.getAttribute('aria-label'), /Circuit/);
+    assert.match(only().className, /pw-board/);
+    assert.equal(x.el.dataset.pipelineView, 'board'); assert.match(x.el.getAttribute('aria-label'), /Board/);
     const style = { ...x.el.style };
     for (const view of ['board', 'circuit', 'board', 'circuit']) {
       x.set(view); x.handle.render(state());
       const root = only();
-      assert.equal(x.el.dataset.pipelineView, view);
-      assert.match(x.el.getAttribute('aria-label'), new RegExp(view, 'i'));
-      if (view !== 'board') assert.match(root.className, new RegExp('pw-' + view));
+      assert.equal(x.el.dataset.pipelineView, 'board');
+      assert.match(x.el.getAttribute('aria-label'), /Board/);
       assert.equal(x.el.querySelectorAll('canvas').length, 1);
       const cv = x.el.querySelector('canvas');
       assert.deepEqual([cv.width, cv.height], [669, 831], 'the drawing keeps the region size');
@@ -147,10 +146,10 @@ test('PW4 without a view source the focused Pipeline is the Board, and /ops keep
   try { assert.ok(s.el.querySelector('.pl-bus')); assert.equal(s.el.querySelector('.pw-board'), null); } finally { o.destroy(); }
 });
 
-test('PG5 index lists Board and Circuit and no Systems module', () => {
+test('PG5 index lists Board and no Systems module', () => {
   const index = readFileSync(new URL('../../skill/assets/ops/index.html', import.meta.url), 'utf8');
   const modules = /data-modules="([^"]*)"/.exec(index)[1].split(/\s+/);
-  for (const name of ['board', 'circuit']) assert.ok(modules.includes(name), name);
+  for (const name of ['board']) assert.ok(modules.includes(name), name);
   assert.ok(!modules.includes('systems'));
   const js = new URL('../../skill/assets/ops/js/', import.meta.url);
   assert.equal(existsSync(new URL('systems.js', js)), false);

@@ -4,31 +4,20 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CROWDED, CROWDED_NOW, crowdedState } from './pipeline-views-fixture.mjs';
-import { viewModel } from '../../skill/assets/ops/js/circuit.js';
+import { buildBoard } from '../../skill/assets/ops/js/board.js';
 
 const here = p => fileURLToPath(new URL(p, import.meta.url));
 
-test('PW4b crowded fixture: five machines, a 40-worktree machine, unlinked agents, links not reported, stale, a wait and a failure', () => {
-  const m = viewModel(crowdedState(), CROWDED_NOW), by = id => m.machines.find(x => x.id === id);
-  assert.deepEqual(m.machines.map(x => x.id), ['alpha', 'bravo', 'charlie', 'delta', 'echo']);
-  const alpha = by('alpha');
-  assert.equal(alpha.worktrees.length, 40);
-  const linked = alpha.worktrees.filter(w => w.linked.length);
-  assert.deepEqual(linked.map(w => w.worktreeKind), ['main', 'linked', 'linked'], 'main and two lanes carry agents');
-  assert.ok(alpha.worktrees.find(w => w.rank === 0).linked.some(a => a.mood === 'busy'), 'one busy agent on main');
-  assert.equal(alpha.worktrees.filter(w => !w.linked.length).length, 37);
-  assert.ok(new Set(alpha.worktrees.map(w => w.ageS)).size > 30, 'mixed ages');
-  assert.ok(alpha.worktrees.some(w => w.missing));
-  for (const id of ['bravo', 'charlie']) {
-    const x = by(id), live = x.agents.filter(a => a.mood !== 'off');
-    assert.ok(x.linksReported && live.length >= 6 && live.length <= 10, id);
-    assert.ok(x.loose.length > live.length / 2, id + ': most agents carry no link');
-  }
+test('PV1 crowded fixture keeps five machine rows, honest worktree metadata, waits and failures in the source model', () => {
+  const m = buildBoard(crowdedState(), CROWDED_NOW), by = id => m.rows.find(x => x.id === id);
+  assert.deepEqual(m.rows.map(x => x.id), ['alpha', 'bravo', 'charlie', 'delta', 'echo']);
+  assert.equal(by('alpha').bays.length, 40);
+  assert.ok(by('alpha').pods.some(a => a.wt));
   assert.equal(by('delta').linksReported, false);
-  assert.ok(by('delta').worktrees.every(w => !w.orphan));
+  assert.ok(by('delta').bays.every(w => !w.orphan));
   assert.equal(by('echo').stale, true);
-  assert.ok(m.machines.some(x => x.agents.some(a => a.mood === 'wait')), 'a waiting agent');
-  assert.ok(alpha.agents.find(a => a.name === 'builder-1').failing, 'a failed tool event');
+  assert.ok(m.counts.waiting > 0);
+  assert.ok(m.tiles.some(t => t.kind === 'failure'));
 });
 
 // The dev server is test tooling: run its loader in a child Python (stdlib only, isolated, time-limited).
