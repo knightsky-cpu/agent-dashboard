@@ -1,0 +1,72 @@
+# BC2: Board chains inferred from git
+
+**Owner decision (2026-12-10).** The Board draws each lane's hierarchy chain automatically, with no labelling by anyone, by inferring it from git. The owner chose this over a launcher tag. BC1's lead-recorded hand-offs stay as a backup and keep their dashed lines. This replaces BC1 rule 5's "nothing is inferred": inference is now allowed, but only by the rules below, and the line style tells the two sources apart.
+
+**Today.**
+- Each collector reports `git.worktrees`: for every repo an agent is working in (found from the agents' working folders), its worktrees and clones, each with `kind` (`main`, `linked` or `clone`), `branch`, or `detached` (a 7-hex commit) when HEAD is detached.
+- Each `host.sample` process group carries `wt`, the id of the worktree it is working in.
+- Lane clones on builder machines are checked out on the lane's branch (for example `mn/ac1`). Review clones are detached at the exact commit under review.
+- Nothing links these across machines.
+
+## The signal
+
+### 1. Collector and probe (`skill/scripts/probe.py`, `skill/scripts/collector.py`)
+
+- Each worktree record gains `head`: the first 7 hex characters of the commit its branch points to, or of its detached HEAD. `null` when it can't be read safely.
+- Each repo gains `main_head`: the same for `refs/heads/main`, or failing that `refs/heads/master`, read from the repo's common git folder. `null` when neither exists.
+- Both are read from git's own files (the loose ref, then `packed-refs`), with the probe's existing no-follow, size and character rules. Git is never run, and no other ref, remote, config or object is read.
+- The collector and hub validate both fields exactly (`[0-9a-f]{7}` or `null`) and refuse anything else.
+- `git.worktrees` is still emitted on change or every 60 s, so a change in `head` or `main_head` is reported at the next sample.
+
+### 2. Hub inference (`skill/scripts/hub_store.py`)
+
+The hub keeps, for each machine, the latest worktree report and process links. From them it derives **inferred hand-offs**, stored and served exactly like BC1 hand-offs with `inferred: true`, so `/snapshot` `handoffs` carries them and a page reload keeps the chain.
+
+Definitions:
+- A **lane branch** is any branch except `main`, `master`, `HEAD`, `dev` and `develop`. Its **lane** is the branch's last path segment, lower-cased, reduced to `[a-z0-9-]`, at most 40 characters (`mn/sp4e` → `sp4e`). A lane that comes out empty is ignored.
+- A branch's **home** is the machine where it is checked out in a `main` or `linked` worktree. If more than one machine qualifies, the branch is ambiguous and nothing is inferred for it.
+- A worktree is **worked in** while at least one process group's `wt` points at it.
+
+Rules, each emitted at most once per lane and chain:
+1. **build:** a `clone` on another machine is on the lane branch and is worked in. Inferred hand-off home → that machine, label `build-<lane>`.
+2. **review:** a `clone` on any machine is detached at a commit equal to the lane branch's latest `head` (as last reported by the home or a builder), and is worked in. Inferred hand-off from the last builder (or the home if there is none) → that machine, label `review-<lane>`.
+3. **merge:** the home repo's `main_head` equals the lane branch's latest `head`, after a review was inferred or recorded for that lane. Inferred hand-off from the last reviewer → home, label `merge-<lane>`.
+4. A new `build-<lane>` after a merge starts a new chain (fixes BC1-R1).
+5. If a recorded (BC1) hand-off and an inferred one describe the same step of the same chain, there is one link, drawn solid.
+
+### 3. Page (`skill/assets/ops/js/store.js`, `skill/assets/ops/js/board.js`)
+
+- Inferred links draw **solid**; lead-recorded ones stay dashed.
+- Everything else is as BC1: colours, arrowheads, labels, the keyboard list, clearing 2 minutes after merge, stale dimming, no flicker (`data-anim`), and nothing in the top-right corner.
+
+## Honesty and privacy
+
+- Only the fields above are new. Branch names already pass the privacy filter, and a 7-hex commit prefix is not personal.
+- No paths, remotes, commit messages, authors or file names are read or sent.
+- A step is inferred only when its rule matches. Timing alone, or a name alone, never draws a link.
+
+## Tests (TDD; RED first)
+
+- Probe: `head` for a branch and for a detached HEAD; a loose ref versus `packed-refs`; `main` versus `master` versus neither; symlinked or oversized refs and bad characters refused (`null`).
+- Collector and hub validation: exact field rules, with refusals counted.
+- Hub inference:
+  - each of rules 1 to 5;
+  - default branches ignored;
+  - an ambiguous home;
+  - a clone not worked in;
+  - a review at a stale commit;
+  - a merge with no review;
+  - one inferred hand-off per step;
+  - `/snapshot` carries `inferred`.
+- Page: solid versus dashed, and deduplication with a recorded link.
+
+## Out of scope
+
+- Holo graph traces for inferred hand-offs (a later pass if the owner wants them).
+- Non-fast-forward merges (a merge commit never equals the lane head). The lead merges fast-forward only, and BC1 recording remains the backup.
+
+## Lanes and bar
+
+- **Server (full bar):** `probe.py`, `collector.py` and `hub_store.py`, with their tests. Codex builder on the Charlie, then a Claude CLI security review.
+- **Page:** `store.js` and `board.js`, with their tests. Built after the server pass, then reviewed by a lead Claude reviewer.
+- **Deploy:** collectors on all five machines and the hub on the Delta. The lead checks visually with the next real lane.
