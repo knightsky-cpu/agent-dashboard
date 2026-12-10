@@ -30,7 +30,7 @@ function collectorStatus(code, expected) {
 }
 
 export function deployHTML(state, now = Date.now()) {
-  const machines = [...(state?.machines || []), ...(state?.presenceMachines || [])];
+  const machines = state?.machines || [];
   const rows = machines.map(m => ({ m, host: hostOf(state, m.id) }));
   const newest = {};
   for (const { host } of rows) for (const h of ['claude', 'codex']) {
@@ -40,10 +40,10 @@ export function deployHTML(state, now = Date.now()) {
   const statuses = rows.map(({ host }) => collectorStatus(host?.collector?.code, state?.deploy?.collector_code));
   const differs = statuses.filter(s => s.status === 'differs').length;
   // Missing/legacy readings must never claim a complete matching rollout.
-  const summary = rows.length && statuses.every(s => s.status === 'matches')
-    ? 'All collectors match the hub' : differs + ' collectors differ';
+  const summary = !rows.length ? 'No machines configured.'
+    : statuses.every(s => s.status === 'matches') ? 'All collectors match the hub' : differs + ' collectors differ';
   let html = '<div class="deploy-content"><p class="deploy-summary" role="status">' + summary + '</p>';
-  if (!rows.length) return html + '<p class="pg-empty">No machines configured.</p></div>';
+  if (!rows.length) return html + '</div>';
   html += '<div class="deploy-list">';
   rows.forEach(({ m, host }, i) => {
     const c = host?.collector, status = statuses[i];

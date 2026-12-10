@@ -28,7 +28,8 @@ class DeployTests(unittest.TestCase):
         store = self.open_store()
         valid = ("012345abcdef", "abcdef012345", "000000000000", "unknown", "1")
         invalid = ("", "012345abcde", "012345abcdef0", "ABCDEF012345", "012345abcdeg",
-                   "012345abcdef\n", " 012345abcdef", "unknown\n", "Unknown", "11", 1, None, True)
+                   "012345abcdef\n", " 012345abcdef", "unknown\n", "Unknown", "11",
+                   "٠١٢٣٤٥abcdef", 1, None, True)
         for seq, code in enumerate(valid + invalid, 1):
             with self.subTest(code=code):
                 self.assertEqual(self.ingest(store, [self.start(seq, code)], self.header(last=seq),
@@ -114,6 +115,57 @@ class DeployTests(unittest.TestCase):
             self.assertEqual(store.snapshot(100, 3).get("deploy"), {"collector_code": "abcdef012345"})
             self.assertEqual(store.snapshot(101, 3).get("deploy"), {"collector_code": "abcdef012345"})
         code.assert_called_once_with(Path(self.module.__file__).resolve().parent)
+
+    def test_symlinked_hub_uses_real_install_folder(self):
+        root = self.temp / "install"
+        root.mkdir()
+        script = root / "hub_store.py"
+        script.write_bytes(b"invented script")
+        link = self.temp / "hub-link.py"
+        link.symlink_to(script)
+        with mock.patch.object(self.module, "__file__", str(link)):
+            with mock.patch.object(self.module, "collector_code", return_value="abcdef012345") as code:
+                self.open_store()
+        code.assert_called_once_with(root.resolve())
+
+    def test_two_step_epoch_reset_preserves_other_host_projection_and_watermarks(self):
+        store = self.open_store()
+        self.ingest(store, [self.start(8), self.session(9), self.session(10, "codex", "0.100")],
+                    self.header(last=10), now=120)
+        bravo = [self.start(18, host_id="bravo"), self.session(19, host_id="bravo"),
+                 self.session(20, "codex", "0.100", host_id="bravo")]
+        header = dict(self.header(last=20), host_id="bravo")
+        self.assertEqual(store.ingest("bravo", header, [json.dumps(e) for e in bravo], 0, 130), (3, 0, False))
+        before = store.snapshot(130, 3)["hosts"]
+        watermarks = lambda: {row["component"]: row["host_seq"] for row in store.db.execute(
+            "SELECT component, host_seq FROM latest_deploy WHERE host_id = 'bravo'")}
+        expected = {"collector": 18, "claude": 19, "codex": 20}
+        self.assertEqual(watermarks(), expected)
+        # Remove duplicate-event protection so an older replay tests the projection guard itself.
+        store.prune(4000000)
+        epoch = "b" * 32
+        fresh = [self.start(1, "1", epoch=epoch), self.session(2, version="3.0", epoch=epoch),
+                 self.session(3, "codex", "0.200", epoch=epoch)]
+        new_header = self.header(last=3, epoch=epoch)
+        self.assertEqual(self.ingest(store, fresh, new_header, since=10, now=140), (0, 0, True))
+        reset = store.snapshot(140, 3)["hosts"]
+        for host in ("alpha", "bravo"):
+            for key in ("collector", "harness"):
+                self.assertEqual(reset[host][key], before[host][key])
+        self.assertEqual([row[0] for row in store.db.execute(
+            "SELECT host_seq FROM latest_deploy WHERE host_id = 'alpha'")], [0, 0, 0])
+        self.assertEqual(watermarks(), expected)
+        self.assertEqual(self.ingest(store, fresh, new_header, since=0, now=150), (3, 0, False))
+        old = [self.start(4, "1", host_id="bravo"), self.session(5, version="9.0", host_id="bravo"),
+               self.session(6, "codex", "9.0", host_id="bravo")]
+        self.assertEqual(store.ingest("bravo", header, [json.dumps(e) for e in old], 0, 160), (3, 0, False))
+        hosts = store.snapshot(160, 3)["hosts"]
+        self.assertEqual(hosts["alpha"]["collector"]["code"], "1")
+        self.assertEqual(hosts["alpha"]["harness"], {"claude": {"version": "3.0", "seen_at": 150},
+                                                   "codex": {"version": "0.200", "seen_at": 150}})
+        for key in ("collector", "harness"):
+            self.assertEqual(hosts["bravo"][key], before["bravo"][key])
+        self.assertEqual(watermarks(), expected)
 
     def test_pruned_history_replay_does_not_replace_equal_sequence_or_ingest_times(self):
         store = self.open_store()

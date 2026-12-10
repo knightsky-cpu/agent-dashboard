@@ -47,11 +47,18 @@ class RoundTripTests(CollectorCase):
         self.assertEqual(self.store.ingest("alpha", json.loads(lines[0]), lines[1:], sequence, 100),
                          (1, 0, False), "emit wrote an event the hub rejects")
         stored = {table: [dict(row) for row in self.store.db.execute("SELECT * FROM " + table)]
-                  for table in ("events", "hosts", "latest_accounts")}
+                  for table in ("events", "hosts", "latest_accounts", "latest_deploy")}
         if private is not None:
             for text in (out.getvalue(), json.dumps(stored)):
                 self.assertNotIn(private.casefold(), text.casefold())
         return json.loads(lines[1])["data"]
+
+    def test_round_trip_privacy_guard_reads_latest_deploy(self):
+        self.store.db.execute("INSERT INTO latest_deploy (host_id, component, host_seq, body) "
+                              "VALUES (?, ?, ?, ?)",
+                              ("alpha", "claude", 0, json.dumps({"version": "fixture-user"})))
+        with self.assertRaises(AssertionError):
+            self.round_trip("heartbeat", {}, private="fixture-user")
 
     def test_item1_private_repo_and_worktree_drop_but_clean_inventory_survives(self):
         good = worktrees()["repos"][0]

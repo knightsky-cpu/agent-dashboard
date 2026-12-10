@@ -73,6 +73,60 @@ test('DV1 dotted versions compare numerically, zero-pad, and exclude nonnumeric 
     assert.equal(compare(a, b), expected, `${a} / ${b}`);
 });
 
+test('DV1b Deploy excludes presence-only devices from rows and matching summary', () => {
+  const body = snapshot(); body.hosts['wire-b'].collector.code = CODE;
+  const s = state(body); s.presenceMachines = [{ id: 'phone', name: 'Phone' }];
+  const { el } = dom(); el.innerHTML = need('deployHTML')(s, NOW);
+  assert.deepEqual(el.querySelectorAll('[data-deploy-machine]').map(n => n.dataset.deployMachine), ['bravo', 'alpha']);
+  assert.equal(el.querySelector('.deploy-summary').textContent, 'All collectors match the hub');
+});
+
+test('DV1b presence-only configuration has no deployment rows or comparison summary', () => {
+  const s = { ...initial(), presenceMachines: [{ id: 'phone', name: 'Phone' }] };
+  const { el } = dom(); el.innerHTML = need('deployHTML')(s, NOW);
+  assert.equal(el.querySelectorAll('[data-deploy-machine]').length, 0);
+  assert.equal(el.querySelector('.deploy-summary').textContent, 'No machines configured.');
+  assert.equal(el.textContent.match(/No machines configured\./g)?.length, 1, 'show the empty message once');
+  assert.doesNotMatch(el.textContent, /collectors differ|All collectors match/);
+});
+
+test('DV1b unknown or absent hub expectation makes valid collector rows unknown', () => {
+  for (const expectation of [{ collector_code: 'unknown' }, {}, null]) {
+    const body = snapshot(); body.deploy = expectation;
+    const { el } = dom(); el.innerHTML = need('deployHTML')(state(body), NOW);
+    for (const row of el.querySelectorAll('[data-deploy-machine]')) {
+      assert.equal(row.querySelector('.deploy-collector b').textContent, 'unknown');
+      assert.ok(row.querySelector('.deploy-unknown'));
+      assert.equal(row.querySelector('.deploy-differs'), null);
+    }
+    assert.equal(el.querySelector('.deploy-summary').textContent, '0 collectors differ');
+  }
+});
+
+test('DV1b escapes metadata and machine attribute injections', () => {
+  const body = snapshot();
+  body.hosts['wire-a'].collector.python = '<img src=x onerror="bad">';
+  body.hosts['wire-a'].collector.os = '<svg onload="bad">';
+  const s = state(body), injected = 'alpha" data-injected="yes';
+  s.machines[1].id = injected; s.hosts[injected] = s.hosts.alpha;
+  const html = need('deployHTML')(s, NOW), { el } = dom(); el.innerHTML = html;
+  assert.doesNotMatch(html, /<img|<svg|data-injected="yes/);
+  assert.match(html, /&lt;img src=x onerror=&quot;bad&quot;&gt;/);
+  assert.match(html, /&lt;svg onload=&quot;bad&quot;&gt;/);
+  const row = el.querySelectorAll('[data-deploy-machine]')[1];
+  // This lightweight DOM retains entities in attributes; the raw markup must escape quotes.
+  assert.equal(row.getAttribute('data-deploy-machine'), 'alpha&quot; data-injected=&quot;yes');
+  assert.equal(row.hasAttribute('data-injected'), false);
+});
+
+test('DV1b suppresses a planted agy harness reading', () => {
+  const body = snapshot(); body.hosts['wire-a'].harness.agy = { version: '99.123', seen_at: 1900 };
+  const html = need('deployHTML')(state(body), NOW), { el } = dom(); el.innerHTML = html;
+  const row = el.querySelector('[data-deploy-machine="alpha"]');
+  assert.equal(row.querySelector('[data-harness="agy"]').textContent, 'agy—');
+  assert.doesNotMatch(html, /99\.123/);
+});
+
 test('DV1 soft warning marks only older numeric versions of the same harness; agy and missing show dash', () => {
   const html = need('deployHTML')(state(), NOW), { el } = dom(); el.innerHTML = html;
   const a = el.querySelector('[data-deploy-machine="alpha"]'), b = el.querySelector('[data-deploy-machine="bravo"]');
@@ -108,14 +162,16 @@ test('DV1 mount patches unchanged row/cell/text identities, then updates reading
     const label = cell.querySelector('b'), text = label.childNodes[0];
     const changed = snapshot(); changed.hosts['wire-a'].harness.claude.version = '2.11';
     now += 10000; h.render(state(changed), new Set(['hosts']));
-    assert.equal(el.querySelector('[data-deploy-machine="alpha"]'), row);
-    assert.equal(row.querySelector('[data-harness="claude"]'), cell);
-    assert.equal(cell.querySelector('b'), label); assert.equal(label.childNodes[0], text);
+    assert.ok(el.querySelector('[data-deploy-machine="alpha"]') === row, 'preserve row identity');
+    assert.ok(row.querySelector('[data-harness="claude"]') === cell, 'preserve harness cell identity');
+    assert.ok(cell.querySelector('b') === label, 'preserve version label identity');
+    assert.ok(label.childNodes[0] === text, 'preserve version text identity');
     assert.equal(label.textContent, '2.11'); assert.match(cell.textContent, /seen 40 s ago/);
     assert.equal(cell.classList.contains('deploy-older'), false);
     changed.deploy.collector_code = 'abcdef012345'; h.render(state(changed), new Set(['hosts']));
     assert.match(row.textContent, /differs \(012345abcdef\)/);
-    h.render(state(changed), new Set(['machines'])); assert.equal(row.querySelector('[data-harness="claude"]'), cell);
+    h.render(state(changed), new Set(['machines']));
+    assert.ok(row.querySelector('[data-harness="claude"]') === cell, 'preserve cell after machines update');
     // Any future painter hints must declare ownership on the node they mutate.
     for (const n of el.querySelectorAll('[data-c],[data-w],[data-h],[data-bg],[data-cc]'))
       assert.ok(n.hasAttribute('data-anim'));
