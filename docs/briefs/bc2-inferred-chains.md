@@ -70,3 +70,27 @@ Rules, each emitted at most once per lane and chain:
 - **Server (full bar):** `probe.py`, `collector.py` and `hub_store.py`, with their tests. Codex builder on the Charlie, then a Claude CLI security review.
 - **Page:** `store.js` and `board.js`, with their tests. Built after the server pass, then reviewed by a lead Claude reviewer.
 - **Deploy:** collectors on all five machines and the hub on the Delta. The lead checks visually with the next real lane.
+
+## Lead rulings (2026-12-10, after the first builder stop)
+
+**R1. The shape of an inferred hand-off.** The hub creates it the way it already creates its own events (`_hub_event`). The page's existing BC1 sender rule then still applies.
+- `kind` is `handoff`.
+- `host_id` is the **sender's** host id.
+- `provenance` is `inferred`.
+- `source` is `{adapter: "hub", version: "1"}`.
+- `host_seq` is null.
+- `data` is exactly `{to_host, label, inferred: true}`:
+  - `to_host` is the receiver's host id, under the hub's host-id rule;
+  - `label` is `<stage>-<lane>`, under BC1's label rule.
+- It has no `from_pid`, `from_tool`, `from` or `declared`.
+- The collector never accepts `inferred` or `to_host` from any adapter. Only the hub creates them.
+
+**R2. Serving.** `/snapshot` `handoffs` includes inferred hand-offs, under the same 24-hour window, limit of 200 and presence-host filter. Live delivery uses the normal event stream.
+
+**R3. The page.**
+- The sender is the event's own machine (`hostMap[host_id]`).
+- The receiver is `to` when it is present, and otherwise `hostMap[data.to_host]`. Unknown machines are ignored.
+- `inferred: true` with provenance `inferred` draws solid.
+- The holo graph keeps ignoring them, because its traces require provenance `observed`. Board only, as the owner chose.
+
+**R4. Fixtures.** The two privacy tests that build worktree inventories directly, `tests/test_fix_fc2_privacy.py` (F7) and `tests/test_fix_fc2e_privacy.py` (hidden placeholder), may be updated to carry `head` and `main_head`. No assertion may be weakened: add the fields to the fixtures and expected values only.
