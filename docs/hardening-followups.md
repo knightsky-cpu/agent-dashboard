@@ -584,3 +584,15 @@ CX3 groups Codex and Claude cards by a one-way 16-hex fingerprint of the account
 1. F1/J31: deleting `if (!r) return [];` in the Codex grouping survives; a machine holding only a failed command attempt (before `/history` arrives) would then throw and blank the panel. Add that state to the tests.
 2. F2/J13b: the Codex identity tie-break `r.attempt_at === before.attempt_at &&` is not pinned (real collectors set read_at equal to attempt_at).
 3. F3 (nit): `parse_claude_account` masks the unstripped address but fingerprints the stripped, lower-cased one (an address with spaces shows "hidden" with a fingerprint); `account_fingerprint` does not type-check `provider`; J29, which machine's account label wins when two identified machines share a fingerprint, is not pinned.
+
+## Device save errors, DS1 (`terminal/gateway/internal/{device,audit,admin,api}`, `cmd/labterm`, `terminal/web/app.mjs`; agy review 225 FAIL on test gaps only, no code defect; merged under use-first)
+
+Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device.ErrNotSaved` when `devices.json` cannot be written (API 500 `not_saved`, admin `error not_saved`, status `unsaved=1`, audit reason `not_saved`, read-time retry at most every 10 s, page message). The registry structure tests now admit exactly one `state.retry` call in `with` (review 225 checked 17 bypass shapes, all refused). Remaining:
+
+1. F1 (blocking test gap): `registryError`'s `errors.Is(err, device.ErrNotSaved)` is not tested with a wrapped error or a same-text non-sentinel error (`==` and text-compare mutants survive).
+2. F2 (blocking test gap): moving `recordKillNotSaved` inside `ClearKill`'s locked borrow survives (ruling 7 says after unlock; a blocking audit writer test would catch it).
+3. F3 (blocking test gap): the not_saved audit tests decode only kind and reason; dropping the session and device tags or logging on RootRoute instead of KillRoute survives.
+4. F4 (minor): a backwards clock step on the retry interval is untested (production uses the monotonic clock).
+5. F5 (minor): the nil-`Audit` guard in `recordKillNotSaved` is untested.
+6. F6 (minor): the page's `epoch === this.epoch` guard before the not-saved message is untested.
+7. F7 (nit): no `retry(r, r)` negative fixture in `seam_lock_test.go`; the structure test comment still says "three-statement".
