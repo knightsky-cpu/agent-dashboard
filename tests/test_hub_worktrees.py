@@ -5,6 +5,8 @@ import json
 import sqlite3
 import unittest
 
+from unittest.mock import patch
+
 from tests import test_hub_store as base
 from tests import test_hub_routes as routes
 from tests.test_collector_worktrees import data, hostile_data, invalid_heads
@@ -321,15 +323,15 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertTrue(events[0]['data']['inferred'])
 
-    def test_review_uses_latest_builder_head_and_last_builder_as_sender(self):
+    def test_review_uses_home_head_and_last_builder_as_sender(self):
         store = self.open_store()
         self.inventory(store, 'alpha', head='1111111')
         self.inventory(store, 'beta', kind='clone', head='aaaaaaa')
         self.worked(store, 'beta')
-        self.inventory(store, 'gamma', kind='clone', branch=None, head='1111111')
+        self.inventory(store, 'gamma', kind='clone', branch=None, head='aaaaaaa')
         self.worked(store, 'gamma')
         self.assertEqual(self.links(store), [('alpha', 'beta', 'build-lane-1')])
-        self.inventory(store, 'gamma', kind='clone', branch=None)
+        self.inventory(store, 'gamma', kind='clone', branch=None, head='1111111')
         self.assertEqual(self.links(store), [('alpha', 'beta', 'build-lane-1'),
                                              ('beta', 'gamma', 'review-lane-1')])
         self.worked(store, 'gamma')
@@ -337,7 +339,7 @@ class InferenceTests(unittest.TestCase):
         self.inventory(store, 'gamma', kind='clone', branch=None)
         self.assertEqual(len(self.links(store)), 2)
 
-    def test_review_without_build_comes_from_home_and_requires_worked_detached_clone(self):
+    def test_f2_review_without_build_is_never_inferred(self):
         for scenario in ('valid', 'unworked', 'linked', 'branch', 'wrong-wt', 'null-head'):
             with self.subTest(scenario=scenario):
                 store = self.open_store(self.temp / scenario / 'hub.sqlite')
@@ -346,8 +348,7 @@ class InferenceTests(unittest.TestCase):
                                branch='mn/other' if scenario == 'branch' else None)
                 if scenario != 'unworked':
                     self.worked(store, 'beta', wt='b'*12 if scenario == 'wrong-wt' else 'a'*12)
-                expected = [('alpha', 'beta', 'review-lane-1')] if scenario == 'valid' else []
-                self.assertEqual(self.links(store), expected)
+                self.assertEqual(self.links(store), [])
 
     def test_latest_home_report_can_supersede_builder_and_unknown_head_cannot_review(self):
         store = self.open_store()
@@ -381,8 +382,11 @@ class InferenceTests(unittest.TestCase):
                         branch=None, detached='aaaaaaa')
         value['repos'][0]['worktrees'].append(reviewer)
         self.publish(store, 'alpha', 'git.worktrees', value)
+        self.inventory(store, 'beta', kind='clone')
+        self.worked(store, 'beta')
         self.worked(store, 'alpha', wt='b'*12)
-        self.assertEqual(self.links(store), [('alpha', 'alpha', 'review-lane-1')])
+        self.assertEqual(self.links(store), [('alpha', 'beta', 'build-lane-1'),
+                                             ('beta', 'alpha', 'review-lane-1')])
 
     def reviewed(self, store):
         self.inventory(store, 'alpha')
@@ -427,6 +431,7 @@ class InferenceTests(unittest.TestCase):
         self.inventory(store, 'beta', kind='clone')
         self.worked(store, 'beta')
         self.assertEqual(len(self.links(store)), 3, 'same active build is not a new chain')
+        self.inventory(store, 'alpha', head='bbbbbbb', main='aaaaaaa')
         self.inventory(store, 'beta', kind='clone', head='bbbbbbb')
         self.assertEqual(self.links(store)[-1], ('alpha', 'beta', 'build-lane-1'))
         self.assertEqual(len(self.links(store)), 4)
@@ -458,7 +463,7 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(self.links(store), [('alpha', 'beta', 'build-lane-1'),
             ('beta', 'gamma', 'review-lane-1'), ('gamma', 'alpha', 'merge-lane-1')])
 
-    def test_idle_previous_builder_still_updates_the_latest_branch_head(self):
+    def test_idle_previous_builder_cannot_replace_the_home_head(self):
         store = self.open_store()
         self.inventory(store, 'alpha')
         self.inventory(store, 'beta', kind='clone')
@@ -467,9 +472,8 @@ class InferenceTests(unittest.TestCase):
         self.inventory(store, 'beta', kind='clone', head='bbbbbbb')
         self.inventory(store, 'gamma', kind='clone', branch=None)
         self.worked(store, 'gamma')
-        self.assertEqual(len(self.links(store)), 1, 'old home head is no longer current')
-        self.inventory(store, 'gamma', kind='clone', branch=None, head='bbbbbbb')
         self.assertEqual(self.links(store)[-1], ('beta', 'gamma', 'review-lane-1'))
+        self.assertEqual(len(self.links(store)), 2)
 
     def test_legacy_persisted_inventory_does_not_break_sampling_during_upgrade(self):
         store = self.open_store()
@@ -530,8 +534,8 @@ class InferenceTests(unittest.TestCase):
 
     def test_latest_inventory_and_its_report_order_survive_event_pruning(self):
         store = self.open_store()
-        self.inventory(store, 'alpha', head='1111111')
-        self.inventory(store, 'beta', kind='clone', head='aaaaaaa')
+        self.inventory(store, 'alpha', head='aaaaaaa')
+        self.inventory(store, 'beta', kind='clone', head='1111111')
         store.prune(100 + 31*86400)
         store = self.open_store()
         self.worked(store, 'beta')
@@ -558,3 +562,200 @@ class InferenceTests(unittest.TestCase):
                 self.assertEqual(store.ingest('beta', header, [json.dumps(e) for e in events], 1, 100),
                                  (2, 0, False))
                 self.assertEqual(self.links(store), [], 'superseded pull evidence must not create a link')
+
+    def test_f1_builder_resend_cannot_rewind_home_head_and_merge_at_base(self):
+        store = self.open_store()
+        self.inventory(store, 'alpha', head='aaaaaaa', main='aaaaaaa')
+        self.inventory(store, 'beta', kind='clone', head='aaaaaaa')
+        self.worked(store, 'beta')
+        self.inventory(store, 'alpha', head='bbbbbbb', main='aaaaaaa')
+        self.inventory(store, 'gamma', kind='clone', branch=None, head='bbbbbbb')
+        self.worked(store, 'gamma')
+        self.assertEqual(self.links(store), [('alpha', 'beta', 'build-lane-1'),
+                                           ('beta', 'gamma', 'review-lane-1')])
+        self.inventory(store, 'beta', kind='clone', head='aaaaaaa')
+        self.assertEqual(len(self.links(store)), 2)
+        self.inventory(store, 'alpha', head='bbbbbbb', main='bbbbbbb')
+        self.assertEqual(self.links(store)[-1], ('gamma', 'alpha', 'merge-lane-1'))
+
+    def test_f2_main_already_at_review_head_does_not_merge(self):
+        store = self.open_store()
+        self.inventory(store, 'alpha', main='aaaaaaa')
+        self.inventory(store, 'beta', kind='clone')
+        self.worked(store, 'beta')
+        self.inventory(store, 'gamma', kind='clone', branch=None)
+        self.worked(store, 'gamma')
+        self.assertEqual(len(self.links(store)), 2)
+        self.inventory(store, 'alpha', main='aaaaaaa')
+        self.assertEqual(len(self.links(store)), 2)
+        store = self.open_store()
+        self.inventory(store, 'alpha', main='aaaaaaa')
+        self.assertEqual(len(self.links(store)), 2)
+
+    def test_review_and_merge_have_hub_provenance_source_and_no_host_sequence(self):
+        store = self.open_store()
+        self.reviewed(store)
+        self.inventory(store, 'alpha', main='bbbbbbb')
+        self.assertEqual(len(self.links(store)), 2)
+        self.inventory(store, 'alpha', main='aaaaaaa')
+        events = [e for e in reversed(store.snapshot(100, 3)['handoffs'])]
+        self.assertEqual([e['data']['label'] for e in events],
+                         ['build-lane-1', 'review-lane-1', 'merge-lane-1'])
+        for event in events:
+            self.assertEqual(event['provenance'], 'inferred')
+            self.assertEqual(event['source'], {'adapter': 'hub', 'version': '1'})
+            self.assertIsNone(event['host_seq'])
+            self.assertEqual(set(event['data']), {'to_host', 'label', 'inferred'})
+            self.assertIs(event['data']['inferred'], True)
+
+    def test_f4_shared_commit_of_built_lanes_is_ambiguous(self):
+        for order in (('lane-1', 'lane-2'), ('lane-2', 'lane-1')):
+            with self.subTest(order=order):
+                store = self.open_store(self.temp / order[0] / 'hub.sqlite')
+                value = self.repo(branch='mn/' + order[0])
+                value['repos'][0]['worktrees'].append(dict(
+                    value['repos'][0]['worktrees'][0], id='b'*12, branch='mn/' + order[1]))
+                self.publish(store, 'alpha', 'git.worktrees', value)
+                self.inventory(store, 'beta', kind='clone', branch='mn/' + order[0])
+                self.worked(store, 'beta')
+                self.inventory(store, 'delta', kind='clone', branch='mn/' + order[1])
+                self.worked(store, 'delta')
+                self.inventory(store, 'gamma', kind='clone', branch=None)
+                self.worked(store, 'gamma')
+                self.assertEqual({step[2] for step in self.links(store)},
+                                 {'build-lane-1', 'build-lane-2'})
+                self.inventory(store, 'alpha', branch='mn/' + order[0], main='aaaaaaa')
+                self.assertFalse(any(step[2].startswith('merge-') for step in self.links(store)))
+
+    def test_shared_head_with_unbuilt_lane_does_not_block_a_built_lane_review(self):
+        store = self.open_store()
+        value = self.repo()
+        value['repos'][0]['worktrees'].append(dict(
+            value['repos'][0]['worktrees'][0], id='b'*12, branch='mn/lane-2'))
+        self.publish(store, 'alpha', 'git.worktrees', value)
+        self.inventory(store, 'beta', kind='clone')
+        self.worked(store, 'beta')
+        self.inventory(store, 'gamma', kind='clone', branch=None)
+        self.worked(store, 'gamma')
+        self.assertEqual(self.links(store), [('alpha', 'beta', 'build-lane-1'),
+                                           ('beta', 'gamma', 'review-lane-1')])
+
+    def chain_states(self, store):
+        row = store.db.execute("SELECT value FROM meta WHERE key='inferred_chains'").fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def test_unchanged_resends_and_sample_metrics_do_not_run_inference(self):
+        store = self.open_store()
+        self.inventory(store, 'alpha')
+        self.inventory(store, 'beta', kind='clone')
+        self.worked(store, 'beta')
+        with patch.object(store, '_infer_handoffs', wraps=store._infer_handoffs) as infer:
+            self.inventory(store, 'beta', kind='clone')
+            self.worked(store, 'beta')
+            self.publish(store, 'beta', 'host.sample', {'procs': [
+                {'tool': 'codex', 'wt': 'a'*12, 'cpu': 12},
+                {'tool': 'claude', 'wt': 'a'*12}]})
+            self.assertEqual(infer.call_count, 0)
+            self.worked(store, 'beta', wt=None)
+            self.assertEqual(infer.call_count, 1)
+            self.inventory(store, 'alpha', head='bbbbbbb')
+            self.assertEqual(infer.call_count, 2)
+
+    def test_inference_state_cap_evicts_the_least_recently_seen_lane(self):
+        store = self.open_store()
+        value = self.repo(branch='mn/lane-00')
+        item = value['repos'][0]['worktrees'][0]
+        value['repos'][0]['worktrees'] = [dict(item, id='%012x' % i, branch='mn/lane-%02d' % i)
+                                       for i in range(64)]
+        self.publish(store, 'alpha', 'git.worktrees', value)
+        self.assertEqual(len(self.chain_states(store)), 64)
+        self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/lane-00'), now=101)
+        self.publish(store, 'gamma', 'git.worktrees', self.repo(branch='mn/lane-new'), now=102)
+        states = self.chain_states(store)
+        self.assertEqual(len(states), 64)
+        self.assertIn('mn/lane-00', states)
+        self.assertIn('mn/lane-new', states)
+        self.assertEqual(sum('mn/lane-%02d' % i not in states for i in range(1, 64)), 1)
+        store = self.open_store()
+        self.assertEqual(self.chain_states(store), states)
+
+    def test_branch_absent_from_reports_expires_at_24_hours_even_if_its_old_inventory_remains(self):
+        for remove_inventory in (False, True):
+            with self.subTest(remove_inventory=remove_inventory):
+                store = self.open_store(self.temp / str(remove_inventory) / 'hub.sqlite')
+                self.inventory(store, 'alpha')
+                if remove_inventory:
+                    self.publish(store, 'alpha', 'git.worktrees', {'repos': []}, now=101)
+                self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/other'), now=86499.999)
+                self.assertIn('mn/lane-1', self.chain_states(store))
+                self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/other', head='bbbbbbb'), now=86500)
+                self.assertNotIn('mn/lane-1', self.chain_states(store))
+                self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/other', head='ccccccc'), now=86501)
+                self.assertNotIn('mn/lane-1', self.chain_states(store))
+
+    def test_inventory_resend_refreshes_seen_without_reinference(self):
+        store = self.open_store()
+        self.inventory(store, 'alpha')
+        with patch.object(store, '_infer_handoffs', wraps=store._infer_handoffs) as infer:
+            self.publish(store, 'alpha', 'git.worktrees', self.repo(), now=86500)
+            self.assertEqual(infer.call_count, 0)
+        self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/other'), now=86501)
+        self.assertIn('mn/lane-1', self.chain_states(store))
+        self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/other', head='bbbbbbb'), now=172900)
+        self.assertNotIn('mn/lane-1', self.chain_states(store))
+
+    def test_complete_chain_expires_24_hours_after_merge_despite_recent_reports(self):
+        store = self.open_store()
+        self.reviewed(store)
+        self.inventory(store, 'alpha', main='aaaaaaa')
+        self.publish(store, 'alpha', 'git.worktrees', self.repo(main='aaaaaaa'), now=86499.999)
+        self.assertIn('mn/lane-1', self.chain_states(store))
+        self.publish(store, 'alpha', 'git.worktrees', self.repo(main='aaaaaaa'), now=86500)
+        self.assertNotIn('mn/lane-1', self.chain_states(store))
+
+    def test_changed_then_restored_inventory_in_one_pull_does_not_run_inference(self):
+        store = self.open_store()
+        self.inventory(store, 'alpha')
+        events = [self.event(seq, 'git.worktrees', value,
+                            source={'adapter': 'sampler', 'version': '1'})
+                  for seq, value in ((2, self.repo(head='bbbbbbb')), (3, self.repo()))]
+        with patch.object(store, '_infer_handoffs', wraps=store._infer_handoffs) as infer:
+            self.assertEqual(store.ingest('alpha', self.header(last=3),
+                [json.dumps(e) for e in events], 1, 100), (2, 0, False))
+            self.assertEqual(infer.call_count, 0)
+
+    def test_zero_timestamp_inventory_does_not_refresh_itself_during_other_reports(self):
+        store = self.open_store()
+        self.publish(store, 'alpha', 'git.worktrees', self.repo(), now=0)
+        self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/other'), now=86399)
+        self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/other', head='bbbbbbb'), now=86400)
+        self.assertNotIn('mn/lane-1', self.chain_states(store))
+
+    def test_retention_prune_expires_chains_when_no_host_reports_arrive(self):
+        store = self.open_store()
+        self.reviewed(store)
+        self.inventory(store, 'alpha', main='aaaaaaa')
+        store.prune(86499.999)
+        self.assertIn('mn/lane-1', self.chain_states(store))
+        store.prune(86500)
+        self.assertEqual(self.chain_states(store), {})
+
+    def test_legacy_inference_state_without_timestamps_gets_bounded_retention(self):
+        store = self.open_store()
+        with store.db:
+            store.db.execute("INSERT INTO meta (key, value) VALUES ('inferred_chains', ?)",
+                             (json.dumps({'mn/lane-1': {'home': 'alpha', 'merged': True}}),))
+        self.publish(store, 'alpha', 'heartbeat', {}, now=100)
+        self.assertEqual(self.chain_states(store)['mn/lane-1']['seen'], 100)
+        self.assertEqual(self.chain_states(store)['mn/lane-1']['merged_at'], 100)
+        self.publish(store, 'alpha', 'heartbeat', {}, now=86500)
+        self.assertEqual(self.chain_states(store), {})
+
+    def test_legacy_inventory_timestamp_is_initialized_once_without_refreshing_old_reports(self):
+        store = self.open_store()
+        self.inventory(store, 'alpha')
+        with store.db:
+            store.db.execute('UPDATE hosts SET latest_worktrees_ts=NULL WHERE host_id=?', ('alpha',))
+        self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/other'), now=86399)
+        self.publish(store, 'beta', 'git.worktrees', self.repo(branch='mn/other', head='bbbbbbb'), now=86500)
+        self.assertNotIn('mn/lane-1', self.chain_states(store))

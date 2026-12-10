@@ -591,7 +591,7 @@ class RefTests(unittest.TestCase):
                        'g' * 40 + ' refs/heads/p4/demo\n',
                        'a' * 40 + ' refs/heads/p4/demo\x00\n',
                        'a' * 40 + ' refs/heads/p4/demo extra\n',
-                       'a' * 40 + ' refs/heads/p4/demo\n' + '#' * 4096):
+                       'a' * 40 + ' refs/heads/p4/demo\n' + '#' * (256 * 1024)):
             with self.subTest(size=len(packed)):
                 self.ref(repo, 'packed-refs', packed)
                 self.assertEqual(self.reading(repo), (None, None))
@@ -626,6 +626,42 @@ class RefTests(unittest.TestCase):
         self.ref(repo, 'refs/heads/main', 'invalid')
         self.ref(repo, 'refs/heads/master', 'c'*40 + '\n')
         self.assertEqual(self.reading(repo), ('ccccccc', None))
+
+    def test_large_packed_refs_up_to_exact_256_kib_are_read_once_and_keep_matching_rules(self):
+        repo = self.repo()
+        entries = ('a'*40 + ' refs/heads/p4/demo\n' + 'b'*40 + ' refs/heads/main\n')
+        for size in (4097, 256 * 1024):
+            with self.subTest(size=size):
+                path = self.ref(repo, 'packed-refs', '#' * (size-len(entries)-1) + '\n' + entries)
+                original = os.read
+                reads = []
+                def read(descriptor, count):
+                    if os.fstat(descriptor).st_ino == path.stat().st_ino:
+                        reads.append(count)
+                        self.assertLessEqual(count, 256 * 1024)
+                    return original(descriptor, count)
+                with patch.object(os, 'read', side_effect=read):
+                    self.assertEqual(self.probe._wt_ref(str(repo / '.git'), 'p4/demo'), 'aaaaaaa')
+                self.assertEqual(len(reads), 1)
+                self.assertEqual(self.reading(repo), ('bbbbbbb', 'aaaaaaa'))
+
+    def test_packed_refs_over_256_kib_are_rejected_before_read(self):
+        repo = self.repo()
+        path = self.ref(repo, 'packed-refs', 'a'*40 + ' refs/heads/p4/demo\n')
+        path.write_text(path.read_text() + '#' * (256*1024 + 1 - path.stat().st_size))
+        with patch.object(os, 'read', side_effect=AssertionError('oversized ref must not be read')):
+            self.assertIsNone(self.probe._wt_ref(str(repo / '.git'), 'p4/demo'))
+
+    def test_packed_refs_growth_over_limit_is_refused(self):
+        repo = self.repo()
+        path = self.ref(repo, 'packed-refs', 'a'*40 + ' refs/heads/p4/demo\n')
+        original = os.read
+        def growing(descriptor, count):
+            content = original(descriptor, count)
+            path.write_text('x' * (256*1024+1))
+            return content
+        with patch.object(os, 'read', side_effect=growing):
+            self.assertIsNone(self.probe._wt_ref(str(repo / '.git'), 'p4/demo'))
 
 
 class ProcessLinkTests(unittest.TestCase):

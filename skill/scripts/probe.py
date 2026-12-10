@@ -312,19 +312,19 @@ def _wt_dir(path):
         raise
 
 
-def _wt_read(path, private=False):
+def _wt_read(path, private=False, limit=4096):
     directory = _wt_dir(os.path.dirname(path))
     try:
         descriptor = os.open(os.path.basename(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                              dir_fd=directory)
         try:
             info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
                 raise ValueError("invalid metadata file")
             if private and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600):
                 raise ValueError("invalid roots permissions")
-            content = os.read(descriptor, 4096)
-            if os.fstat(descriptor).st_size > 4096:
+            content = os.read(descriptor, limit)
+            if os.fstat(descriptor).st_size > limit:
                 raise ValueError("metadata grew")
             text = content.decode("utf-8")
             return (text[:-1] if text.endswith("\n") else text), info.st_mtime
@@ -383,7 +383,7 @@ def _wt_ref(common, branch):
         text, _ = _wt_read(os.path.join(common, ref))
     except FileNotFoundError:
         try:
-            packed, _ = _wt_read(os.path.join(common, 'packed-refs'))
+            packed, _ = _wt_read(os.path.join(common, 'packed-refs'), limit=256 * 1024)
             matches = [line[:40] for line in packed.split('\n')
                        if re.fullmatch(r'[0-9a-f]{40} ' + re.escape(ref), line)]
             return matches[0][:7] if len(matches) == 1 else None
