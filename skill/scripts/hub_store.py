@@ -814,12 +814,12 @@ class Store:
                     for row in rows:
                         if res == 60 and row["kind"] == "host.sample":
                             data = json.loads(row["body"])["data"]
-                            sys_data, load = data.get("sys"), data.get("load")
+                            sys_data, load, procs = data.get("sys"), data.get("load"), data.get("procs")
                             values = (sys_data.get("cpu_pct") if isinstance(sys_data, dict) else None,
                                       data.get("mem_used_pct"),
                                       load[0] if isinstance(load, list) and load else None,
                                       sum(group.get("act") == "busy"
-                                          for group in (data.get("procs") or [])))
+                                          for group in procs) if isinstance(procs, list) else None)
                             timestamp, weight = row["ts_ingest"], 1
                             event_count = 0
                         elif res == 60:

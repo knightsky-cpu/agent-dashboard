@@ -332,6 +332,7 @@ class HubRouteTests(unittest.TestCase):
         bad = ("", "since=0", "res=60", "since=&res=60", "since=0&res=",
                "since=0&res=1", "since=0&res=59", "since=0&res=61", "since=0&res=899",
                "since=0&res=901", "since=0&res=0", "since=0&res=-60",
+               "since=0&res=120", "since=0&res=300", "since=0&res=3600",
                "since=-1&res=60", "since=0&since=60&res=60", "since=0&res=60&res=900",
                "since=0&res=60&limit=1", "since=0&res=60&extra", "since=0&res=60&=x",
                "since=0&res=60&k=invented-key", "since=0&res=60&" + "x=1&" * 100)
@@ -346,13 +347,54 @@ class HubRouteTests(unittest.TestCase):
                 self.assert_status(handler, 400)
                 self.assertEqual(handler.wfile.getvalue(), b"")
 
-    def test_rollups_future_since_returns_empty_without_sqlite_overflow(self):
+    def test_rollups_require_canonical_since_and_resolution_with_key_on_and_off(self):
         self.hub()
-        for since in (180, 181, 2 ** 63, 9999999999999999999):
-            with self.subTest(since=since):
-                handler = self.rollup_request("since=" + str(since) + "&res=60")
-                self.assert_status(handler, 200)
-                self.assertEqual(json.loads(handler.wfile.getvalue()), {"res": 60, "now": 180, "hosts": {}})
+        bad = ("since=-0&res=60", "since=00&res=60", "since=01&res=60",
+               "since=000180&res=60", "since=0&res=060", "since=0&res=00900")
+        for key in ("invented-key", None):
+            with mock.patch.dict(live.STATE, {"key": key}):
+                for query in bad:
+                    with self.subTest(key_enabled=key is not None, query=query):
+                        handler = self.rollup_request(query, key=key is not None)
+                        self.assert_status(handler, 400)
+                        self.assertEqual(handler.wfile.getvalue(), b"")
+                for query in ("since=0&res=60", "since=1&res=900", "since=180&res=60"):
+                    with self.subTest(key_enabled=key is not None, query=query):
+                        self.assert_status(self.rollup_request(query, key=key is not None), 200)
+
+    def test_rollups_refuse_blank_extra_and_duplicate_parameters_with_key_on_and_off(self):
+        self.hub()
+        bad = ("since=0&res=60&extra=", "since=0&res=60&since=", "since=0&res=60&res=",
+               "since=&since=0&res=60", "since=0&res=&res=60")
+        for key in ("invented-key", None):
+            with mock.patch.dict(live.STATE, {"key": key}):
+                for query in bad:
+                    with self.subTest(key_enabled=key is not None, query=query):
+                        handler = self.rollup_request(query, key=key is not None)
+                        self.assert_status(handler, 400)
+                        self.assertEqual(handler.wfile.getvalue(), b"")
+
+    def test_rollups_future_since_returns_empty_without_sqlite_overflow(self):
+        store = self.hub()
+        store.record_error("alpha", "timeout", 0)
+        with store.db:
+            for res in (60, 900):
+                self.rollup_row(store, res=res)
+                self.rollup_row(store, res=res, bucket=2 * res)
+        for res in (60, 900):
+            for since in (2 * res, 2 * res + 1, 2 ** 63, 9999999999999999999):
+                with self.subTest(res=res, since=since):
+                    queries = []
+                    store.db.set_trace_callback(queries.append)
+                    try:
+                        handler = self.rollup_request("since=" + str(since) + "&res=" + str(res),
+                                                      now=2 * res + .5)
+                    finally:
+                        store.db.set_trace_callback(None)
+                    self.assert_status(handler, 200)
+                    self.assertEqual(json.loads(handler.wfile.getvalue()),
+                                     {"res": res, "now": 2 * res + .5, "hosts": {}})
+                    self.assertEqual(queries, [], "future cursors must not issue SQL")
 
     def test_rollups_validate_queries_with_key_protection_disabled(self):
         self.hub()
@@ -391,16 +433,40 @@ class HubRouteTests(unittest.TestCase):
                 self.assertEqual(buckets[0], [5000 * res, 2, 1])
 
     def test_rollups_obey_host_and_key_checks_before_reading(self):
-        self.hub()
-        for kwargs in ({"key": False}, {"key": False, "headers": {"Host": "beta"}},
-                       {"host": "beta"}, {"host": ""}, {"host": "alpha.evil"}):
-            with self.subTest(kwargs=kwargs):
-                handler = self.rollup_request(**kwargs)
+        store = self.hub()
+        for query in ("since=0&res=60", "since=bad&res=120", ""):
+            for kwargs in ({"key": False}, {"key": False, "headers": {"Host": "beta"}},
+                           {"host": "beta"}, {"host": ""}, {"host": "alpha.evil"}):
+                with self.subTest(query=query, kwargs=kwargs):
+                    with mock.patch.object(store, "activity_rollups", wraps=store.activity_rollups) as read:
+                        with mock.patch.object(live, "parse_qs", wraps=live.parse_qs) as parse:
+                            handler = self.rollup_request(query, **kwargs)
+                    self.assert_status(handler, 404)
+                    self.assertEqual(handler.wfile.getvalue(), b"")
+                    read.assert_not_called()
+                    parse.assert_not_called()
+            with self.subTest(query=query, wrong_key=True):
+                with mock.patch.object(store, "activity_rollups", wraps=store.activity_rollups) as read:
+                    with mock.patch.object(live, "parse_qs", wraps=live.parse_qs) as parse:
+                        handler = self.rollup_request(query + "&k=wrong", key=False)
                 self.assert_status(handler, 404)
                 self.assertEqual(handler.wfile.getvalue(), b"")
-        handler = self.handler("/rollups?since=0&res=60&k=wrong", key=False)
-        handler.do_GET()
-        self.assert_status(handler, 404)
+                read.assert_not_called()
+                parse.assert_not_called()
+
+    def test_rollups_wrong_host_is_rejected_before_key_is_accessed(self):
+        self.hub()
+        class HostFirstState(dict):
+            def __getitem__(self, name):
+                if name == "key":
+                    raise AssertionError("key accessed before rejecting Host")
+                return super().__getitem__(name)
+        for query in ("since=0&res=60", "since=bad&res=120"):
+            with self.subTest(query=query):
+                with mock.patch.object(live, "STATE", HostFirstState(live.STATE)):
+                    handler = self.rollup_request(query, host="beta")
+                self.assert_status(handler, 404)
+                self.assertEqual(handler.wfile.getvalue(), b"")
 
     def test_rollups_without_hub_are_not_found(self):
         handler = self.rollup_request()

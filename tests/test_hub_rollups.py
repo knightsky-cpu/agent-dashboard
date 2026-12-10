@@ -63,12 +63,62 @@ class ActivityRollupTests(unittest.TestCase):
         self.add(store, 2, "heartbeat")
         self.add(store, 61, "heartbeat")
         self.add(store, 121, "turn.start", {"harness": "codex", "session_id": "s-1", "turn_id": "t-2"})
-        self.add(store, 122, data={})
+        self.add(store, 122, data={"procs": []})
         self.add(store, 181, "heartbeat", host="beta")
         store.rollup(900)
         self.assertEqual(self.activity(store), [
             ("alpha", 60, 0, None, 1, 0), ("alpha", 60, 120, 0, 1, 1),
             ("alpha", 900, 0, 0, 2, 1)])
+
+    def test_failed_process_samples_remain_unknown_and_do_not_dilute_busy_mean(self):
+        # Review 220 reproduction: unavailable process data is not idle activity.
+        store = self.store()
+        self.add(store, 10, data={"ok": True, "sys": {"cpu_pct": 10}, "procs": None})
+        self.add(store, 70, data={"procs": [{"tool": "codex", "act": "busy"}] * 2})
+        self.add(store, 80, data={"ok": True, "procs": None})
+        self.add(store, 130, data={"ok": True, "procs": "unavailable"})
+        store.rollup(180)
+        rows = [tuple(row) for row in store.db.execute(
+            "SELECT bucket,cpu_pct,busy,events,n FROM rollups ORDER BY bucket")]
+        self.assertEqual(rows, [(0, 10, None, 0, 1), (60, None, 2, 0, 2),
+                                (120, None, None, 0, 1)])
+        store.rollup(900)
+        self.assertEqual(self.activity(store)[-1], ("alpha", 900, 0, 2, 0, 4))
+
+    def test_only_list_process_samples_contribute_to_busy_but_all_samples_keep_metrics(self):
+        cases = ({}, {"procs": None}, {"procs": "unavailable"}, {"procs": {}},
+                 {"procs": False}, {"procs": 7})
+        for index, process_data in enumerate(cases):
+            with self.subTest(process_data=process_data):
+                store = self.store(self.temp / str(index) / "hub.sqlite")
+                self.add(store, 1, data=dict(process_data, sys={"cpu_pct": 10},
+                                            mem_used_pct=20, load=[1, 2, 3]))
+                self.add(store, 61, data={"procs": [{"tool": "codex", "act": "busy"}] * 2,
+                                         "sys": {"cpu_pct": 30}, "mem_used_pct": 40, "load": [3, 4, 5]})
+                self.add(store, 62, data=dict(process_data, sys={"cpu_pct": 50},
+                                             mem_used_pct=60, load=[5, 6, 7]))
+                self.add(store, 121, data={"procs": []})
+                store.rollup(900)
+                rows = [tuple(row) for row in store.db.execute(
+                    "SELECT bucket,cpu_pct,mem_pct,load1,busy,events,n "
+                    "FROM rollups WHERE res=60 ORDER BY bucket")]
+                self.assertEqual(rows, [(0, 10, 20, 1, None, 0, 1),
+                                        (60, 40, 50, 4, 2, 0, 2),
+                                        (120, None, None, None, 0, 0, 1)])
+                self.assertAlmostEqual(self.activity(store)[-1][3], 4 / 3)
+
+    def test_persisted_non_list_process_data_is_unknown(self):
+        # Exercise the rollup guard independently of ingestion's normalization.
+        for index, procs in enumerate((None, "unavailable", {}, False, 7)):
+            with self.subTest(procs=procs):
+                store = self.store(self.temp / str(index) / "hub.sqlite")
+                self.add(store, 1, data={"procs": []})
+                with store.db:
+                    store.db.execute("UPDATE events SET body=? WHERE kind='host.sample'",
+                                     (json.dumps({"data": {"procs": procs}}),))
+                store.rollup(900)
+                self.assertEqual(self.activity(store), [("alpha", 60, 0, None, 0, 1),
+                                                       ("alpha", 900, 0, None, 0, 1)])
 
     def test_every_counted_kind_and_no_other_kind_contributes(self):
         # Persisted fixtures isolate the rollup allow-list from ingestion's schemas.
@@ -78,7 +128,8 @@ class ActivityRollupTests(unittest.TestCase):
                    "task.create", "task.done", "session.start", "session.end", "handoff", "compaction")
         ignored = ("collector.start", "heartbeat", "host.vitals", "proc.start", "proc.exit",
                    "session.update", "token.usage", "adapter.unsupported", "accounts.reading",
-                   "context.reading", "git.worktrees", "hub.gap", "unknown.kind", "tool.start.extra")
+                   "context.reading", "git.worktrees", "gap", "collector.reset", "hub.gap",
+                   "unknown.kind", "tool.start.extra")
         for index, kind in enumerate(counted + ignored):
             with self.subTest(kind=kind):
                 store = self.store(self.temp / str(index) / "hub.sqlite")

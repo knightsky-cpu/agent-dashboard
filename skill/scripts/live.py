@@ -411,10 +411,11 @@ class Handler(BaseHTTPRequestHandler):
             if (set(params) - {"since", "res", "k"}
                     or any(len(values) != 1 for values in params.values())):
                 raise ValueError("invalid parameters")
-            since = _hub_integer(params["since"][0])
-            res = _hub_integer(params["res"][0])
-            if since < 0 or res not in (60, 900):
+            since_text, res_text = params["since"][0], params["res"][0]
+            if (re.fullmatch(r"0|[1-9][0-9]{0,18}", since_text) is None
+                    or res_text not in ("60", "900")):
                 raise ValueError("invalid parameters")
+            since, res = int(since_text), int(res_text)
         except (ValueError, KeyError):
             self.send_error(400)
             return
