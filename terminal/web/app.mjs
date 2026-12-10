@@ -156,6 +156,9 @@ export class TerminalApp {
     // BT1d (review 190): a btop link not yet taken outlives only the first sign-in, pairing or unlock screen the page shows; any other screen, the switched-off one included, drops it.
     if (mode === 'killed' || this.signinShown) this.link = null;
     this.signinShown = true;
+    // PB item 8: a lock, a sign-out, a key_reset or a switched-off terminal deletes the session key
+    // and pass; the next unlock or sign-in mints new ones.
+    void this.api.dropPass?.();
     this.stopPanes();
     this.mode = mode;
     this.$('terminal-screen').hidden = true;
@@ -299,7 +302,8 @@ export class TerminalApp {
         onData: data => this.panes.get(name)?.pane.output(data),
         onState: setState,
         // A refusal that does not lock the page ends this tab's connection: say so, so typing is not lost unseen.
-        onError: error => { if (!locks(error)) setState(ENDED); this.handleError(error); },
+        // PB item 10: a machine that does not accept this device's owner proof says so; the shell has not ended.
+        onError: error => { if (!locks(error)) setState(error?.code === 'owner_unverified' ? friendlyError(error) : ENDED); this.handleError(error); },
       });
       const pane = this.createPane({ host, connection, fontSize: this.fontSize,
         onLatest: show => { if (this.tabs.current === name) this.$('latest').hidden = !show; },
@@ -475,10 +479,17 @@ export class TerminalApp {
     const { devices } = await this.api.devices();
     if (epoch !== this.epoch || this.mode !== 'ready') return;
     const body = this.panel('Devices');
+    // PB item 10, rulings Q2 and Q3: another device the hub says is not endorsed is not approved for
+    // the machines yet; Approve endorses its first owner key with this device's own key.
+    const own = devices.find(device => device.self)?.ownerKeys ?? [];
     for (const device of devices) {
       const row = this.element('div', undefined, 'list-row');
-      row.append(this.element('span', `${device.label}${device.self ? ' · this device' : ''}`, 'row-main'),
-        this.button('Revoke', () => this.revoke(device), 'danger'));
+      row.append(this.element('span', `${device.label}${device.self ? ' · this device' : ''}`, 'row-main'));
+      if (!device.self && device.endorsed === false) {
+        row.append(this.element('span', 'Not approved for machines', 'muted'));
+        if (device.ownerKeys?.length) row.append(this.button('Approve', () => this.approve(device, own)));
+      }
+      row.append(this.button('Revoke', () => this.revoke(device), 'danger'));
       body.append(row);
     }
     const pairing = this.element('div', undefined, 'pairing');
@@ -531,6 +542,20 @@ export class TerminalApp {
   stopPairTimer() {
     if (this.pairTimer !== null) this.window.clearInterval(this.pairTimer);
     this.pairTimer = null;
+  }
+  // One Touch ID while the session is fresh; a stale step-up unlocks in place first, so the open
+  // terminals stay attached, as for a pairing code. Nothing asks for Touch ID once the panel is gone.
+  async approve(device, own) {
+    const epoch = this.epoch, gen = this.panelGen;
+    const current = () => epoch === this.epoch && gen === this.panelGen && this.mode === 'ready';
+    try { await this.api.endorse(device.id, device.ownerKeys[0], own); } catch (error) {
+      if (error?.code !== 'stepup_required') throw error;
+      if (!current()) return;
+      await this.api.unlock();
+      if (!current()) return;
+      await this.api.endorse(device.id, device.ownerKeys[0], own);
+    }
+    if (epoch === this.epoch && this.mode === 'ready') await this.devices();
   }
   async revoke(device) {
     if (!this.confirm(`Revoke ${device.label}? Its terminal connections will close.`)) return;

@@ -353,11 +353,12 @@ test('the ticket request names the shell id', async () => {
   const api = new Api(async (path, options) => {
     calls.push([path, JSON.parse(options.body)]);
     return { ok: true, status: 200, json: async () => ({ ticket: 't', id: 'fake-shell-id-0001' }) };
-  }, {}, 'Browser');
+  // PB: a stand-in pass, so an agent ticket carries its tab (terminal-pb-* test the real one).
+  }, {}, 'Browser', null, { signTab: async () => ({ nonce: 'fake-nonce', ts: 1, signature: 'fake-sig' }) });
   await api.ticket('lab-term-1', undefined, 'fake-shell-id-0001');
   await api.ticket('lab-term-1', 'beta', 'fake-shell-id-0002');
   assert.deepEqual(calls, [['/api/ticket', { shell: 'lab-term-1', id: 'fake-shell-id-0001' }],
-    ['/api/ticket', { machine: 'beta', shell: 'lab-term-1', id: 'fake-shell-id-0002' }]]);
+    ['/api/ticket', { machine: 'beta', shell: 'lab-term-1', id: 'fake-shell-id-0002', tab: { nonce: 'fake-nonce', ts: 1, signature: 'fake-sig' } }]]);
 });
 
 // ---------------------------------------------------------------------------

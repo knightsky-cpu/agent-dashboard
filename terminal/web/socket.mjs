@@ -65,7 +65,8 @@ export class Connection {
       socket.onerror = () => {};
     } catch (error) {
       if (this.stopped) return;
-      if (['unauthorized', 'stepup_required', 'killed', 'forbidden', 'not_found', 'not_paired'].includes(error?.code)) {
+      // PB: an agent refusing the owner proof, or a reset app key, would refuse again on every retry.
+      if (['unauthorized', 'stepup_required', 'killed', 'forbidden', 'not_found', 'not_paired', 'owner_unverified', 'key_reset'].includes(error?.code)) {
         this.stop();
         this.onError(error);
       } else this.retry();

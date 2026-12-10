@@ -1,8 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Api, ApiError, encode64, decode64, friendlyError } from '../../terminal/web/api.mjs';
+import { Api as PageApi, ApiError, encode64, decode64, friendlyError } from '../../terminal/web/api.mjs';
 
 const bytes = (...values) => Uint8Array.from(values);
+// PB: a stand-in for the session key and pass (owner.mjs has its own tests, terminal-pb-*): every
+// ceremony gets the fixed pass "fake-pass-<issued challenge>" whose challenge C is the bytes 9, 9,
+// and every agent-machine tab is a fixed one.
+function stubOwner() {
+  return { origin: 'https://terminal.example',
+    async begin(nonce) { return { pass: `fake-pass-${nonce}`, challenge: bytes(9, 9), challenge64: 'CQk' }; },
+    async commit() {}, async clear() {},
+    async signTab(purpose) { return { nonce: 'fake-nonce', ts: 1, signature: `fake-${purpose}` }; } };
+}
+class Api extends PageApi {
+  constructor(fetcher, credentials, platform, bridge, owner = stubOwner()) { super(fetcher, credentials, platform, bridge, owner); }
+}
+
 const registration = {
   challenge: 'AP_-', rpId: 'terminal.example', timeoutMs: 60000, userVerification: 'required',
   rp: { id: 'terminal.example', name: 'Lab terminal' },
@@ -71,11 +84,12 @@ test('step-up uses assertion options and sends the five contract fields', async 
     },
   });
   assert.deepEqual(await api.unlock(), { stepUpUntil: 123000 });
-  assert.deepEqual(options, { challenge: bytes(0, 255, 254), rpId: 'terminal.example', timeout: 60000,
+  // PB: the passkey signs the pass's challenge C; the finish keeps the issued challenge and adds the pass.
+  assert.deepEqual(options, { challenge: bytes(9, 9), rpId: 'terminal.example', timeout: 60000,
     userVerification: 'required', allowCredentials: [{ type: 'public-key', id: bytes(5) }] });
   assert.deepEqual(calls.map(c => [c.path, c.body]), [
     ['/api/challenge', { ceremony: 'assert' }],
-    ['/api/stepup/finish', { challenge: 'AP_-', credentialId: 'BQ', clientDataJSON: 'Bg', authenticatorData: 'Bw', signature: 'CA' }],
+    ['/api/stepup/finish', { challenge: 'AP_-', credentialId: 'BQ', clientDataJSON: 'Bg', authenticatorData: 'Bw', signature: 'CA', pass: 'fake-pass-AP_-' }],
   ]);
 });
 
@@ -187,9 +201,9 @@ test('inside the app, unlock signs an assert challenge with the app key', async 
     const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body };
   }, { get: async () => assert.fail('no web passkey inside the app') }, 'Browser', bridge);
   assert.deepEqual(await api.unlock(), { stepUpUntil: 123000 });
-  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'AP_-' }]);
+  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'CQk' }]);
   assert.deepEqual(calls, [['/api/challenge', { ceremony: 'devicekey' }],
-    ['/api/stepup/key', { challenge: 'AP_-', publicKey: 'BAE', signature: 'MEU' }]]);
+    ['/api/stepup/key', { challenge: 'AP_-', publicKey: 'BAE', signature: 'MEU', pass: 'fake-pass-AP_-' }]]);
 });
 
 test('a cancelled Touch ID in the app reads as a cancelled request; outside the app nothing changes', async () => {
@@ -218,9 +232,9 @@ test('inside the app, signing in again signs a sign-in challenge with the app ke
     const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body };
   }, {}, 'Browser', bridge);
   await api.signIn();
-  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'AP_-' }]);
+  assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'CQk' }]);
   assert.deepEqual(calls, [['/api/signin/challenge', { ceremony: 'devicekey' }],
-    ['/api/signin/key', { challenge: 'AP_-', publicKey: 'BAE', signature: 'MEU' }]]);
+    ['/api/signin/key', { challenge: 'AP_-', publicKey: 'BAE', signature: 'MEU', pass: 'fake-pass-AP_-' }]]);
 });
 
 test('in a browser, signing in again asks for any passkey of this site and sends the assertion', async () => {
@@ -233,9 +247,9 @@ test('in a browser, signing in again asks for any passkey of this site and sends
   }, { get: async value => { options = value.publicKey; return { rawId: bytes(5).buffer,
     response: { clientDataJSON: bytes(6).buffer, authenticatorData: bytes(7).buffer, signature: bytes(8).buffer } }; } }, 'Browser');
   await api.signIn();
-  assert.deepEqual(options, { challenge: bytes(0, 255, 254), rpId: 'terminal.example', timeout: 60000, userVerification: 'required', allowCredentials: [] });
+  assert.deepEqual(options, { challenge: bytes(9, 9), rpId: 'terminal.example', timeout: 60000, userVerification: 'required', allowCredentials: [] });
   assert.deepEqual(calls, [['/api/signin/challenge', { ceremony: 'assert' }],
-    ['/api/signin/passkey', { challenge: 'AP_-', credentialId: 'BQ', clientDataJSON: 'Bg', authenticatorData: 'Bw', signature: 'CA' }]]);
+    ['/api/signin/passkey', { challenge: 'AP_-', credentialId: 'BQ', clientDataJSON: 'Bg', authenticatorData: 'Bw', signature: 'CA', pass: 'fake-pass-AP_-' }]]);
 });
 
 // T4: machines and the machine on shell, ticket and end requests (omitted means the hub).
@@ -246,8 +260,11 @@ test('machine requests name the machine only when it is not the hub', async () =
   await api.ticket('lab-term-1', 'beta'); await api.shells();
   assert.deepEqual(calls.map(c => [c.path, c.method, c.body]), [
     ['/api/machines', 'GET', undefined], ['/api/shells?machine=beta', 'GET', undefined],
-    ['/api/shells', 'POST', { machine: 'beta' }], ['/api/shells/end', 'POST', { machine: 'beta', name: 'lab-term-1' }],
-    ['/api/ticket', 'POST', { machine: 'beta', shell: 'lab-term-1' }], ['/api/shells', 'GET', undefined],
+    // PB: an agent machine's end and ticket carry a signed tab.
+    ['/api/shells', 'POST', { machine: 'beta' }],
+    ['/api/shells/end', 'POST', { machine: 'beta', name: 'lab-term-1', tab: { nonce: 'fake-nonce', ts: 1, signature: 'fake-end' } }],
+    ['/api/ticket', 'POST', { machine: 'beta', shell: 'lab-term-1', tab: { nonce: 'fake-nonce', ts: 1, signature: 'fake-attach' } }],
+    ['/api/shells', 'GET', undefined],
   ]);
 });
 
@@ -326,9 +343,9 @@ test('the page fixes ES256, user verification and no attestation whatever the se
         response: { clientDataJSON: bytes(6), authenticatorData: bytes(7), signature: bytes(8) } }; } });
     await api[method]();
   }
-  assert.deepEqual(got[0], { challenge: bytes(0, 255, 254), rpId: 'terminal.example', timeout: 60000, userVerification: 'required',
+  assert.deepEqual(got[0], { challenge: bytes(9, 9), rpId: 'terminal.example', timeout: 60000, userVerification: 'required',
     allowCredentials: [{ type: 'public-key', id: bytes(5) }] });
-  assert.deepEqual(got[1], { challenge: bytes(0, 255, 254), rpId: 'terminal.example', timeout: 60000, userVerification: 'required',
+  assert.deepEqual(got[1], { challenge: bytes(9, 9), rpId: 'terminal.example', timeout: 60000, userVerification: 'required',
     allowCredentials: [] });
 });
 
@@ -342,7 +359,7 @@ test('the default bridge is the app\'s labDeviceKey message handler', async () =
     const api = new Api(async () => { const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; }, {}, 'Browser');
     assert.equal(api.inApp, true);
     await api.unlock();
-    assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'AP_-' }]);
+    assert.deepEqual(bridge.posts, [{ action: 'sign', ceremony: 'assert', challenge: 'CQk' }]);
     globalThis.webkit = { messageHandlers: { otherHandler: appBridge() } };
     assert.equal(new Api(async () => ({}), {}, 'Browser').inApp, false);
     delete globalThis.webkit;
