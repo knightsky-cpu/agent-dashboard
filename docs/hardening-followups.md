@@ -596,3 +596,33 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 5. F5 (minor): the nil-`Audit` guard in `recordKillNotSaved` is untested.
 6. F6 (minor): the page's `epoch === this.epoch` guard before the not-saved message is untested.
 7. F7 (nit): no `retry(r, r)` negative fixture in `seam_lock_test.go`; the structure test comment still says "three-statement".
+
+## Live Spectrum, SP3, SP3b and SP3c (`skill/assets/ops/js/{spectrum,store}.js`, `pipeline.css`; page-only; review 228 found test gaps and the clock skew fixed in SP3c, re-review 230 PASS)
+
+1. Minor (review 230): a late burst can stall the live window. The hub clock offset is the plain median of the last 32 live arrivals, so if 17 or more of them arrive late in one burst, the median follows the delay. In the probe, 32 events spread over 120 s and received at once gave an offset of −61.9 s, and a fresh event then lands off the right edge until 17 fresh events arrive. This needs the page frozen while visible with the stream open. A fix changes the brief's plain median, for example by dropping outliers.
+2. Note (review 230): in live mode `buildBoard` gets hub-corrected time (`spectrum.js`). Agent ages are arguably more correct for it; pulse flashes, the one thing it misaligns, do not show on the Spectrum.
+
+## Attention inbox, AI1 and AI1b (`skill/scripts/hub_store.py`, `skill/assets/ops/js/{store,header,inbox}.js`, `chrome.css`; agy review 226 FAIL on four defects, re-review 229 found test gaps only, ready under use-first)
+
+1. F1 (blocking test gap, review 229): four mutants on the snapshot closer queries survive the Python tests. Each is a real scope or ordering bug if introduced; the JS side kills the equivalents (JM26, JM37).
+   - M36: `if not actor:` becomes `if True:`, so a sibling subagent's lifecycle would close another subagent's wait.
+   - M40: `tool.end` is added to the parent lifecycle query and index, so a child's `tool.end` would close the parent's wait.
+   - M49: the parent query orders `id ASC`.
+   - M50: the older child closer overwrites a newer parent closer.
+   Reproduce: apply any one to a copy of `hub_store.py` and run `test_hub_attention.py` and `test_hub_store.py`.
+2. F2 (minor, review 229): hub and page differ on provenance for closers. The hub's closer queries accept an `inferred` closer, while `store.js` accepts only `observed` closers. A wait the live page keeps open can therefore be closed after a snapshot reload. Add `AND provenance = 'observed'` (or the page rule) on both sides, with a test.
+3. F3 (minor, review 229): equal-timestamp closers (`closer_ts === wait.ts` with a higher id) are untested; JM21 and JM40, `>=` becoming `>` in `store.js`, survive.
+4. F4 (nit): the `events_wait_closers` partial index is unused.
+5. F5 (nit): minor DOM and focus edge cases in `inbox.js`.
+
+## Deployment view, DV1, DV1b and DV1c (`skill/scripts/{deploy_code,collector,hub_store}.py`, `skill/assets/ops/js/deploy-view.js`; agy review 227 FAIL on two defects, re-review 232 PASS on 27a15be)
+
+1. F1 (test gap, review 232): the `folder_fd` open flags `O_DIRECTORY` and `O_CLOEXEC` in `deploy_code.py` are untested (M04 and M05 survive). Add a FIFO-as-folder case and inspect the folder open call.
+2. F2 (test gap): `os.read(fd, min(65536, remaining + 1))` losing its `+ 1` survives (M59). The growth test mocks `os.read` without honouring the size; grow a real file after `fstat` instead.
+3. F3 (test gap): dropping `not isinstance(name, str)` survives (M45); a non-string name would raise `AttributeError` instead of giving "unknown".
+4. F4 (nit): the two-step epoch-reset test drives `Store.ingest` directly, not through `hub_pull.Puller`.
+
+
+## Test flake: account command lifecycle on macOS under load (`tests/test_account_info.py`, pre-existing on main)
+
+`CommandLifecycleTests.test_group_timeout_cap_and_shutdown_kill_helpers_and_exclude_them` sets `PATH` to an empty temp folder, then on macOS calls `ps` by name when the helper has not stopped at the first check. Alone it passes; under load (the Python and JS suites in parallel) both subtests error with `FileNotFoundError: 'ps'`. Call `/bin/ps` by absolute path, or wait without `ps`.
