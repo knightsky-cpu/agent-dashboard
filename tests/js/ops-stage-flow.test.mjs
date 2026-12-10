@@ -5,7 +5,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import * as b from '../../skill/assets/ops/js/board.js';
 import { PIPELINE_VIEWS, pipelineViewOf, viewLinkHTML } from '../../skill/assets/ops/js/views.js';
 import { TRACE_LIFE } from '../../skill/assets/ops/js/store.js';
-import { recording, viewState, NOW, SIZES, crowdState, region } from './pipeline-views-fixture.mjs';
+import { recording, viewState, withTool, NOW, SIZES, crowdState, region } from './pipeline-views-fixture.mjs';
 import { dom, fire } from './board-dom.mjs';
 const model = (s = viewState(), now = NOW) => b.buildBoard(s, now);
 function traceState() {
@@ -91,6 +91,57 @@ test('PV1 footer counts, row badges, cards and keyboard mirror use the same agen
   assert.match(b.boardCardHTML(b.boardCard(model(s), 'machine:alpha')), /&lt;img src=x&gt;/);
   assert.doesNotMatch(b.boardCardHTML(b.boardCard(model(s), 'machine:alpha')), /<img|PRIVATE TASK|style=/);
 });
+test('PV1b Reviews counts active reviewers and excludes off reviewers from the footer and card', () => {
+  const s = viewState();
+  s.machines[0].agents.push(
+    { name: 'reviewer-busy', kind: 'verify', status: 'busy', procs: [] },
+    { name: 'reviewer-off', kind: 'verify', status: 'off', procs: [] });
+  const m = model(s), rec = recording();
+  assert.equal(m.counts.reviews, 2);
+  assert.deepEqual(b.boardCard(m, 'reviews').agents.map(a => a.name).sort(), ['reviewer-1', 'reviewer-busy']);
+  b.drawBoard(rec.g, m, b.layoutBoard(m, 669, 700), NOW, true);
+  assert.ok(rec.calls.some(c => c.op === 'text' && c.text === 'Reviews 2'));
+  assert.match(b.accessibleHTML(m), />Reviews 2</);
+});
+test('PV1b Blocked counts waits alone even when an observed tool failure is present', () => {
+  const s = withTool(viewState(), { ok: false });
+  let m = model(s);
+  assert.equal(m.counts.failures, 1); assert.equal(m.counts.waiting, 1);
+  assert.deepEqual(b.boardCard(m, 'blocked').agents.map(a => a.name), ['reviewer-1']);
+  s.machines[0].agents.find(a => a.name === 'reviewer-1').status = 'idle';
+  m = model(s);
+  assert.equal(m.counts.failures, 1); assert.equal(m.counts.waiting, 0);
+  assert.deepEqual(b.boardCard(m, 'blocked').agents, []);
+  const rec = recording(); b.drawBoard(rec.g, m, b.layoutBoard(m, 669, 700), NOW, true);
+  assert.ok(rec.calls.some(c => c.op === 'text' && c.text === 'Blocked 0'));
+});
+test('PV1b agent cards display the observed tool alongside the selected agent metadata', () => {
+  const s = viewState(); s.machines[0].agents[0].hooks[0].currentTool = 'Edit';
+  const m = model(s), key = 'pod:alpha|agent|builder-1';
+  for (const selection of ['machine:alpha', 'node:alpha:build', 'flow', key]) {
+    const { el } = dom(); el.innerHTML = b.boardCardHTML(b.boardCard(m, selection));
+    const row = el.querySelector('[data-board-inspect="' + key + '"]').closest('li');
+    assert.equal(row.querySelector('b').textContent, 'builder-1');
+    assert.match(row.querySelector('.pv-agent').textContent, /codex · Edit · busy/);
+  }
+});
+test('PV1b observed hand-offs within the same machine never draw a cross-lane curve', () => {
+  const s = traceState();
+  assert.equal(model(s).handoffs.length, 1, 'the observed cross-machine control is live');
+  s.log[0].handoff.to = 'alpha'; s.log[0].handoff.label = 'reviewer-1';
+  const m = model(s);
+  assert.deepEqual(m.handoffs, []);
+  assert.deepEqual(b.layoutBoard(m, 669, 700).handoffs, []);
+});
+test('PV1b Blocked footer is red above zero and returns to normal with no waits', () => {
+  const s = viewState();
+  for (const [status, label, color] of [['wait', 'Blocked 1', '#ff3b5c'], ['idle', 'Blocked 0', '#e8ecff']]) {
+    s.machines[0].agents.find(a => a.name === 'reviewer-1').status = status;
+    const m = model(s), rec = recording();
+    b.drawBoard(rec.g, m, b.layoutBoard(m, 669, 700), NOW, true);
+    assert.equal(rec.calls.find(c => c.op === 'text' && c.text === label)?.color, color);
+  }
+});
 for (const [w, h] of SIZES) test(`PV1 frame and targets fit ${w}x${h}, five rows and crowded keyboard overflow`, () => {
   const s = viewState(); s.machines.push(...s.machines.slice(0, 2).map((m, i) => ({ ...m, id: 'extra-' + i })));
   const [W, H] = region(w, h), m = model(s), g = b.layoutBoard(m, W, H);
@@ -107,14 +158,68 @@ for (const [w, h] of SIZES) test(`PV1 frame and targets fit ${w}x${h}, five rows
   assert.ok(layout.moreMachines > 0);
   assert.equal((b.accessibleHTML(crowd).match(/data-board-key="pod:/g) || []).length, 2100);
 });
-function mounted(reduced = false) {
-  const x = dom(); x.doc.defaultView.scrollY = 0; let now = NOW, selected = [];
+function mounted(reduced = false, nodeLists = false) {
+  const x = dom({ nodeLists }); x.doc.defaultView.scrollY = 0; let now = NOW, selected = [];
+  const invalidations = [];
   x.doc.defaultView.performance = { now: () => now };
   x.el.clientWidth = 669; x.el.clientHeight = 700;
-  const handle = b.mount(x.el, { now: () => now, reducedMotion: () => reduced, openInspector: r => selected.push(r), invalidate() {} });
+  const handle = b.mount(x.el, { now: () => now, reducedMotion: () => reduced, openInspector: r => selected.push(r), invalidate: reason => invalidations.push(reason) });
   handle.render(viewState());
-  return { ...x, handle, selected, tick: t => { now += t; } };
+  return { ...x, handle, selected, invalidations, tick: t => { now += t; } };
 }
+test('PV1b NodeList results preserve list focus while render updates summary and canvas', () => {
+  const x = mounted(false, true), rec = recording();
+  try {
+    const canvas = x.el.querySelector('canvas'); canvas.getContext = () => rec.g;
+    const key = 'pod:alpha|agent|builder-1';
+    const list = x.el.querySelector('ol');
+    assert.equal(list.querySelectorAll('[data-board-key]').find, undefined);
+    x.el.querySelector('[data-board-key="' + key + '"]').focus();
+    const next = viewState(); next.machines[0].agents[0].status = 'idle';
+    assert.doesNotThrow(() => x.handle.render(next));
+    assert.equal(x.doc.activeElement, list.querySelector('[data-board-key="' + key + '"]'));
+    assert.equal(x.doc.activeElement.focusOptions.preventScroll, true);
+    assert.match(x.el.querySelector('[data-board-summary]').textContent, /8 agents, 1 busy/);
+    assert.ok(rec.calls.some(c => c.op === 'text' && c.text === 'Flow 1 / 8'));
+    const count = rec.calls.length; x.invalidations.length = 0; x.tick(16);
+    assert.doesNotThrow(() => x.handle.render(next), 'unchanged animation frame also restores list focus');
+    assert.ok(rec.calls.length > count); assert.deepEqual(x.invalidations, ['pulses']);
+  } finally { x.handle.destroy(); }
+});
+for (const close of ['button', 'Escape']) test('PV1b NodeList card close via ' + close + ' restores focus and invalidates', () => {
+  const x = mounted(false, true);
+  try {
+    const key = 'reviews';
+    fire(x.el.querySelector('[data-board-key="' + key + '"]'), 'keydown', { key: 'Enter' });
+    const card = x.el.querySelector('.pv-card');
+    assert.equal(card.hidden, false); assert.equal(x.el.querySelector('ol').inert, true);
+    x.invalidations.length = 0;
+    assert.doesNotThrow(() => close === 'button'
+      ? fire(x.el.querySelector('[data-board-close]'), 'click')
+      : fire(card, 'keydown', { key: 'Escape' }));
+    assert.equal(card.hidden, true); assert.equal(x.el.querySelector('ol').inert, false);
+    assert.equal(x.doc.activeElement, x.el.querySelector('[data-board-key="' + key + '"]'));
+    assert.equal(x.doc.activeElement.focusOptions.preventScroll, true);
+    assert.deepEqual(x.invalidations, ['ui']);
+  } finally { x.handle.destroy(); }
+});
+test('PV1b NodeList card refresh restores the focused Inspect agent and keeps it usable', () => {
+  const x = mounted(false, true);
+  try {
+    fire(x.el.querySelector('[data-board-key="machine:alpha"]'), 'keydown', { key: 'Enter' });
+    const key = 'pod:alpha|agent|builder-1';
+    x.el.querySelector('[data-board-inspect="' + key + '"]').focus();
+    const next = viewState(); next.machines[0].agents[0].hooks[0].currentTool = 'Edit';
+    assert.doesNotThrow(() => x.handle.render(next));
+    const replacement = x.el.querySelector('[data-board-inspect="' + key + '"]');
+    assert.equal(x.doc.activeElement, replacement); assert.equal(replacement.focusOptions.preventScroll, true);
+    assert.match(x.el.querySelector('[data-board-card]').textContent, /codex · Edit/);
+    assert.equal(x.el.querySelector('.pv-card').hidden, false);
+    fire(replacement, 'keydown', { key: 'Enter' });
+    assert.deepEqual(x.selected, [{ type: 'agent', machine: 'alpha', name: 'builder-1', kbd: true }]);
+    assert.equal(x.el.querySelector('.pv-card').hidden, true);
+  } finally { x.handle.destroy(); }
+});
 test('PV1 machine, node, Reviews and Blocked taps open refreshable top-centre cards with inspector links', () => {
   const x = mounted();
   try {

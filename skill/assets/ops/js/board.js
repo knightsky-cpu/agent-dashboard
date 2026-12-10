@@ -327,7 +327,7 @@ export function mount(el, ctx) {
   const taps = bindTapGuard(root, resolve);
   function close(restore = true) {
     selected = null; card.hidden = true; mirror.inert = false;
-    if (restore && returnKey) mirror.querySelectorAll('[data-board-key]').find(b => b.dataset.boardKey === returnKey)?.focus({ preventScroll: true });
+    if (restore && returnKey) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === returnKey)?.focus({ preventScroll: true });
     ctx.invalidate?.('ui');
   }
   function refreshCard() {
@@ -336,7 +336,7 @@ export function mount(el, ctx) {
     const next = boardCardHTML(data); if (next !== cardHTML) {
       const active = content.contains(doc.activeElement) ? doc.activeElement.dataset.boardInspect : null;
       patchHTML(content, next); cardHTML = next;
-      if (active) content.querySelectorAll('[data-board-inspect]').find(b => b.dataset.boardInspect === active)?.focus({ preventScroll: true });
+      if (active) [...content.querySelectorAll('[data-board-inspect]')].find(b => b.dataset.boardInspect === active)?.focus({ preventScroll: true });
     }
     card.style.setProperty('--c', hex(data.color)); card.hidden = false; mirror.inert = true;
   }
@@ -377,7 +377,7 @@ export function mount(el, ctx) {
     const active = mirror.contains(doc.activeElement) ? doc.activeElement.dataset.boardKey : null;
     const nextMirror = accessibleHTML(model);
     if (nextMirror !== mirrorHTML) { patchHTML(mirror, nextMirror); mirrorHTML = nextMirror; }
-    if (active) mirror.querySelectorAll('[data-board-key]').find(b => b.dataset.boardKey === active)?.focus({ preventScroll: true });
+    if (active) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === active)?.focus({ preventScroll: true });
     if (summary.textContent !== model.summary) summary.textContent = model.summary;
     const keys = new Set(geometry.items.map(b => b.key).concat(allAgents(model).map(p => p.key), ['close']));
     for (const k of tokens.keys()) if (!keys.has(k) && !k.startsWith('inspect:')) tokens.delete(k);
