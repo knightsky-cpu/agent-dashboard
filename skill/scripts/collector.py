@@ -1060,15 +1060,7 @@ def load_probe(bin_dir):
 
 
 def proc_start_key(pid, darwin, read_file, run_cmd):
-    try:
-        if darwin:
-            return run_cmd(["ps", "-o", "lstart=", "-p", str(pid)],
-                           env={"LC_ALL": "C"}).strip() or None
-        text = read_file("/proc/%s/stat" % pid)
-        rest = text[text.rindex(")") + 2:].split()
-        return rest[19]
-    except (OSError, ValueError, IndexError, TypeError):
-        return None
+    return ar.af.proc_start_key(pid, darwin, read_file, run_cmd)
 
 
 def start_epoch(key, darwin, read_file, clk_tck):

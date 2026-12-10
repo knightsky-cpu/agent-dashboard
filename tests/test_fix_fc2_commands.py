@@ -24,7 +24,9 @@ class BinaryExecutionTests(unittest.TestCase):
         self.native = self.bin / "node"
         shutil.copyfile(sys.executable, self.native)
         self.native.chmod(0o700)
-        self.stack.enter_context(patch.dict(os.environ, {"PATH": str(self.bin)}, clear=True))
+        self.stack.enter_context(patch.dict(os.environ, {
+            "PATH": str(self.bin), "HOME": str(self.temp),
+            "LAB_COLLECTOR_HOME": str(self.temp / "collector")}, clear=True))
 
     def script(self, first, name="claude"):
         path = self.bin / name

@@ -629,14 +629,196 @@ def _command_execution(executable, argv, environment):
         return None
 
 
+def proc_start_key(pid, darwin, read_file, run_cmd):
+    """Process identity shared with the collector; never inspect environments."""
+    try:
+        if darwin:
+            return run_cmd(["ps", "-o", "lstart=", "-p", str(pid)],
+                           env={"LC_ALL": "C"}).strip() or None
+        text = read_file("/proc/%s/stat" % pid)
+        rest = text[text.rindex(")") + 2:].split()
+        return rest[19]
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def _local_start_key(pid):
+    def run_cmd(argv, env):
+        try:
+            result = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    text=True, env=env, timeout=15)
+            return result.stdout if result.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    return proc_start_key(pid, sys.platform == "darwin",
+                          lambda path: Path(path).read_text(encoding="utf-8"), run_cmd)
+
+
+def _registry_pid(name):
+    return (re.fullmatch(r"[0-9]{1,10}", name) is not None
+            and 1 <= int(name) <= 2147483647 and str(int(name)) == name)
+
+
+def _registry_key(key):
+    # Linux ticks or a Darwin lstart, plus the same conservative fake-key form.
+    return isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,127}", key) is not None
+
+
+class _CheckRegistry:
+    """Private, descriptor-relative registry shared by independent runners."""
+    def __init__(self, start_key):
+        self.start_key = start_key
+        self.owned = {}
+        self.lock = threading.Lock()
+        self.closed = False
+        self.last_sweep = None
+
+    @staticmethod
+    def _directory(create=False):
+        value = os.environ.get("LAB_COLLECTOR_HOME")
+        if value is None:
+            try:
+                value = os.path.expanduser("~/.lab-collector")
+            except (KeyError, ValueError):
+                raise OSError("collector home unavailable") from None
+        home = Path(value)
+        if not home.is_absolute() or ".." in home.parts:
+            raise OSError("invalid collector home")
+        parts = home.parts[1:] + ("run", "account-checks")
+        descriptor = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for index, part in enumerate(parts):
+                if create:
+                    try:
+                        os.mkdir(part, 0o700, dir_fd=descriptor)
+                    except FileExistsError:
+                        pass
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                dir_fd=descriptor)
+                os.close(descriptor)
+                descriptor = child
+                if create and index >= len(home.parts) - 2:
+                    os.fchmod(descriptor, 0o700)
+            return descriptor
+        except BaseException:
+            os.close(descriptor)
+            raise
+
+    @staticmethod
+    def _read(directory, name):
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=directory)
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 128:
+                return None, info
+            raw = stream.read(129)
+        try:
+            key = raw.decode("ascii")
+        except UnicodeDecodeError:
+            return None, info
+        return (key if _registry_key(key) else None), info
+
+    @staticmethod
+    def _unlink(directory, name, expected):
+        try:
+            current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if (current.st_dev, current.st_ino) == (expected.st_dev, expected.st_ino):
+                os.unlink(name, dir_fd=directory)
+        except OSError:
+            pass
+
+    def register(self, group, key):
+        if not _registry_pid(str(group)) or not _registry_key(key):
+            return
+        directory = None
+        info = None
+        with self.lock:
+            if self.closed:
+                return
+            try:
+                directory = self._directory(create=True)
+                try:
+                    previous, old_info = self._read(directory, str(group))
+                except FileNotFoundError:
+                    previous = None
+                if previous is not None and previous != key and self.start_key(group) == key:
+                    # Publishing our own reused group must not leave its old identity.
+                    self._unlink(directory, str(group), old_info)
+                descriptor = os.open(str(group), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                     0o600, dir_fd=directory)
+                with os.fdopen(descriptor, "wb") as stream:
+                    info = os.fstat(stream.fileno())
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(key.encode("ascii"))
+                self.owned[group] = (directory, info)
+                directory = None  # Retain the directory until this check ends.
+            except OSError:
+                # An unsafe/unavailable registry never hides a user process.
+                if directory is not None and info is not None:
+                    self._unlink(directory, str(group), info)
+            finally:
+                if directory is not None:
+                    os.close(directory)
+
+    def remove(self, group):
+        with self.lock:
+            entry = self.owned.pop(group, None)
+        if entry is not None:
+            directory, info = entry
+            try:
+                self._unlink(directory, str(group), info)
+            finally:
+                os.close(directory)
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            groups = list(self.owned)
+        for group in groups:
+            self.remove(group)
+
+    def contains(self, pid, now):
+        try:
+            directory = self._directory()
+        except OSError:
+            return False
+        try:
+            names = [name for name in os.listdir(directory) if _registry_pid(name)]
+            if not names:
+                return False
+            with self.lock:
+                sweep = self.last_sweep is None or now - self.last_sweep >= 60
+                if sweep:
+                    self.last_sweep = now
+            if sweep:
+                for name in names:
+                    try:
+                        key, info = self._read(directory, name)
+                        if key is not None and self.start_key(int(name)) != key:
+                            self._unlink(directory, name, info)
+                    except (OSError, OverflowError):
+                        continue
+            group = os.getpgid(pid)
+            if not _registry_pid(str(group)):
+                return False
+            key, _ = self._read(directory, str(group))
+            return key is not None and self.start_key(group) == key
+        except (OSError, OverflowError):
+            return False
+        finally:
+            os.close(directory)
+
+
 class CommandRunner:
     """Bound stdout while reading, and remember our own process identities.
 
     No other process's environment is read. The declared role is inherited by
     hooks; pid/start-key pairs exclude our checks from sampling/registers too.
     """
-    def __init__(self, start_key=lambda pid: None):
-        self.start_key = start_key
+    def __init__(self, start_key=None):
+        self.start_key = start_key if start_key is not None else _local_start_key
+        self.registry = _CheckRegistry(lambda pid: self.start_key(pid))
         self.pids = {}
         self.remembered = {}
         self.lock = threading.Lock()
@@ -660,9 +842,10 @@ class CommandRunner:
             active = list(self.active.values())
         for process in active:
             self._kill_group(process)
+        self.registry.close()
 
     def ignored(self, pid):
-        if type(pid) is not int or pid <= 0:
+        if type(pid) is not int or not 1 <= pid <= 2147483647:
             return False
         now = time.monotonic()
         with self.lock:
@@ -680,6 +863,14 @@ class CommandRunner:
                     member = os.getpgid(pid) in groups
                 except (OSError, OverflowError):
                     pass  # A finished tracked pid still has its start-key check.
+            if not member and (direct or remembered is not None):
+                current = self.start_key(pid)
+                if remembered is not None and current == remembered[0]:
+                    return True
+                if remembered is None and direct and (current is None or current == previous):
+                    return True
+            if not member:
+                member = self.registry.contains(pid, now)
             if member:
                 try:
                     current = self.start_key(pid)
@@ -693,11 +884,6 @@ class CommandRunner:
                         if len(self.remembered) > 256:
                             del self.remembered[next(iter(self.remembered))]
                 return True
-            if remembered is not None:
-                return self.start_key(pid) == remembered[0]
-            if direct:
-                current = self.start_key(pid)
-                return current is None or current == previous
             return False
         except (OSError, OverflowError):
             return False
@@ -732,6 +918,7 @@ class CommandRunner:
                 self.pids[process.pid] = identity
                 if len(self.pids) > 4096:
                     del self.pids[next(iter(self.pids))]
+            self.registry.register(process.pid, identity)
             deadline, out = time.monotonic() + timeout, bytearray()
             with selectors.DefaultSelector() as ready:
                 ready.register(process.stdout, selectors.EVENT_READ)
@@ -764,6 +951,7 @@ class CommandRunner:
                     self._kill_group(process)
                     process.wait(timeout=1)
                 finally:
+                    self.registry.remove(process.pid)
                     with self.lock:
                         self.active.pop(process.pid, None)
                     process.stdout.close()

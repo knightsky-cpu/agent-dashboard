@@ -3,6 +3,7 @@ from contextlib import ExitStack
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -17,6 +18,8 @@ class RememberedCheckTests(unittest.TestCase):
         self.af = load("accounts_feed")
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        home = self.stack.enter_context(tempfile.TemporaryDirectory())
+        self.stack.enter_context(patch.dict(os.environ, {"LAB_COLLECTOR_HOME": home}))
         self.clock = self.stack.enter_context(patch.object(self.af.time, "monotonic", return_value=50.0))
         self.group = self.stack.enter_context(patch.object(os, "getpgid", return_value=4100))
         for name in ("run", "Popen"):

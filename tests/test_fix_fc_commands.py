@@ -23,7 +23,9 @@ class CommandFixTests(unittest.TestCase):
         self.af = self.module.af
         self.bin = self.temp / "bin"
         self.bin.mkdir(mode=0o700)
-        self.stack.enter_context(patch.dict(os.environ, {"PATH": str(self.bin)}, clear=True))
+        self.stack.enter_context(patch.dict(os.environ, {
+            "PATH": str(self.bin), "HOME": str(self.temp),
+            "LAB_COLLECTOR_HOME": str(self.temp / "collector")}, clear=True))
         self.stack.enter_context(patch.object(self.af, "resolve_command", return_value=str(self.bin / "fixture")))
 
     def script(self, code):
