@@ -48,7 +48,8 @@ type Device struct {
 	DeviceKeys []*ecdsa.PublicKey
 	Revoked    bool
 	// Root: the device was paired before Phase B, when devices.json was
-	// migrated to version 2 (PB, Q3). Endorsements are other devices' owner
+	// migrated to version 2 (PB, Q3), or it was enrolled into a registry with
+	// no devices at all (PBb F7). Endorsements are other devices' owner
 	// proofs for this device's keys (owners.go).
 	Root         bool
 	Endorsements []agentproto.Endorsement
@@ -360,7 +361,10 @@ func (r *Registry) FinishEnrollment(g, label string, ch, cd, ao []byte) (device 
 			err = errors.New("device: session")
 			return
 		}
-		d := &Device{ID: did, Label: label, Created: r.config.Now(), Passkeys: []webauthn.Credential{cred}}
+		// PBb F7: the first device of a registry with no devices at all (a
+		// fresh hub, or after Reset) is a root, so Approve has a chain to start
+		// from. No other enrolment, and no pairing, makes one.
+		d := &Device{ID: did, Label: label, Created: r.config.Now(), Passkeys: []webauthn.Credential{cred}, Root: len(s.devices) == 0}
 		s.devices[did] = d
 		s.usedIDs[did] = true
 		device = cloneDevice(d)

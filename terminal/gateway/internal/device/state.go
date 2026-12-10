@@ -83,6 +83,13 @@ func encodeState(devices map[string]*Device, used map[string]bool, killed bool) 
 	return b
 }
 
+// deviceFields are the fields version 2 writes for every device.
+var deviceFields = []string{"id", "label", "issuerId", "created", "revoked", "passkeys", "deviceKeys", "root", "endorsements"}
+
+// isNull: the field is present and JSON null. absent: missing or null.
+func isNull(raw json.RawMessage) bool { return string(raw) == "null" }
+func absent(raw json.RawMessage) bool { return raw == nil || isNull(raw) }
+
 // strict decodes exactly one object into v: no unknown fields, nothing after it.
 func strict(data []byte, v any) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -113,6 +120,14 @@ func decodeState(data []byte, origin string) (map[string]*Device, map[string]boo
 		if !strict(data, &v1) || v1.Version != 1 {
 			return nil, nil, false, bad
 		}
+		// Version 1 always wrote killed and usedIds: a null is damage (PBb F2).
+		var shape struct {
+			Killed  json.RawMessage `json:"killed"`
+			UsedIDs json.RawMessage `json:"usedIds"`
+		}
+		if json.Unmarshal(data, &shape) != nil || isNull(shape.Killed) || isNull(shape.UsedIDs) {
+			return nil, nil, false, bad
+		}
 		in = savedState{Version: 1, Killed: v1.Killed, UsedIDs: v1.UsedIDs}
 		for _, sd := range v1.Devices {
 			in.Devices = append(in.Devices, savedDevice{sd, true, []agentproto.Endorsement{}})
@@ -121,19 +136,21 @@ func decodeState(data []byte, origin string) (map[string]*Device, map[string]boo
 		if !strict(data, &in) || in.Version != 2 {
 			return nil, nil, false, bad
 		}
-		// Version 2 always writes every field: a missing one is damage.
+		// Version 2 always writes every field: a missing one, or a null that
+		// would load as a zero value, is damage (PBb F2).
 		var shape struct {
 			Killed  json.RawMessage              `json:"killed"`
 			UsedIDs json.RawMessage              `json:"usedIds"`
 			Devices []map[string]json.RawMessage `json:"devices"`
 		}
-		if json.Unmarshal(data, &shape) != nil || shape.Killed == nil || shape.UsedIDs == nil || shape.Devices == nil {
+		if json.Unmarshal(data, &shape) != nil || absent(shape.Killed) || absent(shape.UsedIDs) || shape.Devices == nil {
 			return nil, nil, false, bad
 		}
 		for _, sd := range shape.Devices {
-			root, endorsements := sd["root"], sd["endorsements"]
-			if root == nil || endorsements == nil || string(endorsements) == "null" {
-				return nil, nil, false, bad
+			for _, field := range deviceFields {
+				if absent(sd[field]) {
+					return nil, nil, false, bad
+				}
 			}
 		}
 	default:

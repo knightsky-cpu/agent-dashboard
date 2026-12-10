@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -152,17 +151,18 @@ func TestRealAgentThroughHub(t *testing.T) {
 	}
 	// PB: the real agent checks the tab. One signed for another shell gets
 	// a ticket (the hub does not read tabs), but the attach is refused and
-	// the socket is answered 403 owner_unverified.
+	// (PBb F1) the upgraded socket is closed with 4403 owner_unverified.
 	wrong := map[string]any{"machine": "beta", "shell": "lab-term-1", "tab": f.tab(t, "attach", "beta", "lab-term-9")}
 	ticket = f.request(t, "POST", "/api/ticket", wrong, 200)["ticket"].(string)
-	_, resp, err := websocket.Dial(ctx, "wss://alpha.invalid/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", &websocket.DialOptions{
+	refused, _, err := websocket.Dial(ctx, "wss://alpha.invalid/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", &websocket.DialOptions{
 		HTTPClient: client, HTTPHeader: http.Header{"Origin": {origin}, "Cookie": {f.cookie.Name + "=" + f.cookie.Value}}})
-	if err == nil || resp == nil || resp.StatusCode != 403 {
+	if err != nil {
+		t.Fatal("the refused attach's upgrade:", err)
+	}
+	if _, _, err := refused.Read(ctx); websocket.CloseStatus(err) != CloseOwnerUnverified {
 		t.Fatal("an attach with another shell's tab was not refused", err)
 	}
-	if b, _ := io.ReadAll(resp.Body); !strings.Contains(string(b), `"owner_unverified"`) {
-		t.Fatalf("refusal body %s", b)
-	}
+	refused.CloseNow()
 	// Ending with a tab for another shell is refused the same way.
 	wrong = map[string]any{"machine": "beta", "name": "lab-term-1", "tab": f.tab(t, "end", "beta", "lab-term-9")}
 	wantCode(t, f.request(t, "POST", "/api/shells/end", wrong, 403), "owner_unverified")

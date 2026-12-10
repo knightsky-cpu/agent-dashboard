@@ -92,8 +92,7 @@ func New(origin string, gate Gate) (*Bridge, error) {
 func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 	var used atomic.Bool
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origins := r.Header.Values("Origin")
-		if len(origins) != 1 || origins[0] != b.origin || sessionID == "" || terminal == nil || !b.gate.Allowed(sessionID) {
+		if terminal == nil || !b.admits(r, sessionID) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -101,17 +100,12 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 			http.Error(w, "terminal already attached", http.StatusConflict)
 			return
 		}
-		b.mu.Lock()
-		if b.stopped {
-			b.mu.Unlock()
-			http.Error(w, "gateway shutting down", http.StatusServiceUnavailable)
+		if !b.enter(w) {
 			return
 		}
-		b.requests.Add(1)
-		b.mu.Unlock()
 		defer b.requests.Done()
 		upgradeWriter := &captureWriter{ResponseWriter: w}
-		conn, err := websocket.Accept(upgradeWriter, r, &websocket.AcceptOptions{OriginPatterns: []string{b.pattern}, CompressionMode: websocket.CompressionDisabled})
+		conn, err := websocket.Accept(upgradeWriter, r, b.acceptOptions())
 		if err != nil {
 			used.Store(false)
 			return
@@ -152,6 +146,62 @@ func (b *Bridge) Handler(sessionID string, terminal Terminal) http.Handler {
 		workers.Wait()
 		<-s.terminalDone
 	})
+}
+
+// Refuse answers a request the caller will not bridge with a socket that is
+// upgraded and then closed at once with code and reason (PBb F1): a browser
+// cannot read the status of a refused upgrade, but it can read a close code.
+// It admits exactly what Handler admits (exact origin, live session, not
+// shut down), with the same accept options and read limit; nothing else is
+// sent, and a peer that never answers the close is dropped after closeWindow.
+func (b *Bridge) Refuse(sessionID string, code websocket.StatusCode, reason string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !b.admits(r, sessionID) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if !b.enter(w) {
+			return
+		}
+		defer b.requests.Done()
+		upgradeWriter := &captureWriter{ResponseWriter: w}
+		conn, err := websocket.Accept(upgradeWriter, r, b.acceptOptions())
+		if err != nil {
+			return
+		}
+		conn.SetReadLimit(maxMessage)
+		timer := time.AfterFunc(closeWindow, func() {
+			if upgradeWriter.conn != nil {
+				_ = upgradeWriter.conn.Close()
+			}
+		})
+		defer timer.Stop()
+		_ = conn.Close(code, reason)
+	})
+}
+
+// admits is the check before any upgrade: exactly the bridge's origin, once,
+// and a session the gate allows.
+func (b *Bridge) admits(r *http.Request, sessionID string) bool {
+	origins := r.Header.Values("Origin")
+	return len(origins) == 1 && origins[0] == b.origin && sessionID != "" && b.gate.Allowed(sessionID)
+}
+
+// enter counts a request Shutdown waits for, or answers 503 once it began.
+func (b *Bridge) enter(w http.ResponseWriter) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopped {
+		http.Error(w, "gateway shutting down", http.StatusServiceUnavailable)
+		return false
+	}
+	b.requests.Add(1)
+	return true
+}
+
+// acceptOptions are every upgrade's: the exact origin pattern, no compression.
+func (b *Bridge) acceptOptions() *websocket.AcceptOptions {
+	return &websocket.AcceptOptions{OriginPatterns: []string{b.pattern}, CompressionMode: websocket.CompressionDisabled}
 }
 
 // End is the session table's OnEnd callback: revoke, rotation and expiry all

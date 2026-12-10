@@ -39,6 +39,9 @@ const (
 	// sockets, as the agent paces its own (gateway-1).
 	PingInterval = 15 * time.Second
 	PingTimeout  = 10 * time.Second
+	// CloseOwnerUnverified closes a /ws whose attach the agent refused
+	// (PBb F1); the page reads it as owner_unverified.
+	CloseOwnerUnverified websocket.StatusCode = 4403
 )
 
 // heartbeat is the hub's ping pace for a new agent socket.
@@ -500,6 +503,13 @@ func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, mac
 		return
 	}
 	s, err := a.config.Agents.OpenStreamAs(r.Context(), machine, bound, owner)
+	if errors.Is(err, agents.ErrUnauthorized) {
+		// PBb F1: a browser cannot read a refused upgrade's status, so the
+		// agent's refusal is an upgraded socket closed with 4403, behind the
+		// bridge's own checks. No stream was opened; nothing reaches the agent.
+		a.config.Bridge.Refuse(sessionID, CloseOwnerUnverified, "owner_unverified").ServeHTTP(w, r)
+		return
+	}
 	if err != nil {
 		agentError(w, err)
 		return

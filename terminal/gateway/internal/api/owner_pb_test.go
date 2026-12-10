@@ -260,8 +260,10 @@ func TestPBDevicesAndEndorse(t *testing.T) {
 		if m["self"] == false {
 			browser = m
 		}
-		if m["endorsed"] != false {
-			t.Fatalf("a device of a fresh hub is endorsed: %v", m)
+		// PBb F7: the fresh hub's first device (the browser) is a root; the
+		// phone it paired is not endorsed.
+		if m["endorsed"] != (m["self"] == false) {
+			t.Fatalf("endorsed on a fresh hub: %v", m)
 		}
 	}
 	keys := browser["ownerKeys"].([]any)
