@@ -94,3 +94,8 @@ Rules, each emitted at most once per lane and chain:
 - The holo graph keeps ignoring them, because its traces require provenance `observed`. Board only, as the owner chose.
 
 **R4. Fixtures.** The two privacy tests that build worktree inventories directly, `tests/test_fix_fc2_privacy.py` (F7) and `tests/test_fix_fc2e_privacy.py` (hidden placeholder), may be updated to carry `head` and `main_head`. No assertion may be weakened: add the fields to the fixtures and expected values only.
+
+**R5 (after the second builder stop): the hub never reads recorded hand-offs.** The hub works only in collector host ids and needs no machine-to-host map.
+- Rule 3, merge, requires a review that the **hub itself inferred** for that lane. A recorded (BC1) review does not count in the hub.
+- Rule 5, one link per step, moves to the **page**. The page already has `hostMap` (host id to machine id). When a recorded and an inferred hand-off share a chain lane, a stage, and the same sender and receiver machines after mapping, it draws one solid link.
+- `Store` gets no mapping, and no caller files change. The hub tests for rules 1 to 4 use host ids only. The page tests cover deduplication.
