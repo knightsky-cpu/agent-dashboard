@@ -657,3 +657,5 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 7. Review 236 m3: no test covers the `e[0] <= now` bound in the live model.
 8. Review 236 nits: an all-off machine card shows an empty list above `Show N off`. The live mesh is now 7 × 361 vertices per channel per frame. The 60-minute drift rate is unpinned (from before SP4).
 9. SP4b review minor items: focus-restore lines after the toggle (M26 and M33) are uncovered; the arrival cutoff is off by one (M11, unused row).
+10. N1 (minor, review 235, pre-existing): `_kill_group` skips `killpg` once the leader has been reaped normally, so a grandchild still alive can outlive the group's removal from `active`. If nothing queried it while the group was active, it is never remembered. Kill the group regardless, or remember all members at reap time.
+11. N2 (minor, by design): a real Claude session that starts and exits between two register polls emits nothing. A register file that is never removed is re-checked on every poll, which on macOS spawns `ps` each time. Cache dead-at-first-sight files by name and mtime.
