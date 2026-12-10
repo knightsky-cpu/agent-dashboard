@@ -48,7 +48,8 @@ class EnvelopePrivacyTests(CollectorCase):
         register.mkdir()
         (register / "4242.json").write_text(json.dumps(dict(pid=4242, sessionId="session-a",
             status="idle", version="2.1-fixture-user")))
-        self.collector.ClaudeRegister(register, mono=lambda: 1).poll(self.writer, 100)
+        self.collector.ClaudeRegister(register, mono=lambda: 1,
+                                      start_key=lambda pid: "start-a").poll(self.writer, 100)
         rollouts = self.home / "rollouts"
         folder = rollouts / "2026/01/01"
         folder.mkdir(parents=True)

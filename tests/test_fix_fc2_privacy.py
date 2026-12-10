@@ -80,7 +80,7 @@ class PrivacyTests(CollectorCase):
         register = folder / "4242.json"
         value = dict(pid=4242, sessionId="session-a", name="fixture-user", status="worker fixture-user")
         register.write_text(json.dumps(value))
-        poller = self.collector.ClaudeRegister(folder, mono=lambda: 1)
+        poller = self.collector.ClaudeRegister(folder, mono=lambda: 1, start_key=lambda pid: "start-a")
         poller.poll(self.writer, 100)
         register.write_text(json.dumps(dict(value, name="worker fixture-user")))
         poller.poll(self.writer, 101)

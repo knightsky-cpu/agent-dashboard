@@ -48,7 +48,8 @@ class ClaudeRegisterTests(CollectorCase):
 
     def adapter(self):
         self.assertTrue(hasattr(self.collector, "ClaudeRegister"), "Claude register adapter is not implemented")
-        return self.collector.ClaudeRegister(self.sessions, mono=self.clock.mono)
+        return self.collector.ClaudeRegister(self.sessions, mono=self.clock.mono,
+                                             start_key=lambda pid: "start-a")
 
     def poll(self, adapter, writer):
         adapter.poll(writer, self.clock.wall())
@@ -395,7 +396,7 @@ class ClaudeRegisterTests(CollectorCase):
     def run_loop(self, **overrides):
         options = dict(home=self.home, probe_mod=fake_probe(), darwin=False,
                        claude_dir=self.sessions, codex_root=self.home / "rollouts",
-                       boot_id_value="boot-alpha", start_key=lambda pid: None,
+                       boot_id_value="boot-alpha", start_key=lambda pid: "start-a",
                        start_value=lambda key: None, clock=self.clock.wall,
                        mono=self.clock.mono, sleep=self.clock.sleep,
                        max_loops=2, install_signals=False)

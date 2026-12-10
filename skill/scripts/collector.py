@@ -1579,9 +1579,11 @@ class AccountsInbox(ClaudeHooks):
 
 
 class ClaudeRegister:
-    def __init__(self, sessions_dir, mono=time.monotonic, ignored=lambda pid: False):
+    def __init__(self, sessions_dir, mono=time.monotonic, ignored=lambda pid: False,
+                 start_key=lambda pid: None):
         self.sessions_dir = Path(sessions_dir)
         self.ignored = ignored
+        self.start_key = start_key
         self.mono = mono
         self.unsupported = set()
 
@@ -1622,6 +1624,10 @@ class ClaudeRegister:
             self.unsupported.discard(entry.name)
             if self.ignored(register["pid"]):
                 continue
+            key = "%s:%s" % (register["pid"], register["sessionId"])
+            # Existing identities keep their file-based update/end lifecycle.
+            if key not in spool.state["claude"] and self.start_key(register["pid"]) is None:
+                continue
             data = {"harness": "claude", "pid": register["pid"],
                     "session_id": register["sessionId"], "status": register["status"]}
             for source, target in (("procStart", "proc_start"), ("kind", "kind"),
@@ -1629,7 +1635,7 @@ class ClaudeRegister:
                 value = register.get(source)
                 form = "id" if target in ("proc_start", "version") else "name"
                 data[target] = value if _hook_check(value, form) else ""
-            current["%s:%s" % (data["pid"], data["session_id"])] = data
+            current[key] = data
         previous = spool.state["claude"]
         for key in list(previous):
             if key not in current:
@@ -1681,7 +1687,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                              codex_limits_enabled=spool.config["codex_limits_enabled"])
         spool.account_reader = accounts
         accounts.start(accounts_stop)
-        claude = ClaudeRegister(claude_dir, mono=mono, ignored=accounts.ignored)
+        claude = ClaudeRegister(claude_dir, mono=mono, ignored=accounts.ignored, start_key=start_key)
         codex = CodexRollouts(codex_root, mono=mono)
         hooks = ClaudeHooks(Path(home) / "inbox", mono=mono)
         codex_hooks = ClaudeHooks(Path(home) / "inbox", mono=mono, harness="codex")

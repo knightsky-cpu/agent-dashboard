@@ -84,6 +84,8 @@ class CommandFixTests(unittest.TestCase):
             self.assertTrue(runner.ignored(4321))
             self.assertTrue(runner.ignored(4322))
         runner.active.clear()
+        self.assertTrue(runner.ignored(4321))
+        runner.start_key = lambda pid: "reused-key"
         self.assertFalse(runner.ignored(4321))
 
     def test_inactive_tracked_pid_keeps_start_key_fallback_when_group_lookup_fails(self):

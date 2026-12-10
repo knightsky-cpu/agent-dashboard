@@ -1294,7 +1294,8 @@ class CollectorAccountTests(CollectorCase):
             (folder / (name + ".json")).write_text(json.dumps(dict(pid=pid, sessionId="synthetic-" + name, status="idle")))
         runner = self.collector.ar.CommandRunner()
         writer = self.spool()
-        self.collector.ClaudeRegister(folder, ignored=runner.ignored).poll(writer, 100)
+        self.collector.ClaudeRegister(folder, ignored=runner.ignored,
+                                      start_key=lambda pid: "start-a").poll(writer, 100)
         starts = [e["data"]["session_id"] for e in self.events() if e["kind"] == "session.start"]
         self.assertEqual(starts, ["synthetic-200"])
         probe = fake_probe([dict(pids=[2 ** 80, 321], tool="claude", label="lane-1")])

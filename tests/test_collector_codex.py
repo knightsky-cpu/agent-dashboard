@@ -644,7 +644,7 @@ class CodexRolloutTests(CollectorCase):
             stack.enter_context(patch.object(adapter_class, "poll", flaky))
             result = self.collector.run(
                 self.home, fake_probe(), False, register_dir, self.root,
-                "boot-alpha", lambda pid: None, lambda key: None,
+                "boot-alpha", lambda pid: "start-a", lambda key: None,
                 self.clock.wall, self.clock.mono, self.clock.sleep, max_loops=17, install_signals=False)
         self.assertEqual(result, 0)
         self.assertEqual(attempts[:2], [1000.0, 1002.0])

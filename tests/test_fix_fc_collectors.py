@@ -92,7 +92,7 @@ class CollectorFixTests(CollectorCase):
                         kind="unit@example.invalid", entrypoint="/private/tree", version=dirty,
                         procStart=dirty)
         (folder / "4242.json").write_text(json.dumps(register))
-        self.collector.ClaudeRegister(folder).poll(writer, 1000)
+        self.collector.ClaudeRegister(folder, start_key=lambda pid: "start-a").poll(writer, 1000)
         first = self.events()[0]["data"]
         self.assertEqual(first["session_id"], "session-a")
         self.assertEqual(first["status"], "idle")
@@ -102,7 +102,7 @@ class CollectorFixTests(CollectorCase):
         # Bad required identifiers must not create persistent session identities.
         register.update(sessionId=dirty, status=dirty)
         (folder / "4242.json").write_text(json.dumps(register))
-        self.collector.ClaudeRegister(folder).poll(writer, 1001)
+        self.collector.ClaudeRegister(folder, start_key=lambda pid: "start-a").poll(writer, 1001)
         self.assertNotIn(dirty, json.dumps(self.events()) + json.dumps(writer.state))
         root = self.home / "rollouts"
         path = root / "2026/01/01/rollout-a.jsonl"

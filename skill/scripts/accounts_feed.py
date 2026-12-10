@@ -638,6 +638,7 @@ class CommandRunner:
     def __init__(self, start_key=lambda pid: None):
         self.start_key = start_key
         self.pids = {}
+        self.remembered = {}
         self.lock = threading.Lock()
         self.active = {}
         self.closed = threading.Event()
@@ -663,19 +664,37 @@ class CommandRunner:
     def ignored(self, pid):
         if type(pid) is not int or pid <= 0:
             return False
+        now = time.monotonic()
         with self.lock:
+            for old_pid, (_, expiry) in list(self.remembered.items()):
+                if now >= expiry:
+                    del self.remembered[old_pid]
             previous = self.pids.get(pid)
             direct = pid in self.pids
             groups = set(self.active)
+            remembered = self.remembered.get(pid)
         try:
-            if pid in groups:
-                return True
-            if groups:
+            member = pid in groups
+            if groups and not member:
                 try:
-                    if os.getpgid(pid) in groups:
-                        return True
+                    member = os.getpgid(pid) in groups
                 except (OSError, OverflowError):
                     pass  # A finished tracked pid still has its start-key check.
+            if member:
+                try:
+                    current = self.start_key(pid)
+                except (OSError, OverflowError):
+                    current = None
+                if current is not None:
+                    with self.lock:
+                        if self.remembered.get(pid, (None,))[0] != current:
+                            self.remembered.pop(pid, None)
+                            self.remembered[pid] = (current, now + 900)
+                        if len(self.remembered) > 256:
+                            del self.remembered[next(iter(self.remembered))]
+                return True
+            if remembered is not None:
+                return self.start_key(pid) == remembered[0]
             if direct:
                 current = self.start_key(pid)
                 return current is None or current == previous
