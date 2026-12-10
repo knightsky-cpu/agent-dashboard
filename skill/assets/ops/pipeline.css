@@ -228,11 +228,11 @@
 .sp-title{position:absolute;top:4px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:baseline;gap:4px 10px;flex-wrap:wrap;pointer-events:none;font:10.5px/1.4 var(--mono);letter-spacing:.08em}
 .sp-title b{font:600 12.5px/1.4 var(--disp);letter-spacing:.22em}
 .sp-title span{color:#8d96bf}
-.sp-legend{position:absolute;left:8px;top:44px;display:flex;flex-direction:column;max-width:44%;max-height:calc(100% - 106px);overflow:auto;overscroll-behavior:contain}
+.sp-legend{position:absolute;left:8px;top:44px;display:flex;flex-direction:column;width:max-content;max-width:calc(100% - 16px);max-height:calc(100% - 106px);overflow:auto;overscroll-behavior:contain;background:#0b0b0b;border-radius:8px}
 .sp-legend button{display:flex;align-items:center;gap:10px;min-height:36px;min-width:86px;border:0;border-radius:8px;background:none;color:inherit;padding:4px 8px;text-align:left;font:600 12px/1.4 var(--disp);letter-spacing:.1em;cursor:pointer}
 .sp-legend button span{min-width:0;overflow-wrap:anywhere}
 .sp-legend i{width:9px;height:9px;border-radius:50%;background:var(--c);flex:none;box-shadow:0 0 0 2px #0b0b0b,0 0 0 3px var(--c),0 0 10px 2px var(--c)}
-.sp-legend small{display:block;font:10px/1.4 var(--mono);letter-spacing:0;color:#8d96bf}
+.sp-legend small{display:block;white-space:nowrap;font:10px/1.4 var(--mono);letter-spacing:0;color:#8d96bf}
 .sp-legend button:focus-visible{outline:2px solid #00e5ff;outline-offset:-2px}
 .sp-note{position:absolute;bottom:38px;left:10px;right:10px;margin:0;text-align:center;pointer-events:none;color:#8d96bf;font:10px/1.4 var(--mono)}
 .pw-spectrum .pw-a11y:focus-within{z-index:3}

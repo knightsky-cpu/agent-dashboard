@@ -87,3 +87,78 @@ test('SP2 activity counters stay within sixty minutes and expire across quiet ti
   s = reduce(s, send(66, 'other', 10000));
   assert.ok(!s.activity.wire || s.activity.wire.length === 0, 'a quiet host does not retain obsolete buckets');
 });
+
+const stored = (id, wire, kind, ts, data = {}) => ({ id, host_id: wire, kind, ts_ingest: ts, ts, data });
+function measured(events) {
+  const s = { ...initial(), ...viewState(), hostMap: { wire: 'alpha', second: 'alpha' } };
+  return reduce(s, { type: 'history', body: { events }, now: NOW });
+}
+test('SP2b measured closed minutes bridge delayed rollups, leaving partial and unwatched minutes as gaps', () => {
+  let id = 0;
+  const events = [stored(++id, 'wire', 'heartbeat', 3241)]; // first observation part way through -6
+  for (const [t, n] of [[3242, 9], [3300, 12], [3360, 15], [3420, 11], [3480, 14], [3540, 13]]) {
+    for (let i = 0; i < n; i++) events.push(stored(++id, 'wire', 'tool.start', t));
+  }
+  const s = measured(events), h = { res: 60, hosts: { wire: { machine: 'alpha', buckets: [[3000, 2, 12]] } } };
+  const row = spectrum.buildSpectrum(s, h, NOW).rows[0];
+  assert.deepEqual(row.minutes.slice(-11).map(m => m.events), [12, null, null, null, null, 12, 15, 11, 14, 13, 0]);
+  assert.equal(row.minutes.at(-2).busy, null, 'actions do not invent samples');
+  h.hosts.wire.buckets.push([3540, 2.5, 30]);
+  assert.deepEqual(spectrum.buildSpectrum(s, h, NOW).rows[0].minutes.at(-2), { bucket: 3540, busy: 2.5, events: 30 });
+  assert.equal(spectrum.buildSpectrum(s, null, NOW).rows[0].minutes.at(-12).events, null);
+});
+test('SP2b busy means use valid per-wire samples only, including empty lists and excluding duplicate events', () => {
+  const events = [stored(1, 'wire', 'heartbeat', 3301),
+    stored(2, 'wire', 'host.sample', 3361, { procs: [{ act: 'busy' }, { act: 'busy' }, { act: 'idle' }] }),
+    stored(3, 'wire', 'host.sample', 3362, {}),
+    stored(4, 'wire', 'host.sample', 3363, { procs: null }),
+    stored(5, 'wire', 'host.sample', 3364, { procs: 'invalid' }),
+    stored(6, 'wire', 'host.sample', 3365, { procs: [] }),
+    stored(7, 'wire', 'host.sample', 3421, { procs: null })];
+  const s = measured(events), before = structuredClone(s);
+  const duplicate = reduce(s, { type: 'history', body: { events }, now: NOW });
+  assert.deepEqual(spectrum.buildSpectrum(duplicate, null, NOW).rows[0].minutes.slice(-5, -1), [
+    { bucket: 3360, events: 0, busy: 1 }, { bucket: 3420, events: 0, busy: null },
+    { bucket: 3480, events: 0, busy: null }, { bucket: 3540, events: 0, busy: null }]);
+  assert.deepEqual(s, before, 'reducing history does not mutate the input');
+  const reset = reduce(s, { type: 'reset' });
+  reset.hostMap = { wire: 'alpha' };
+  assert.equal(spectrum.buildSpectrum(reset, null, NOW).rows[0].minutes.at(-2).events, null);
+});
+test('SP2b two wires sum history and measured minutes; each wire rollup overrides its measured value', () => {
+  const s = measured([stored(1, 'wire', 'heartbeat', 3301), stored(2, 'second', 'heartbeat', 3302),
+    stored(3, 'wire', 'tool.start', 3361), stored(4, 'second', 'tool.end', 3362),
+    stored(5, 'wire', 'host.sample', 3363, { procs: [{ act: 'busy' }] }),
+    stored(6, 'second', 'host.sample', 3364, { procs: [{ act: 'busy' }, { act: 'busy' }] })]);
+  const h = { res: 60, hosts: { wire: { machine: 'alpha', buckets: [[3480, null, 7], [3540, 2, 8]] },
+    second: { machine: 'alpha', buckets: [[3480, 3, 9], [3540, 4, 10]] } } };
+  assert.deepEqual(spectrum.buildSpectrum(s, h, NOW).rows[0].minutes.slice(-5, -1), [
+    { bucket: 3360, events: 2, busy: 3 }, { bucket: 3420, events: 0, busy: null },
+    { bucket: 3480, events: 16, busy: 3 }, { bucket: 3540, events: 18, busy: 6 }]);
+  h.hosts.wire.buckets.push([3360, 4, 20]);
+  assert.deepEqual(spectrum.buildSpectrum(s, h, NOW).rows[0].minutes.at(-5), { bucket: 3360, events: 21, busy: 6 });
+});
+test('SP2b malformed busy never supplies a historical bucket', () => {
+  for (const busy of [-1, NaN, Infinity, -Infinity, '2']) {
+    const h = { res: 60, hosts: { wire: { machine: 'alpha', buckets: [[3540, busy, 99]] } } };
+    assert.equal(spectrum.buildSpectrum(state(), h, NOW).rows[0].minutes.at(-2).events, null);
+  }
+});
+test('SP2b live samples retain bounded means across minute rollover and expire on quiet reductions', () => {
+  let s = { ...initial(), ...viewState(), hostMap: { wire: 'alpha' } };
+  for (let i = 1; i <= 65; i++) s = reduce(s, { type: 'event', id: i, now: i * 60000,
+    env: stored(i, 'wire', 'host.sample', i * 60, { procs: [{ act: 'busy' }] }) });
+  assert.equal(s.busySamples.wire.length, 60);
+  assert.equal(s.busySamples.wire[0][0], 360);
+  const row = spectrum.buildSpectrum(s, null, 65 * 60000).rows[0];
+  assert.deepEqual(row.minutes.at(-2), { bucket: 3840, busy: 1, events: 0 });
+  s = reduce(s, { type: 'error', what: 'history', now: 10000000 });
+  assert.deepEqual(s.busySamples, {});
+  assert.deepEqual(reduce(s, { type: 'reset' }).activitySince, {});
+});
+test('SP2b a presence-only transition removes observation coverage and sample history as well as activity', () => {
+  const s = measured([stored(1, 'wire', 'heartbeat', 3301), stored(2, 'wire', 'tool.start', 3361),
+    stored(3, 'wire', 'host.sample', 3362, { procs: [{ act: 'busy' }] })]);
+  const next = reduce(s, { type: 'live', body: { machines: [{ id: 'alpha', name: 'Alpha', presence: {} }] }, now: NOW });
+  assert.deepEqual(next.activity, {}); assert.deepEqual(next.busySamples, {}); assert.deepEqual(next.activitySince, {});
+});

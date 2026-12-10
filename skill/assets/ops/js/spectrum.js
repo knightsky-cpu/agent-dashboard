@@ -20,17 +20,33 @@ export const ridgeHeight = (events, max) => !finite(events) ? null : events < 3 
 export function buildSpectrum(state, history, nowMs) {
   const board = buildBoard(state, nowMs), current = Math.floor(nowMs / 60000) * 60, first = current - 59 * 60;
   const rows = board.rows.map(row => {
-    const host = hostOf(state, row.id), buckets = new Map();
+    const host = hostOf(state, row.id), buckets = new Map(), perWire = new Map();
+    const wires = new Set(Object.entries(state.hostMap || {}).filter(([, m]) => m === row.id).map(([id]) => id));
+    if (host?.hostId && own(state.hostMap, host.hostId) !== null) wires.add(host.hostId);
     if (history?.res === 60) for (const [wire, h] of Object.entries(history.hosts || {})) {
       // The snapshot map wins over a historical machine mapping if a host moved.
       const machine = state.hostMap && Object.hasOwn(state.hostMap, wire) ? state.hostMap[wire] : h?.machine;
       if (machine !== row.id) continue;
+      wires.add(wire);
+      const readings = new Map(); perWire.set(wire, readings);
       for (const b of array(h?.buckets)) if (Array.isArray(b) && b.length === 3 && Number.isInteger(b[0]) && b[0] % 60 === 0
         && b[0] >= first && b[0] < current && Number.isInteger(b[2]) && b[2] >= 0
-        && (b[1] === null || (finite(b[1]) && b[1] >= 0))) buckets.set(b[0], { bucket: b[0], busy: b[1], events: b[2] });
+        && (b[1] === null || (finite(b[1]) && b[1] >= 0))) readings.set(b[0], { bucket: b[0], busy: b[1], events: b[2] });
     }
-    const wires = new Set(Object.entries(state.hostMap || {}).filter(([, m]) => m === row.id).map(([id]) => id));
-    if (host?.hostId) wires.add(host.hostId);
+    for (const wire of wires) {
+      const readings = perWire.get(wire) || new Map(), since = own(state.activitySince, wire);
+      const counts = new Map(array(own(state.activity, wire)));
+      const samples = new Map(array(own(state.busySamples, wire)).map(([t, sum, n]) => [t, sum / n]));
+      // A partial first minute is never presented as a measured whole minute.
+      if (finite(since)) for (let bucket = Math.max(first, Math.ceil(since / 60) * 60); bucket < current; bucket += 60) {
+        if (!readings.has(bucket)) readings.set(bucket, { bucket, events: counts.get(bucket) || 0, busy: samples.get(bucket) ?? null });
+      }
+      for (const [bucket, reading] of readings) {
+        const previous = buckets.get(bucket);
+        buckets.set(bucket, previous ? { bucket, events: previous.events + reading.events,
+          busy: previous.busy === null && reading.busy === null ? null : (previous.busy ?? 0) + (reading.busy ?? 0) } : reading);
+      }
+    }
     const counts = [...wires].flatMap(wire => array(own(state.activity, wire))).filter(b => b[0] === current);
     const procs = host?.sample?.procs, hasSample = Array.isArray(procs), stale = host?.stale === true;
     const busy = !stale && hasSample ? procs.filter(p => p?.act === 'busy').length : null;
@@ -102,7 +118,10 @@ export function hitRidge(scene, x, y) {
   }
   return null;
 }
-const rgba = (color, alpha) => { const c = hex(color); return 'rgba(' + [1, 3, 5].map(i => parseInt(c.slice(i, i+2), 16)).join(',') + ',' + alpha + ')'; };
+const rgba = (color, alpha) => {
+  const value = hex(color), c = value.length === 4 ? '#' + [...value.slice(1)].map(c => c + c).join('') : value;
+  return 'rgba(' + [1, 3, 5].map(i => parseInt(c.slice(i, i+2), 16)).join(',') + ',' + alpha + ')';
+};
 function path(g, line, base = false) {
   g.beginPath(); g.moveTo(line[0].x, base ? line[0].baseY : line[0].y);
   for (const p of line.slice(1)) g.lineTo(p.x, base ? p.baseY : p.y);
@@ -261,7 +280,7 @@ export function mount(el, ctx) {
   function render(s) {
     if (destroyed || !s) return;
     const time = now(), reduced = !!ctx.reducedMotion?.();
-    if (storeId !== undefined && storeId !== s.storeId) {
+    if (storeId != null && storeId !== s.storeId) {
       history = null; historyVersion++; poller?.stop(); poller?.start(); if (doc.hidden) poller?.pause();
     }
     storeId = s.storeId;

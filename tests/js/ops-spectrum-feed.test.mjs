@@ -18,3 +18,11 @@ test('SP2 rollup polling opens with bounded since, repeats every 60 s, pauses, r
   timers.clear(); timer.fn(); f.stop(); pending.resolve({ late: true }); await flush();
   assert.equal(data.length, 1); assert.equal(timers.size, 0);
 });
+for (const action of ['pause', 'stop']) test(`SP2b late rejection after ${action} dispatches nothing and schedules nothing`, async () => {
+  let reject; const errors = [], timers = new Map();
+  const f = feed.createRollupFeed({ now: () => 7200500, getJSON: () => new Promise((_, no) => { reject = no; }),
+    setTimeout: fn => { timers.set(1, fn); return 1; }, clearTimeout: id => timers.delete(id),
+    onData: () => assert.fail('late data'), onError: e => errors.push(e) });
+  f.start(); f[action](); reject(new Error('offline')); await flush();
+  assert.deepEqual(errors, []); assert.equal(timers.size, 0); f.stop();
+});

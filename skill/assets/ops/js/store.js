@@ -31,6 +31,8 @@ export const initial = () => ({
   lastId: 0,
   log: [],
   activity: {}, // wire host id -> bounded [minute, count] rows, independent of log truncation
+  activitySince: {}, // wire -> first received event's ingestion time, including history
+  busySamples: {}, // wire -> bounded [minute, sum of busy groups, valid sample count] rows
   pulses: [],
   breaks: [],
   sessions: {},
@@ -99,6 +101,8 @@ function excludePresence(state, phones) {
     codexAccounts: map(state.codexAccounts, k => !ids.has(k)),
     log, pulses: state.pulses.filter(e => !belongs(e)), breaks: state.breaks.filter(e => !belongs(e)),
     activity: map(state.activity || {}, k => !wires.has(k) && !ids.has(k)),
+    activitySince: map(state.activitySince || {}, k => !wires.has(k) && !ids.has(k)),
+    busySamples: map(state.busySamples || {}, k => !wires.has(k) && !ids.has(k)),
     sessions: map(state.sessions, (k, v) => !belongs(v)),
     ...replayHooks(log, state.lastId),
   };
@@ -539,6 +543,18 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   const host = machineOf(state, hostId);
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
+  if (hostId && fin(env.ts_ingest) !== null) {
+    if (own(state.activitySince, hostId) === undefined) next.activitySince = { ...(state.activitySince || {}), [hostId]: env.ts_ingest };
+    const bucket = Math.floor(env.ts_ingest / 60) * 60;
+    const cutoff = Math.floor((fin(now) ?? env.ts_ingest * 1000) / 60000) * 60 - 59 * 60;
+    if (kind === 'host.sample' && Array.isArray(d.procs) && bucket >= cutoff) {
+      const rows = new Map((own(state.busySamples, hostId) || []).map(([t, sum, n]) => [t, [sum, n]]));
+      const [sum, n] = rows.get(bucket) || [0, 0];
+      rows.set(bucket, [sum + d.procs.filter(p => p?.act === 'busy').length, n + 1]);
+      next.busySamples = { ...(state.busySamples || {}), [hostId]: [...rows].filter(([t]) => t >= cutoff)
+        .sort((a, b) => a[0] - b[0]).slice(-60).map(([t, [total, count]]) => [t, total, count]) };
+    }
+  }
   if (ACTIVITY_KINDS.includes(kind) && hostId && fin(env.ts_ingest) !== null) {
     const bucket = Math.floor(env.ts_ingest / 60) * 60;
     const cutoff = Math.floor((fin(now) ?? env.ts_ingest * 1000) / 60000) * 60 - 59 * 60;
@@ -586,7 +602,7 @@ function applyEvent(state, { id, kind, env }, now, animate) {
 }
 
 // /history items are flat P1 envelopes (plus id and ts_ingest); the older {id, kind, env} wrapper
-// is still accepted. Heartbeats are skipped (they only move lastId): a backfill can hold thousands.
+// is still accepted. Heartbeats establish observation coverage without entering the log.
 function onHistory(state, { body, now }) {
   if (!isObj(body) || !Array.isArray(body.events)) return state;
   const evs = body.events.filter(e => isObj(e) && Number.isInteger(e.id))
@@ -594,12 +610,7 @@ function onHistory(state, { body, now }) {
     .sort((a, b) => a.id - b.id);
   const { history, ...errors } = state.errors;
   // History is backfill: it fills the log and markers but never animates.
-  return evs.reduce((s, e) => {
-    if (e.env.kind === 'heartbeat' || (!kindOk(e.env.kind) && e.kind === 'heartbeat')) {
-      return e.id > s.lastId ? { ...s, lastId: e.id, ...(Object.keys(s.hookAgents || {}).length ? replayHooks(s.log, e.id) : {}) } : s;
-    }
-    return applyEvent(s, e, now, false);
-  }, { ...state, errors });
+  return evs.reduce((s, e) => applyEvent(s, e, now, false), { ...state, errors });
 }
 
 const OFF = `Event feed not enabled yet: showing ${LIVE_MS / 1000}-second snapshots`;
@@ -629,16 +640,19 @@ const SESSION_AGE_MS = 30 * 60 * 1000;
 export function reduce(state, action, deps) {
   const next = reduceAction(state, action, deps);
   const now = fin(action && action.now);
-  let activity = next.activity;
+  let bounded = next;
   if (now !== null) {
     const cutoff = Math.floor(now / 60000) * 60 - 59 * 60;
-    for (const [wire, rows] of Object.entries(activity || {})) if (rows.some(([t]) => t < cutoff)) {
-      if (activity === next.activity) activity = { ...activity };
-      const kept = rows.filter(([t]) => t >= cutoff);
-      if (kept.length) activity[wire] = kept; else delete activity[wire];
+    for (const field of ['activity', 'busySamples']) {
+      let series = next[field];
+      for (const [wire, rows] of Object.entries(series || {})) if (rows.some(([t]) => t < cutoff)) {
+        if (series === next[field]) series = { ...series };
+        const kept = rows.filter(([t]) => t >= cutoff);
+        if (kept.length) series[wire] = kept; else delete series[wire];
+      }
+      if (series !== next[field]) bounded = { ...bounded, [field]: series };
     }
   }
-  const bounded = activity === next.activity ? next : { ...next, activity };
   const entries = Object.entries(next.sessions || {});
   const kept = entries.filter(([, s]) => !s.ended && (now === null || !Number.isFinite(s.lastSeenMs)
     || now - s.lastSeenMs < SESSION_AGE_MS));
