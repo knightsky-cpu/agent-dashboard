@@ -48,7 +48,7 @@ test('PG3 Machines keeps Overview and Network content and modes beside Accounts 
   const p = page(), h = mount(p.el, ctx), s = fixture();
   try {
     h.render(s);
-    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network', 'Accounts']);
+    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network', 'Accounts', 'Deploy']);
     active(p, 'overview');
     select(p, 'network'); active(p, 'network');
     const expected = p.doc.createElement('div'); expected.innerHTML = networkHTML(s, 'both', NOW);

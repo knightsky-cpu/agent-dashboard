@@ -17,6 +17,7 @@ export const initial = () => ({
   machines: [],
   presenceMachines: [], // Machines page only; never an agent/host inventory
   network: null,
+  deploy: null, // hub's expected collector fingerprint, from /snapshot only
   vitals: {}, // wire host id -> newest 150 stored host.vitals envelopes
   tailnetHistory: [], // measured polls only; never interpolate missing readings
   source: null,
@@ -277,6 +278,8 @@ function onSnapshot(state, { body, seen }) {
       lastSeq: Number.isInteger(h.last_seq) ? h.last_seq : null,
       sample: isObj(h.latest_sample) ? h.latest_sample : null,
       worktrees: isObj(h.worktrees) && Array.isArray(h.worktrees.repos) ? h.worktrees : null,
+      collector: isObj(h.collector) ? h.collector : null,
+      harness: isObj(h.harness) ? h.harness : {},
     };
     hostMap = { ...hostMap, [id]: machine };
     if (Array.isArray(h.vitals)) vitals = { ...vitals, [id]: vitalsSeries(own(vitals, id) || [], h.vitals) };
@@ -286,7 +289,8 @@ function onSnapshot(state, { body, seen }) {
   const { snapshot, ...errors } = base.errors;
   const same = Object.keys(hostMap).length === Object.keys(base.hostMap).length
     && Object.entries(hostMap).every(([k, v]) => own(base.hostMap, k) === v);
-  const next = { ...base, hostMap, hosts, unknown, vitals, storeId: storeId ?? base.storeId, errors, snapshotLoaded: true };
+  const next = { ...base, hostMap, hosts, unknown, vitals, deploy: isObj(body.deploy) ? body.deploy : null,
+    storeId: storeId ?? base.storeId, errors, snapshotLoaded: true };
   let accounts = Object.fromEntries(Object.entries(base.claudeAccounts).filter(([id]) => Object.values(hostMap).includes(id)));
   let codexAccounts = Object.fromEntries(Object.entries(base.codexAccounts).filter(([id]) => Object.values(hostMap).includes(id)));
   for (const [id, h] of Object.entries(body.hosts)) {

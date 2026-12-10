@@ -149,7 +149,7 @@ Masked email and allow-listed plan are permitted in `accounts.reading` only; raw
   - Folders: `os.makedirs(..., exist_ok=True)` followed by `os.chmod(path, 0o700)`.
   - Files: created with mode 0600.
   - Tests always set the home to a temporary folder.
-- **Installed files:** `bin/collector.py`, `bin/probe.py`, `bin/lab_address.py`, `bin/account_reader.py` and `bin/accounts_feed.py` are installed together by the lead, even when accounts are disabled. Both `run` and `read` import the shared address rule and account modules from beside `collector.py`. Install `statusline_observer.py` with `accounts_feed.py` beside it for an approved status-line observer.
+- **Installed files:** `bin/collector.py`, `bin/probe.py`, `bin/lab_address.py`, `bin/account_reader.py`, `bin/accounts_feed.py` and `bin/deploy_code.py` are installed together by the lead, even when accounts are disabled. Both `run` and `read` import the shared address rule and account modules from beside `collector.py`. Install `statusline_observer.py` with `accounts_feed.py` beside it for an approved status-line observer.
 - **`config.json`:** `{"host_id": ..., "sample_interval": 15, "adapter_interval": 2, "max_segment_bytes": 20971520, "max_segments": 5}`. Only `host_id` is required.
 - **`state.json`**, written atomically (temp file, then `os.replace`):
   - `{"epoch", "boot_id", "host_seq", "claude": {"<pid>:<sessionId>": {...last full set}}, "codex": {<path>: {"offset", "session_id", "version", "unsupported", "last_usage_ts", "pending_usage"}}, "procs": {"<pid>:<raw start key>": {"pid", "start", "tool", "label"}}}`
@@ -304,7 +304,7 @@ Masked email and allow-listed plan are permitted in `accounts.reading` only; raw
 ## 8. Lead runbook (in order; not Codex)
 
 1. **Install approval:** the owner approves installing the collector files on each machine.
-2. **Install:** put `collector.py`, `probe.py`, `lab_address.py`, `account_reader.py` and `accounts_feed.py` together into `~/.lab-collector/bin`, even when accounts are disabled, with config `host_id` and mode 700. For an approved status-line observer, install `statusline_observer.py` with `accounts_feed.py` beside it. When installing an approved observer hook (`lab_hook.py`, `codex_hook.py` or `agy_hook.py`), also copy `lab_address.py` beside that hook script. The shared modules must be in each script's real directory, including when the script is reached through a symlink. `collector.start` reports the version.
+2. **Install:** put `collector.py`, `probe.py`, `lab_address.py`, `account_reader.py`, `accounts_feed.py` and `deploy_code.py` together into `~/.lab-collector/bin`, even when accounts are disabled, with config `host_id` and mode 700. For an approved status-line observer, install `statusline_observer.py` with `accounts_feed.py` beside it. When installing an approved observer hook (`lab_hook.py`, `codex_hook.py` or `agy_hook.py`), also copy `lab_address.py` beside that hook script. The shared modules must be in each script's real directory, including when the script is reached through a symlink. `collector.start` reports the version.
 3. **E6:** run the collector for 24 h on the Bravo, Charlie and Echo, by a method the owner approves. On Linux that is linger plus a user unit, or a transient run. Measure against the targets: < 1 % of a core, < 50 MB RSS, < 1 MB/h of spool. Also measure the cost of one `read 0` on a full spool, and the CPU of a `read` every 3 s.
 4. **The restricted key:**
    - create `~/.ssh/lab_collector_ed25519` on the hub;

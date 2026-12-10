@@ -87,6 +87,7 @@ const SLICES = [
   ['pulses', ['pulses']], ['hosts', ['hosts']], ['errors', ['hosts']], ['collector', ['log', 'pulses', 'hosts']],
   ['notice', ['log', 'pulses']], ['edges', ['agents']], ['awaiting', ['agents']],
   ['unknown', ['hosts']], ['hostMap', ['hosts']],
+  ['deploy', ['hosts']],
   ['vitals', ['machines']], ['tailnetHistory', ['machines']],
   ['activity', ['pulses']],
 ];

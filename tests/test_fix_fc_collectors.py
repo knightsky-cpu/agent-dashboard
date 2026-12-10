@@ -163,12 +163,12 @@ class CollectorFixTests(CollectorCase):
         installed = doc.split("**Installed files:**", 1)[1].split("\n", 1)[0]
         runbook = doc.split("2. **Install:**", 1)[1].split("\n", 1)[0]
         for line in (installed, runbook):
-            for name in ("collector.py", "probe.py", "lab_address.py", "account_reader.py", "accounts_feed.py", "statusline_observer.py"):
+            for name in ("collector.py", "probe.py", "lab_address.py", "account_reader.py", "accounts_feed.py", "deploy_code.py", "statusline_observer.py"):
                 self.assertIn(name, line)
         # A documented install must import/read successfully with accounts off.
         bindir = self.home / "bin"
         bindir.mkdir(parents=True)
-        for name in ("collector", "probe", "lab_address", "account_reader", "accounts_feed", "statusline_observer"):
+        for name in ("collector", "probe", "lab_address", "account_reader", "accounts_feed", "deploy_code", "statusline_observer"):
             shutil.copyfile(ROOT / "skill/scripts" / (name + ".py"), bindir / (name + ".py"))
         done = subprocess.run([sys.executable, "-I", str(bindir / "collector.py"), "read", "0"],
                               env=dict(os.environ, LAB_COLLECTOR_HOME=str(self.home)),

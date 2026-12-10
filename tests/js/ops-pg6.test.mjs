@@ -31,8 +31,8 @@ test('PG6 Machines keeps Overview default and all Network panels beside Accounts
   const p = page(), h = mount(p.el, ctx);
   try {
     h.render(fixture());
-    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network', 'Accounts']);
-    assert.deepEqual(p.el.querySelectorAll('[data-machines-panel]').map(n => n.dataset.machinesPanel), ['overview', 'network', 'accounts']);
+    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network', 'Accounts', 'Deploy']);
+    assert.deepEqual(p.el.querySelectorAll('[data-machines-panel]').map(n => n.dataset.machinesPanel), ['overview', 'network', 'accounts', 'deploy']);
     assert.equal(p.el.querySelector('[data-machines-panel="overview"]').hidden, false);
     fire(p.el.querySelector('[data-machines-view="network"]'), 'click');
     const network = p.el.querySelector('[data-machines-panel="network"]');

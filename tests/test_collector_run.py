@@ -3,6 +3,7 @@ from contextlib import ExitStack, redirect_stderr
 import io
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import unittest
@@ -80,7 +81,8 @@ class RunTests(CollectorCase):
         self.assertEqual([event["ts"] for event in events], [1000.0, 1000.0, 1000.0, 1015.0, 1030.0, 1030.0])
         self.assertEqual(self.clock.sleeps, [2.0] * 7 + [1.0, 1.0] + [2.0] * 7)
         self.assertEqual(events[0]["data"]["os"], "Linux")
-        self.assertEqual(events[0]["data"]["version"], "1")
+        self.assertEqual(events[0]["data"]["version"],
+                         self.collector.collector_code(Path(self.collector.__file__).resolve().parent))
         self.assertRegex(events[0]["data"]["python"], r"^3\.[0-9]+$")
         self.assertEqual(events[-1]["source"], {"adapter": "collector", "version": "1"})
         reopened = self.spool()

@@ -16,6 +16,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lab_address import _address_free
+from deploy_code import collector_code
 from snapshot import clean_procs
 
 
@@ -352,7 +353,9 @@ def _data(kind, data, adapter=None):
             result["procs"] = _clean(clean_procs(data["procs"]), depth=2, max_depth=6)
         return result
     elif kind == "collector.start":
-        result = required({"version": string, "python": string,
+        result = required({"version": lambda value: isinstance(value, str) and
+                           (value in ("unknown", "1") or re.fullmatch(r"[0-9a-f]{12}", value) is not None),
+                           "python": string,
                            "os": lambda value: value in ("Linux", "Darwin")})
     elif kind in ("proc.start", "proc.exit"):
         result = required({"pid": _integer, "start": _number,
@@ -459,6 +462,7 @@ class Store:
         path.parent.chmod(0o700)
         self.lock = threading.RLock()
         self.vitals = {}
+        self.collector_code = collector_code(Path(__file__).resolve().parent)
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         path.chmod(0o600)
         self.db.row_factory = sqlite3.Row
@@ -485,6 +489,10 @@ class Store:
                 CREATE TABLE IF NOT EXISTS latest_accounts (
                     host_id TEXT, provider TEXT, source TEXT, host_seq INTEGER, body TEXT,
                     PRIMARY KEY(host_id, provider, source)
+                );
+                CREATE TABLE IF NOT EXISTS latest_deploy (
+                    host_id TEXT, component TEXT, host_seq INTEGER, body TEXT,
+                    PRIMARY KEY(host_id, component)
                 );
             """)
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(hosts)")}
@@ -540,6 +548,24 @@ class Store:
                       "boot_id": header["boot_id"], "host_seq": None, "ts": now,
                       "mono": None, "provenance": "observed",
                       "source": {"adapter": "hub", "version": "1"}, "data": data}, now)
+
+    def _deploy_latest(self, event, now):
+        data = event["data"]
+        if event["kind"] == "collector.start":
+            component = "collector"
+            body = {"code": data["version"], "python": data["python"],
+                    "os": data["os"], "started_at": now}
+        elif event["kind"] in ("session.start", "session.update") and data.get("version"):
+            component = data["harness"]
+            # Deliberately retain no session identity, name, status or process data.
+            body = {"version": data["version"], "seen_at": now}
+        else:
+            return
+        self.db.execute("""INSERT INTO latest_deploy (host_id, component, host_seq, body)
+            VALUES (?, ?, ?, ?) ON CONFLICT(host_id, component) DO UPDATE SET
+            host_seq=excluded.host_seq, body=excluded.body
+            WHERE latest_deploy.host_seq < excluded.host_seq""",
+            (event["host_id"], component, event["host_seq"], _json(body)))
 
     def _account_latest(self, event, now):
         if event["kind"] == "accounts.reading":
@@ -658,6 +684,9 @@ class Store:
                             (header["epoch"], header["boot_id"], host_id))
             if changed:
                 self.vitals.pop(host_id, None)
+                # Keep last-known versions until new readings arrive, but sequence
+                # numbers restart with the collector epoch.
+                self.db.execute("UPDATE latest_deploy SET host_seq = 0 WHERE host_id = ?", (host_id,))
                 self.db.execute("DELETE FROM latest_accounts WHERE host_id = ?", (host_id,))
                 self.db.execute("""UPDATE hosts SET last_seq = 0, latest_sample = NULL,
                     latest_sample_seq = NULL, latest_sample_ts = NULL,
@@ -690,6 +719,7 @@ class Store:
                 inserted += count
                 if count:
                     self._account_latest(body, header["now"])
+                    self._deploy_latest(body, now)
                 if count and body["kind"] == "host.sample":
                     self.db.execute("""UPDATE hosts SET latest_sample = ?, latest_sample_seq = ?,
                         latest_sample_ts = ? WHERE host_id = ? AND
@@ -752,6 +782,7 @@ class Store:
                     stale_since = (row["last_ok"] + 3 * interval
                                    if row["last_ok"] is not None else row["stale_since"])
                 hosts[row["host_id"]] = {
+                    "collector": None, "harness": {},
                     "vitals": copy.deepcopy(list(self.vitals.get(row["host_id"], ()))),
                     "last_seq": row["last_seq"], "stale": stale, "stale_since": stale_since,
                     "offset_s": row["offset_s"],
@@ -761,12 +792,20 @@ class Store:
                     now - (row["latest_sample_ts"] + (row["offset_s"] or 0)) <= 90,
                     "latest_sample": json.loads(row["latest_sample"])
                     if row["latest_sample"] is not None else None}
+            for row in self.db.execute("SELECT host_id, component, body FROM latest_deploy"):
+                host = hosts.get(row["host_id"])
+                if host is not None:
+                    if row["component"] == "collector":
+                        host["collector"] = json.loads(row["body"])
+                    else:
+                        host["harness"][row["component"]] = json.loads(row["body"])
             for row in self.db.execute("SELECT host_id, provider, source, body FROM latest_accounts"):
                 if row["host_id"] in hosts:
                     hosts[row["host_id"]].setdefault("accounts", {}).setdefault(row["provider"], {})[
                         row["source"]] = json.loads(row["body"])
             maximum = self.id_range()[1]
-            return {"last_id": maximum, "store_id": self.store_id(), "hosts": hosts}
+            return {"last_id": maximum, "store_id": self.store_id(), "hosts": hosts,
+                    "deploy": {"collector_code": self.collector_code}}
 
     def events_since(self, since, limit):
         with self.lock:

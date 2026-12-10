@@ -8,7 +8,7 @@ import { mount } from '../../skill/assets/ops/js/machines-view.js';
 import { headerHTML } from '../../skill/assets/ops/js/header.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const names = ['overview', 'network', 'accounts'];
+const names = ['overview', 'network', 'accounts', 'deploy'];
 function page(hash = '') {
   const p = dom(), calls = [], assigned = [], win = p.doc.defaultView;
   let fragment = hash;
@@ -36,13 +36,13 @@ function active(p, view) {
   }
 }
 
-test('MA1 three-button switch replaces only the hash and keeps its nodes through renders', async () => {
+test('MA1 Machines switch replaces only the hash and keeps its nodes through renders', async () => {
   const p = page(), h = mount(p.el, context({ importer: async () => ({ mountAccountsPanel: () => ({}) }) }));
   try {
-    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network', 'Accounts']);
+    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network', 'Accounts', 'Deploy']);
     const buttons = p.el.querySelectorAll('[data-machines-view]');
     h.render(fixture()); active(p, 'overview');
-    for (const view of ['accounts', 'network', 'overview']) {
+    for (const view of ['accounts', 'network', 'deploy', 'overview']) {
       fire(p.el.querySelector(`[data-machines-view="${view}"]`), 'click');
       await flush(); active(p, view); h.render(fixture());
       assert.deepEqual(p.calls.at(-1), { state: { kept: true }, title: '', url: '/view/machines?k=fixture%2Bkey&extra=kept#' + view });

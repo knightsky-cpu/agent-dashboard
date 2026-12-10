@@ -83,6 +83,8 @@ class RoundTripTests(CollectorCase):
     def valid_cases(self):
         events = fixtures.PrivacyTests.valid_events(self)
         for kind, data in events.items():
+            if kind == "collector.start":
+                data["version"] = "012345abcdef"
             if kind == "accounts.reading":
                 data["account"]["email_masked"] = "u•••@e•••.invalid"
             yield kind, data, {"git.worktrees": "sampler", "handoff": "handoff", "context.reading": "context-statusline"}.get(kind, "collector")

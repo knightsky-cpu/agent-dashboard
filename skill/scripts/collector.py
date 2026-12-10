@@ -22,6 +22,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from lab_address import _address_free
+from deploy_code import collector_code
 
 USER_NAMES = {os.path.basename(home) for home in
               (os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~")))}
@@ -502,7 +503,9 @@ def _validate_filtered_data(kind, data):
     codex = lambda value: value == "codex"
     fields = {}
     if kind == "collector.start":
-        fields = {"version": string, "python": string, "os": lambda value: value in ("Linux", "Darwin")}
+        fields = {"version": lambda value: isinstance(value, str) and
+                  (value in ("unknown", "1") or re.fullmatch(r"[0-9a-f]{12}", value) is not None),
+                  "python": string, "os": lambda value: value in ("Linux", "Darwin")}
     elif kind in ("proc.start", "proc.exit"):
         fields = {"pid": integer, "start": _finite_number, "label": string,
                   "tool": lambda value: value in ("claude", "codex", "agy")}
@@ -1668,7 +1671,7 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
                 handlers[signum] = signal.getsignal(signum)
                 signal.signal(signum, stop)
         try:
-            spool.emit("collector.start", {"version": "1",
+            spool.emit("collector.start", {"version": collector_code(Path(__file__).resolve().parent),
                        "python": "%s.%s" % sys.version_info[:2],
                        "os": "Darwin" if darwin else "Linux"}, clock(), mono())
         except Exception as exc:

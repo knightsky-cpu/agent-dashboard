@@ -3,15 +3,17 @@
 import { mount as mountOverview } from './machines.js';
 import { mount as mountNetwork } from './network.js';
 import { mount as mountAccounts } from './accounts-slot.js';
-const views = ['overview', 'network', 'accounts'];
-const mounts = [mountOverview, mountNetwork, mountAccounts];
+import { mount as mountDeploy } from './deploy-view.js';
+const views = ['overview', 'network', 'accounts', 'deploy'];
+const mounts = [mountOverview, mountNetwork, mountAccounts, mountDeploy];
 const viewOf = hash => views.find(view => hash === '#' + view) || 'overview';
 export function mount(el, ctx = {}) {
   const win = el.ownerDocument.defaultView;
   el.classList.add('pg-machines');
   el.innerHTML = '<nav class="pg-switch pg-view-switch" aria-label="Machines view"><button type="button" data-machines-view="overview" aria-pressed="true">Overview</button>'
     + '<button type="button" data-machines-view="network" aria-pressed="false">Network</button>'
-    + '<button type="button" data-machines-view="accounts" aria-pressed="false">Accounts</button></nav>'
+    + '<button type="button" data-machines-view="accounts" aria-pressed="false">Accounts</button>'
+    + '<button type="button" data-machines-view="deploy" aria-pressed="false">Deploy</button></nav>'
     + views.map(view => '<div data-machines-panel="' + view + '" hidden></div>').join('');
   const panels = views.map(view => el.querySelector('[data-machines-panel="' + view + '"]'));
   const accounts = panels[views.indexOf('accounts')];
