@@ -1,0 +1,24 @@
+# DV1: deployment compatibility view (owner decision 2026-12-10)
+
+From the external source audit's feature ideas the owner kept two: this view and the attention inbox. The owner: the app is "mostly a visibility layer and light investigation/admin". Purpose: before and after a rollout, see at a glance which code each machine's collector runs and whether it matches the hub's copy, and which Claude, Codex and agy versions each machine runs, so a stale or mixed rollout is obvious. Read-only: no buttons that change anything.
+
+Today `collector.start` carries `version: "1"` (a constant), `python` and `os`; nothing tells the lead or the owner which collector code a machine runs (the lead checks by hashing files over SSH).
+
+## Pass DV1 (collector, hub and page; security bar for the Python, page bar for the page; agy security review)
+
+Files: `skill/scripts/{collector,hub_store,live}.py` (and a small shared helper module under `skill/scripts/` only if both collector and hub need the same code, listed in your report) and their tests; `skill/assets/ops/js/{store,views,machines}.js` or the file that owns the Machines page tabs, a new `skill/assets/ops/js/deploy-view.js`, `skill/assets/ops/*.css` as needed, and their tests. No new route, port, bind, Host or key change.
+
+1. **Collector code fingerprint.** `collector.start` `version` becomes the code fingerprint: the first 12 lowercase hex characters of SHA-256 over, for each Python file the collector runs from its own folder (name the exact set in your report; at least `collector.py`, `account_reader.py`, `accounts_feed.py` and every module they load from that folder), in sorted order, the bytes `<file name>\0<length>\0<content>`. Unreadable files make the fingerprint `"unknown"`. The hub accepts `version` only as 12 lowercase hex, `"unknown"` or the legacy `"1"`; anything else is cleaned away as today.
+2. **Hub keeps it per machine.** The hub keeps, per host, the newest `collector.start` (`version`, `python`, `os`, its ingest time) and serves it in `/snapshot` as `hosts[*].collector = {code, python, os, started_at}`.
+3. **Harness versions.** The hub keeps, per host and harness (`claude`, `codex`, `agy`), the newest non-empty `version` seen on `session.start` / `session.update` events (the existing cleaned value), with its time, and serves it as `hosts[*].harness = {claude?: {version, seen_at}, codex?: …, agy?: …}`. Kept across restarts like the other per-host state, and never anything else from those events.
+4. **The hub's own expectation.** At start the hub computes the same fingerprint over the collector file set in its own `skill/scripts/` (what a rollout would install) and serves `/snapshot` `deploy = {collector_code}`.
+5. **The page: Machines › Deploy.** A fourth tab after Overview, Network and Accounts, titled "Deploy". One row per machine in the page's machine order:
+   - Collector: "matches" when its code equals `deploy.collector_code`, "differs (abc123def456)" in the warning colour when not, "unknown" when absent or `"unknown"`, "old collector" for the legacy `"1"`; then Python version, OS, and "started <age>".
+   - Claude, Codex, agy: the version and "seen <age>", or "—". When two machines run different versions of one harness, mark the older one(s) softly (dim warning), comparing dotted numbers; non-numeric versions are shown as text and not compared.
+   - Stale machines dimmed as elsewhere. A one-line summary at the top: "All collectors match the hub" or "N collectors differ".
+   - Nothing on it is clickable except the tabs; no data leaves the page; the fingerprint is not secret but shows only its 12 characters.
+   - Re-renders through the page's patchHTML without flicker (painter-owned attributes carry `data-anim`, per the no-flicker rule).
+
+Failing tests first: the fingerprint (fixed vector over invented files; order, names and lengths matter; unreadable file gives "unknown"); the hub's acceptance of the three version forms and refusal of others; newest `collector.start` kept and served per host; harness versions kept newest per harness and nothing else kept; `deploy.collector_code` from the hub's own files; the page's matches / differs / unknown / old collector rows, the version comparison and soft marking, the summary line, stale dimming, and no flicker on update. Mutants of every named control (the 12-character cut, the name/length framing, the accepted version forms, newest-wins) must die. Never run the real probe; invented fixtures only. Run JS test files directly; the lead runs the full `node --test` before merge.
+
+Sizes: 786×669, 669×951, 382×562 and 1440×900; the lead checks them visually and on the Duo.
