@@ -33,6 +33,9 @@ COLLECTOR_KINDS = {"handoff", "git.worktrees", "collector.start", "heartbeat", "
                    "token.usage", "compaction", "adapter.unsupported", "tool.start", "tool.end",
                    "subagent.start", "subagent.stop", "message.send", "approval.wait",
                    "task.create", "task.done", "turn.stop", "accounts.reading", "context.reading"}
+ACTIVITY_KINDS = ("tool.start", "tool.end", "turn.start", "turn.end", "turn.stop",
+                  "subagent.start", "subagent.stop", "message.send", "approval.wait",
+                  "task.create", "task.done", "session.start", "session.end", "handoff", "compaction")
 _INTEGER_TOO_LONG = object()
 MAX_CONTEXT_WINDOW = 10000000
 
@@ -488,6 +491,14 @@ class Store:
             for name, form in (("latest_worktrees", "TEXT"), ("latest_worktrees_seq", "INTEGER")):
                 if name not in columns:
                     self.db.execute("ALTER TABLE hosts ADD COLUMN " + name + " " + form)
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(rollups)")}
+            for name, form in (("busy", "REAL"), ("events", "INTEGER")):
+                if name not in columns:
+                    self.db.execute("ALTER TABLE rollups ADD COLUMN " + name + " " + form)
+            # Legacy rows have no activity data. A partial index lets bounded
+            # activity reads skip that history without scanning it first.
+            self.db.execute("""CREATE INDEX IF NOT EXISTS rollups_activity
+                ON rollups(host_id, res, bucket) WHERE events IS NOT NULL""")
             self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('store_id', ?)",
                             (secrets.token_hex(8),))
 
@@ -790,40 +801,76 @@ class Store:
                         continue
                     buckets = {}
                     if res == 60:
-                        rows = self.db.execute("""SELECT ts_ingest, body FROM events
-                            WHERE host_id = ? AND kind = 'host.sample' AND ts_ingest < ?
+                        rows = self.db.execute("""SELECT ts_ingest, kind, body FROM events
+                            WHERE host_id = ? AND (kind = 'host.sample' OR kind IN (""" +
+                            ",".join("?" for _ in ACTIVITY_KINDS) + """)) AND ts_ingest < ?
                             AND (? IS NULL OR ts_ingest >= ? + 60) ORDER BY ts_ingest""",
-                            (host["host_id"], closed_end, watermark, watermark))
+                            (host["host_id"], *ACTIVITY_KINDS, closed_end, watermark, watermark))
                     else:
                         rows = self.db.execute("""SELECT * FROM rollups
                             WHERE host_id = ? AND res = 60 AND bucket < ?
                             AND (? IS NULL OR bucket >= ? + 900) ORDER BY bucket""",
                             (host["host_id"], closed_end, watermark, watermark))
                     for row in rows:
-                        if res == 60:
+                        if res == 60 and row["kind"] == "host.sample":
                             data = json.loads(row["body"])["data"]
                             sys_data, load = data.get("sys"), data.get("load")
                             values = (sys_data.get("cpu_pct") if isinstance(sys_data, dict) else None,
                                       data.get("mem_used_pct"),
-                                      load[0] if isinstance(load, list) and load else None)
+                                      load[0] if isinstance(load, list) and load else None,
+                                      sum(group.get("act") == "busy"
+                                          for group in (data.get("procs") or [])))
                             timestamp, weight = row["ts_ingest"], 1
+                            event_count = 0
+                        elif res == 60:
+                            values = (None, None, None, None)
+                            timestamp, weight, event_count = row["ts_ingest"], 0, 1
                         else:
-                            values = row["cpu_pct"], row["mem_pct"], row["load1"]
+                            values = row["cpu_pct"], row["mem_pct"], row["load1"], row["busy"]
                             timestamp, weight = row["bucket"], row["n"]
+                            event_count = row["events"]
                         bucket = math.floor(timestamp / res) * res
-                        samples = buckets.setdefault(bucket, [0, [[], [], []]])
+                        samples = buckets.setdefault(bucket, [0, [[], [], [], []], None, False])
                         samples[0] += weight
+                        if event_count is None:
+                            samples[3] = True
+                        if event_count is not None:
+                            samples[2] = (samples[2] or 0) + event_count
                         for column, value in zip(samples[1], values):
                             if _number(value):
                                 column.append((value, weight))
-                    for bucket, (count, columns) in buckets.items():
+                    for bucket, (count, columns, event_count, activity_unknown) in buckets.items():
                         means = [sum(value * (weight / sum(n for _, n in column))
                                      for value, weight in column) if column else None
                                  for column in columns]
-                        self.db.execute("INSERT OR IGNORE INTO rollups VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                        (host["host_id"], res, bucket, *means, count))
+                        if activity_unknown:
+                            # Never publish partial activity from a mix of
+                            # migrated legacy minutes and newly measured ones.
+                            means[3], event_count = None, None
+                        self.db.execute("""INSERT OR IGNORE INTO rollups
+                            (host_id, res, bucket, cpu_pct, mem_pct, load1, busy, n, events)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                        (host["host_id"], res, bucket, *means, count, event_count))
                     self.db.execute("UPDATE hosts SET " + watermark_key + " = ? WHERE host_id = ?",
                                     (closed_end - res, host["host_id"]))
+
+    def activity_rollups(self, since, res, now):
+        """Read only closed activity buckets, with indexed bounded work per host."""
+        cap = {60: 360, 900: 672}[res]
+        closed_end = math.floor(now / res) * res
+        if since >= closed_end:
+            return {}
+        with self.lock:
+            hosts = {}
+            for host in self.db.execute("SELECT host_id FROM hosts"):
+                buckets = [list(row) for row in self.db.execute("""
+                    SELECT bucket, busy, events FROM rollups
+                    WHERE host_id = ? AND res = ? AND bucket >= ? AND bucket < ?
+                    AND events IS NOT NULL ORDER BY bucket LIMIT ?
+                """, (host["host_id"], res, since, closed_end, cap))]
+                if buckets:
+                    hosts[host["host_id"]] = buckets
+            return hosts
 
     def prune(self, now):
         with self.lock, self.db:

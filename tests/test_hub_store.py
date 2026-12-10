@@ -626,7 +626,8 @@ class StoreTests(unittest.TestCase):
             self.header(last=seq), since=seq - 1, now=now)
 
     def rollups(self, store):
-        return [tuple(row) for row in store.db.execute("SELECT * FROM rollups ORDER BY res, bucket")]
+        return [tuple(row) for row in store.db.execute(
+            "SELECT host_id,res,bucket,cpu_pct,mem_pct,load1,n FROM rollups ORDER BY res, bucket")]
 
     def test_rollup_only_closed_buckets_numeric_means_nulls_and_weighted_nine_hundred(self):
         store = self.open_store()
@@ -691,7 +692,8 @@ class StoreTests(unittest.TestCase):
             for res, days in ((60, 30), (900, 365)):
                 boundary = now - days * 86400
                 for bucket in (boundary - 0.001, boundary):
-                    store.db.execute("INSERT INTO rollups VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    store.db.execute("""INSERT INTO rollups
+                        (host_id,res,bucket,cpu_pct,mem_pct,load1,n) VALUES (?, ?, ?, ?, ?, ?, ?)""",
                                      ("alpha", res, bucket, 1, 2, 3, 1))
         store.prune(now)
         self.assertEqual([(row[1], row[2]) for row in self.rollups(store)],
