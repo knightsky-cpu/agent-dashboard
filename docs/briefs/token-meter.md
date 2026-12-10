@@ -1,0 +1,40 @@
+# Token Meter: fresh Claude, agy and Codex usage on demand (owner decisions 2026-12-10)
+
+The owner: "i shouldnt have to launch a project or work with an agent to check where i am at first. we should be able to do that from the application like a small cheap request". Then, approving the plan: the button is titled **"Token Meter"**, "the server can poll it every 5 minutes", and "opening the app should do this free check when the app loads, the server should push this data or give me the last read from the latest 5 minute poll". The same refresh covers Claude, agy and Codex.
+
+Today Claude and agy are read every 5 minutes by every collector (`account_reader.py`, `accounts_feed.USAGE_EVERY`) and by the hub's own feed (`accounts_feed.Feed`, served at `/accounts.json`, with an existing forced refresh `/accounts.json?refresh=1` limited by `REFRESH_FLOOR` = 60 s). Codex has no reader: its limits arrive only passively from session logs (CX1 shows them per machine).
+
+The lead tested, on one lab machine with Codex 0.175, a free Codex limits read with no model turn: `codex app-server` on stdio (newline-delimited JSON-RPC). Send `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"lab-collector","version":"1"}}}`, then the notification `{"method":"initialized"}`, then `{"id":2,"method":"account/rateLimits/read","params":null}`. The reply to id 2 has `result.rateLimits` = `{planType, primary, secondary, …}`, where `primary`/`secondary` are null or `{usedPercent: int, windowDurationMins: int|null, resetsAt: int|null}` (`resetsAt` in epoch seconds). The read answered in under a second; two reads gave identical figures. The reply also carries `accountId`, credit and upsell data: **never keep them.** The same server has `account/rateLimitResetCredit/consume`, which spends a credit: **the collector must never send any method but the three above.**
+
+## Pass CX2 (collector and hub; security bar; agy security review)
+
+Files: `skill/scripts/{collector,account_reader,accounts_feed,hub_pull,live}.py` as needed and their tests under `tests/`. No new route, port, bind, Host or key change: the trigger is the existing `/accounts.json?refresh=1`. No change to SSH keys or forced commands on the machines.
+
+1. **Codex limits job (collector).** A new job `codex_limits` in `account_reader.py`, every `USAGE_EVERY` (5 min) with the existing jitter, run only when the collector config has `codex_limits_enabled: true` (new key, default false; the lead turns it on for Alpha, Charlie, Bravo and Delta, never the Echo).
+   - It starts `codex app-server` (resolved like the existing `claude` and `agy` jobs) in its own process group, with no shell, sends exactly the three messages above, reads stdout lines until the reply with id 2, then closes stdin and ends that process group by its exact id (TERM, then KILL after 5 s). Whole job limit 15 s; at most 64 lines and 1 MiB read; stderr discarded.
+   - From the id 2 reply it keeps only `result.rateLimits.primary` and `.secondary`: for each non-null window with an int `windowDurationMins` in 1..525600 and an int `usedPercent` in 0..100, a meter `{group: "codex", label: "primary"|"secondary", window: <minutes>, used_percent, resets_at?}` (`resets_at` only when it is an int in 1..1e11). Nothing else of the reply is kept, logged or printed.
+   - It emits an `accounts.reading` with `provider: "codex"`, `source: "command"`, `account: {state: "unknown"}`, the meters, `read_at` = `attempt_at` = now. Errors use the existing codes with `meters: []`, `read_at: null`: `missing` (not found), `timeout`, `exit` (ended before the reply, or an error reply), `unsupported` (a reply with no usable window). The reading goes through `accounts_feed.clean_account_reading` like the others.
+   - The spool accepts `accounts-codex.jsonl` beside `accounts-claude.jsonl` and `accounts-agy.jsonl` (`collector._accounts_source_name`).
+   - Session starts never trigger the Codex job (Codex stays passive there); only the 5-minute cadence and the refresh in item 2.
+2. **Refresh reaches every collector.**
+   - `collector.read_command` accepts one optional trailing word: `read <since>[ <max>] refresh`. Anything else is refused as today. On `refresh` it records the request by creating or touching `refresh-request` (mode 0600) in the collector home, then answers the read exactly as without it.
+   - The running collector checks for that file each step; when present it removes it and makes the Claude, agy and Codex jobs due now, each still bound by the existing 60-second minimum since that provider's last read (`account_reader.step`'s rule). A refresh never runs a job that is not enabled.
+   - `hub_pull.Puller` gets `request_refresh()`: the next pull of every machine adds the word `refresh` once.
+   - `/accounts.json?refresh=1` (existing route, existing Host and key checks) calls `Puller.request_refresh()` only when the hub feed accepted its own refresh (the same 60-second `REFRESH_FLOOR`), so the floor bounds both.
+3. **Hub storage and push** stay as they are: `accounts.reading` events are stored per host, provider and source, served in `/snapshot` (`hosts[*].accounts.codex.command`) and pushed on `/events`. Check that a Codex `command` reading passes every hub check end to end, with a test.
+4. **Order of rollout (the lead's):** collectors first (an old collector refuses `read … refresh`), then the hub.
+
+Failing tests first: the app-server exchange against a fake `codex` (exact three messages, nothing else sent; id 2 reply parsed; extra fields such as `accountId`, `planType` and credits dropped; windows outside range dropped; `missing`, `timeout`, `exit`, `unsupported`; the process group ended on success, timeout and error; the line and byte caps); the job disabled by default and with `codex_limits_enabled: false`; `read … refresh` accepted and recorded, every other extra word refused; the running collector honouring the request once, within the 60-second floor, and only for enabled jobs; the puller adding `refresh` exactly once per machine; `/accounts.json?refresh=1` triggering the puller only when the feed accepts; a Codex command reading stored and served by the hub. Mutants of every named control (the method allow-list, the caps, the kill, the refusal regex, the floor) must die. Never run the real probe; never start a real `codex`; fixtures are invented.
+
+## Pass CX2p (page; page bar; after CX1 and CX2 merge)
+
+Files: `skill/assets/ops/js/{store,accounts-model,accounts-panel,header,feed}.js` as needed, `skill/assets/ops/*.css` as needed, and their tests.
+
+1. **Codex command readings on the cards.** The store keeps each machine's Codex `command` reading (from `/snapshot` `hosts[*].accounts.codex.command` and live `accounts.reading` with `provider: "codex"`), newest by `attempt_at` then `read_at` as AC1b does for Claude. A machine's Codex card (CX1) shows the newest good reading from either source (command or session). When the machine's newest command attempt failed and is newer than the reading shown, the age line adds " · last check failed".
+2. **The Token Meter button.** In the header, on the left, on every page that shows the header: a button titled "Token Meter".
+   - A tap requests `/accounts.json?refresh=1` (with the page's key, the way the page already fetches `/accounts.json`) and shows "Reading…" (disabled, `aria-busy`) until a newer `accounts.reading` arrives or 20 seconds pass; then it shows "Token Meter" again.
+   - Opening the page makes the same request once, after the first `/snapshot` has loaded; the page first shows the readings the snapshot already holds (at most about 5 minutes old).
+   - No other automatic requests: the page never repeats the refresh on a timer.
+3. Sizes: 786×669, 669×951, 382×562 and 1440×900, and the Duo; the button must not crowd the header at 382 wide.
+
+Failing tests first: the command reading kept and preferred when newer; "last check failed"; the button's request, busy state and its end on a new reading or after 20 s; one request on load after the first snapshot and none on a timer.
