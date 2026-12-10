@@ -18,7 +18,7 @@ function state() {
 const storage = () => { const data = new Map(); return {getItem:k=>data.get(k)??null, setItem:(k,v)=>data.set(k,v)}; };
 const click = n => { assert.ok(n); fire(n, 'click'); };
 
-test('AI1 Inbox appears in full, focused and data-free headers on the right', () => {
+test('AI1 Inbox appears in full, focused and data-free headers', () => {
   for (const html of [headerHTML(state(),NOW),stripHTML(state(),NOW),stripHTML(null,NOW,{feed:false})])
     assert.match(html, /class="inbox-slot"/);
 });
@@ -112,7 +112,8 @@ test('AI1b dismissal bound applies to memory and every storage write', async () 
 test('AI1b empty accounts cannot hide the Inbox ancestor in the phone header', () => {
   const {el} = dom();
   el.innerHTML=headerHTML(null,NOW);
-  assert.ok(el.querySelector('.oh .inbox-slot'));
+  assert.ok(el.querySelector('.ttlblk .inbox-slot'));
+  assert.equal(el.querySelector('.opt .inbox-slot'), null);
   const css=readFileSync(new URL('../../skill/assets/ops/chrome.css',import.meta.url),'utf8');
   // Source layout contract, following the responsive suite; lead verifies actual pixels.
   const hidden = [...css.matchAll(/([^{}]+)\{([^{}]*display:none[^{}]*)\}/g)]
@@ -120,10 +121,10 @@ test('AI1b empty accounts cannot hide the Inbox ancestor in the phone header', (
   assert.deepEqual(hidden.map(([,selector])=>selector.trim()),[]);
 });
 
-test('AI1b wide strip has one auto spacer so its clock and Inbox stay grouped', () => {
+test('TR1 wide strip clock does not push status text to the right', () => {
   const css=readFileSync(new URL('../../skill/assets/ops/chrome.css',import.meta.url),'utf8');
   const rules = [...css.replace(/\/\*[\s\S]*?\*\//g,'').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-  const clock = rules.find(([,sel])=>sel.trim()==='.hdr-strip .clock')[2];
+  const clock = rules.filter(([,sel])=>sel.trim()==='.hdr-strip .clock').at(-1)[2];
   const slot = rules.find(([,sel])=>sel.trim()==='.inbox-slot')[2];
-  assert.equal([clock,slot].filter(body=>/margin-left:auto/.test(body)).length,1);
+  assert.equal([clock,slot].filter(body=>/margin-left:auto/.test(body)).length,0);
 });

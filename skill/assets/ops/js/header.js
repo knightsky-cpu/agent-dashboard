@@ -1,5 +1,5 @@
 // Header: "N agents", the feed pill, counters, data age and the accounts chip slot (contract §5).
-// /ops gets the full header; focused views get a one-line status strip with no navigation.
+// /ops gets the full header; focused views get a wrapping status strip with no navigation.
 import { esc as escDefault, ago, withKey } from './fmt.js';
 import { counters, emptyText } from './derive.js';
 import { LIVE_MS } from './feed.js';
@@ -69,26 +69,26 @@ export function headerHTML(state, nowMs, opts) {
     '<div class="' + cls + (v.c[k] ? '' : ' z') + '"' + (title ? ' title="' + e(title) + '"' : '') + '><b data-t="' + k + '">' + v.c[k]
     + '</b><span>' + e(label) + '</span></div>').join('');
   const links = AREAS.map(a => '<a href="' + e(a === 'network' || a === 'accounts' ? withKey('/view/machines#' + a, o.search) : withKey('/view/' + a, o.search)) + '">' + e(a) + '</a>').join('');
-  return '<div class="ttlblk">' + tokenSlot() + '<h1><span class="h-a" data-hk="title">' + v.recorded + ' agents</span><span class="h-l" data-hk="phrase">'
+  return '<div class="ttlblk">' + tokenSlot() + inboxSlot() + '<h1><span class="h-a" data-hk="title">' + v.recorded + ' agents</span><span class="h-l" data-hk="phrase">'
     + (v.phrase ? ' on ' + e(v.phrase) : '') + '</span></h1>'
     + '<div class="sub1">' + pillHTML(v.pill, e) + '<span class="clock" data-hk="clock">' + v.clock + '</span>'
     + '<span class="age" data-hk="age">' + e(v.age) + '</span><span class="stl" data-hk="stale">' + e(v.stale) + '</span></div></div>'
     + '<div class="tot" data-hk="tot">' + tot + '</div>'
-    // The accounts chip shares the right-hand column with the page label, so it never pushes the view links to a new row.
-    + '<div class="opt"><span class="oh">' + inboxSlot() + '<span class="acct-slot" id="hdr-acct"></span><span class="on">Ops · Option D</span></span>'
+    // The accounts chip shares the options group with the page label.
+    + '<div class="opt"><span class="oh"><span class="acct-slot" id="hdr-acct"></span><span class="on">Ops · Option D</span></span>'
     + '<span class="lk">' + links + '</span></div>';
 }
 
-// The focused views' header: one line, status only (no links to other views).
+// The focused views' header: status only (no links to other views).
 // opts.feed === false (/view/terminal loads no data): only the view name and the clock, no feed status.
 export function stripHTML(state, nowMs, opts) {
   const o = opts || {}, e = o.esc || escDefault;
-  if (o.feed === false) return tokenSlot() + '<span class="strip-t">' + e(o.view || '') + '</span><span class="clock" data-hk="clock">' + clock(nowMs) + '</span>' + inboxSlot();
+  if (o.feed === false) return tokenSlot() + inboxSlot() + '<span class="strip-t">' + e(o.view || '') + '</span><span class="clock" data-hk="clock">' + clock(nowMs) + '</span>';
   const v = parts(state, nowMs);
-  return tokenSlot() + '<span class="strip-t">' + e(o.view || '') + '</span>' + pillHTML(v.pill, e)
+  return tokenSlot() + inboxSlot() + '<span class="strip-t">' + e(o.view || '') + '</span>' + pillHTML(v.pill, e)
     + '<span class="strip-n" data-hk="title">' + v.recorded + ' agents</span>'
     + '<span class="clock" data-hk="clock">' + v.clock + '</span><span class="age" data-hk="age">' + e(v.age) + '</span>'
-    + '<span class="stl" data-hk="stale">' + e(v.stale) + '</span>' + inboxSlot();
+    + '<span class="stl" data-hk="stale">' + e(v.stale) + '</span>';
 }
 
 // DOM: mount(el, ctx) -> {render, resize, destroy}. ctx adds {strip: boolean, search, onSlot(el), feed: boolean} to the contract ctx.

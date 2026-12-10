@@ -139,7 +139,7 @@ function headerRule(css, selector, width, height) {
   return style;
 }
 
-test('CX2q fixed strips leave 44 px of content height, including short landscape screens', () => {
+test('CX2q strips leave 44 px of content height, including short landscape screens', () => {
   const css = readFileSync(new URL('../../skill/assets/ops/chrome.css', import.meta.url), 'utf8');
   const px = (text, rem) => {
     const sum = text.replace(/^calc\((.*)\)$/, '$1').split(/\s*\+\s*/);
@@ -156,7 +156,8 @@ test('CX2q fixed strips leave 44 px of content height, including short landscape
       const padding = strip.padding.split(/\s+/).map(v => px(v, rem));
       const verticalPadding = padding.length === 1 ? 2 * padding[0] : padding[0] + (padding[2] ?? padding[0]);
       const border = px(strip['border-bottom'].split(/\s+/)[0], rem);
-      for (const property of ['height', 'min-height']) {
+      assert.equal(strip.height === 'auto', width >= 560, 'wide strips grow when items wrap');
+      for (const property of width >= 560 ? ['min-height'] : ['height', 'min-height']) {
         const content = px(strip[property], rem) - verticalPadding - border;
         assert.ok(content >= 44, `${width}×${height}, ${rem}px rem: ${property} leaves ${content}px`);
       }

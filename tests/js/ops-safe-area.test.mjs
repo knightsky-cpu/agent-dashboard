@@ -127,6 +127,10 @@ function placed(selectors, size, flow, cb) {
   const l = left !== null ? box.left + left : right !== null ? box.right - right - w : flow.left;
   return { ...flow, top: t, bottom: t + h, left: l, right: l + w };
 }
+const headerMinHeight = size => {
+  const height = value(['.hdr-strip'], 'height', size);
+  return px(height === 'auto' ? value(['.hdr-strip'], 'min-height', size) : height);
+};
 const viewport = size => ({ top: 0, left: 0, right: size.w, bottom: size.h });
 
 test('MA1 every scrolling focused page leaves tab-bar room, including a nonzero bottom safe area', () => {
@@ -152,7 +156,7 @@ test('MA1 Machines Accounts Refresh clears the corner zone at all four sizes and
     assert.ok(el.querySelector('.pg-view-switch'), 'the existing Machines switch precedes the panel');
     for (const size of SIZES) {
       const app = ['.app', '.app.view', '.app.view.scroll-view'];
-      const top = px(value(app, 'padding-top', size)) + px(value(['.hdr-strip'], 'height', size))
+      const top = px(value(app, 'padding-top', size)) + headerMinHeight(size)
         + px(value(app, 'row-gap', size)) + px(value(['.pg-switch button'], 'min-height', size))
         + px(value(['.pg-view-switch'], 'margin-bottom', size));
       const pad = px(value(app, 'padding-right', size));
@@ -172,7 +176,7 @@ const LINK_MIN = 44; // a lower bound for each of the four links' widths
 function pipelineHeader(size) {
   const padTop = px(value(['.app.view', P], 'padding-top', size));
   const padSide = px(value(['.app.view', P], 'padding-left', size, '12px'));
-  const hdr = ['.hdr-strip', '.app[data-area="pipeline"] .hdr-strip', P + ' #hdr'];
+  const hdr = ['.hdr-strip', '.app[data-area="pipeline"] .hdr-strip', P + ' #hdr', 'html .app.view #hdr.hdr-strip'];
   const wrap = value(hdr, 'flex-wrap', size, 'nowrap') === 'wrap';
   const own = wrap && value(NAV, 'flex-basis', size, 'auto') === '100%';
   const gap = px(value(NAV, 'gap', size, '0px'));
@@ -203,12 +207,20 @@ test('SA1 Pipeline: no header control lies in the corner zone at the four sizes'
   }
 });
 
-test('SA1 Pipeline: the header keeps a fixed track that holds both lines, so feed updates never move the board', () => {
+test('TR1 Pipeline: wide headers grow with wrapping; folded headers keep the fixed track', () => {
   for (const size of SIZES) {
-    const rows = value(['.app.view', P], 'grid-template-rows', size);
+    const rows = value(['.app.view', P, 'html.is-view ' + P], 'grid-template-rows', size);
+    if (size.w >= 560) {
+      const hdr = ['.hdr-strip', P + ' #hdr', 'html .app.view #hdr.hdr-strip'];
+      assert.equal(rows, 'auto minmax(0,1fr)');
+      assert.equal(value(hdr, 'height', size), 'auto');
+      assert.equal(value(hdr, 'overflow', size), 'visible');
+      assert.equal(value(hdr, 'padding-inline-end', size), 'var(--island-clear)');
+      continue;
+    }
     const track = /^(\d+)px minmax\(0,1fr\)$/.exec(rows);
     assert.ok(track, 'a fixed header track: ' + rows);
-    const hdr = ['.hdr-strip', '.app[data-area="pipeline"] .hdr-strip', P + ' #hdr'];
+    const hdr = ['.hdr-strip', '.app[data-area="pipeline"] .hdr-strip', P + ' #hdr', 'html .app.view #hdr.hdr-strip'];
     assert.equal(px(value(hdr, 'height', size)), +track[1], 'the header fills its track');
     const line = px(value(['.hdr-strip .strip-t', P + ' #hdr .strip-t'], 'min-height', size, '0px'));
     assert.equal(line + px(value(hdr, 'row-gap', size)) + 44, +track[1], 'status line, gap and a 44px control line');
@@ -286,8 +298,8 @@ function runlogStrip(size, status) {
   return { lines, linkTop, strip, panelTop };
 }
 
-test('SA1 Run Log (review 172 B1): a long status line never wraps the strip, so the link and the panel never move', () => {
-  for (const size of [{ w: 562, h: 382, coarse: true }, ...SIZES]) {
+test('SA1 Run Log (review 172 B1): folded status text retains its clipped layout', () => {
+  for (const size of SIZES.filter(s => s.w < 560)) {
     const short = runlogStrip(size, STATUS.short), long = runlogStrip(size, STATUS.long);
     const at = size.w + 'x' + size.h;
     assert.equal(long.lines, 1, at + ': "Collector off" and a stale count stay on one line');
@@ -339,7 +351,7 @@ function graphHeader(size, dockTop, state) {
 // The focused graph's page: the app's top padding, the status strip, the grid gap, then the dock's 1px border.
 function graphPageDockTop(size) {
   const app = ['.app.view', '.app.view.scroll-view'];
-  return px(value(app, 'padding-top', size)) + px(value(['.hdr-strip'], 'height', size)) + px(value(app, 'row-gap', size)) + 1;
+  return px(value(app, 'padding-top', size)) + headerMinHeight(size) + px(value(app, 'row-gap', size)) + 1;
 }
 
 test('SA1 Graph: the mode switch, counts and expand button are centred in the header, normal and expanded', () => {
