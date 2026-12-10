@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -53,6 +54,7 @@ class CodexExchangeTests(unittest.TestCase):
         real_popen = subprocess.Popen
         def spawn(argv, **kwargs):
             self.assertIn(str(self.command), argv)
+            self.assertEqual(kwargs["executable"], str(Path(sys.executable).resolve()))
             self.assertEqual(argv[-1], "app-server")
             self.assertFalse(kwargs["shell"])
             self.assertTrue(kwargs["start_new_session"])
@@ -131,6 +133,7 @@ class CodexExchangeTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.fake(body)
                 self.assertEqual(self.run_job(), (1, b""))
+                self.assertEqual(json.loads(self.transcript.read_text()), MESSAGES)
                 self.assertIn(signal.SIGTERM, self.signals)
                 self.assert_closed()
 
@@ -145,10 +148,27 @@ class CodexExchangeTests(unittest.TestCase):
     def test_success_escalates_after_five_seconds_for_term_resistant_group(self):
         self.fake("print(" + repr(reply(WINDOW).decode()) + ",flush=True)\ntime.sleep(30)", ignore_term=True)
         start = time.monotonic()
-        self.assertEqual(self.run_job()[0], 0)
+        with patch.object(self.runner.closed, "wait", wraps=self.runner.closed.wait) as grace:
+            self.assertEqual(self.run_job()[0], 0)
         elapsed = time.monotonic() - start
         self.assertGreaterEqual(elapsed, 4.9)
         self.assertLess(elapsed, 7)
+        self.assertEqual(grace.call_args.args, (5,))
+        self.assertEqual(self.signals, [signal.SIGTERM, signal.SIGKILL])
+        self.assert_closed()
+
+    def test_whole_job_budget_reserves_ten_seconds_to_read_and_five_to_kill(self):
+        self.fake("time.sleep(30)", ignore_term=True)
+        now, delays = [100], []
+        def wait(seconds):
+            delays.append(seconds)
+            now[0] += seconds
+            return []
+        with patch.object(self.ar, "time", SimpleNamespace(monotonic=lambda: now[0])), \
+                patch.object(selectors.DefaultSelector, "select", side_effect=wait), \
+                patch.object(self.runner.closed, "wait", side_effect=wait):
+            self.assertEqual(self.run_job(budget=60), (None, b""))
+        self.assertEqual(delays, [10, 5])
         self.assertEqual(self.signals, [signal.SIGTERM, signal.SIGKILL])
         self.assert_closed()
 
@@ -183,6 +203,68 @@ class CodexExchangeTests(unittest.TestCase):
             self.assertEqual(self.run_job()[0],1)
         self.assertLessEqual(sum(received),1048576)
         self.assert_closed()
+
+    def test_byte_cap_bounds_unaligned_stream_and_exact_unterminated_mib(self):
+        for prefix, ending in ((b'{}\n', b'\n'), (b'', b'')):
+            with self.subTest(prefix=prefix, ending=ending):
+                raw = reply(WINDOW)
+                size = 1048577 if prefix else 1048576
+                stream_size = size
+                padding = size - len(prefix) - len(raw) - len(ending)
+                self.fake("sys.stdout.buffer.write(" + repr(prefix) + "+b' '*" + str(padding)
+                          + "+" + repr(raw + ending) + ")\nsys.stdout.flush()\ntime.sleep(30)")
+                received, requested = [], []
+                real_read = os.read
+                def read(descriptor, size):
+                    if (self.children and not self.children[-1].stdout.closed
+                            and descriptor == self.children[-1].stdout.fileno()):
+                        requested.append(size)
+                        # Preserve the short first read even if pipe buffering
+                        # would otherwise realign the subsequent chunks.
+                        wanted = min(size, 3) if prefix and not received else size
+                        wanted = min(wanted, stream_size - sum(received))
+                        chunk = b""
+                        while len(chunk) < wanted:
+                            part = real_read(descriptor, wanted - len(chunk))
+                            if not part:
+                                break
+                            chunk += part
+                        received.append(len(chunk))
+                        return chunk
+                    return real_read(descriptor, size)
+                with patch.object(os, "read", side_effect=read):
+                    self.assertEqual(self.run_job(budget=2), (1, b""))
+                self.assertEqual(sum(received), 1048576)
+                self.assertTrue(all(0 < size <= 65536 for size in requested))
+                if prefix:
+                    self.assertEqual(received[0], 3)
+                    self.assertLess(requested[-1], 65536)
+                self.assert_closed()
+
+    def test_native_executable_is_the_resolved_target(self):
+        # Refuse at the OS boundary so this synthetic native target is not run.
+        self.command.write_bytes(Path(sys.executable).read_bytes())
+        self.command.chmod(0o700)
+        with patch.object(subprocess, "Popen", side_effect=FileNotFoundError()) as spawn:
+            self.assertEqual(self.run_job(), (127, b""))
+        self.assertEqual(spawn.call_count, 1)
+        self.assertEqual(spawn.call_args.args[0], ["codex", "app-server"])
+        self.assertEqual(spawn.call_args.kwargs["executable"], str(self.command))
+
+    def test_disallowed_shebang_returns_missing_without_spawn(self):
+        self.command.write_text("#!/usr/bin/env -S python3\n")
+        self.command.chmod(0o700)
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("must not spawn")):
+            self.assertEqual(self.run_job(), (127, b""))
+        self.assertEqual(self.children, [])
+
+    def test_closed_codex_runner_never_resolves_or_spawns(self):
+        self.fake("time.sleep(30)")
+        self.runner.close()
+        with patch.object(self.ar.af, "resolve_command", side_effect=AssertionError("must not resolve")), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("must not spawn")):
+            self.assertEqual(self.run_job(), (None, b""))
+        self.assertFalse((self.temp / "job").exists())
 
     def test_fifteen_second_whole_job_limit_cannot_be_extended_by_caller(self):
         self.fake("time.sleep(30)", ignore_term=True)
@@ -364,6 +446,58 @@ class RefreshCollectorTests(CollectorCase):
                 self.assertEqual(self.read(command), (2, "", "refused\n"))
                 self.assertFalse(self.home.exists())
 
+    def test_refresh_touches_existing_marker_without_changing_its_contents(self):
+        self.config()
+        marker = self.home / "refresh-request"
+        marker.write_bytes(b"invented")
+        os.utime(marker, ns=(1000000000, 2000000000))
+        plain = self.read("read 0")
+        self.assertEqual(self.read("read 0 refresh"), plain)
+        self.assertGreater(marker.stat().st_mtime_ns, 2000000000)
+        self.assertEqual(marker.read_bytes(), b"invented")
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+
+    def test_refresh_symlink_is_refused_without_touching_target(self):
+        self.config()
+        target = self.home / "untouched"
+        target.write_bytes(b"invented")
+        target.chmod(0o640)
+        os.utime(target, ns=(1000000000, 2000000000))
+        marker = self.home / "refresh-request"
+        marker.symlink_to(target)
+        before = target.stat()
+        self.assertEqual(self.read("read 0 refresh"), (1, "", "read failed\n"))
+        after = target.stat()
+        self.assertEqual((after.st_mode, after.st_mtime_ns, after.st_atime_ns),
+                         (before.st_mode, before.st_mtime_ns, before.st_atime_ns))
+        self.assertEqual(target.read_bytes(), b"invented")
+        self.assertTrue(marker.is_symlink())
+
+    def test_refresh_marker_is_created_with_private_mode_at_open(self):
+        self.config()
+        real_open = os.open
+        plain = self.read("read 0")
+        with patch.object(os, "open", wraps=real_open) as opened:
+            self.assertEqual(self.read("read 0 refresh"), plain)
+        marker = self.home / "refresh-request"
+        calls = [call for call in opened.call_args_list if call.args[0] == marker]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].args[2], 0o600)
+        self.assertTrue(calls[0].args[1] & os.O_NOFOLLOW)
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+
+    def test_refresh_skips_marker_for_missing_or_nondirectory_home(self):
+        # Read must behave as the plain request even before installation.
+        for is_file in (False, True):
+            with self.subTest(is_file=is_file):
+                if is_file:
+                    self.home.write_text("invented")
+                plain = self.read("read 0")
+                with patch.object(os, "open", side_effect=AssertionError("no marker open")):
+                    self.assertEqual(self.read("read 0 refresh"), plain)
+                if is_file:
+                    self.assertEqual(self.home.read_text(), "invented")
+
     def test_config_default_false_strict_boolean_and_codex_spool_name(self):
         self.config()
         writer = self.spool()
@@ -424,6 +558,33 @@ class RefreshCollectorTests(CollectorCase):
                 start_key=lambda pid:"250", start_value=lambda key:1002.5,
                 clock=clock.wall, mono=clock.mono, sleep=clock.sleep, max_loops=1, install_signals=False), 0)
         self.assertIs(factory.call_args.kwargs.get("codex_limits_enabled"), True)
+
+    def test_run_keeps_codex_disabled_for_default_and_false_config(self):
+        for options in ({}, {"codex_limits_enabled": False}):
+            with self.subTest(options=options):
+                self.config(accounts_enabled=True, **options)
+                clock, calls, workers = FakeClock(), [], []
+                real_reader = self.collector.ar.Reader
+                def make_reader(*args, **kwargs):
+                    self.assertIs(kwargs["codex_limits_enabled"], False)
+                    def runner(argv, timeout, cwd):
+                        calls.append(argv[0])
+                        return 127, b""
+                    worker = real_reader(*args, runner=runner, jitter=lambda:0, **kwargs)
+                    workers.append(worker)
+                    return worker
+                def start(worker, stop):
+                    worker.step(clock.mono())
+                    worker.request_refresh()
+                    worker.step(clock.mono() + 60)
+                with patch.object(self.collector.ar, "Reader", side_effect=make_reader), \
+                        patch.object(real_reader, "start", start):
+                    self.assertEqual(self.collector.run(self.home, probe_mod=fake_probe(), darwin=False,
+                        claude_dir=self.home / "claude", codex_root=self.home / "codex", boot_id_value="boot-alpha",
+                        start_key=lambda pid:"250", start_value=lambda key:1002.5,
+                        clock=clock.wall, mono=clock.mono, sleep=clock.sleep, max_loops=1, install_signals=False), 0)
+                self.assertEqual(calls, ["claude", "claude", "agy"] * 2)
+                self.assertEqual(len(workers), 1)
 
     def test_codex_command_spool_read_pull_store_snapshot_and_events(self):
         self.config()

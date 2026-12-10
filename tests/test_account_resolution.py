@@ -91,6 +91,7 @@ class ResolutionTests(unittest.TestCase):
             "HOME": str(self.home), "PATH": str(self.path)}, clear=True))
         self.module = load("account_reader")
         self.af = self.module.af
+        self.stack.enter_context(patch.object(grp, "getgrall", return_value=[]))
         self.stack.enter_context(patch.object(pwd, "getpwuid",
             return_value=SimpleNamespace(pw_dir=str(self.home), pw_name="laneuser", pw_uid=12345, pw_gid=12345)))
         # Redirect only the two system fallbacks; never inspect real installations.
@@ -175,6 +176,300 @@ class ResolutionTests(unittest.TestCase):
             return_value=SimpleNamespace(gr_name=group_name, gr_mem=list(members), gr_gid=23456)))
         stack.enter_context(patch.object(Path, "lstat", lstat))
         return stack
+
+    def owner_group_metadata(self, members=("laneuser",), entries=(), platform="linux",
+                             modes=None, owners=None, groups_error=None, groups=None,
+                             passwd=None, user_name="laneuser", gids=None):
+        stack = self.private_group_metadata(modes=modes, owners=owners, user_name=user_name)
+        user = SimpleNamespace(pw_name=user_name, pw_uid=12345, pw_gid=23456)
+        group = SimpleNamespace(gr_name="installers", gr_gid=34567, gr_mem=list(members))
+        stack.enter_context(patch.object(grp, "getgrall",
+            return_value=[group] if groups is None else groups, side_effect=groups_error))
+        stack.enter_context(patch.object(pwd, "getpwall",
+            return_value=[user] + list(entries) if passwd is None else passwd))
+        stack.enter_context(patch.object(sys, "platform", platform))
+        real_lstat = Path.lstat
+        def lstat(path, *args, **kwargs):
+            values = list(real_lstat(path, *args, **kwargs))
+            if path in (modes or {}):
+                values[5] = (gids or {}).get(path, 34567)
+            return os.stat_result(values)
+        stack.enter_context(patch.object(Path, "lstat", lstat))
+        return stack
+
+    def test_owner_only_group_trusts_directories_executable_path_and_interpreter(self):
+        target = self.executable(self.path, output="owner-only")
+        interpreter = self.executable(self.brew, name="interpreter")
+        shutil.copyfile(sys.executable, interpreter)
+        root = SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=34567)
+        setup = SimpleNamespace(pw_name="_mbsetupuser", pw_uid=499, pw_gid=34567)
+        user_primary = SimpleNamespace(pw_name="laneuser", pw_uid=12345, pw_gid=34567)
+        unrelated = SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=45678)
+        for members, entries, platform in (
+                (("laneuser",), (), "linux"),
+                (("laneuser", "root"), (root,), "linux"),
+                (("laneuser", "root", "_mbsetupuser"), (root, setup), "darwin"),
+                (("laneuser",), (unrelated,), "darwin"),
+                (("laneuser",), (user_primary,), "linux")):
+            for owner in (0, 12345):
+                with self.subTest(members=members, platform=platform, owner=owner), self.owner_group_metadata(
+                        members=members, entries=entries, platform=platform,
+                        modes={self.path: 0o775, target: 0o775, interpreter: 0o775},
+                        owners={self.path: owner, target: owner}):
+                    self.assertEqual(self.af.resolve_command("claude"), str(target))
+                    environment = self.af.command_environment()
+                    self.assertIn(str(self.path), environment["PATH"].split(os.pathsep))
+                    self.run_both((0, b"owner-only"))
+                    target.write_text("#!" + str(interpreter) + "\nprint('owner-interpreter')\n")
+                    try:
+                        self.run_both((0, b"owner-interpreter\n"))
+                    finally:
+                        target.write_text("#!/bin/sh\nprintf owner-only\n")
+
+    def test_owner_only_requires_listed_self_even_for_empty_dynamic_or_system_groups(self):
+        target = self.executable(self.path)
+        root = SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=0)
+        setup = SimpleNamespace(pw_name="_mbsetupuser", pw_uid=248, pw_gid=248)
+        primary = SimpleNamespace(pw_name="laneuser", pw_uid=12345, pw_gid=34567)
+        cases = (
+            ("linux", "empty", 34567, [], []),
+            ("darwin", "everyone", 12, [], [root, setup]),
+            ("darwin", "localaccounts", 61, [], [root, setup]),
+            ("linux", "wheel", 0, ["root"], [root]),
+            ("darwin", "setup", 248, [], [setup]),
+            ("darwin", "setup", 248, ["_mbsetupuser"], [setup]),
+            ("linux", "primary-only", 34567, [], [primary]))
+        for platform, name, gid, members, entries in cases:
+            for node in (self.path, target):
+                with self.subTest(platform=platform, group=name, node=node.name), \
+                        self.owner_group_metadata(platform=platform, entries=entries,
+                            groups=[SimpleNamespace(gr_name=name, gr_gid=gid, gr_mem=members)],
+                            modes={node: 0o775}, gids={node: gid}):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_owner_only_merges_every_record_for_a_gid_before_trusting_it(self):
+        target = self.executable(self.path)
+        other = SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=45678)
+        root = SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=0)
+        for second_members, entries, expected in (
+                (["other"], [other], None), (["unknown"], [], None),
+                (["root"], [root], str(target)), ([], [], str(target))):
+            groups = [SimpleNamespace(gr_name="install-1", gr_gid=34567, gr_mem=["laneuser"]),
+                      SimpleNamespace(gr_name="install-2", gr_gid=34567, gr_mem=second_members)]
+            for ordered in (groups, groups[::-1]):
+                with self.subTest(members=second_members, reverse=ordered is not groups), \
+                        self.owner_group_metadata(groups=ordered, entries=entries,
+                            modes={self.path: 0o775, target: 0o775}):
+                    self.assertEqual(self.af.resolve_command("claude"), expected)
+
+    def test_owner_only_requires_nonempty_enumerated_unambiguous_self_identity(self):
+        target = self.executable(self.path)
+        root = SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=0)
+        cases = [
+            dict(passwd=[], groups=[SimpleNamespace(gr_name="staff", gr_gid=20, gr_mem=[])], gid=20),
+            dict(passwd=[], groups=[SimpleNamespace(gr_name="laneuser", gr_gid=23456, gr_mem=[])], gid=23456),
+            dict(passwd=[root], members=("root",), gid=34567),
+            dict(user_name="", members=("",), gid=34567),
+            # A reserved system name cannot stand in for the enumerated caller.
+            dict(user_name="root", passwd=[root], members=("root",), gid=34567),
+            dict(user_name="_mbsetupuser", platform="darwin", members=("_mbsetupuser",),
+                 passwd=[SimpleNamespace(pw_name="_mbsetupuser", pw_uid=248, pw_gid=248)], gid=34567),
+            # Both entries are individually allowed, but the caller is ambiguous.
+            dict(user_name="root", members=("root",), entries=[root], gid=34567)]
+        for facts in cases:
+            facts = dict(facts)
+            gid = facts.pop("gid")
+            for node in (self.path, target):
+                with self.subTest(facts=facts, node=node.name), self.owner_group_metadata(
+                        modes={node: 0o775}, gids={node: gid}, **facts):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_owner_only_setup_uid_has_positive_lower_bound(self):
+        target = self.executable(self.path)
+        for uid, expected in ((-2, None), (-1, None), (0, None),
+                              (1, str(target)), (499, str(target)), (500, None)):
+            for listed in (False, True):
+                setup = SimpleNamespace(pw_name="_mbsetupuser", pw_uid=uid,
+                                        pw_gid=23457 if listed else 34567)
+                members = ("laneuser", "_mbsetupuser") if listed else ("laneuser",)
+                with self.subTest(uid=uid, listed=listed), self.owner_group_metadata(
+                        platform="darwin", members=members, entries=[setup],
+                        modes={self.path: 0o775, target: 0o775}):
+                    self.assertEqual(self.af.resolve_command("claude"), expected)
+
+    def test_owner_only_gid_does_not_authorize_another_directory_file_or_symlink_target(self):
+        target = self.executable(self.path)
+        for node in (self.temp, self.path, target):
+            with self.subTest(node=node.name), self.owner_group_metadata(
+                    modes={self.path: 0o775, node: 0o775}, gids={node: 45678}):
+                self.assertIsNone(self.af.resolve_command("claude"))
+                if node != target:
+                    self.assertNotIn(str(self.path), self.af.command_environment()["PATH"].split(os.pathsep))
+        target.unlink()
+        destination = self.executable(self.brew, name="version")
+        for link in (str(destination), "../brew/bin/version", "../brew/bin/../bin/version"):
+            target.symlink_to(link)
+            try:
+                with self.subTest(link=link), self.owner_group_metadata(
+                        modes={self.path: 0o775, self.brew: 0o775}, gids={self.brew: 45678}):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+            finally:
+                target.unlink()
+
+    def test_owner_only_duplicate_allowed_names_require_every_passwd_uid_in_both_orders(self):
+        target = self.executable(self.path)
+        user = SimpleNamespace(pw_name="laneuser", pw_uid=12345, pw_gid=23456)
+        root = SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=0)
+        setup = SimpleNamespace(pw_name="_mbsetupuser", pw_uid=248, pw_gid=248)
+        for name in ("laneuser", "root", "_mbsetupuser"):
+            bad = SimpleNamespace(pw_name=name, pw_uid=12346, pw_gid=23457)
+            entries = [user, root, setup, bad]
+            for ordered in (entries, entries[::-1]):
+                with self.subTest(name=name, reverse=ordered is not entries), self.owner_group_metadata(
+                        platform="darwin", members=("laneuser", "root", "_mbsetupuser"),
+                        passwd=ordered, modes={self.path: 0o775, target: 0o775}):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_owner_only_primary_gid_requires_all_accounts_even_with_an_allowed_account(self):
+        target = self.executable(self.path)
+        for allowed in (SimpleNamespace(pw_name="laneuser", pw_uid=12345, pw_gid=34567),
+                        SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=34567)):
+            other = SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=34567)
+            for entries in ([allowed, other], [other, allowed]):
+                with self.subTest(allowed=allowed.pw_name, entries=entries), self.owner_group_metadata(
+                        entries=entries, modes={self.path: 0o775, target: 0o775}):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_owner_only_group_lookup_failure_keeps_private_gid_without_fallback_groups(self):
+        target = self.executable(self.path)
+        for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
+            for gid, expected in ((0, None), (45678, None), (23456, str(target))):
+                with self.subTest(error=type(error).__name__, gid=gid), \
+                        patch.object(os, "getgid", return_value=45678), \
+                        self.owner_group_metadata(groups_error=error,
+                            modes={self.path: 0o775, target: 0o775}, gids={self.path: gid, target: gid}):
+                    self.assertEqual(self.af.resolve_command("claude"), expected)
+                    paths = self.af.command_environment()["PATH"].split(os.pathsep)
+                    self.assertEqual(str(self.path) in paths, expected is not None)
+
+    def test_owner_only_env_interpreter_and_root_directory_are_trusted(self):
+        target = self.executable(self.path)
+        interpreter = self.executable(self.path, name="interpreter")
+        shutil.copyfile(sys.executable, interpreter)
+        target.write_text("#!/usr/bin/env interpreter\nprint('env-owner')\n")
+        with self.owner_group_metadata(modes={Path("/"): 0o775, self.path: 0o775, interpreter: 0o775}):
+            self.assertEqual(self.af.resolve_command("claude"), str(target))
+            self.assertIn(str(self.path), self.af.command_environment()["PATH"].split(os.pathsep))
+            self.run_both((0, b"env-owner\n"))
+
+    def test_owner_only_path_and_interpreters_refuse_untrusted_groups_and_lookup_errors(self):
+        target = self.executable(self.path)
+        interpreter = self.executable(self.brew, name="interpreter")
+        shutil.copyfile(sys.executable, interpreter)
+        for env_script in (False, True):
+            target.write_text(("#!/usr/bin/env interpreter" if env_script else "#!" + str(interpreter))
+                              + "\nprint('untrusted')\n")
+            for node in (self.brew, interpreter):
+                for failed_user in (False, True):
+                    with self.subTest(env_script=env_script, node=node.name, failed_user=failed_user), \
+                            self.owner_group_metadata(members=("laneuser", "unknown"), modes={node: 0o775}), \
+                            patch.dict(os.environ, {"PATH": str(self.brew)}), ExitStack() as stack:
+                        if failed_user:
+                            stack.enter_context(patch.object(pwd, "getpwuid", side_effect=KeyError("synthetic")))
+                        environment = self.af.command_environment()
+                        if node == self.brew:
+                            self.assertNotIn(str(self.brew), environment["PATH"].split(os.pathsep))
+                        # Even a caller-supplied PATH must recheck the interpreter.
+                        self.assertIsNone(self.af._command_execution(str(target), self.af.CLAUDE_ACCOUNT_ARGV,
+                                                                   {"PATH": str(self.brew)}))
+
+    def test_owner_only_names_are_exact_and_setup_is_darwin_only(self):
+        target = self.executable(self.path)
+        for name in ("LaneUser", " laneuser "):
+            with self.subTest(positive_name=name), self.owner_group_metadata(
+                    user_name=name, members=(name,), modes={self.path: 0o775}):
+                self.assertEqual(self.af.resolve_command("claude"), str(target))
+        for name, uid in (("LANEUSER", 12345), ("ROOT", 0), ("_MBSETUPUSER", 248),
+                          ("root ", 0), ("_mbsetupuser ", 248)):
+            entry = SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=23457)
+            with self.subTest(negative_name=name), self.owner_group_metadata(
+                    platform="darwin", members=("laneuser", name), entries=[entry], modes={self.path: 0o775}):
+                self.assertIsNone(self.af.resolve_command("claude"))
+        setup = SimpleNamespace(pw_name="_mbsetupuser", pw_uid=248, pw_gid=34567)
+        for platform in ("linux", "freebsd"):
+            with self.subTest(platform=platform), self.owner_group_metadata(platform=platform,
+                    members=("laneuser", "_mbsetupuser"), entries=[setup], modes={self.path: 0o775}):
+                self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_owner_only_group_refuses_every_disallowed_member_and_primary_account(self):
+        target = self.executable(self.path)
+        other = SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=34567)
+        cases = [
+            dict(members=("unknown",)),
+            dict(members=("laneuser", "unknown")),
+            dict(members=("root",)),
+            dict(members=("_mbsetupuser",), platform="darwin"),
+            dict(members=("laneuser", "other"), entries=(other,)),
+            dict(members=("laneuser", "other"),
+                 entries=(SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=45678),)),
+            dict(members=("laneuser",), entries=(other,)),
+            dict(members=("laneuser",), entries=(SimpleNamespace(pw_name="alias", pw_uid=12345, pw_gid=34567),)),
+            dict(members=("laneuser",), entries=(SimpleNamespace(pw_name="laneuser", pw_uid=12346, pw_gid=34567),)),
+            dict(members=("root",), entries=(SimpleNamespace(pw_name="root", pw_uid=1, pw_gid=23457),)),
+            dict(members=("alias",), entries=(SimpleNamespace(pw_name="alias", pw_uid=0, pw_gid=23457),)),
+            dict(members=("other-system",), platform="darwin",
+                 entries=(SimpleNamespace(pw_name="other-system", pw_uid=499, pw_gid=23457),)),
+            dict(members=(), platform="darwin",
+                 entries=(SimpleNamespace(pw_name="other-system", pw_uid=499, pw_gid=34567),)),
+            dict(members=("_mbsetupuser",), platform="darwin",
+                 entries=(SimpleNamespace(pw_name="_mbsetupuser", pw_uid=500, pw_gid=23457),)),
+            dict(members=(), platform="darwin",
+                 entries=(SimpleNamespace(pw_name="_mbsetupuser", pw_uid=500, pw_gid=34567),)),
+            dict(members=("_mbsetupuser",), platform="linux",
+                 entries=(SimpleNamespace(pw_name="_mbsetupuser", pw_uid=499, pw_gid=23457),)),
+            dict(members=(), platform="linux",
+                 entries=(SimpleNamespace(pw_name="_mbsetupuser", pw_uid=499, pw_gid=34567),))]
+        for node in (Path("/"), self.temp, self.path, target):
+            for facts in cases:
+                with self.subTest(node=node.name, facts=facts), self.owner_group_metadata(
+                        modes={node: 0o775}, **facts):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_owner_only_group_lookup_errors_world_write_and_wrong_owner_refused(self):
+        target = self.executable(self.path)
+        for node in (self.path, target):
+            for lookup, module in (("getgrall", grp), ("getpwall", pwd), ("getpwuid", pwd)):
+                for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
+                    with self.subTest(node=node.name, lookup=lookup, error=type(error).__name__), \
+                            self.owner_group_metadata(modes={node: 0o775}), \
+                            patch.object(module, lookup, side_effect=error):
+                        self.assertIsNone(self.af.resolve_command("claude"))
+            for mode, owner in ((0o777, 12345), (0o757, 0), (0o775, 12346)):
+                with self.subTest(node=node.name, mode=mode, owner=owner), self.owner_group_metadata(
+                        modes={node: mode}, owners={node: owner}):
+                    self.assertIsNone(self.af.resolve_command("claude"))
+
+    def test_owner_only_groups_are_looked_up_once_across_candidates_and_files(self):
+        target = self.executable(self.usr_local)
+        with self.owner_group_metadata(modes={self.path: 0o775, target: 0o775}), \
+                patch.object(grp, "getgrall", wraps=grp.getgrall) as groups, \
+                patch.object(pwd, "getpwall", wraps=pwd.getpwall) as passwd:
+            self.assertEqual(self.af.resolve_command("claude"), str(target))
+            self.assertEqual(groups.call_count, 1)
+            self.assertEqual(passwd.call_count, 1)
+
+    def test_command_target_original_arguments_keep_strict_directory_and_file_checks(self):
+        target = self.executable(self.path)
+        with self.private_group_metadata():
+            try:
+                resolved = self.af._command_target(target, 12345, None)
+            except TypeError:
+                self.fail("the original three-argument call must remain supported")
+            self.assertEqual(resolved, str(target))
+            self.assertEqual(self.af._command_target(self.path, 12345, None, True), str(self.path))
+        for node in (self.path, target):
+            with self.subTest(node=node.name), self.owner_group_metadata(modes={node: 0o775}):
+                self.assertIsNone(self.af._command_target(target, 12345, None))
 
     def test_private_group_writable_directories_and_final_file_are_trusted(self):
         target = self.executable(self.path, output="private")
