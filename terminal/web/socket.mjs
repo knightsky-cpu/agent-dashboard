@@ -5,8 +5,11 @@ import { validShellId } from './model.mjs';
 export const ACK_BYTES = 64 * 1024;
 export const ACK_DELAY = 100;
 // A connection owns one attachment, never the tmux shell itself.
+// later and cancel are called as this.later(...): the defaults wrap the browser's timers,
+// which throw when called with any `this` but the window (FT2e: every output frame threw).
 export class Connection {
-  constructor({ api, shell, id, machine, host, Socket = globalThis.WebSocket, later = setTimeout, cancel = clearTimeout,
+  constructor({ api, shell, id, machine, host, Socket = globalThis.WebSocket,
+    later = (fn, delay) => setTimeout(fn, delay), cancel = timer => clearTimeout(timer),
     onData = () => {}, onState = () => {}, onError = () => {} }) {
     Object.assign(this, { api, shell, id, machine, host, Socket, later, cancel, onData, onState, onError });
     this.stopped = false;
