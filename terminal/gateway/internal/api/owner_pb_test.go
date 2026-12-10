@@ -173,12 +173,12 @@ func TestPBSignInKeepsPass(t *testing.T) {
 	f.pairApp(t, key, f.mintCode(t))
 	f.cookie = nil
 	ch := decode(t, f.request(t, "POST", "/api/signin/challenge", map[string]any{"ceremony": "devicekey"}, 200)["challenge"])
-	pass, c := f.passFor(t, ch, f.clock().Add(12*time.Hour))
-	f.request(t, "POST", "/api/signin/key", map[string]any{"challenge": encode(ch), "publicKey": encode(key.public()), "signature": encode(key.sign(t, "assert", origin, c)), "pass": pass}, 200)
+	pass, c := f.passFor(t, ch, f.clock().Add(time.Hour))
+	f.request(t, "POST", "/api/signin/key", map[string]any{"challenge": encode(ch), "publicKey": encode(key.public()), "signature": encode(key.signV2(t, "unlock", c)), "pass": pass}, 200)
 	f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 503)
 	stored, ok := f.api.pass(f.cookie.Value)
 	want := agentproto.OwnerProof{Kind: "devicekey", PublicKey: encode(key.public()), Signature: stored.proof.Signature}
-	if !ok || stored.pass != pass || stored.proof != want || !agentproto.VerifyOwnerProof(origin, agentproto.DeviceKeyOwner(key.public()), stored.proof, []byte(pass)) {
+	if !ok || stored.pass != pass || stored.proof != want || !agentproto.VerifyOwnerProof(agentproto.PurposeUnlock, origin, agentproto.DeviceKeyOwner(key.public()), stored.proof, []byte(pass)) {
 		t.Fatalf("stored %+v", stored)
 	}
 	// A passkey sign-in too.
@@ -212,7 +212,7 @@ func TestPBStepUpKeyStoresAndReplaces(t *testing.T) {
 		if withPass {
 			var c []byte
 			pass, c = f.passFor(t, ch, f.clock().Add(time.Hour))
-			body["signature"], body["pass"] = encode(key.sign(t, "assert", origin, c)), pass
+			body["signature"], body["pass"] = encode(key.signV2(t, "unlock", c)), pass
 		}
 		f.request(t, "POST", "/api/stepup/key", body, 200)
 		return pass
@@ -271,16 +271,17 @@ func TestPBDevicesAndEndorse(t *testing.T) {
 	if len(keys) != 1 || keys[0].(map[string]any)["kind"] != "passkey" || keys[0].(map[string]any)["credentialId"] != wantKey.CredentialID || keys[0].(map[string]any)["publicKey"] != wantKey.PublicKey {
 		t.Fatalf("browser owner keys %v", keys)
 	}
-	st, _ := agentproto.EndorseStatement(origin, wantKey)
+	// PBc: the app's version 2 approve, over the statement with the label.
+	st, _ := agentproto.EndorseStatementV2(origin, wantKey, browser["label"].(string))
 	c := sha256.Sum256(st)
-	proof := map[string]any{"kind": "devicekey", "publicKey": encode(key.public()), "signature": encode(key.sign(t, "assert", origin, c[:]))}
+	proof := map[string]any{"kind": "devicekey", "publicKey": encode(key.public()), "signature": encode(key.signV2(t, "approve", c[:]))}
 	target := browser["id"].(string)
 	f.request(t, "POST", "/api/devices/endorse", map[string]any{"target": target}, 400)
-	bad := map[string]any{"kind": "devicekey", "publicKey": encode(key.public()), "signature": encode(key.sign(t, "assert", origin, make([]byte, 32)))}
+	bad := map[string]any{"kind": "devicekey", "publicKey": encode(key.public()), "signature": encode(key.signV2(t, "approve", make([]byte, 32)))}
 	wantCode(t, f.request(t, "POST", "/api/devices/endorse", map[string]any{"target": target, "proof": bad}, 403), "forbidden")
 	f.request(t, "POST", "/api/devices/endorse", map[string]any{"target": target, "proof": proof}, 204)
 	owners := f.devices.Owners()
-	if len(owners.Endorsements) != 1 || owners.Endorsements[0].Key != wantKey || owners.Endorsements[0].By != agentproto.DeviceKeyOwner(key.public()) {
+	if len(owners.Endorsements) != 1 || owners.Endorsements[0].Key != wantKey || owners.Endorsements[0].By != agentproto.DeviceKeyOwner(key.public()) || owners.Endorsements[0].Label != "lane-1" {
 		t.Fatalf("stored %+v", owners)
 	}
 	// A stale step-up asks for an unlock.

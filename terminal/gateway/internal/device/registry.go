@@ -95,6 +95,7 @@ type registryState struct {
 	saved       []byte    // The durable state last handed to Config.Save (state.go).
 	unsaved     bool      // The durable state differs from saved after a failed save (DS1).
 	tried       time.Time // When a save was last attempted, on the registry's clock.
+	dropped     int       // Stored endorsements the load dropped (PBc, state.go).
 }
 
 func New(c Config) (*Registry, error) {
@@ -114,17 +115,22 @@ func New(c Config) (*Registry, error) {
 	st := &registryState{codes: make(map[string]pairingCode), devices: make(map[string]*Device), usedIDs: make(map[string]bool), grants: make(map[[32]byte]grant), challenges: make(map[[32]byte]pending)}
 	// Nil means no file; anything else, even empty, must decode in full.
 	if c.Saved != nil {
-		devices, used, killed, err := decodeState(c.Saved, c.WebAuthn.Origin)
+		devices, used, killed, dropped, err := decodeStateDropping(c.Saved, c.WebAuthn.Origin)
 		if err != nil {
 			return nil, err
 		}
-		st.devices, st.usedIDs, st.killed = devices, used, killed
+		st.devices, st.usedIDs, st.killed, st.dropped = devices, used, killed, dropped
 		if killed {
 			c.Sessions.Kill()
 		}
 	}
-	// What is in memory now is what is on disk (or nothing to save yet).
+	// What is in memory now is what is on disk (or nothing to save yet),
+	// unless the load dropped endorsements: the file still holds them, so
+	// the next save writes it without them.
 	st.saved = encodeState(st.devices, st.usedIDs, st.killed)
+	if st.dropped > 0 {
+		st.saved = bytes.Clone(c.Saved)
+	}
 	return &Registry{config: c, verifier: v, state: st}, nil
 }
 
@@ -612,11 +618,25 @@ func devicePublic(raw []byte) (*ecdsa.PublicKey, error) {
 	return &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, nil
 }
 func (r *Registry) keyProof(c string, ch, raw, sig []byte) (*ecdsa.PublicKey, error) {
+	return keyMessageProof([]byte("lab-term-devicekey-v1\n"+c+"\n"+r.config.WebAuthn.Origin+"\n"+base64.RawURLEncoding.EncodeToString(ch)), raw, sig)
+}
+
+// unlockKeyProof is a device key's unlock (PBc): without a pass, the v1
+// assert of the issued challenge (signed is that challenge); with one, the
+// version 2 unlock message over signed = SHA-256(pass).
+func (r *Registry) unlockKeyProof(pass string, signed, raw, sig []byte) (*ecdsa.PublicKey, error) {
+	if pass == "" {
+		return r.keyProof("assert", signed, raw, sig)
+	}
+	return keyMessageProof(agentproto.DeviceKeyMessageV2(agentproto.PurposeUnlock, r.config.WebAuthn.Origin, signed), raw, sig)
+}
+
+// keyMessageProof checks sig, by the P-256 point raw, over message.
+func keyMessageProof(message, raw, sig []byte) (*ecdsa.PublicKey, error) {
 	pub, e := devicePublic(raw)
 	if e != nil {
 		return nil, e
 	}
-	message := []byte("lab-term-devicekey-v1\n" + c + "\n" + r.config.WebAuthn.Origin + "\n" + base64.RawURLEncoding.EncodeToString(ch))
 	h := sha256.Sum256(message)
 	if !ecdsa.VerifyASN1(pub, h[:], sig) {
 		return nil, errors.New("device: signature")
@@ -700,7 +720,7 @@ func (r *Registry) DeviceKeyStepUpPass(id, pass string, ch, pub, sig []byte) (ne
 			err = e
 			return
 		}
-		k, e := r.keyProof("assert", signed, pub, sig)
+		k, e := r.unlockKeyProof(pass, signed, pub, sig)
 		if e != nil {
 			err = e
 			return

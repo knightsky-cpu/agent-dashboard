@@ -164,7 +164,9 @@ func canonical(k agentproto.OwnerKey) string {
 // ownersFrame takes the hub's owners frame. Unpinned, the connection's first
 // good frame is pinned as-is. Pinned, keys the hub no longer lists are
 // removed, and a listed key is added only when an endorsement by a key that
-// stays pinned verifies; additions repeat until none is left, so a chain
+// stays pinned verifies as a version 2 approve proof by a device key over
+// the endorse statement for its key and label (PBc); any other endorsement
+// is skipped, never fatal. Additions repeat until none is left, so a chain
 // works within one frame. An empty set therefore never grows again.
 func (a *Agent) ownersFrame(o *agentproto.Owners) {
 	p := &a.owner
@@ -217,8 +219,8 @@ func (a *Agent) ownersFrame(o *agentproto.Owners) {
 			if _, ok := listed[c]; !ok || kept[c] || !kept[canonical(e.By)] {
 				continue
 			}
-			st, err := agentproto.EndorseStatement(a.origin, e.Key)
-			if err != nil || !agentproto.VerifyOwnerProof(a.origin, e.By, e.Proof, st) {
+			st, err := agentproto.EndorseStatementV2(a.origin, e.Key, e.Label)
+			if err != nil || !agentproto.VerifyOwnerProof(agentproto.PurposeApprove, a.origin, e.By, e.Proof, st) {
 				continue
 			}
 			kept[c] = true
@@ -268,7 +270,9 @@ func (a *Agent) authorize(f agentproto.Frame, purpose, shell string) bool {
 	return a.useNonce(f.Tab.Nonce, now)
 }
 
-// ownerProves: a pinned key the proof names verifies it.
+// ownerProves: a pinned key the proof names verifies it as an unlock proof
+// of the pass (PBc: a device key's version 2 unlock message, or a passkey's
+// assertion).
 func (a *Agent) ownerProves(proof agentproto.OwnerProof, statement []byte) bool {
 	p := &a.owner
 	p.mu.Lock()
@@ -278,7 +282,7 @@ func (a *Agent) ownerProves(proof agentproto.OwnerProof, statement []byte) bool 
 	}
 	for _, k := range p.keys {
 		// VerifyOwnerProof refuses a proof that does not name k.
-		if agentproto.VerifyOwnerProof(a.origin, k, proof, statement) {
+		if agentproto.VerifyOwnerProof(agentproto.PurposeUnlock, a.origin, k, proof, statement) {
 			return true
 		}
 	}

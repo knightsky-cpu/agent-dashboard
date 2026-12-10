@@ -107,7 +107,7 @@ func TestPBbAgentRefusalClosesWith4403(t *testing.T) {
 	f.pairApp(t, phoneKey, code)
 	ch := decode(t, f.request(t, "POST", "/api/challenge", map[string]any{"ceremony": "devicekey"}, 200)["challenge"])
 	pass, c := f.passFor(t, ch, f.clock().Add(time.Hour))
-	f.request(t, "POST", "/api/stepup/key", map[string]any{"challenge": encode(ch), "publicKey": encode(phoneKey.public()), "signature": encode(phoneKey.sign(t, "assert", origin, c)), "pass": pass}, 200)
+	f.request(t, "POST", "/api/stepup/key", map[string]any{"challenge": encode(ch), "publicKey": encode(phoneKey.public()), "signature": encode(phoneKey.signV2(t, "unlock", c)), "pass": pass}, 200)
 
 	// The ticket is minted (the hub holds a pass and a tab); the attach is the agent's to refuse.
 	ticket := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)

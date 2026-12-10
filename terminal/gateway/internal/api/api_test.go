@@ -188,7 +188,7 @@ func (f *fixture) step(t *testing.T, count uint32) {
 	}
 	ch := decode(t, options["challenge"])
 	// PB: the step-up mints a pass, as the page does at every unlock.
-	pass, c := f.passFor(t, ch, f.clock().Add(12*time.Hour))
+	pass, c := f.passFor(t, ch, f.clock().Add(time.Hour))
 	id, cd, ad, sig := assertion(f.seed, c, count)
 	old := f.cookie.Value
 	out := f.request(t, "POST", "/api/stepup/finish", map[string]any{"challenge": encode(ch), "credentialId": encode(id), "clientDataJSON": encode(cd), "authenticatorData": encode(ad), "signature": encode(sig), "pass": pass}, 200)

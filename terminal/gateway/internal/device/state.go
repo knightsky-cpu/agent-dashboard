@@ -102,9 +102,29 @@ func strict(data []byte, v any) bool {
 	return err == io.EOF
 }
 
-// decodeState runs before the registry exists, on the bytes of an earlier
-// run. origin is the hub's: stored endorsements are checked again for it.
+// decodeState is decodeStateDropping without the count.
 func decodeState(data []byte, origin string) (map[string]*Device, map[string]bool, bool, error) {
+	devices, used, killed, _, err := decodeStateDropping(data, origin)
+	return devices, used, killed, err
+}
+
+// decodeStateDropping runs before the registry exists, on the bytes of an
+// earlier run. origin is the hub's: stored endorsements are checked again
+// for it, and those no longer valid are dropped and counted (PBc).
+func decodeStateDropping(data []byte, origin string) (map[string]*Device, map[string]bool, bool, int, error) {
+	devices, used, killed, err := decodeStrict(data)
+	if err != nil {
+		return nil, nil, false, 0, err
+	}
+	dropped, ok := keepValidEndorsements(devices, origin)
+	if !ok {
+		return nil, nil, false, 0, errors.New("device: saved state is not valid")
+	}
+	return devices, used, killed, dropped, nil
+}
+
+// decodeStrict reads the file strictly, all but the endorsements' proofs.
+func decodeStrict(data []byte) (map[string]*Device, map[string]bool, bool, error) {
 	bad := errors.New("device: saved state is not valid")
 	var probe struct {
 		Version int `json:"version"`
@@ -202,9 +222,6 @@ func decodeState(data []byte, origin string) (map[string]*Device, map[string]boo
 			return nil, nil, false, bad
 		}
 	}
-	if !validEndorsements(devices, origin) {
-		return nil, nil, false, bad
-	}
 	return devices, used, in.Killed, nil
 }
 
@@ -246,28 +263,39 @@ func (s *registryState) retry(r *Registry) {
 	}
 }
 
-// validEndorsements checks every stored endorsement as Endorse made it: of
-// one of the device's own keys, by a key of another device in the file
-// (revoked or not), each pair once, and its proof verifies for origin. The
-// passkey sign count is not checked again.
-func validEndorsements(devices map[string]*Device, origin string) bool {
+// keepValidEndorsements checks every stored endorsement as Endorse made it.
+// Its shape is checked as before, and a fault refuses the file (ok false):
+// of one of the device's own keys, by a key of another device in the file
+// (revoked or not), each pair once. Its proof must be valid under PBc's
+// rules: a device key's version 2 approve signature over the endorse
+// statement for origin, its key and the device's label. One that is not (a
+// passkey's, a version 1 device key's) is dropped from the device and
+// counted, never fatal.
+func keepValidEndorsements(devices map[string]*Device, origin string) (dropped int, ok bool) {
 	for _, d := range devices {
 		mine := ownerKeys(d)
 		seen := make(map[[2]agentproto.OwnerKey]bool)
+		kept := []agentproto.Endorsement{}
 		for _, e := range d.Endorsements {
 			if !holds(mine, e.Key) || holds(mine, e.By) || seen[[2]agentproto.OwnerKey{e.Key, e.By}] {
-				return false
+				return 0, false
 			}
 			seen[[2]agentproto.OwnerKey{e.Key, e.By}] = true
 			found := false
 			for _, x := range devices {
 				found = found || x.ID != d.ID && holds(ownerKeys(x), e.By)
 			}
-			st, err := agentproto.EndorseStatement(origin, e.Key)
-			if !found || err != nil || !agentproto.VerifyOwnerProof(origin, e.By, e.Proof, st) {
-				return false
+			if !found {
+				return 0, false
 			}
+			st, err := agentproto.EndorseStatementV2(origin, e.Key, e.Label)
+			if e.Label != d.Label || err != nil || !agentproto.VerifyOwnerProof(agentproto.PurposeApprove, origin, e.By, e.Proof, st) {
+				dropped++
+				continue
+			}
+			kept = append(kept, e)
 		}
+		d.Endorsements = kept
 	}
-	return true
+	return dropped, true
 }

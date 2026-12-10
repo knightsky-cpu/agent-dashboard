@@ -55,11 +55,16 @@ func TestPBSignInWithKeyAndPass(t *testing.T) {
 			t.Fatal(e)
 		}
 		p, signed := pass(ch)
-		_, _, e = f.r.SignInWithKeyPassFrom("", p, ch, pbPub(k), sign(k, keyMessage("assert", signed)))
+		// PBc: with a pass, the version 2 unlock message; without, v1 assert.
+		m := keyMessage("assert", signed)
+		if p != "" {
+			m = unlockMessage(signed)
+		}
+		_, _, e = f.r.SignInWithKeyPassFrom("", p, ch, pbPub(k), sign(k, m))
 		return e
 	}
 	now := pbNow(f)
-	good := func(ch []byte) (string, []byte) { return pbPass(t, origin, now.Add(12*time.Hour), ch) }
+	good := func(ch []byte) (string, []byte) { return pbPass(t, origin, now.Add(time.Hour), ch) }
 	if e := try(good); e != nil {
 		t.Fatal("a good pass sign-in:", e)
 	}
@@ -79,8 +84,8 @@ func TestPBSignInWithKeyAndPass(t *testing.T) {
 			return pbPass(t, "https://other.invalid:8843", now.Add(time.Hour), ch)
 		},
 		"expires now": func(ch []byte) (string, []byte) { return pbPass(t, origin, now, ch) },
-		"past 12h2m": func(ch []byte) (string, []byte) {
-			return pbPass(t, origin, now.Add(12*time.Hour+2*time.Minute+time.Millisecond), ch)
+		"past 1h2m": func(ch []byte) (string, []byte) {
+			return pbPass(t, origin, now.Add(time.Hour+2*time.Minute+time.Millisecond), ch)
 		},
 		"malformed": func(ch []byte) (string, []byte) {
 			p, c := pbPass(t, origin, now.Add(time.Hour), ch)
@@ -100,8 +105,8 @@ func TestPBSignInWithKeyAndPass(t *testing.T) {
 			t.Errorf("%s: signed in", name)
 		}
 	}
-	if e := try(func(ch []byte) (string, []byte) { return pbPass(t, origin, now.Add(12*time.Hour+2*time.Minute), ch) }); e != nil {
-		t.Error("a pass exactly 12 h 2 min ahead:", e)
+	if e := try(func(ch []byte) (string, []byte) { return pbPass(t, origin, now.Add(time.Hour+2*time.Minute), ch) }); e != nil {
+		t.Error("a pass exactly 1 h 2 min ahead:", e)
 	}
 	if e := try(func(ch []byte) (string, []byte) { return pbPass(t, origin, now.Add(time.Millisecond), ch) }); e != nil {
 		t.Error("a pass 1 ms ahead:", e)
@@ -110,10 +115,10 @@ func TestPBSignInWithKeyAndPass(t *testing.T) {
 	ch, _ := f.r.SignInChallenge(DeviceKey)
 	bad, _ := pbPass(t, "https://other.invalid:8843", now.Add(time.Hour), ch)
 	p, signed := pbPass(t, origin, now.Add(time.Hour), ch)
-	if _, _, e := f.r.SignInWithKeyPassFrom("", bad, ch, pbPub(k), sign(k, keyMessage("assert", signed))); e == nil {
+	if _, _, e := f.r.SignInWithKeyPassFrom("", bad, ch, pbPub(k), sign(k, unlockMessage(signed))); e == nil {
 		t.Fatal("bad origin accepted")
 	}
-	if _, _, e := f.r.SignInWithKeyPassFrom("", p, ch, pbPub(k), sign(k, keyMessage("assert", signed))); e == nil {
+	if _, _, e := f.r.SignInWithKeyPassFrom("", p, ch, pbPub(k), sign(k, unlockMessage(signed))); e == nil {
 		t.Fatal("a challenge refused once was used again")
 	}
 }
@@ -166,23 +171,25 @@ func TestPBStepUpsWithPass(t *testing.T) {
 	// The device-key step-up.
 	ch = challenge(t, f.r, Binding{SessionID: next.ID}, DeviceKey)
 	p, c = pbPass(t, origin, now.Add(time.Hour), ch)
-	next2, e := f.r.DeviceKeyStepUpPass(next.ID, p, ch, pbPub(k), sign(k, keyMessage("assert", c)))
+	next2, e := f.r.DeviceKeyStepUpPass(next.ID, p, ch, pbPub(k), sign(k, unlockMessage(c)))
 	if e != nil {
 		t.Fatal("device-key step-up with pass:", e)
 	}
 	ch = challenge(t, f.r, Binding{SessionID: next2.ID}, DeviceKey)
 	p, _ = pbPass(t, origin, now.Add(time.Hour), ch)
-	if _, e := f.r.DeviceKeyStepUpPass(next2.ID, p, ch, pbPub(k), sign(k, keyMessage("assert", ch))); e == nil {
+	if _, e := f.r.DeviceKeyStepUpPass(next2.ID, p, ch, pbPub(k), sign(k, unlockMessage(ch))); e == nil {
 		t.Fatal("a device-key proof of the challenge carried a pass")
 	}
 }
 
 func sha256Of(s string) []byte { c := sha256.Sum256([]byte(s)); return c[:] }
 
-// endorseProof is seed's passkey (or device key) proof of the Endorse statement for key.
+// endorsePasskey is seed's passkey proof of the version 2 endorse statement
+// for target, labelled "lane-1" as enroll labels every device. PBc refuses
+// it: Approve is the app's device key only.
 func endorsePasskey(t testing.TB, seed byte, target agentproto.OwnerKey, count uint32) agentproto.OwnerProof {
 	t.Helper()
-	st, err := agentproto.EndorseStatement(origin, target)
+	st, err := agentproto.EndorseStatementV2(origin, target, "lane-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,14 +198,15 @@ func endorsePasskey(t testing.TB, seed byte, target agentproto.OwnerKey, count u
 	return agentproto.OwnerProof{Kind: "passkey", CredentialID: b(id), ClientDataJSON: b(cd), AuthenticatorData: b(ad), Signature: b(sig)}
 }
 
+// endorseKey is k's version 2 approve proof for target, labelled "lane-1".
 func endorseKey(t testing.TB, k *ecdsa.PrivateKey, target agentproto.OwnerKey) agentproto.OwnerProof {
 	t.Helper()
-	st, err := agentproto.EndorseStatement(origin, target)
+	st, err := agentproto.EndorseStatementV2(origin, target, "lane-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := base64.RawURLEncoding.EncodeToString
-	return agentproto.OwnerProof{Kind: "devicekey", PublicKey: b(pbPub(k)), Signature: b(sign(k, keyMessage("assert", sha256Of(string(st)))))}
+	return agentproto.OwnerProof{Kind: "devicekey", PublicKey: b(pbPub(k)), Signature: b(sign(k, agentproto.DeviceKeyMessageV2("approve", origin, sha256Of(string(st)))))}
 }
 
 func passkeyOwner(seed byte) agentproto.OwnerKey {
@@ -216,45 +224,40 @@ func info(t testing.TB, f *fixture, id string) DeviceInfo {
 
 func TestPBEndorse(t *testing.T) {
 	f := setup(t)
-	a, as := enroll(t, f, 1)
-	as = step(t, f, as, 1, 1)
-	b, _ := enroll(t, f, 2)
+	a, as := pbKeyDevice(t, f, 1, 8)
+	b, _ := pbKeyDevice(t, f, 2, 9)
 	target := passkeyOwner(2)
-	if got := info(t, f, b.ID).OwnerKeys; len(got) != 1 || got[0] != target {
+	if got := info(t, f, b.ID).OwnerKeys; len(got) != 2 || got[1] != target {
 		t.Fatalf("owner keys %+v", got)
 	}
 	// Refusals, before the good one.
-	if e := f.r.Endorse(as.ID, b.ID, endorsePasskey(t, 1, passkeyOwner(3), 2)); e == nil {
+	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(8), passkeyOwner(3))); e == nil {
 		t.Error("a proof for another key endorsed")
 	}
-	if e := f.r.Endorse(as.ID, b.ID, endorsePasskey(t, 2, target, 2)); e == nil {
+	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(9), target)); e == nil {
 		t.Error("the target's own key endorsed it")
 	}
-	if e := f.r.Endorse(as.ID, a.ID, endorsePasskey(t, 1, passkeyOwner(1), 2)); e == nil {
+	if e := f.r.Endorse(as.ID, a.ID, endorseKey(t, key(8), passkeyOwner(1))); e == nil {
 		t.Error("a device endorsed itself")
 	}
-	if e := f.r.Endorse(as.ID, "missing", endorsePasskey(t, 1, target, 2)); e == nil {
+	if e := f.r.Endorse(as.ID, "missing", endorseKey(t, key(8), target)); e == nil {
 		t.Error("an unknown target was endorsed")
 	}
-	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(9), target)); e == nil {
+	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(10), target)); e == nil {
 		t.Error("a device key the acting device does not hold endorsed")
 	}
-	if len(info(t, f, b.ID).OwnerKeys) != 1 || len(f.r.Owners().Endorsements) != 0 {
+	if len(info(t, f, b.ID).OwnerKeys) != 2 || len(f.r.Owners().Endorsements) != 0 {
 		t.Fatal("a refused endorsement was stored")
 	}
-	if e := f.r.Endorse(as.ID, b.ID, endorsePasskey(t, 1, target, 2)); e != nil {
+	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(8), target)); e != nil {
 		t.Fatal("endorse:", e)
 	}
 	o := f.r.Owners()
-	if len(o.Endorsements) != 1 || o.Endorsements[0].Key != target || o.Endorsements[0].By != passkeyOwner(1) {
+	if len(o.Endorsements) != 1 || o.Endorsements[0].Key != target || o.Endorsements[0].By != agentproto.DeviceKeyOwner(pbPub(key(8))) {
 		t.Fatalf("owners %+v", o)
 	}
-	// The passkey's sign count moved on: the same count is refused now.
-	if e := f.r.Endorse(as.ID, b.ID, endorsePasskey(t, 1, target, 2)); e == nil {
-		t.Error("a stale sign count endorsed")
-	}
-	// Again with a fresh count replaces, never duplicates.
-	if e := f.r.Endorse(as.ID, b.ID, endorsePasskey(t, 1, target, 3)); e != nil {
+	// Again replaces, never duplicates.
+	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(8), target)); e != nil {
 		t.Fatal(e)
 	}
 	if n := len(f.r.Owners().Endorsements); n != 1 {
@@ -262,7 +265,7 @@ func TestPBEndorse(t *testing.T) {
 	}
 	// A stale step-up is refused.
 	f.clock.Advance(5*time.Minute + time.Second)
-	if e := f.r.Endorse(as.ID, b.ID, endorsePasskey(t, 1, target, 4)); e == nil || e.Error() != "device: stale step-up" {
+	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(8), target)); e == nil || e.Error() != "device: stale step-up" {
 		t.Errorf("stale step-up: %v", e)
 	}
 }
@@ -290,10 +293,9 @@ func TestPBEndorseAnyTargetKey(t *testing.T) {
 
 func TestPBEndorseLimitAndRevoked(t *testing.T) {
 	f := setup(t)
-	_, as := enroll(t, f, 1)
-	as = step(t, f, as, 1, 1)
+	_, as := pbKeyDevice(t, f, 1, 8)
 	b, _ := enroll(t, f, 2)
-	if e := f.r.Endorse(as.ID, b.ID, endorsePasskey(t, 1, passkeyOwner(2), 2)); e != nil {
+	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(8), passkeyOwner(2))); e != nil {
 		t.Fatal(e)
 	}
 	_, cs := enroll(t, f, 3)
@@ -301,7 +303,7 @@ func TestPBEndorseLimitAndRevoked(t *testing.T) {
 	if e := f.r.Revoke(cs.ID, b.ID); e != nil {
 		t.Fatal(e)
 	}
-	if e := f.r.Endorse(as.ID, b.ID, endorsePasskey(t, 1, passkeyOwner(2), 3)); e == nil {
+	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(8), passkeyOwner(2))); e == nil {
 		t.Error("a revoked device was endorsed")
 	}
 	// A revoked device's key leaves the owners list, and so does its endorsement.
@@ -321,11 +323,11 @@ func TestPBEndorseCap(t *testing.T) {
 	b, _ := enroll(t, f, 2)
 	var actors []session.Session
 	for seed := byte(10); seed < 10+maxEndorsements+1; seed++ {
-		_, s := enroll(t, f, seed)
-		actors = append(actors, step(t, f, s, seed, 1))
+		_, s := pbKeyDevice(t, f, seed, seed+100)
+		actors = append(actors, s)
 	}
 	for i, s := range actors {
-		e := f.r.Endorse(s.ID, b.ID, endorsePasskey(t, byte(10+i), passkeyOwner(2), 2))
+		e := f.r.Endorse(s.ID, b.ID, endorseKey(t, key(byte(110+i)), passkeyOwner(2)))
 		if i < maxEndorsements && e != nil {
 			t.Fatalf("endorsement %d: %v", i, e)
 		}
@@ -340,13 +342,12 @@ func TestPBStateEndorsementCapOnLoad(t *testing.T) {
 	f, writes := pbFrom(t, nil)
 	b, _ := enroll(t, f, 2)
 	for seed := byte(10); seed < 10+maxEndorsements; seed++ {
-		_, s := enroll(t, f, seed)
-		s = step(t, f, s, seed, 1)
-		if e := f.r.Endorse(s.ID, b.ID, endorsePasskey(t, seed, passkeyOwner(2), 2)); e != nil {
+		_, s := pbKeyDevice(t, f, seed, seed+100)
+		if e := f.r.Endorse(s.ID, b.ID, endorseKey(t, key(seed+100), passkeyOwner(2))); e != nil {
 			t.Fatal(e)
 		}
 	}
-	enroll(t, f, 10+maxEndorsements)
+	pbKeyDevice(t, f, 10+maxEndorsements, 110+maxEndorsements)
 	full := (*writes)[len(*writes)-1]
 	if _, _, _, err := decodeState(full, origin); err != nil {
 		t.Fatal("a full list did not load:", err)
@@ -356,7 +357,8 @@ func TestPBStateEndorsementCapOnLoad(t *testing.T) {
 	for _, d := range m["devices"].([]any) {
 		dm := d.(map[string]any)
 		if list := dm["endorsements"].([]any); len(list) == maxEndorsements {
-			extra := agentproto.Endorsement{Key: passkeyOwner(2), By: passkeyOwner(10 + maxEndorsements), Proof: endorsePasskey(t, 10+maxEndorsements, passkeyOwner(2), 2)}
+			by := key(110 + maxEndorsements)
+			extra := agentproto.Endorsement{Key: passkeyOwner(2), By: agentproto.DeviceKeyOwner(pbPub(by)), Label: "lane-1", Proof: endorseKey(t, by, passkeyOwner(2))}
 			dm["endorsements"] = append(list, extra)
 		}
 	}
@@ -488,21 +490,20 @@ func TestPBEndorsedChain(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	b, bs := enroll(t, f, 2)
-	bs = step(t, f, bs, 2, 1)
+	addKey(t, f, s.ID, 11)
+	b, bs := pbKeyDevice(t, f, 2, 12)
 	c, _ := enroll(t, f, 3)
-	d, ds := enroll(t, f, 4)
-	ds = step(t, f, ds, 4, 1)
+	d, ds := pbKeyDevice(t, f, 4, 14)
 	e5, _ := enroll(t, f, 5)
 	// D (not endorsed) endorses E: no chain to a root.
-	if err := f.r.Endorse(ds.ID, e5.ID, endorsePasskey(t, 4, passkeyOwner(5), 2)); err != nil {
+	if err := f.r.Endorse(ds.ID, e5.ID, endorseKey(t, key(14), passkeyOwner(5))); err != nil {
 		t.Fatal(err)
 	}
 	// Root endorses B, B endorses C.
-	if err := f.r.Endorse(s.ID, b.ID, endorsePasskey(t, 1, passkeyOwner(2), 2)); err != nil {
+	if err := f.r.Endorse(s.ID, b.ID, endorseKey(t, key(11), passkeyOwner(2))); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.r.Endorse(bs.ID, c.ID, endorsePasskey(t, 2, passkeyOwner(3), 2)); err != nil {
+	if err := f.r.Endorse(bs.ID, c.ID, endorseKey(t, key(12), passkeyOwner(3))); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]bool{root.ID: true, b.ID: true, c.ID: true, d.ID: false, e5.ID: false}
@@ -528,7 +529,7 @@ func TestPBEndorsedChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range f.r.Owners().Endorsements {
-		if e.By == passkeyOwner(1) {
+		if e.By == agentproto.DeviceKeyOwner(pbPub(key(11))) {
 			t.Fatal("a revoked device's endorsement is listed")
 		}
 	}
@@ -547,8 +548,9 @@ func TestPBStateV2Strict(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	addKey(t, f, s.ID, 11)
 	b, _ := enroll(t, f, 2)
-	if e := f.r.Endorse(s.ID, b.ID, endorsePasskey(t, 1, passkeyOwner(2), 2)); e != nil {
+	if e := f.r.Endorse(s.ID, b.ID, endorseKey(t, key(11), passkeyOwner(2))); e != nil {
 		t.Fatal(e)
 	}
 	good := (*writes)[len(*writes)-1]
@@ -584,16 +586,18 @@ func TestPBStateV2Strict(t *testing.T) {
 		"unknown endorse field": edit(func(m map[string]any) { end(m)["x"] = 1 }),
 		// Each with a proof that verifies, so only the named check refuses it.
 		"key not the device's": edit(func(m map[string]any) {
-			end(m)["key"], end(m)["proof"] = passkeyOwner(3), endorsePasskey(t, 1, passkeyOwner(3), 9)
+			end(m)["key"], end(m)["proof"] = passkeyOwner(3), endorseKey(t, key(11), passkeyOwner(3))
 		}),
 		"by unknown": edit(func(m map[string]any) {
-			end(m)["by"], end(m)["proof"] = passkeyOwner(3), endorsePasskey(t, 3, passkeyOwner(2), 9)
+			end(m)["by"], end(m)["proof"] = agentproto.DeviceKeyOwner(pbPub(key(13))), endorseKey(t, key(13), passkeyOwner(2))
 		}),
 		"by the device itself": edit(func(m map[string]any) {
 			end(m)["by"], end(m)["proof"] = passkeyOwner(2), endorsePasskey(t, 2, passkeyOwner(2), 9)
 		}),
-		"proof does not verify": edit(func(m map[string]any) { end(m)["proof"] = endorsePasskey(t, 1, passkeyOwner(3), 9) }),
-		"bad key":               edit(func(m map[string]any) { end(m)["key"] = map[string]any{"kind": "passkey", "publicKey": "AA"} }),
+		// PBc: a proof that does not verify is dropped on load, not fatal
+		// (owner_pbc_test.go).
+		"bad key":     edit(func(m map[string]any) { end(m)["key"] = map[string]any{"kind": "passkey", "publicKey": "AA"} }),
+		"label field": edit(func(m map[string]any) { end(m)["label"] = 7 }),
 		"duplicate endorsement": edit(func(m map[string]any) {
 			d := dev(m, true)
 			d["endorsements"] = append(d["endorsements"].([]any), end(m))
@@ -608,8 +612,14 @@ func TestPBStateV2Strict(t *testing.T) {
 			t.Errorf("%s: loaded", name)
 		}
 	}
-	// A proof checked for another origin does not load.
-	if _, _, _, err := decodeState(good, "https://other.invalid:8843"); err == nil {
-		t.Error("endorsements for another origin loaded")
+	// A proof checked for another origin does not verify: PBc drops it.
+	if devices, _, _, dropped, err := decodeStateDropping(good, "https://other.invalid:8843"); err != nil || dropped != 1 {
+		t.Errorf("endorsements for another origin: %d dropped, %v", dropped, err)
+	} else {
+		for _, d := range devices {
+			if len(d.Endorsements) != 0 {
+				t.Error("an endorsement for another origin was kept")
+			}
+		}
 	}
 }

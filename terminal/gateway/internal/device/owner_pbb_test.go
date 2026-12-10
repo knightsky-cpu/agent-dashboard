@@ -3,6 +3,7 @@ package device
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -33,8 +34,10 @@ func TestPBbFirstEnrolmentIsRoot(t *testing.T) {
 	if info(t, f, p.ID).Endorsed {
 		t.Fatal("a paired device is a root")
 	}
-	// The root's Approve endorses B (the UI's chain), as on a migrated hub.
-	if e := f.r.Endorse(as.ID, b.ID, endorsePasskey(t, 1, passkeyOwner(2), 2)); e != nil {
+	// The root's Approve endorses B (the UI's chain), as on a migrated hub;
+	// PBc: with its device key.
+	addKey(t, f, as.ID, 8)
+	if e := f.r.Endorse(as.ID, b.ID, endorseKey(t, key(8), passkeyOwner(2))); e != nil {
 		t.Fatal(e)
 	}
 	if !info(t, f, b.ID).Endorsed {
@@ -101,7 +104,8 @@ func TestPBbRevokedDevicesAreNotAnEmptyRegistry(t *testing.T) {
 }
 
 // F3 (mutant M25): a passkey endorsement proof that also carries a publicKey
-// is refused, and nothing is stored or counted.
+// is refused, and nothing is stored or counted. PBc: every passkey proof is
+// refused now, with or without it (owner_pbc_test.go).
 func TestPBbEndorsePasskeyProofWithPublicKey(t *testing.T) {
 	f := setup(t)
 	_, as := enroll(t, f, 1)
@@ -115,9 +119,8 @@ func TestPBbEndorsePasskeyProofWithPublicKey(t *testing.T) {
 	if n := len(f.r.Owners().Endorsements); n != 0 {
 		t.Fatalf("%d endorsements stored", n)
 	}
-	// The same proof without it is good: the refusal used no sign count.
 	proof.PublicKey = ""
-	if e := f.r.Endorse(as.ID, b.ID, proof); e != nil {
+	if e := f.r.Endorse(as.ID, b.ID, proof); !errors.Is(e, ErrApproveInApp) {
 		t.Fatal("the proof without a publicKey:", e)
 	}
 }
@@ -165,7 +168,7 @@ func TestPBbRefusedPassBurnsChallenge(t *testing.T) {
 		k := key(8)
 		ch := challenge(t, f.r, Binding{SessionID: s.ID}, DeviceKey)
 		p, c := pbPass(t, origin, pbNow(f).Add(time.Hour), ch)
-		sig := sign(k, keyMessage("assert", c))
+		sig := sign(k, unlockMessage(c))
 		if _, e := f.r.DeviceKeyStepUpPass(s.ID, badPass(f, ch), ch, pbPub(k), sig); e == nil {
 			t.Fatal("a pass for another origin stepped up")
 		}

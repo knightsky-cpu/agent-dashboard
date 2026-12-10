@@ -2,16 +2,19 @@ package device
 
 // Phase B (docs/briefs/pb-owner-pass.md, item 4 and the lead's rulings):
 // each device's owner keys, the endorsements stored beside it, the owners
-// list the hub sends its agents, and whether a device is endorsed.
+// list the hub sends its agents, and whether a device is endorsed. PBc
+// (docs/briefs/pbc-purpose-signing.md): only the app's device key approves.
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
 )
+
+// ErrApproveInApp refuses a passkey's endorsement proof: Approve is the Lab
+// Ops app's device key only (PBc), so the page says to approve from the app.
+var ErrApproveInApp = errors.New("device: approve in app")
 
 // maxEndorsements caps the endorsements stored beside one device.
 const maxEndorsements = 16
@@ -41,12 +44,13 @@ func holds(keys []agentproto.OwnerKey, k agentproto.OwnerKey) bool {
 	return false
 }
 
-// Endorse stores the acting device's endorsement of the target (PB item 4).
-// The session needs a fresh step-up. proof must be by one of the acting
-// device's own keys, of the Endorse statement for one of the target's keys
-// (each is tried); a passkey proof is a WebAuthn assertion under the hub's
-// own rules, sign count included. A repeat by the same key for the same key
-// replaces the old one.
+// Endorse stores the acting device's endorsement of the target (PB item 4,
+// PBc). A passkey proof is refused with ErrApproveInApp. Otherwise the
+// session needs a fresh step-up, and proof must be by one of the acting
+// device's own device keys: its version 2 approve signature over the endorse
+// statement for one of the target's keys (each is tried) and the target's
+// current label. A repeat by the same key for the same key replaces the old
+// one.
 func (r *Registry) Endorse(sessionID, target string, proof agentproto.OwnerProof) (err error) {
 	r.with(func(s *registryState) {
 		defer s.report(r, &err)
@@ -56,6 +60,10 @@ func (r *Registry) Endorse(sessionID, target string, proof agentproto.OwnerProof
 		acting, item, e := s.deviceSession(r, sessionID)
 		if e != nil {
 			err = e
+			return
+		}
+		if proof.Kind == agentproto.KindPasskey {
+			err = ErrApproveInApp
 			return
 		}
 		if !fresh(r.config.Now(), item, endorseFresh) {
@@ -68,7 +76,7 @@ func (r *Registry) Endorse(sessionID, target string, proof agentproto.OwnerProof
 			return
 		}
 		var by agentproto.OwnerKey
-		passkey := -1
+		// A passkey proof was refused above, so only a device key can be named.
 		for _, k := range ownerKeys(acting) {
 			if proof.Names(k) {
 				by = k
@@ -78,39 +86,13 @@ func (r *Registry) Endorse(sessionID, target string, proof agentproto.OwnerProof
 			err = errors.New("device: key")
 			return
 		}
-		if by.Kind == agentproto.KindPasskey {
-			for i, c := range acting.Passkeys {
-				if agentproto.PasskeyOwner(c.ID, marshalKey(c.PublicKey)) == by {
-					passkey = i
-				}
-			}
-		}
+		origin := r.config.WebAuthn.Origin
 		for _, key := range ownerKeys(d) {
-			st, e := agentproto.EndorseStatement(r.config.WebAuthn.Origin, key)
-			if e != nil {
+			st, e := agentproto.EndorseStatementV2(origin, key, d.Label)
+			if e != nil || !agentproto.VerifyOwnerProof(agentproto.PurposeApprove, origin, by, proof, st) {
 				continue
 			}
-			if passkey < 0 {
-				if !agentproto.VerifyOwnerProof(r.config.WebAuthn.Origin, by, proof, st) {
-					continue
-				}
-			} else {
-				cd, ok := unb64(proof.ClientDataJSON)
-				ad, ok2 := unb64(proof.AuthenticatorData)
-				sig, ok3 := unb64(proof.Signature)
-				if !ok || !ok2 || !ok3 || proof.PublicKey != "" {
-					continue
-				}
-				c := sha256.Sum256(st)
-				cred := acting.Passkeys[passkey]
-				result, e := r.verifier.VerifyAssertion(c[:], cred, cred.ID, cd, ad, sig)
-				if e != nil {
-					continue
-				}
-				acting.Passkeys[passkey].SignCount = result.SignCount
-				acting.Passkeys[passkey].BackedUp = result.BackedUp
-			}
-			err = d.endorse(agentproto.Endorsement{Key: key, By: by, Proof: proof})
+			err = d.endorse(agentproto.Endorsement{Key: key, By: by, Label: d.Label, Proof: proof})
 			return
 		}
 		err = errors.New("device: signature")
@@ -204,13 +186,3 @@ func (s *registryState) endorsed() map[string]bool {
 	}
 	return out
 }
-
-func unb64(s string) ([]byte, bool) {
-	b, err := b64.Strict().DecodeString(s)
-	if err != nil || s == "" || b64.EncodeToString(b) != s {
-		return nil, false
-	}
-	return b, true
-}
-
-var b64 = base64.RawURLEncoding

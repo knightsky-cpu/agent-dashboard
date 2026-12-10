@@ -10,7 +10,7 @@ import (
 // would otherwise load as false: a demoted root, a kill switch turned off.
 
 // pbbV2 is a good version-2 file: a migrated root (seed 1) that endorsed a
-// device enrolled after it (seed 2).
+// device enrolled after it (seed 2), with its device key (seed 11, PBc).
 func pbbV2(t *testing.T) []byte {
 	t.Helper()
 	f, writes := pbFrom(t, pbV1(t, 1))
@@ -20,8 +20,9 @@ func pbbV2(t *testing.T) []byte {
 	if e != nil {
 		t.Fatal(e)
 	}
+	addKey(t, f, s.ID, 11)
 	b, _ := enroll(t, f, 2)
-	if e := f.r.Endorse(s.ID, b.ID, endorsePasskey(t, 1, passkeyOwner(2), 2)); e != nil {
+	if e := f.r.Endorse(s.ID, b.ID, endorseKey(t, key(11), passkeyOwner(2))); e != nil {
 		t.Fatal(e)
 	}
 	good := (*writes)[len(*writes)-1]

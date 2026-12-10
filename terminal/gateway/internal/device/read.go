@@ -28,6 +28,8 @@ type DeviceInfo struct {
 type RegistryCounts struct {
 	Devices, Revoked, Passkeys, DeviceKeys int
 	Killed                                 bool
+	// DroppedEndorsements: stored endorsements the load dropped (PBc).
+	DroppedEndorsements int
 }
 
 func deviceInfo(d *Device, endorsed map[string]bool) DeviceInfo {
@@ -67,6 +69,7 @@ func (r *Registry) CredentialIDs(id string) (out [][]byte) {
 func (r *Registry) Counts() (out RegistryCounts) {
 	r.with(func(s *registryState) {
 		out.Killed = s.killed
+		out.DroppedEndorsements = s.dropped
 		for _, d := range s.devices {
 			if d.Revoked {
 				out.Revoked++

@@ -1,0 +1,73 @@
+{
+  "about": "PBc shared vectors (docs/briefs/pbc-purpose-signing.md). Every key, label and statement here is invented for tests; nothing is a real reading. Hashes are SHA-256; b64url is unpadded base64url; signatures are DER ECDSA P-256 SHA-256 over the message by signer.",
+  "origin": "https://hub.example.test:8443",
+  "signer": {
+    "key": {
+      "kind": "devicekey",
+      "publicKey": "BCaR4_BO2SPTyWOg_OxxPdTF8g0g8FCrxBY6AxY3Wl0oW3IdYOAWe-Simx0mmNPHQsVMYCYmku9FCtGJsAOQr3g"
+    },
+    "canonicalKey": "{\"kind\":\"devicekey\",\"publicKey\":\"BCaR4_BO2SPTyWOg_OxxPdTF8g0g8FCrxBY6AxY3Wl0oW3IdYOAWe-Simx0mmNPHQsVMYCYmku9FCtGJsAOQr3g\"}",
+    "code": "1CBB-422D"
+  },
+  "unlock": {
+    "purpose": "unlock",
+    "statement": "lab-term-pass-v1\nhttps://hub.example.test:8443\nBDNa9yrjz-D3-Dtc7bqG8UtWXOrSuRJK9OBz_D7ZQkO4EmTUJJcI1eHr_zP2RHZgn6_B49dEMMxU06fe04xYHe0\n1767229200000\nAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "statementHash": "1uatCUgfbpH_C7NsYBy4PpDSVv4flPEBLRc5eWUT6Ho",
+    "message": "lab-term-devicekey-v2\nunlock\nhttps://hub.example.test:8443\n1uatCUgfbpH_C7NsYBy4PpDSVv4flPEBLRc5eWUT6Ho",
+    "messageHashHex": "211d63709cc70678190a475e1fd76fd5020c4c6b059052686347a1f367367442",
+    "signature": "MEQCIA_21D51tMMKkKydiRnQzh2YG668YERtw17dE7s6CR-_AiANxCRtKwojeA50_oolVsY4rLu01NJceC1Ch7KHeG9lMA"
+  },
+  "approve": [
+    {
+      "purpose": "approve",
+      "key": {
+        "kind": "devicekey",
+        "publicKey": "BLjpozwoWEGOfTN1ByVi4y03Y8PugFUN31iUZpuOD3Ni3tDZjT8RbpvQvJFKr3M1ImBAz6YdXD6EnbN_1ooFW5M"
+      },
+      "canonicalKey": "{\"kind\":\"devicekey\",\"publicKey\":\"BLjpozwoWEGOfTN1ByVi4y03Y8PugFUN31iUZpuOD3Ni3tDZjT8RbpvQvJFKr3M1ImBAz6YdXD6EnbN_1ooFW5M\"}",
+      "label": "lane-2 tablet",
+      "code": "23A7-3BF2",
+      "statement": "lab-term-endorse-v2\nhttps://hub.example.test:8443\n{\"kind\":\"devicekey\",\"publicKey\":\"BLjpozwoWEGOfTN1ByVi4y03Y8PugFUN31iUZpuOD3Ni3tDZjT8RbpvQvJFKr3M1ImBAz6YdXD6EnbN_1ooFW5M\"}\nlane-2 tablet",
+      "statementHash": "XxtVPJ-rIP7vArdMd45f2DOs09XeXvIvGPYz-n5REmU",
+      "message": "lab-term-devicekey-v2\napprove\nhttps://hub.example.test:8443\nXxtVPJ-rIP7vArdMd45f2DOs09XeXvIvGPYz-n5REmU",
+      "messageHashHex": "b04f6109dff30539142892a406df10bdb2368a80a18ec60f2edb8d7545e0694f",
+      "signature": "MEYCIQCIKm7epIP0Kuc5OzbUH1ku2fxzmS0-x_tjec3arwXFQQIhAOvhfemPIENxWWcfet4ln59OVPWOh6ce2ZGVR2AMFh9y"
+    },
+    {
+      "purpose": "approve",
+      "key": {
+        "kind": "passkey",
+        "credentialId": "AQIDBAUGBwgJCgsMDQ4PEA",
+        "publicKey": "BKeMsXMAsTt1YdcLfGXSikoh_aHSarhsugehgQDrNG3nqxuXzSxbdb9rgYodwkXxilvkILDw6PS-OM1-UWVTbsY"
+      },
+      "canonicalKey": "{\"kind\":\"passkey\",\"credentialId\":\"AQIDBAUGBwgJCgsMDQ4PEA\",\"publicKey\":\"BKeMsXMAsTt1YdcLfGXSikoh_aHSarhsugehgQDrNG3nqxuXzSxbdb9rgYodwkXxilvkILDw6PS-OM1-UWVTbsY\"}",
+      "label": "test-device_1.b",
+      "code": "BC20-CCD6",
+      "statement": "lab-term-endorse-v2\nhttps://hub.example.test:8443\n{\"kind\":\"passkey\",\"credentialId\":\"AQIDBAUGBwgJCgsMDQ4PEA\",\"publicKey\":\"BKeMsXMAsTt1YdcLfGXSikoh_aHSarhsugehgQDrNG3nqxuXzSxbdb9rgYodwkXxilvkILDw6PS-OM1-UWVTbsY\"}\ntest-device_1.b",
+      "statementHash": "vudFdjbKrvqj6g5ICN2pLDe1XX-KJWYzkX2P8LuPIgk",
+      "message": "lab-term-devicekey-v2\napprove\nhttps://hub.example.test:8443\nvudFdjbKrvqj6g5ICN2pLDe1XX-KJWYzkX2P8LuPIgk",
+      "messageHashHex": "4931de88db8d54dd939bc4223004058286f2062d42076ccc89d753c45e13e235",
+      "signature": "MEYCIQDYP4yj8NnUANn0HCZIKdr7-4ifj6HkrZ9ivq4lrNmvRAIhANddD6e_6Ue8rWIs6Gk4G7RYHfadKrQwVkugbEUV6w4m"
+    }
+  ],
+  "labels": {
+    "valid": [
+      "a",
+      "lane-2 tablet",
+      "test-device_1.b",
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "Z9 ._-"
+    ],
+    "invalid": [
+      "",
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "two\nlines",
+      "carriage\rreturn",
+      "tab\there",
+      "caf\u00e9",
+      "a/b",
+      "a:b",
+      "quote\"d"
+    ]
+  }
+}

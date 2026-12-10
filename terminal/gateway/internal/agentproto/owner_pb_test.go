@@ -32,7 +32,8 @@ func pbKey(t *testing.T) *ecdsa.PrivateKey {
 
 func pbPoint(k *ecdsa.PrivateKey) []byte { return MarshalPublic(&k.PublicKey) }
 
-// pbDeviceProof signs the device-key message over C = SHA-256(statement).
+// pbDeviceProof signs the version 1 assert message over C = SHA-256(statement),
+// which PBc no longer accepts as an owner proof.
 func pbDeviceProof(t *testing.T, k *ecdsa.PrivateKey, origin string, statement []byte) OwnerProof {
 	t.Helper()
 	c := sha256.Sum256(statement)
@@ -130,13 +131,6 @@ func TestPBOwnerKeyCanonical(t *testing.T) {
 	}
 }
 
-func TestPBDeviceKeyMessageBytes(t *testing.T) {
-	c := []byte{0xfb, 0xff, 0x01}
-	if got := string(DeviceKeyMessage(pbOrigin, c)); got != "lab-term-devicekey-v1\nassert\nhttps://hub.example.test:8443\n-_8B" {
-		t.Fatalf("device-key message %q", got)
-	}
-}
-
 func TestPBPassStatementBytesAndParse(t *testing.T) {
 	session := pbKey(t)
 	nonce := make([]byte, 32)
@@ -194,30 +188,13 @@ func TestPBPassCurrentBounds(t *testing.T) {
 	if !p.Current(now) {
 		t.Error("a pass 1 ms ahead is not current")
 	}
-	p.Expires = now.Add(12*time.Hour + 2*time.Minute).UnixMilli()
+	p.Expires = now.Add(time.Hour + 2*time.Minute).UnixMilli()
 	if !p.Current(now) {
-		t.Error("a pass exactly 12 h 2 min ahead is not current")
+		t.Error("a pass exactly 1 h 2 min ahead is not current")
 	}
 	p.Expires++
 	if p.Current(now) {
-		t.Error("a pass past 12 h 2 min ahead is current")
-	}
-}
-
-func TestPBEndorseStatementBytes(t *testing.T) {
-	k := pbKey(t)
-	id := pbCredID()
-	key := PasskeyOwner(id, pbPoint(k))
-	s, err := EndorseStatement(pbOrigin, key)
-	want := "lab-term-endorse-v1\nhttps://hub.example.test:8443\n{\"kind\":\"passkey\",\"credentialId\":\"" + pbB64(id) + "\",\"publicKey\":\"" + pbB64(pbPoint(k)) + "\"}"
-	if err != nil || string(s) != want {
-		t.Fatalf("endorse\n%q\nwant\n%q", s, want)
-	}
-	if _, err := EndorseStatement(pbOrigin, OwnerKey{Kind: "passkey", PublicKey: key.PublicKey}); err == nil {
-		t.Error("an invalid key built an endorse statement")
-	}
-	if _, err := EndorseStatement("https://a b", key); err == nil {
-		t.Error("a bad origin built an endorse statement")
+		t.Error("a pass past 1 h 2 min ahead is current")
 	}
 }
 
@@ -333,48 +310,48 @@ func TestPBDeviceKeyProof(t *testing.T) {
 	k := pbKey(t)
 	key := DeviceKeyOwner(pbPoint(k))
 	st := []byte("lab-term-pass-v1\nanything")
-	proof := pbDeviceProof(t, k, pbOrigin, st)
-	if !VerifyOwnerProof(pbOrigin, key, proof, st) {
+	proof := pbcProof(t, k, "unlock", pbOrigin, st)
+	if !VerifyOwnerProof(PurposeUnlock, pbOrigin, key, proof, st) {
 		t.Fatal("a good device-key proof does not verify")
 	}
-	if VerifyOwnerProof(pbOrigin, key, proof, append(st, 'x')) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, proof, append(st, 'x')) {
 		t.Error("another statement verified")
 	}
-	if VerifyOwnerProof("https://other.example.test", key, proof, st) {
+	if VerifyOwnerProof(PurposeUnlock, "https://other.example.test", key, proof, st) {
 		t.Error("another origin verified")
 	}
-	if VerifyOwnerProof(pbOrigin, DeviceKeyOwner(pbPoint(pbKey(t))), proof, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, DeviceKeyOwner(pbPoint(pbKey(t))), proof, st) {
 		t.Error("the proof verified for another key")
 	}
 	// The proof must name the key, and carry nothing of a passkey.
 	p := proof
 	p.Kind = "passkey"
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a passkey-kind proof verified for a device key")
 	}
 	p = proof
 	p.CredentialID = pbB64(pbCredID())
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a device-key proof with a credential id verified")
 	}
 	p = proof
 	p.ClientDataJSON = pbB64([]byte("{}"))
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a device-key proof with client data verified")
 	}
 	p = proof
 	p.AuthenticatorData = pbB64(make([]byte, 37))
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a device-key proof with authenticator data verified")
 	}
 	p = proof
 	p.PublicKey = pbB64(pbPoint(pbKey(t)))
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a proof naming another key verified")
 	}
 	p = proof
 	p.Signature += "="
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a non-canonical signature verified")
 	}
 	// The register ceremony's message is not an owner proof.
@@ -383,18 +360,18 @@ func TestPBDeviceKeyProof(t *testing.T) {
 	sig, _ := ecdsa.SignASN1(rand.Reader, k, h[:])
 	p = proof
 	p.Signature = pbB64(sig)
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a register signature verified as an owner proof")
 	}
 	// A signature over the statement itself, not over C's message, fails.
 	hs := sha256.Sum256(st)
 	sig, _ = ecdsa.SignASN1(rand.Reader, k, hs[:])
 	p.Signature = pbB64(sig)
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a bare signature verified as an owner proof")
 	}
 	// An invalid key never verifies.
-	if VerifyOwnerProof(pbOrigin, OwnerKey{Kind: "devicekey", PublicKey: key.PublicKey, CredentialID: pbB64(pbCredID())}, proof, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, OwnerKey{Kind: "devicekey", PublicKey: key.PublicKey, CredentialID: pbB64(pbCredID())}, proof, st) {
 		t.Error("an invalid key verified")
 	}
 }
@@ -405,15 +382,15 @@ func TestPBPasskeyProof(t *testing.T) {
 	key := PasskeyOwner(id, pbPoint(k))
 	st := []byte("lab-term-endorse-v1\nanything")
 	proof := pbPasskeyProof(t, k, id, st, pbAssertion{})
-	if !VerifyOwnerProof(pbOrigin, key, proof, st) {
+	if !VerifyOwnerProof(PurposeUnlock, pbOrigin, key, proof, st) {
 		t.Fatal("a good passkey proof does not verify")
 	}
 	// No sign-counter check: any count verifies.
-	if !VerifyOwnerProof(pbOrigin, key, pbPasskeyProof(t, k, id, st, pbAssertion{count: 7}), st) {
+	if !VerifyOwnerProof(PurposeUnlock, pbOrigin, key, pbPasskeyProof(t, k, id, st, pbAssertion{count: 7}), st) {
 		t.Error("a counted assertion was refused")
 	}
 	// The origin and its host as RP ID; an origin without a port too.
-	if !VerifyOwnerProof("https://hub.example.test", key, pbPasskeyProof(t, k, id, st, pbAssertion{origin: "https://hub.example.test"}), st) {
+	if !VerifyOwnerProof(PurposeUnlock, "https://hub.example.test", key, pbPasskeyProof(t, k, id, st, pbAssertion{origin: "https://hub.example.test"}), st) {
 		t.Error("an origin without a port was refused")
 	}
 	cases := map[string]OwnerProof{
@@ -427,31 +404,31 @@ func TestPBPasskeyProof(t *testing.T) {
 		"another key": pbPasskeyProof(t, pbKey(t), id, st, pbAssertion{}),
 	}
 	for name, p := range cases {
-		if VerifyOwnerProof(pbOrigin, key, p, st) {
+		if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 			t.Errorf("%s: verified", name)
 		}
 	}
 	p := proof
 	p.CredentialID = pbB64(pbCredID())
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a proof naming another credential verified")
 	}
 	p = proof
 	p.Kind = "devicekey"
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a devicekey-kind proof verified for a passkey")
 	}
 	p = proof
 	p.PublicKey = key.PublicKey
-	if VerifyOwnerProof(pbOrigin, key, p, st) {
+	if VerifyOwnerProof(PurposeUnlock, pbOrigin, key, p, st) {
 		t.Error("a passkey proof carrying a public key verified")
 	}
 	// The RP ID is the enrolled origin's own host.
-	if !VerifyOwnerProof("https://other.example.test", key, pbPasskeyProof(t, k, id, st, pbAssertion{origin: "https://other.example.test", rpID: "other.example.test"}), st) {
+	if !VerifyOwnerProof(PurposeUnlock, "https://other.example.test", key, pbPasskeyProof(t, k, id, st, pbAssertion{origin: "https://other.example.test", rpID: "other.example.test"}), st) {
 		t.Error("another hub's own host was refused as its RP ID")
 	}
 	// A host the verifier refuses as an RP ID never verifies a passkey.
-	if VerifyOwnerProof("https://127.0.0.1:8443", key, pbPasskeyProof(t, k, id, st, pbAssertion{origin: "https://127.0.0.1:8443", rpID: "127.0.0.1"}), st) {
+	if VerifyOwnerProof(PurposeUnlock, "https://127.0.0.1:8443", key, pbPasskeyProof(t, k, id, st, pbAssertion{origin: "https://127.0.0.1:8443", rpID: "127.0.0.1"}), st) {
 		t.Error("an IP-address origin verified a passkey")
 	}
 }

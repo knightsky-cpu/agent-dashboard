@@ -522,14 +522,17 @@ func assemble(c serveConfig, sh shells.Config, log *audit.Log, stderr io.Writer)
 	commands.Bootstrap = table.NewBootstrap
 	commands.ClearKill = registry.ClearKill
 	commands.Reset = registry.Reset
-	commands.Status = func() string {
-		n := registry.Counts()
-		line := fmt.Sprintf("devices=%d revoked=%d passkeys=%d killed=%t", n.Devices, n.Revoked, n.Passkeys, n.Killed)
-		// DS1: devices.json is behind memory until a save succeeds.
-		if registry.Unsaved() {
-			line += " unsaved=1"
-		}
-		return line
-	}
+	commands.Status = func() string { return statusLine(registry.Counts(), registry.Unsaved()) }
 	return gateway, commands, nil
+}
+
+// statusLine is labterm admin status's reply. dropped_endorsements counts
+// the stored endorsements this run's load of devices.json dropped (PBc).
+func statusLine(n device.RegistryCounts, unsaved bool) string {
+	line := fmt.Sprintf("devices=%d revoked=%d passkeys=%d dropped_endorsements=%d killed=%t", n.Devices, n.Revoked, n.Passkeys, n.DroppedEndorsements, n.Killed)
+	// DS1: devices.json is behind memory until a save succeeds.
+	if unsaved {
+		line += " unsaved=1"
+	}
+	return line
 }

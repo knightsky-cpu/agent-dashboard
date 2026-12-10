@@ -2,7 +2,10 @@ package agentproto
 
 // Phase B (docs/briefs/pb-owner-pass.md): the owner's keys, the owner proofs,
 // and the three statements (pass, endorse, tab). The hub and the agent build
-// and check every one of them here and nowhere else.
+// and check every one of them here and nowhere else. PBc
+// (docs/briefs/pbc-purpose-signing.md) tags each device-key proof with its
+// purpose, adds the label to the endorse statement, and keeps endorsements
+// to the Lab Ops app's device keys.
 
 import (
 	"crypto/ecdsa"
@@ -23,11 +26,17 @@ import (
 )
 
 const (
-	passVersion    = "lab-term-pass-v1"
-	endorseVersion = "lab-term-endorse-v1"
-	tabVersion     = "lab-term-tab-v1"
-	// PassAhead is the furthest a pass may expire after now: 12 h 2 min.
-	PassAhead = 12*time.Hour + 2*time.Minute
+	passVersion      = "lab-term-pass-v1"
+	endorseVersion   = "lab-term-endorse-v2"
+	tabVersion       = "lab-term-tab-v1"
+	deviceKeyVersion = "lab-term-devicekey-v2"
+	// PassAhead is the furthest a pass may expire after now: 1 h 2 min (the
+	// page mints 1-hour passes).
+	PassAhead = time.Hour + 2*time.Minute
+	// The purposes a version 2 device-key message names: a pass (unlock)
+	// or an endorse statement (approve).
+	PurposeUnlock  = "unlock"
+	PurposeApprove = "approve"
 	// TabWindow is the most a tab's time may differ from the agent's clock.
 	TabWindow = 120 * time.Second
 	// The kinds of owner key and owner proof.
@@ -61,10 +70,12 @@ type Tab struct {
 	Signature string `json:"signature"`
 }
 
-// Endorsement: By's proof of the Endorse statement for Key.
+// Endorsement: By's proof of the version 2 endorse statement for Key and
+// Label, the endorsed device's label when it was approved.
 type Endorsement struct {
 	Key   OwnerKey   `json:"key"`
 	By    OwnerKey   `json:"by"`
+	Label string     `json:"label"`
 	Proof OwnerProof `json:"proof"`
 }
 
@@ -149,11 +160,25 @@ func (k OwnerKey) Canonical() ([]byte, error) {
 	return json.Marshal(k)
 }
 
-// DeviceKeyMessage is the Lab Ops app's assert message over challenge c, the
-// exact bytes device.Registry's keyProof checks:
-// lab-term-devicekey-v1\nassert\n<origin>\n<b64url c>.
-func DeviceKeyMessage(origin string, c []byte) []byte {
-	return []byte("lab-term-devicekey-v1\nassert\n" + origin + "\n" + b64.EncodeToString(c))
+// DeviceKeyMessageV2 is the message the Lab Ops app signs for purpose over
+// C, the SHA-256 of the statement it parsed itself:
+// lab-term-devicekey-v2\n<purpose>\n<origin>\n<b64url C>.
+func DeviceKeyMessageV2(purpose, origin string, c []byte) []byte {
+	return []byte(deviceKeyVersion + "\n" + purpose + "\n" + origin + "\n" + b64.EncodeToString(c))
+}
+
+// ValidLabel is the hub's device label rule: 1 to 40 of A-Z, a-z, 0-9,
+// space, '.', '_' and '-'.
+func ValidLabel(label string) bool {
+	if len(label) < 1 || len(label) > 40 {
+		return false
+	}
+	for _, ch := range label {
+		if !(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == ' ' || ch == '.' || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // PassStatement: lab-term-pass-v1\n<origin>\n<b64url session key>\n<expires ms>\n<b64url nonce>.
@@ -199,16 +224,16 @@ func (p Pass) Current(now time.Time) bool {
 	return p.Expires > ms && p.Expires <= now.Add(PassAhead).UnixMilli()
 }
 
-// EndorseStatement: lab-term-endorse-v1\n<origin>\n<canonical key JSON>.
-func EndorseStatement(origin string, key OwnerKey) ([]byte, error) {
-	if !validOrigin(origin) {
-		return nil, errors.New("agentproto: origin")
+// EndorseStatementV2: lab-term-endorse-v2\n<origin>\n<canonical key JSON>\n<label>.
+func EndorseStatementV2(origin string, key OwnerKey, label string) ([]byte, error) {
+	if !validOrigin(origin) || !ValidLabel(label) {
+		return nil, errors.New("agentproto: endorse")
 	}
 	c, err := key.Canonical()
 	if err != nil {
 		return nil, err
 	}
-	return []byte(endorseVersion + "\n" + origin + "\n" + string(c)), nil
+	return []byte(endorseVersion + "\n" + origin + "\n" + string(c) + "\n" + label), nil
 }
 
 // TabStatement: lab-term-tab-v1\n<origin>\n<attach|end>\n<machine>\n<shell>\n<b64url 16-byte nonce>\n<unix ms>.
@@ -248,12 +273,19 @@ func (p OwnerProof) Names(k OwnerKey) bool {
 	return false
 }
 
-// VerifyOwnerProof checks proof as key's proof of statement for origin, over
-// C = SHA-256(statement): a device key's DER signature over DeviceKeyMessage,
-// or a WebAuthn assertion with challenge C under webauthn's rules (type
-// webauthn.get, the origin, the RP ID hash of its host, UP and UV). There is
-// no sign-counter check.
-func VerifyOwnerProof(origin string, key OwnerKey, proof OwnerProof, statement []byte) bool {
+// VerifyOwnerProof checks proof as key's proof, for purpose, of statement
+// for origin, over C = SHA-256(statement). For PurposeUnlock (statement is a
+// pass): a device key's DER signature over DeviceKeyMessageV2("unlock"), or
+// a WebAuthn assertion with challenge C under webauthn's rules (type
+// webauthn.get, the origin, the RP ID hash of its host, UP and UV), with no
+// sign-counter check. For PurposeApprove (statement is an endorse
+// statement): only a device key's DER signature over
+// DeviceKeyMessageV2("approve"); a passkey never approves. Any other purpose
+// verifies nothing.
+func VerifyOwnerProof(purpose, origin string, key OwnerKey, proof OwnerProof, statement []byte) bool {
+	if purpose != PurposeUnlock && purpose != PurposeApprove {
+		return false
+	}
 	pub, err := key.Public()
 	if err != nil || !validOrigin(origin) || !proof.Names(key) {
 		return false
@@ -267,10 +299,10 @@ func VerifyOwnerProof(origin string, key OwnerKey, proof OwnerProof, statement [
 		if proof.CredentialID != "" || proof.ClientDataJSON != "" || proof.AuthenticatorData != "" {
 			return false
 		}
-		h := sha256.Sum256(DeviceKeyMessage(origin, c[:]))
+		h := sha256.Sum256(DeviceKeyMessageV2(purpose, origin, c[:]))
 		return ecdsa.VerifyASN1(pub, h[:], sig)
 	}
-	if proof.PublicKey != "" {
+	if purpose != PurposeUnlock || proof.PublicKey != "" {
 		return false
 	}
 	id, _ := unb64(key.CredentialID)

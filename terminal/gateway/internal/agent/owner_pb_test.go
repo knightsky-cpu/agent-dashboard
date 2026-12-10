@@ -33,11 +33,12 @@ func ownerOf(k *ecdsa.PrivateKey) agentproto.OwnerKey {
 	return agentproto.DeviceKeyOwner(agentproto.MarshalPublic(&k.PublicKey))
 }
 
-// deviceProof is k's owner proof of statement for origin.
-func deviceProof(t *testing.T, k *ecdsa.PrivateKey, origin string, statement []byte) agentproto.OwnerProof {
+// deviceProof is k's owner proof of statement for origin, for purpose
+// (PBc: the version 2 device-key message).
+func deviceProof(t *testing.T, k *ecdsa.PrivateKey, purpose, origin string, statement []byte) agentproto.OwnerProof {
 	t.Helper()
 	c := sha256.Sum256(statement)
-	h := sha256.Sum256(agentproto.DeviceKeyMessage(origin, c[:]))
+	h := sha256.Sum256(agentproto.DeviceKeyMessageV2(purpose, origin, c[:]))
 	sig, err := ecdsa.SignASN1(rand.Reader, k, h[:])
 	if err != nil {
 		t.Fatal(err)
@@ -62,13 +63,14 @@ func passkeyProof(t *testing.T, k *ecdsa.PrivateKey, id []byte, origin, rpID str
 	return agentproto.OwnerProof{Kind: "passkey", CredentialID: b64(id), ClientDataJSON: b64(cd), AuthenticatorData: b64(ad), Signature: b64(sig)}
 }
 
+// endorse is by's version 2 approve endorsement of key, labelled "lane-2".
 func endorse(t *testing.T, by *ecdsa.PrivateKey, origin string, key agentproto.OwnerKey) agentproto.Endorsement {
 	t.Helper()
-	st, err := agentproto.EndorseStatement(origin, key)
+	st, err := agentproto.EndorseStatementV2(origin, key, "lane-2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return agentproto.Endorsement{Key: key, By: ownerOf(by), Proof: deviceProof(t, by, origin, st)}
+	return agentproto.Endorsement{Key: key, By: ownerOf(by), Label: "lane-2", Proof: deviceProof(t, by, "approve", origin, st)}
 }
 
 // grant is what the page sends for one tab: a pass by owner, a session key's tab.
@@ -95,7 +97,7 @@ func (g grant) apply(t *testing.T, f agentproto.Frame) agentproto.Frame {
 	}
 	now := time.Now()
 	if g.expires.IsZero() {
-		g.expires = now.Add(12 * time.Hour)
+		g.expires = now.Add(time.Hour)
 	}
 	if g.ts.IsZero() {
 		g.ts = now
@@ -116,7 +118,7 @@ func (g grant) apply(t *testing.T, f agentproto.Frame) agentproto.Frame {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof := deviceProof(t, g.owner, g.origin, []byte(pass))
+	proof := deviceProof(t, g.owner, "unlock", g.origin, []byte(pass))
 	st, err := agentproto.TabStatement(g.origin, g.purpose, g.machine, g.shell, g.nonce, g.ts.UnixMilli())
 	if err != nil {
 		t.Fatal(err)
@@ -328,22 +330,6 @@ func TestPBEndorsementsOnlyFromPinnedKeys(t *testing.T) {
 		endorse(t, o2, ownerOrigin, ownerOf(o3)), endorse(t, o1, ownerOrigin, ownerOf(o2))))
 	if keys, _ := pinnedFile(t, dir); !sameKeys(keys, []agentproto.OwnerKey{ownerOf(o1), ownerOf(o2), ownerOf(o3)}) {
 		t.Fatalf("endorsed chain not added: %v", keys)
-	}
-}
-
-func TestPBPasskeyEndorsement(t *testing.T) {
-	a, dir, _ := ownerAgent(t)
-	o1, p := newKey(t), newKey(t)
-	id := make([]byte, 20)
-	rand.Read(id)
-	pk := agentproto.PasskeyOwner(id, agentproto.MarshalPublic(&p.PublicKey))
-	a.ownersBegin()
-	a.ownersFrame(owners([]agentproto.OwnerKey{pk}))
-	st, _ := agentproto.EndorseStatement(ownerOrigin, ownerOf(o1))
-	e := agentproto.Endorsement{Key: ownerOf(o1), By: pk, Proof: passkeyProof(t, p, id, ownerOrigin, "hub.example.test", st)}
-	a.ownersFrame(owners([]agentproto.OwnerKey{pk, ownerOf(o1)}, e))
-	if keys, _ := pinnedFile(t, dir); len(keys) != 2 {
-		t.Fatalf("a passkey's endorsement was refused: %v", keys)
 	}
 }
 
@@ -567,7 +553,7 @@ func TestPBAuthorize(t *testing.T) {
 		rand.Read(hubNonce)
 		other := "https://other.example.test:8443"
 		pass, _ := agentproto.PassStatement(other, agentproto.MarshalPublic(&session.PublicKey), now.Add(time.Hour).UnixMilli(), hubNonce)
-		proof := deviceProof(t, owner, ownerOrigin, []byte(pass))
+		proof := deviceProof(t, owner, "unlock", ownerOrigin, []byte(pass))
 		nonce := make([]byte, 16)
 		rand.Read(nonce)
 		st, _ := agentproto.TabStatement(other, "attach", "alpha", "lab-term-1", nonce, now.UnixMilli())
@@ -577,18 +563,18 @@ func TestPBAuthorize(t *testing.T) {
 			t.Error("a pass naming another origin was accepted")
 		}
 	}
-	// The expiry is in the future, and at most 12 h 2 min ahead.
+	// The expiry is in the future, and at most 1 h 2 min ahead (PBc).
 	if ok(grant{expires: now}, attach, "attach", "lab-term-1") {
 		t.Error("a pass expiring now was accepted")
 	}
 	if !ok(grant{expires: now.Add(time.Millisecond)}, attach, "attach", "lab-term-1") {
 		t.Error("a pass 1 ms ahead was refused")
 	}
-	if !ok(grant{expires: now.Add(12*time.Hour + 2*time.Minute)}, attach, "attach", "lab-term-1") {
-		t.Error("a pass 12 h 2 min ahead was refused")
+	if !ok(grant{expires: now.Add(time.Hour + 2*time.Minute)}, attach, "attach", "lab-term-1") {
+		t.Error("a pass 1 h 2 min ahead was refused")
 	}
-	if ok(grant{expires: now.Add(12*time.Hour + 2*time.Minute + time.Millisecond)}, attach, "attach", "lab-term-1") {
-		t.Error("a pass past 12 h 2 min was accepted")
+	if ok(grant{expires: now.Add(time.Hour + 2*time.Minute + time.Millisecond)}, attach, "attach", "lab-term-1") {
+		t.Error("a pass past 1 h 2 min was accepted")
 	}
 	// The tab's purpose, machine and shell are the frame's.
 	if ok(grant{purpose: "end"}, attach, "attach", "lab-term-1") {

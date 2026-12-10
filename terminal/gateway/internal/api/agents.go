@@ -515,7 +515,7 @@ func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, mac
 		return
 	}
 	// Input is activity; once the session is over, nothing reaches the agent (R133-1).
-	s.Touch = func() bool { return a.config.Sessions.Touch(sessionID) }
+	s.Touch = func() bool { return a.touch(sessionID) }
 	defer s.Close()
 	a.config.Bridge.Handler(sessionID, s).ServeHTTP(w, r)
 }

@@ -85,7 +85,8 @@ func (r *Registry) SignInWithKeyFrom(source string, ch, pub, sig []byte) (Device
 }
 
 // SignInWithKeyPassFrom is SignInWithKeyFrom with an optional pass (PB item
-// 1): with one, the proof is over SHA-256(pass), whose nonce is ch.
+// 1): with one, the proof is the version 2 unlock message over SHA-256(pass)
+// (PBc), whose nonce is ch.
 func (r *Registry) SignInWithKeyPassFrom(source, pass string, ch, pub, sig []byte) (device Device, next session.Session, err error) {
 	did := ""
 	defer func() { r.recordStepFrom(source, next.ID, did, err) }()
@@ -103,7 +104,7 @@ func (r *Registry) SignInWithKeyPassFrom(source, pass string, ch, pub, sig []byt
 			err = e
 			return
 		}
-		k, e := r.keyProof("assert", signed, pub, sig)
+		k, e := r.unlockKeyProof(pass, signed, pub, sig)
 		if e != nil {
 			err = e
 			return
@@ -242,7 +243,7 @@ func (s *registryState) openStepped(r *Registry, d *Device) (session.Session, er
 // passChallenge is the challenge an unlock's proof covers (PB item 1):
 // without a pass, the issued challenge ch itself, as before; with one,
 // C = SHA-256(pass). The pass must be for this hub's origin, expire in the
-// future and at most 12 h 2 min ahead (hub clock), carry a valid P-256
+// future and at most 1 h 2 min ahead (hub clock, PBc), carry a valid P-256
 // session key, and name ch, the challenge taken for this ceremony, as its
 // nonce. Callers take ch first, so a refused pass still uses it up.
 func (r *Registry) passChallenge(pass string, ch []byte) ([]byte, error) {

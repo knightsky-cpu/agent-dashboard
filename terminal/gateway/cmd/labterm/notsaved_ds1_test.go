@@ -75,7 +75,7 @@ func TestDS1AssembledNotSaved(t *testing.T) {
 		defer cancel()
 		_ = gateway.Close(ctx)
 	}()
-	const clean = "devices=0 revoked=0 passkeys=0 killed=false"
+	const clean = "devices=0 revoked=0 passkeys=0 dropped_endorsements=0 killed=false"
 	if got := commands.Status(); got != clean {
 		t.Fatal(got)
 	}
@@ -86,7 +86,7 @@ func TestDS1AssembledNotSaved(t *testing.T) {
 	if err := commands.Kill(); !errors.Is(err, device.ErrNotSaved) {
 		t.Fatalf("kill on a read-only folder: %v", err)
 	}
-	if got := commands.Status(); got != "devices=0 revoked=0 passkeys=0 killed=true unsaved=1" {
+	if got := commands.Status(); got != "devices=0 revoked=0 passkeys=0 dropped_endorsements=0 killed=true unsaved=1" {
 		t.Fatal(got)
 	}
 	if err := commands.ClearKill(); err != nil {

@@ -56,7 +56,7 @@ func TestH5AssembledGatewayAuditsGateRefusals(t *testing.T) {
 		t.Fatalf("audit %q: %v", out.String(), err)
 	}
 	// The admin commands are wired to the same registry and table.
-	if got := commands.Status(); got != "devices=0 revoked=0 passkeys=0 killed=false" {
+	if got := commands.Status(); got != "devices=0 revoked=0 passkeys=0 dropped_endorsements=0 killed=false" {
 		t.Fatal(got)
 	}
 	if code, err := commands.Bootstrap(); err != nil || code == "" {

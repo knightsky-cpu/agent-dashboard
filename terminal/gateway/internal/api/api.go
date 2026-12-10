@@ -162,6 +162,11 @@ func registryError(w http.ResponseWriter, err error) {
 		refuse(w, 500, "not_saved")
 		return
 	}
+	// PBc: a passkey cannot approve; the page says to approve from the app.
+	if errors.Is(err, device.ErrApproveInApp) {
+		refuse(w, 403, "approve_in_app")
+		return
+	}
 	switch err.Error() {
 	case "device: killed":
 		refuse(w, 503, "killed")
@@ -230,7 +235,7 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 	var item session.Session
 	if !public && !byGrant && !byAgent {
 		id, _ := gate.SessionCookie(r)
-		if !a.config.Sessions.Touch(id) {
+		if !a.touch(id) {
 			refuse(w, 401, "unauthorized")
 			return
 		}
@@ -725,7 +730,7 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Sessio
 	// must still be exactly the one bound (FT2c, review 201 F4).
 	terminal.check = func() bool { return a.config.Shells.Verify(r.Context(), bound) }
 	// Client input is activity: it keeps the session's idle deadline fresh.
-	terminal.touch = func() bool { return a.config.Sessions.Touch(item.ID) }
+	terminal.touch = func() bool { return a.touch(item.ID) }
 	defer terminal.Close()
 	a.config.Bridge.Handler(item.ID, terminal).ServeHTTP(w, r)
 }
