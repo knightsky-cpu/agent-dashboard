@@ -319,6 +319,35 @@ function claudeCards(state, now) {
         || (r.read_at === group.r.read_at && r.attempt_at > group.r.attempt_at)) group.r = r;
     } else groups.set(key, { r, order, machines: [name], identified, account: a });
   }
+  // A shared future reset can link the desktop app to one command fingerprint.
+  // Append labels only after grouping: app meters never select a card's reading or identity.
+  const st = isObj(state) ? state : {};
+  const sources = (Array.isArray(st.machines) ? st.machines : []).filter(isObj).map(m => ({
+    id: m.id, name: str(m.name) || m.id,
+    readings: isObj(st.claudeAccounts) && Object.prototype.hasOwnProperty.call(st.claudeAccounts, m.id)
+      ? st.claudeAccounts[m.id] : null,
+  }));
+  for (const app of sources) {
+    const statusline = app.readings?.statusline;
+    if (statusline?.source !== 'statusline' || !Array.isArray(statusline.meters)) continue;
+    const matches = new Set();
+    for (const meter of statusline.meters) {
+      if (!isObj(meter) || !['7d', '5h'].includes(meter.window)
+        || num(meter.resets_at) === null || !(meter.resets_at * 1000 > now)) continue;
+      for (const peer of sources) {
+        const command = peer.readings?.command, account = command?.account;
+        if (peer.id === app.id || command?.source !== 'command' || account?.state !== 'signed_in'
+          || !account.fingerprint || !Array.isArray(command.meters)) continue;
+        if (command.meters.some(m => isObj(m) && m.window === meter.window
+          && num(m.resets_at) !== null && m.resets_at * 1000 > now
+          && Math.abs(m.resets_at - meter.resets_at) <= 1)) matches.add(account.fingerprint);
+      }
+    }
+    if (matches.size !== 1) continue;
+    const [fingerprint] = matches;
+    if (fingerprint === app.readings?.command?.account?.fingerprint) continue;
+    groups.get(`fingerprint:${fingerprint}`)?.machines.push(`${app.name} (app)`);
+  }
   return [...groups.values()].map(g => {
     const r = g.r, asOf = r.read_at === null ? null : r.read_at * 1000;
     const asOfText = asOf === null ? '' : `as of ${ago(asOf, now)}`;
