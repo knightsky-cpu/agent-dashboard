@@ -626,3 +626,22 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 ## Test flake: account command lifecycle on macOS under load (`tests/test_account_info.py`, pre-existing on main)
 
 `CommandLifecycleTests.test_group_timeout_cap_and_shutdown_kill_helpers_and_exclude_them` sets `PATH` to an empty temp folder, then on macOS calls `ps` by name when the helper has not stopped at the first check. Alone it passes; under load (the Python and JS suites in parallel) both subtests error with `FileNotFoundError: 'ps'`. Call `/bin/ps` by absolute path, or wait without `ps`.
+
+## Terminal owner pass, Phase B: PB-go, PB-web and PBb (`terminal/gateway/`, `terminal/web/`; agy review 231 FAIL on two defects, fixed in PBb; re-review 233 PASS on 4bef9fb)
+
+1. F6 (minor, review 231): the honest hub has no size cap on the `owners` frame. With 16 passkey endorsements and long credential IDs the frame passes 64 KiB, and every agent then disconnects in a loop (the probe measured 91,582 bytes). Cap it on the hub, for example by limiting credential ID size or the endorsements sent.
+2. F8 (minor): `labterm-agent repin` on an open connection does not stop `authorize` until an `owners` frame arrives or the agent reconnects.
+3. F9 (minor): `ownersFrame` decides whether to save by comparing 32-bit fingerprints. Compare the canonical key sets exactly.
+4. F11 (nit): a stale step-up during Approve costs three Touch ID prompts, and closing the Devices panel during Approve reopens it (`gen === this.panelGen` is missing in `app.mjs`).
+5. F12 (accepted limit): both the pass and an endorsement are signed by the same `assert` ceremony over an opaque hash. A malicious hub-served page could therefore get an unlock tap to sign an endorsement. This is beyond the brief's "while unlocked with the page open" limit and worth a ceremony split in the native app.
+6. Missing: an audit event for endorsements (needs `internal/audit`, outside the lane).
+7. Agent nonce cache is in memory: after an agent restart, a captured tab can be replayed once within 120 s.
+8. PBb note: `devices.json` does not yet refuse `null` inside nested passkey fields (signCount, backupEligible, backedUp) or inside an endorsement. A null credential ID or public key is already refused by the key checks, but a null signCount still loads as 0.
+9. PBb note: the hub upgrades and then closes with 4403, so a refused tab briefly reads "Connected". A tab opened with an `onConnected` callback (BT1, a new shell plus a command) runs that callback once before the close arrives; its input never reaches the agent.
+10. F1 (test gap, review 233): no test omits `killed` or `usedIds` on its own from a v2 `devices.json`; M13 and M14 (`absent` weakened to `isNull`) survive.
+11. F2 (test gap): removing `"passkeys"` from `deviceFields` (M20) survives, because every test device with passkeys is also endorsed. No test omits `revoked`, `created`, `issuerId`, `passkeys` or `deviceKeys` on its own (M24).
+12. F3 (test gap): in `wsterm.Bridge.Refuse`, dropping the request accounting (M04b) survives. The test checks only an upper bound, not that Shutdown waits for an in-flight refusal.
+13. F4 (test gap): `Refuse` with compression enabled (M05) survives; no test offers `permessage-deflate`.
+14. F5 (test gap): a case-insensitive Origin match (M37) survives; there is no case-mismatch or wrong-port Origin test.
+15. F6 (minor, pre-existing): `devices.json` version 1 accepts `"devices": null` and missing `killed` and `usedIds`. Item 8 covers the nested passkey nulls.
+16. Design follow-up (owner, 2026-12-10): rethink the hub-served page and single-unlock ceremony; see item 5 and the owner's decision.
