@@ -172,7 +172,7 @@ Files: `skill/assets/ops/js/spectrum.js` and tests under `tests/js/`.
   - Reduced motion: none.
 - **Tests:** the glow never changes any sampled height. It is absent on stale channels and under reduced motion, and its position advances with time.
 
-### SP4d revised (owner, 2026-12-10; replaces "brightness only" and the stale exception above)
+### SP4d revised (owner, 2026-12-10; replaces "brightness only" above)
 
 The owner's words: "stale and idle are the same, the machines are being pulled so technically there is activity but thats why i want a very subtle wave of time traveling down the spectral graph … with a soft and subtle glow traveling that manipulates the line slightly and the floor of activity is distinguishable from it … i want the graph alive all the time, idle should show a gentle flow while activity is distinguishable from a machine with no calls."
 
@@ -180,12 +180,15 @@ The owner's words: "stale and idle are the same, the machines are being pulled s
   - Its height above the quiet floor is at most `LIVE_IDLE_AMPLITUDE = 0.025` of the draw height.
   - It adds to the activity curve: an idle channel sways gently, and an active one shows its crests riding on the same flow.
 - **Activity is always distinguishable.** A single Run Log event's crest (with `LIVE_WAVE_FLOOR = 4`, about 0.31) must stay at least 8 times the idle amplitude. Test this.
-- **No separate stale look in the live view.** Stale channels draw exactly like idle ones: full opacity, the idle wave, and no "no data since" text in the live view. Remove SP4c's stale cut-off. Events a stale machine did send still show. The 60-minute view keeps its stale marking.
+- **Connected versus not connected (owner: "how ever if a machine is off and not connected it shows dimmed and no activity").**
+  - A channel whose machine the hub is reaching (not stale) always shows the idle wave. A connected machine with no calls looks gently alive, never dimmed.
+  - A machine that is off or not connected (stale) shows exactly as SP4c draws it today: dimmed, with no idle wave and no activity after its `staleSince`.
 - **Reduced motion:** the idle wave is drawn still, with no travel. Activity is unchanged.
 - **Tests:**
   - idle amplitude cap and the 8× margin;
   - the wave advances with time and is identical for equal times;
-  - a stale channel is drawn like an idle one;
+  - a connected channel with no calls has the idle wave at full opacity;
+  - a stale (not connected) channel is dimmed, with no idle wave and no activity after `staleSince`;
   - the activity crest sits on top of the idle wave;
   - reduced motion draws it still;
   - the 60-minute view keeps its stale marking.
