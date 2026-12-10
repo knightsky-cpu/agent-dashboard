@@ -241,6 +241,251 @@ class HubRouteTests(unittest.TestCase):
         self.assertNotIn("machine_id", store.snapshot(100.0, 3)["hosts"]["alpha"])
         self.assertNotIn("ssh", handler.wfile.getvalue().decode())
 
+    def rollup_row(self, store, host="alpha", res=60, bucket=0, busy=1.5, events=2):
+        store.db.execute("""INSERT INTO rollups
+            (host_id,res,bucket,cpu_pct,mem_pct,load1,n,busy,events)
+            VALUES (?, ?, ?, 99, 88, 7, 2, ?, ?)""", (host, res, bucket, busy, events))
+
+    def rollup_request(self, query="since=0&res=60", now=180, **kwargs):
+        handler = self.handler("/rollups?" + query, **kwargs)
+        with mock.patch.object(live.time, "time", return_value=now):
+            handler.do_GET()
+        return handler
+
+    def test_rollups_shape_since_closed_buckets_and_privacy(self):
+        store = self.hub()
+        # The source includes fields that must never be copied into this response.
+        self.ingest(store, kind="host.sample", data={"procs": [
+            {"tool": "codex", "label": "private-fixture", "act": "busy"}]})
+        store.record_error("beta", "timeout", 100)
+        store.rollup(120)
+        with store.db:
+            self.rollup_row(store, bucket=0)
+            self.rollup_row(store, bucket=120, busy=0, events=0)
+            self.rollup_row(store, bucket=180)
+            self.rollup_row(store, bucket=240)
+            self.rollup_row(store, host="beta", bucket=60, busy=None, events=3)
+            self.rollup_row(store, res=900)
+        handler = self.rollup_request("since=60&res=60")
+        self.assert_status(handler, 200)
+        self.assertEqual(json.loads(handler.wfile.getvalue()), {
+            "res": 60, "now": 180, "hosts": {
+                "alpha": {"machine": "lane-1", "buckets": [[60, 1, 0], [120, 0, 0]]},
+                "beta": {"machine": None, "buckets": [[60, None, 3]]}}})
+        for header in (("Content-Type", "application/json"), ("Cache-Control", "no-store"),
+                       ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"),
+                       ("Content-Length", str(len(handler.wfile.getvalue())))):
+            self.assertIn(mock.call(*header), handler.send_header.call_args_list)
+
+    def test_rollups_caps_are_per_host_resolution_and_oldest_first(self):
+        store = self.hub()
+        for host in ("alpha", "beta"):
+            store.record_error(host, "timeout", 0)
+        with store.db:
+            for res in (60, 900):
+                for host in ("alpha", "beta"):
+                    for index in reversed(range(675)):
+                        self.rollup_row(store, host=host, res=res, bucket=index * res, events=index)
+        for res, cap in ((60, 360), (900, 672)):
+            with self.subTest(res=res):
+                handler = self.rollup_request("since=0&res=" + str(res), now=900000)
+                self.assert_status(handler, 200)
+                result = json.loads(handler.wfile.getvalue())
+                self.assertEqual(set(result["hosts"]), {"alpha", "beta"})
+                for host in result["hosts"].values():
+                    self.assertEqual(len(host["buckets"]), cap)
+                    self.assertEqual(host["buckets"], [[i * res, 1.5, i] for i in range(cap)])
+
+    def test_rollups_closed_boundary_applies_to_both_resolutions(self):
+        store = self.hub()
+        store.record_error("alpha", "timeout", 0)
+        with store.db:
+            for res in (60, 900):
+                self.rollup_row(store, res=res, bucket=res)
+                self.rollup_row(store, res=res, bucket=2 * res)
+        for res in (60, 900):
+            for now, buckets in ((2 * res - .001, []), (2 * res, [[res, 1.5, 2]]),
+                                 (2 * res + .5, [[res, 1.5, 2]])):
+                with self.subTest(res=res, now=now):
+                    handler = self.rollup_request("since=" + str(res) + "&res=" + str(res), now=now)
+                    self.assert_status(handler, 200)
+                    hosts = json.loads(handler.wfile.getvalue())["hosts"]
+                    self.assertEqual(hosts.get("alpha", {}).get("buckets", []), buckets)
+
+    def test_rollups_omit_legacy_rows_and_empty_hosts_without_defaulting(self):
+        store = self.hub()
+        store.record_error("alpha", "timeout", 0)
+        store.record_error("beta", "timeout", 0)
+        with store.db:
+            for res in (60, 900):
+                self.rollup_row(store, res=res, busy=None, events=None)
+                self.rollup_row(store, host="beta", res=res, busy=2, events=None)
+                self.rollup_row(store, res=res, bucket=res, busy=None, events=4)
+        for res in (60, 900):
+            handler = self.rollup_request("since=0&res=" + str(res), now=1800)
+            self.assert_status(handler, 200)
+            self.assertEqual(json.loads(handler.wfile.getvalue())["hosts"], {
+                "alpha": {"machine": "lane-1", "buckets": [[res, None, 4]]}})
+
+    def test_rollups_parameter_refusal_has_no_detail(self):
+        self.hub()
+        bad = ("", "since=0", "res=60", "since=&res=60", "since=0&res=",
+               "since=0&res=1", "since=0&res=59", "since=0&res=61", "since=0&res=899",
+               "since=0&res=901", "since=0&res=0", "since=0&res=-60",
+               "since=0&res=120", "since=0&res=300", "since=0&res=3600",
+               "since=-1&res=60", "since=0&since=60&res=60", "since=0&res=60&res=900",
+               "since=0&res=60&limit=1", "since=0&res=60&extra", "since=0&res=60&=x",
+               "since=0&res=60&k=invented-key", "since=0&res=60&" + "x=1&" * 100)
+        bad += tuple("since=" + quote(value, safe="") + "&res=60"
+                     for value in ("bad", "1.5", "nan", "inf", "+1", " 1", "1 ", "1\n",
+                                   "1_0", "\u0661", "1" * 20, "0 OR 1=1"))
+        bad += tuple("since=0&res=" + quote(value, safe="")
+                     for value in ("60.0", "+60", " 60", "60\n", "\u0666\u0660", "1" * 20))
+        for query in bad:
+            with self.subTest(query=query):
+                handler = self.rollup_request(query)
+                self.assert_status(handler, 400)
+                self.assertEqual(handler.wfile.getvalue(), b"")
+
+    def test_rollups_require_canonical_since_and_resolution_with_key_on_and_off(self):
+        self.hub()
+        bad = ("since=-0&res=60", "since=00&res=60", "since=01&res=60",
+               "since=000180&res=60", "since=0&res=060", "since=0&res=00900")
+        for key in ("invented-key", None):
+            with mock.patch.dict(live.STATE, {"key": key}):
+                for query in bad:
+                    with self.subTest(key_enabled=key is not None, query=query):
+                        handler = self.rollup_request(query, key=key is not None)
+                        self.assert_status(handler, 400)
+                        self.assertEqual(handler.wfile.getvalue(), b"")
+                for query in ("since=0&res=60", "since=1&res=900", "since=180&res=60"):
+                    with self.subTest(key_enabled=key is not None, query=query):
+                        self.assert_status(self.rollup_request(query, key=key is not None), 200)
+
+    def test_rollups_refuse_blank_extra_and_duplicate_parameters_with_key_on_and_off(self):
+        self.hub()
+        bad = ("since=0&res=60&extra=", "since=0&res=60&since=", "since=0&res=60&res=",
+               "since=&since=0&res=60", "since=0&res=&res=60")
+        for key in ("invented-key", None):
+            with mock.patch.dict(live.STATE, {"key": key}):
+                for query in bad:
+                    with self.subTest(key_enabled=key is not None, query=query):
+                        handler = self.rollup_request(query, key=key is not None)
+                        self.assert_status(handler, 400)
+                        self.assertEqual(handler.wfile.getvalue(), b"")
+
+    def test_rollups_future_since_returns_empty_without_sqlite_overflow(self):
+        store = self.hub()
+        store.record_error("alpha", "timeout", 0)
+        with store.db:
+            for res in (60, 900):
+                self.rollup_row(store, res=res)
+                self.rollup_row(store, res=res, bucket=2 * res)
+        for res in (60, 900):
+            for since in (2 * res, 2 * res + 1, 2 ** 63, 9999999999999999999):
+                with self.subTest(res=res, since=since):
+                    queries = []
+                    store.db.set_trace_callback(queries.append)
+                    try:
+                        handler = self.rollup_request("since=" + str(since) + "&res=" + str(res),
+                                                      now=2 * res + .5)
+                    finally:
+                        store.db.set_trace_callback(None)
+                    self.assert_status(handler, 200)
+                    self.assertEqual(json.loads(handler.wfile.getvalue()),
+                                     {"res": res, "now": 2 * res + .5, "hosts": {}})
+                    self.assertEqual(queries, [], "future cursors must not issue SQL")
+
+    def test_rollups_validate_queries_with_key_protection_disabled(self):
+        self.hub()
+        with mock.patch.dict(live.STATE, {"key": None}):
+            handler = self.rollup_request(key=False)
+            self.assert_status(handler, 200)
+            for query in ("since=0&res=60&extra=1", "since=0&res=60&since=1",
+                          "since=0&res=60&res=900", "since=0&&res=60", "since=0&res=60&"):
+                with self.subTest(query=query):
+                    handler = self.rollup_request(query, key=False)
+                    self.assert_status(handler, 400)
+
+    def test_rollups_database_work_is_bounded_even_with_long_legacy_history(self):
+        store = self.hub()
+        store.record_error("alpha", "timeout", 0)
+        with store.db:
+            for res in (60, 900):
+                for index in range(10000):
+                    self.rollup_row(store, res=res, bucket=index * res,
+                                    busy=None if index < 5000 else 2,
+                                    events=None if index < 5000 else 1)
+        for res, cap in ((60, 360), (900, 672)):
+            with self.subTest(res=res):
+                steps = []
+                def budget():
+                    steps.append(1)
+                    return len(steps) > 250
+                store.db.set_progress_handler(budget, 100)
+                try:
+                    handler = self.rollup_request("since=0&res=" + str(res), now=10000000)
+                finally:
+                    store.db.set_progress_handler(None, 0)
+                self.assert_status(handler, 200)
+                buckets = json.loads(handler.wfile.getvalue())["hosts"]["alpha"]["buckets"]
+                self.assertEqual(len(buckets), cap)
+                self.assertEqual(buckets[0], [5000 * res, 2, 1])
+
+    def test_rollups_obey_host_and_key_checks_before_reading(self):
+        store = self.hub()
+        for query in ("since=0&res=60", "since=bad&res=120", ""):
+            for kwargs in ({"key": False}, {"key": False, "headers": {"Host": "beta"}},
+                           {"host": "beta"}, {"host": ""}, {"host": "alpha.evil"}):
+                with self.subTest(query=query, kwargs=kwargs):
+                    with mock.patch.object(store, "activity_rollups", wraps=store.activity_rollups) as read:
+                        with mock.patch.object(live, "parse_qs", wraps=live.parse_qs) as parse:
+                            handler = self.rollup_request(query, **kwargs)
+                    self.assert_status(handler, 404)
+                    self.assertEqual(handler.wfile.getvalue(), b"")
+                    read.assert_not_called()
+                    parse.assert_not_called()
+            with self.subTest(query=query, wrong_key=True):
+                with mock.patch.object(store, "activity_rollups", wraps=store.activity_rollups) as read:
+                    with mock.patch.object(live, "parse_qs", wraps=live.parse_qs) as parse:
+                        handler = self.rollup_request(query + "&k=wrong", key=False)
+                self.assert_status(handler, 404)
+                self.assertEqual(handler.wfile.getvalue(), b"")
+                read.assert_not_called()
+                parse.assert_not_called()
+
+    def test_rollups_wrong_host_is_rejected_before_key_is_accessed(self):
+        self.hub()
+        class HostFirstState(dict):
+            def __getitem__(self, name):
+                if name == "key":
+                    raise AssertionError("key accessed before rejecting Host")
+                return super().__getitem__(name)
+        for query in ("since=0&res=60", "since=bad&res=120"):
+            with self.subTest(query=query):
+                with mock.patch.object(live, "STATE", HostFirstState(live.STATE)):
+                    handler = self.rollup_request(query, host="beta")
+                self.assert_status(handler, 404)
+                self.assertEqual(handler.wfile.getvalue(), b"")
+
+    def test_rollups_without_hub_are_not_found(self):
+        handler = self.rollup_request()
+        self.assert_status(handler, 404)
+
+    def test_rollups_are_get_only_through_http_dispatch(self):
+        self.hub()
+        for method in ("POST", "PUT", "DELETE", "HEAD"):
+            with self.subTest(method=method):
+                handler = self.handler("/rollups?since=0&res=60")
+                handler.rfile = io.BytesIO((method + " " + handler.path +
+                    " HTTP/1.1\r\nHost: alpha\r\n\r\n").encode("ascii"))
+                handler._header_reader = mock.Mock()
+                handler.connection = mock.Mock()
+                handler.handle_one_request()
+                self.assertEqual(handler.send_error.call_args.args[0], 501)
+                handler.send_response.assert_not_called()
+                self.assertEqual(handler.wfile.getvalue(), b"")
+
     def stream(self, store, since, count, poll=1, ping=2):
         self.assertTrue(hasattr(live, "sse_stream"), "H3 needs the pure SSE stream")
         frames, sleeps = [], []

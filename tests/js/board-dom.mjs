@@ -1,4 +1,11 @@
 // Synthetic DOM for Board mount tests; no browser or network.
+// Opt-in browser-shaped query results expose accidental reliance on Array methods.
+class NodeListLike {
+  constructor(items) { this.length = items.length; Object.assign(this, items); }
+  item(i) { return this[i] ?? null; }
+  *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this[i]; }
+  forEach(fn, receiver) { for (let i = 0; i < this.length; i++) fn.call(receiver, this[i], i, this); }
+}
 class Element {
   getContext() { return null; }
   getBoundingClientRect() { return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight }; }
@@ -41,7 +48,7 @@ class Element {
       if (c.matches(end) && (!parts.length || c.parentNode?.closest(parts.join(' ')))) out.push(c);
       visit(c);
     } };
-    visit(this); return out;
+    visit(this); return this.ownerDocument.nodeLists ? new NodeListLike(out) : out;
   }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   set innerHTML(html) {
@@ -67,8 +74,9 @@ class Element {
   removeEventListener(k, fn, capture = false) { (capture ? this.captureHandlers : this.handlers)[k]?.delete(fn); }
   focus(options) { this.ownerDocument.activeElement = this; this.focusOptions = options; }
 }
-function dom() {
+function dom({ nodeLists = false } = {}) {
   const doc = new Element('document', null); doc.ownerDocument = doc;
+  doc.nodeLists = nodeLists;
   doc.createElement = tag => new Element(tag, doc);
   doc.documentElement = doc.createElement('html'); doc.append(doc.documentElement);
   doc.body = doc.createElement('body'); doc.documentElement.append(doc.body);

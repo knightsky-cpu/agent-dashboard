@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { esc } from '../../skill/assets/ops/js/fmt.js';
 const board = await import('../../skill/assets/ops/js/board.js').catch(e => {
   if (e.code === 'ERR_MODULE_NOT_FOUND') return {};
   throw e;
@@ -73,45 +74,10 @@ test('PW3 bays use wt identities; only unlinked non-main entries enter dry dock;
   assert.equal(model(s).rows[0].hasInventory, true);
   assert.equal(model(s).rows[0].bays.length, 0);
 });
-test('PW3 accessible mirror contains every pod, attention tile and bay in order, with escaped names only', () => {
-  assert.equal(typeof board.accessibleHTML, 'function');
+test('PV1 keyboard mirror retains every agent, including off and escaped names, without the removed bays', () => {
   const s = sample(); s.machines[0].agents[0].name = '<img src=x>'; s.machines[0].agents[0].title = 'SECRET TASK';
-  s.hosts.alpha.worktrees.repos[0].worktrees[0].branch = '<script>bad</script>';
   const m = model(s), html = board.accessibleHTML(m);
-  assert.match(html, /&lt;img src=x&gt;/); assert.match(html, /&lt;script&gt;bad&lt;\/script&gt;/);
-  assert.doesNotMatch(html, /<img|<script|SECRET TASK|style=/);
-  assert.equal((html.match(/data-board-key=/g) || []).length, m.entries.length);
-  assert.deepEqual(m.entries.map(e => e.kind), ['wait', 'pod', 'pod', 'pod', 'pod', 'pod', 'pod', 'bay', 'bay', 'bay']);
-  assert.match(html, /off/); assert.match(html, /missing/); assert.match(html, /dry dock/i);
-});
-
-for (const [w, h] of [[382,562],[669,951],[786,669],[1440,900]]) test(`PW3 geometry stays bounded without overlapping targets ${w}x${h}`, () => {
-  assert.equal(typeof board.layoutBoard, 'function');
-  const s = sample();
-  // Many feeds and machines must overflow rather than shrinking text or growing the page.
-  s.machines = Array.from({ length: 30 }, (_, i) => ({ ...s.machines[0], id: i ? 'machine-' + i : 'alpha', agents:
-    Array.from({ length: 70 }, (_, j) => ({ ...s.machines[0].agents[j % 5], name: 'agent-' + j })) }));
-  const m = model(s), g = board.layoutBoard(m, w, h - 120);
-  assert.equal(g.compact, w < 520);
-  assert.equal(g.width, w); assert.equal(g.height, h - 120);
-  assert.ok(g.moreMachines > 0);
-  assert.ok(g.items.some(x => x.kind === 'more' && x.n > 0));
-  for (const b of [...g.items, ...g.rows]) {
-    assert.ok(b.w > 0 && b.h > 0);
-    assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.w <= w + .01 && b.y + b.h <= h - 120 + .01, JSON.stringify(b));
-  }
-  for (let i = 0; i < g.items.length; i++) for (let j = i + 1; j < g.items.length; j++) {
-    const a = g.items[i], b = g.items[j];
-    assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, 'targets do not overlap');
-  }
-  assert.ok(g.items.filter(x => x.kind === 'pod').every(x => x.w >= 18 && x.h >= 18));
-  const normal = board.layoutBoard(model(), w, h - 120);
-  assert.equal(normal.moreMachines, 0);
-  assert.equal(normal.rows[0].counts.plan, 1, 'YOU is separate from the Plan stage count');
-  const you = normal.items.find(x => x.kind === 'pod' && x.entry.stage === 'you');
-  assert.ok(you, 'the person has a YOU pod on its own machine row');
-  const plan = normal.rows[0].cells[0];
-  assert.ok(you.y + you.h <= plan.y || you.x + you.w <= plan.x, 'YOU is outside the Plan cell');
-  assert.ok(normal.links.length > 0, 'visible pods connect to their visible bay');
-  for (const l of normal.links) assert.equal(l.pod.entry.wt, l.bay.entry.id);
+  assert.match(html, /&lt;img src=x&gt;/); assert.doesNotMatch(html, /<img|SECRET TASK|style=|dry dock|data-board-key="bay:/i);
+  for (const p of m.rows.flatMap(r => r.all)) assert.ok(html.includes(esc(p.key)));
+  assert.match(html, /off/); assert.match(html, /node:alpha:plan/);
 });

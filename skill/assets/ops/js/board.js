@@ -1,11 +1,12 @@
-// PW3: a fixed drawing and an equivalent keyboard list. No feed or page sizing
+// PV1: stage-flow drawing and an equivalent keyboard list. No feed or page sizing
 // is owned here; all live facts arrive through the page's shared state and clock.
 import { buildModel, inspectRef } from './pipeline.js';
-import { hookMachines } from './store.js';
+import { hookMachines, traceEvents, traceTime, travellingTraces, TRACE_LIFE } from './store.js';
 import { agentWorktree, worktreesOf } from './derive.js';
 import { hostOf } from './views.js';
-import { esc, hex, waitDur } from './fmt.js';
+import { esc, hex } from './fmt.js';
 import { bindTapGuard } from './tap.js';
+import { patchHTML } from './patch-html.js';
 
 export const STAGES = ['plan', 'build', 'review', 'merge'];
 const array = x => Array.isArray(x) ? x : [];
@@ -22,7 +23,7 @@ const tagOf = c => {
     + (match ? match[2] : '')).slice(0, 6).padEnd(3, '_');
 };
 
-export function buildBoard(state, nowMs) {
+export function buildBoard(state, nowMs, reduced = false) {
   const base = buildModel(state), machines = hookMachines(state), now = nowMs / 1000;
   const entries = [], tiles = [];
   const rows = base.machines.map(m => {
@@ -34,12 +35,13 @@ export function buildBoard(state, nowMs) {
       const waits = array(c.hooks).filter(h => h.wait), since = waits.map(h => h.wait.since).filter(finite);
       const waiting = c.status === 'wait' || c.status === 'waiting' || waits.length > 0;
       return { kind: 'pod', key: 'pod:' + c.id, id: c.id, name: c.name, machine: m.id, machineName: m.name,
+        harness: c.harness, ageS: null, lane: null,
         stage: c.role === 'approval' ? 'you' : c.role, tag: tagOf(c), status: waiting ? 'wait' : c.status,
         color: m.color, stale: m.stale, inferred: c.inferred, hookKeys: c.hookKeys || [], ref: inspectRef(c),
         wt: agentWorktree(state, source, a, c.notInRecords),
         waitS: since.length ? Math.max(0, now - Math.min(...since)) : null,
         tool: array(c.hooks).map(h => h.currentTool).filter(Boolean).at(-1) || null, flash: false,
-        // PW4: the latest observed tool pulse (page ms) and failed tool (event ms), for Circuit.
+        // Retained observed tool metadata; shared model consumers still use these fields.
         flareAt: null, failAt: null };
     });
     const bays = worktreesOf(state, m.id).map(w => ({ ...w, kind: 'bay', worktreeKind: w.kind, key: 'bay:' + m.id + ':' + w.id,
@@ -47,6 +49,7 @@ export function buildBoard(state, nowMs) {
       linksReported, orphan: linksReported && w.kind !== 'main' && !w.agents.length,
       ageS: finite(w.head_mtime) ? Math.max(0, now - w.head_mtime) : null,
       ref: { type: 'worktree', machine: m.id, id: w.id } }));
+    for (const p of all) p.lane = bays.find(b => b.id === p.wt)?.name || null;
     for (const p of all) if (p.status === 'wait') tiles.push({ ...p, kind: 'wait', key: 'wait:' + p.id });
     return { ...m, all, pods: all.filter(p => p.status !== 'off'), off: all.filter(p => p.status === 'off').length,
       bays, linksReported, hasInventory: Array.isArray(hostOf(state, m.id)?.worktrees?.repos) };
@@ -74,250 +77,319 @@ export function buildBoard(state, nowMs) {
   for (const r of rows) entries.push(...r.all, ...r.bays);
   const counts = { agents: pods.length, busy: pods.filter(p => p.status === 'busy').length,
     waiting: tiles.filter(t => t.kind === 'wait').length, failures: tiles.filter(t => t.kind === 'failure').length,
+    reviews: pods.filter(p => p.stage === 'review' && p.status !== 'off').length,
     bays: rows.reduce((n, r) => n + r.bays.length, 0) };
-  return { rows, tiles, entries, counts, summary: counts.agents + ' agents, ' + counts.busy + ' busy, ' + counts.waiting
-    + ' waiting, ' + counts.failures + ' recent tool failures, ' + counts.bays + ' worktrees' };
+  // Age is time since the first retained observation of this exact agent, never a guessed process age.
+  for (const p of pods) {
+    const times = array(state?.log).filter(e => e?.provenance === 'observed' && e.host === p.machine
+      && p.hookKeys.includes(e.joinKey?.hookKey)).map(eventTime).filter(finite);
+    p.ageS = times.length ? Math.max(0, now - Math.min(...times)) : null;
+  }
+  const traces = traceEvents(state, pods), byId = Object.fromEntries(pods.map(p => [p.id, p]));
+  for (const e of array(state?.log)) if (traces[e?.id]) traces[e.id].observedAt = traceTime(state, e, nowMs);
+  const handoffs = travellingTraces(state, { traceEvents: traces, byId }, nowMs, reduced)
+    .filter(t => t.type === 'handoff' && t.fromMachine !== t.machine);
+  return { rows, tiles, entries, counts, handoffs, summary: counts.agents + ' agents, ' + counts.busy + ' busy, '
+    + counts.waiting + ' waiting, ' + counts.reviews + ' at review' };
 }
 
-const entryLabel = e => e.kind === 'bay' ? e.repo + ' / ' + e.name + ', ' + e.label + (e.missing ? ', missing' : '')
-  + (!e.linksReported ? ', links not reported' : e.orphan ? ', dry dock' : '') + ', ' + ageText(e.ageS)
-  : e.name + ' on ' + e.machineName + (e.kind === 'failure' ? ', ' + e.tool + ' failed' : ', ' + e.status
-    + (e.kind === 'wait' ? ', approval, ' + (e.waitS === null ? 'time unknown' : waitDur(Math.floor(e.waitS))) : ', ' + e.stage))
-    + (e.stale ? ', stale' : '') + (e.inferred ? ', inferred, not in records' : '');
+const C = { ink: '#e8ecff', dim: '#8d96bf', edge: '#1c2340', panel: '#0a0d1c', faint: '#3a4268',
+  red: '#ff3b5c', cyan: '#00e5ff', white: '#ffffff' };
+const stageName = stage => stage === 'you' ? 'approval' : stage;
+const allAgents = model => model.rows.flatMap(r => r.all);
+export function boardCard(model, key) {
+  if (!model || !key) return null;
+  const row = model.rows.find(r => key === 'machine:' + r.id || STAGES.some(s => key === 'node:' + r.id + ':' + s));
+  if (row) {
+    const stage = STAGES.find(s => key === 'node:' + row.id + ':' + s);
+    return { key, title: row.name + (stage ? ' · ' + stage : ''), color: row.color,
+      sub: stage ? 'Agents at ' + stage : row.pods.length + ' active · ' + row.off + ' off' + (row.stale ? ' · stale' : ''),
+      agents: stage ? row.pods.filter(p => p.stage === stage) : row.all };
+  }
+  const agents = allAgents(model);
+  if (key === 'reviews' || key === 'blocked' || key === 'flow') return {
+    key, title: key === 'reviews' ? 'Reviews' : key === 'blocked' ? 'Blocked' : 'Flow', color: key === 'blocked' ? C.red : C.cyan,
+    sub: key === 'reviews' ? 'Agents at review' : key === 'blocked' ? 'Waiting agents' : 'All agents',
+    agents: agents.filter(p => key === 'flow' || (key === 'reviews' ? p.stage === 'review' && p.status !== 'off' : p.status === 'wait')),
+  };
+  const agent = agents.find(p => p.key === key);
+  return agent ? { key, title: agent.name, sub: agent.machineName, color: agent.color, agents: [agent] } : null;
+}
+export function boardCardHTML(card) {
+  return '<h2 id="pv-card-title">' + esc(card.title) + '</h2><p class="pv-sub">' + esc(card.sub) + '</p><ul>'
+    + (card.agents.length ? card.agents.map(p => '<li' + (p.status === 'wait' ? ' class="blocked"' : '') + '>'
+      + '<span class="pv-role">' + esc(stageName(p.stage)) + '</span><span class="pv-agent"><b>' + esc(p.name) + '</b> · '
+      + esc(p.lane || 'no worktree link') + ' · ' + esc(p.harness) + (p.tool ? ' · ' + esc(p.tool) : '')
+      + ' · ' + esc(p.status) + (p.stale ? ' · stale' : '') + (p.inferred ? ' · inferred, not in records' : '')
+      + '<button type="button" data-board-inspect="' + esc(p.key) + '">Inspect agent</button></span>'
+      + '<span class="pv-age">' + esc(ageText(p.ageS)) + '</span></li>').join('')
+      : '<li class="pv-empty">No agents at this stage</li>') + '</ul>';
+}
+const agentLabel = p => p.name + ' on ' + p.machineName + ', ' + stageName(p.stage) + ', ' + p.status
+  + ', ' + (p.lane || 'no worktree link') + ', ' + p.harness + ', ' + ageText(p.ageS)
+  + (p.stale ? ', stale' : '') + (p.inferred ? ', inferred, not in records' : '');
 export function accessibleHTML(model) {
-  return model.entries.map(e => '<li><button type="button" data-board-key="' + esc(e.key)
-    + '" aria-haspopup="dialog">' + esc(entryLabel(e)) + '</button></li>').join('');
+  const button = (key, label) => '<li><button type="button" data-board-key="' + esc(key) + '" aria-haspopup="dialog">' + esc(label) + '</button></li>';
+  return model.rows.map(r => button('machine:' + r.id, r.name + ', ' + r.pods.length + ' active, ' + r.off + ' off')
+    + STAGES.map(s => button('node:' + r.id + ':' + s, r.name + ', ' + s + ', ' + r.pods.filter(p => p.stage === s).length + ' agents')).join('')
+    + r.all.map(p => button(p.key, agentLabel(p))).join('')).join('')
+    + button('flow', 'Flow ' + model.counts.busy + ' / ' + model.counts.agents)
+    + button('reviews', 'Reviews ' + model.counts.reviews) + button('blocked', 'Blocked ' + model.counts.waiting);
 }
 
-// Capacity is determined by the viewport, never feed volume. A full last slot
-// becomes +N. Hidden entries remain available in the focusable mirror list.
-function slots(entries, rect, wanted, kind, items) {
-  if (!entries.length || rect.w < 18 || rect.h < 18) return [];
-  const count = Math.max(1, Math.floor((rect.w + 4) / (wanted + 4)));
-  const n = Math.min(count, entries.length), width = Math.min(kind === 'pod' ? wanted : kind === 'tile' ? 220 : 160, (rect.w - (n - 1) * 4) / n);
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const more = i === n - 1 && entries.length > n;
-    const item = { x: rect.x + i * (width + 4), y: rect.y, w: width, h: rect.h,
-      kind: more ? 'more' : kind, n: more ? entries.length - i : 0, entry: more ? null : entries[i] };
-    items.push(item); out.push(item);
-  }
-  return out;
-}
 export function layoutBoard(model, width, height) {
-  const w = Math.max(0, width), h = Math.max(0, height), compact = w < 520, pad = compact ? 6 : 8;
-  const rail = { x: pad, y: pad, w: Math.max(0, w - pad * 2), h: compact ? 50 : 56 };
-  const items = [], rows = [], links = [], headY = rail.y + rail.h + 6, start = headY + (compact ? 0 : 20);
-  const bottom = h - 24, minimum = compact ? 64 : 76, gap = 4;
-  let capacity = Math.max(0, Math.floor((bottom - start + gap) / (minimum + gap)));
-  if (model.rows.length > capacity) capacity = Math.max(0, Math.floor((bottom - 18 - start + gap) / (minimum + gap)));
-  const visible = model.rows.slice(0, capacity), moreMachines = model.rows.length - visible.length;
-  const rowH = visible.length ? (bottom - start - (moreMachines ? 18 : 0) - gap * (visible.length - 1)) / visible.length : 0;
-  const side = w >= 1100 ? 132 : 0;
-  const gridX = pad + side, gridW = Math.max(0, w - 2 * pad - side);
-  slots(model.tiles, { x: rail.x + (compact ? 48 : 88), y: rail.y + 5, w: rail.w - (compact ? 54 : 94), h: rail.h - 10 }, compact ? 94 : 165, 'tile', items);
-  visible.forEach((row, i) => {
-    const r = { x: pad, y: start + i * (rowH + gap), w: w - pad * 2, h: rowH, row, cells: [], counts: {} };
-    const podY = r.y + (side ? 7 : compact ? 20 : 24), bayY = r.y + r.h - 24;
-    const cellX = compact ? pad + 6 : gridX + 6, cellW = (w - pad - 6 - cellX) / 4;
-    for (const [j, stage] of STAGES.entries()) {
-      const candidates = row.pods.filter(p => p.stage === stage);
-      r.counts[stage] = candidates.length;
-      const cell = { x: cellX + j * cellW, y: podY, w: Math.max(0, cellW - 4), h: compact ? 18 : 22 };
-      r.cells.push(cell);
-      slots(candidates, cell, compact ? 20 : 48, 'pod', items);
-    }
-    slots(row.pods.filter(p => p.stage === 'you'), {
-      x: side ? r.x + 78 : r.x + r.w - (compact ? 38 : 54), y: r.y + 1,
-      w: compact ? 32 : 48, h: compact ? 18 : 22,
-    }, compact ? 32 : 48, 'pod', items);
-    const ordered = [...row.bays.filter(b => !b.orphan), ...row.bays.filter(b => b.orphan)];
-    r.linkNote = row.bays.length && !row.linksReported ? { x: cellX, y: bayY, w: 124, h: 20 } : null;
-    const bayX = cellX + (r.linkNote ? r.linkNote.w + 4 : 0);
-    slots(ordered, { x: bayX, y: bayY, w: w - pad - 6 - bayX, h: 20 }, compact ? 98 : 128, 'bay', items);
-    rows.push(r);
+  const w = Math.max(0, width), h = Math.max(0, height), compact = w < 520;
+  const pad = 8, left = w < 430 ? 100 : w < 600 ? 128 : 188, top = 54, bottom = Math.max(top, h - 64);
+  const gridW = Math.max(0, w - left - pad), xs = STAGES.map((_, i) => left + gridW * (i + .5) / 4);
+  const capacity = Math.max(0, Math.floor((bottom - top) / 50)), visible = model.rows.slice(0, capacity);
+  const rowH = visible.length ? (bottom - top) / visible.length : 0, items = [];
+  const rows = visible.map((row, i) => {
+    const y = top + (i + .5) * rowH;
+    const nodes = STAGES.map((stage, j) => {
+      const agents = row.pods.filter(p => p.stage === stage);
+      const node = { machine: row.id, stage, x: xs[j], y, agents, waiting: agents.some(p => p.status === 'wait') };
+      items.push({ key: 'node:' + row.id + ':' + stage, kind: 'node', x: xs[j] - Math.min(22, gridW / 8), y: y - 22,
+        w: Math.min(44, gridW / 4), h: 44 });
+      return node;
+    });
+    const r = { row, x: pad, y: top + i * rowH, w: w - pad * 2, h: rowH, nodes,
+      points: nodes.filter(n => n.agents.length), busy: row.pods.some(p => p.status === 'busy'),
+      badges: [...new Set(row.all.map(p => p.tag[0]))].slice(0, 3) };
+    items.push({ kind: 'machine', key: 'machine:' + row.id, x: pad, y: r.y + 3, w: Math.max(0, left - pad - 4), h: rowH - 6 });
+    return r;
   });
-  for (const pod of items.filter(x => x.kind === 'pod' && x.entry.wt)) {
-    const bay = items.find(x => x.kind === 'bay' && x.entry.id === pod.entry.wt && x.entry.machine === pod.entry.machine);
-    if (bay) links.push({ pod, bay });
+  const handoffs = array(model.handoffs).flatMap(t => {
+    const fromRow = rows.find(r => r.row.id === t.fromMachine), toRow = rows.find(r => r.row.id === t.machine);
+    const from = fromRow?.points.at(-1);
+    if (!from || !toRow) return [];
+    const receiver = toRow.row.pods.find(p => p.id === t.node && STAGES.includes(p.stage));
+    const next = Math.min(3, STAGES.indexOf(toRow.points.at(-1)?.stage) + 1);
+    const to = toRow.nodes[receiver ? STAGES.indexOf(receiver.stage) : next];
+    return [{ ...t, from, to, color: fromRow.row.color }];
+  });
+  const footerY = Math.max(0, h - 48), footerWidths = [w * .44, w * .28, w * .28];
+  let x = 0;
+  for (const [i, key] of ['flow', 'reviews', 'blocked'].entries()) {
+    items.push({ kind: 'footer', key, x, y: footerY, w: footerWidths[i], h: Math.min(44, h) }); x += footerWidths[i];
   }
-  return { width: w, height: h, compact, rail, rows, items, links, moreMachines, headY, gridX, gridW };
+  return { width: w, height: h, compact, rows, items, handoffs, xs, left, top, bottom, footerY,
+    moreMachines: model.rows.length - rows.length };
 }
-
-const C = { ink: '#e8ecff', dim: '#8d96bf', edge: '#1c2340', panel: '#0a0d1c', idle: '#5d678f',
-  wait: '#ffbd55', failure: '#ff5a6e', cyan: '#00e5ff', well: '#080a14' };
-function podPath(g, b) {
-  const cut = Math.min(6, b.w / 4);
-  g.beginPath(); g.moveTo(b.x + cut, b.y); g.lineTo(b.x + b.w - cut, b.y);
-  g.lineTo(b.x + b.w, b.y + b.h / 2); g.lineTo(b.x + b.w - cut, b.y + b.h);
-  g.lineTo(b.x + cut, b.y + b.h); g.lineTo(b.x, b.y + b.h / 2); g.closePath();
+const pointOnLine = (points, f) => {
+  if (points.length === 1) return points[0];
+  const start = points[0], end = points.at(-1);
+  return { x: start.x + (end.x - start.x) * f, y: start.y };
+};
+const curveAt = (a, b, t) => {
+  const u = 1 - t, k = (b.x - a.x) / 2;
+  return { x: u*u*u*a.x + 3*u*u*t*(a.x+k) + 3*u*t*t*(b.x-k) + t*t*t*b.x,
+    y: u*u*u*a.y + 3*u*u*t*a.y + 3*u*t*t*b.y + t*t*t*b.y };
+};
+export function flowEffects(model, G, now, reduced) {
+  const pulses = [];
+  if (!reduced) for (const r of G.rows) if (r.busy && !r.row.stale && r.points.length) {
+    for (let i = 0; i < 2; i++) {
+      const f = ((now / 5000 + i / 2) % 1 + 1) % 1;
+      const points = [{ x: G.left, y: r.points[0].y }, ...r.points];
+      pulses.push({ machine: r.row.id, ...pointOnLine(points, f), color: r.row.color, f, points });
+    }
+  }
+  const handoffs = G.handoffs.flatMap(t => {
+    const k = reduced ? 1 : (now - t.at) / TRACE_LIFE;
+    if (now < t.at || now - t.at >= (reduced ? 1300 : TRACE_LIFE)) return [];
+    return [{ ...t, k, point: curveAt(t.from, t.to, Math.min(1, k / .8)), arrival: reduced ? .6 : Math.max(0, (k - .8) / .2) }];
+  });
+  return { pulses, handoffs };
 }
-// Measured truncation keeps long metadata inside its own cell. Canvas strings
-// are plain text; no task, message, prompt or event detail is read here.
-function label(g, string, x, y, width, color = C.dim, align = 'left', bold = false) {
-  g.font = (bold ? '700 ' : '') + '11px ui-monospace, monospace';
+function label(g, value, x, y, width, color = C.dim, align = 'left', size = 12, bold = false) {
+  g.font = (bold ? '600 ' : '') + size + 'px ui-monospace, monospace';
   g.textAlign = align; g.textBaseline = 'middle'; g.fillStyle = color;
-  let s = text(string);
-  if (g.measureText(s).width > width) {
-    while (s.length && g.measureText(s + '…').width > width) s = s.slice(0, -1);
-    s = g.measureText('…').width <= width ? s + '…' : '';
-  }
+  let s = text(value);
+  while (s.length && g.measureText(s).width > width) s = s.slice(0, -2) + (s.length > 1 ? '…' : '');
   if (s) g.fillText(s, x, y);
 }
-export function drawBoard(g, model, G, nowMs, reducedMotion) {
-  const { width: W, height: H, rail: R, compact } = G, t = reducedMotion ? 0 : nowMs / 1000;
-  g.clearRect(0, 0, W, H); g.globalAlpha = 1; g.lineWidth = 1; g.setLineDash([]);
+const dot = (g, x, y, r, fill = true) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); if (fill) g.fill(); else g.stroke(); };
+function path(g, points) {
+  g.beginPath(); g.moveTo(points[0].x, points[0].y);
+  for (const p of points.slice(1)) g.lineTo(p.x, p.y);
+}
+function curve(g, a, b) {
+  const k = (b.x - a.x) / 2;
+  g.beginPath(); g.moveTo(a.x, a.y); g.bezierCurveTo(a.x + k, a.y, b.x - k, b.y, b.x, b.y);
+}
+function stageIcon(g, stage, x, y) {
+  g.save(); g.translate(x - 9, y - 9); g.strokeStyle = C.ink; g.lineWidth = 1.7; g.beginPath();
+  if (stage === 'plan') { g.rect(3, 2, 12, 15); g.moveTo(6, 7); g.lineTo(12, 7); g.moveTo(6, 11); g.lineTo(10, 11); }
+  else if (stage === 'build') { g.moveTo(5, 4); g.lineTo(0, 9); g.lineTo(5, 14); g.moveTo(13, 4); g.lineTo(18, 9); g.lineTo(13, 14); g.moveTo(11, 2); g.lineTo(7, 16); }
+  else if (stage === 'review') { g.arc(7, 7, 5, 0, Math.PI*2); g.moveTo(11, 11); g.lineTo(17, 17); }
+  else { g.moveTo(4, 3); g.lineTo(4, 15); g.moveTo(15, 5); g.bezierCurveTo(15, 11, 7, 9, 4, 15); }
+  g.stroke(); if (stage === 'merge') { dot(g, 4, 2, 2, false); dot(g, 4, 16, 2, false); dot(g, 15, 3, 2, false); } g.restore();
+}
+export function drawBoard(g, model, G, now, reduced, history = [], selected = null) {
+  const { width: W, height: H } = G;
+  g.clearRect(0, 0, W, H); g.globalAlpha = 1; g.lineWidth = 1; g.lineCap = 'round'; g.setLineDash([]);
   g.fillStyle = '#0b0b0b'; g.fillRect(0, 0, W, H);
-  g.fillStyle = C.panel; g.fillRect(R.x, R.y, R.w, R.h);
-  // Keep the full rail name visible even on the outer screen: use two lines.
-  if (compact) {
-    label(g, 'NEEDS', R.x + 3, R.y + 12, 44, C.wait, 'left', true);
-    label(g, 'YOU ' + model.counts.waiting, R.x + 3, R.y + 32, 44, C.wait, 'left', true);
-  } else {
-    label(g, 'NEEDS YOU', R.x + 4, R.y + 13, 82, C.wait, 'left', true);
-    label(g, String(model.counts.waiting).padStart(2, '0'), R.x + 6, R.y + 36, 74, C.ink, 'left', true);
-  }
-  if (!model.tiles.length) {
-    const x = R.x + (compact ? 54 : 94), width = R.w - (compact ? 60 : 100);
-    label(g, 'ALL CLEAR · no approvals or failures', x + width / 2, R.y + R.h / 2, width, C.dim, 'center');
-    g.fillStyle = C.cyan; g.globalAlpha = .4;
-    const sweep = reducedMotion ? x : x + ((t * .2) % 1) * Math.max(0, width - 18);
-    g.fillRect(sweep, R.y + R.h - 6, reducedMotion ? width : Math.min(18, width), 1); g.globalAlpha = 1;
-  }
-  if (!compact) STAGES.forEach((stage, i) => label(g, stage.toUpperCase(), G.gridX + G.gridW * (i + .5) / 4, G.headY + 9, G.gridW / 4 - 8, C.dim, 'center', true));
+  g.fillStyle = C.panel; g.beginPath(); g.roundRect(1, 1, Math.max(0, W - 2), Math.max(0, H - 58), 12); g.fill();
+  g.strokeStyle = C.edge; g.stroke();
+  STAGES.forEach((s, i) => { stageIcon(g, s, G.xs[i], 17); label(g, s.toUpperCase(), G.xs[i], 39, (W - G.left - 8) / 4, C.dim, 'center', 11, true); });
+  g.strokeStyle = C.edge; g.setLineDash([3, 5]);
+  for (const x of G.xs) { g.beginPath(); g.moveTo(x, G.top); g.lineTo(x, G.bottom); g.stroke(); } g.setLineDash([]);
   for (const r of G.rows) {
-    const row = r.row; g.globalAlpha = row.stale ? .45 : 1;
-    g.fillStyle = C.panel; g.fillRect(r.x, r.y, r.w, r.h);
-    g.strokeStyle = C.edge; g.strokeRect(r.x + .5, r.y + .5, r.w - 1, r.h - 1);
-    g.fillStyle = row.color; g.fillRect(r.x + 1, r.y + 4, 2, r.h - 8);
-    const side = G.gridX > r.x, nameW = side ? row.pods.some(p => p.stage === 'you') ? 60 : 112 : compact ? 64 : 120;
-    label(g, row.name, r.x + 7, r.y + 11, nameW, row.color, 'left', true);
-    let x = r.x + (side ? 7 : compact ? 76 : 138), y = r.y + (side ? 32 : 11);
-    if (compact) {
-      for (const stage of STAGES) {
-        label(g, stage[0].toUpperCase() + r.counts[stage], x, y, 32, C.dim); x += 34;
+    const row = r.row, focus = selected === 'machine:' + row.id || STAGES.some(s => selected === 'node:' + row.id + ':' + s);
+    g.globalAlpha = row.stale ? .35 : 1;
+    if (focus) { g.fillStyle = row.color; g.globalAlpha *= .1; g.beginPath(); g.roundRect(r.x, r.y + 3, G.left - 12, r.h - 6, 10); g.fill(); g.globalAlpha = row.stale ? .35 : 1; }
+    g.fillStyle = row.color; dot(g, r.x + 12, r.y + r.h / 2 - 14, 4.5);
+    label(g, row.name, r.x + 24, r.y + r.h / 2 - 14, G.left - r.x - 32, C.ink, 'left', 14, true);
+    label(g, row.pods.length + ' · ' + row.off + ' off', r.x + 8, r.y + r.h / 2 + (r.h < 72 ? 0 : 6), G.left - 24, C.dim, 'left', 12);
+    r.badges.forEach((badge, j) => {
+      const x = r.x + 8 + j * 24, y = r.y + r.h / 2 + (r.h < 72 ? 16 : 25);
+      g.fillStyle = row.color; const alpha = g.globalAlpha; g.globalAlpha *= .14;
+      g.beginPath(); g.roundRect(x, y - 8, 20, 17, 5); g.fill(); g.globalAlpha = alpha;
+      g.strokeStyle = row.color; g.stroke(); label(g, badge, x + 10, y, 18, row.color, 'center', 11, true);
+    });
+    if (r.points.length) {
+      const pts = [{ x: G.left, y: r.points[0].y }, ...r.points];
+      path(g, pts); g.strokeStyle = row.color;
+      if (r.busy) { g.globalAlpha *= .13; g.lineWidth = 9; g.stroke(); g.globalAlpha = row.stale ? .3 : .85; }
+      else g.globalAlpha *= .3;
+      g.lineWidth = r.busy ? 2 : 1; g.stroke();
+    } else { // Idle machines retain a dim guide, with no occupied-stage dot or pulse.
+      g.globalAlpha *= .25; g.strokeStyle = row.color; g.lineWidth = 1;
+      path(g, [{ x: G.left, y: r.y + r.h / 2 }, { x: W - 10, y: r.y + r.h / 2 }]); g.stroke();
+    }
+    for (const n of r.nodes) {
+      g.globalAlpha = row.stale ? .35 : 1; g.lineWidth = 1.6; g.fillStyle = C.panel; dot(g, n.x, n.y, 7);
+      g.strokeStyle = n.waiting ? C.red : n.agents.length ? row.color : C.faint; dot(g, n.x, n.y, 7, false);
+      if (n.agents.length) { g.fillStyle = n.waiting ? C.red : row.color; dot(g, n.x, n.y, n.waiting ? 3 : 2.4); }
+      if (n.waiting) {
+        const k = reduced ? .4 : (now / 1100) % 1; g.globalAlpha *= reduced ? .8 : (1 - k) * .95;
+        g.strokeStyle = C.red; dot(g, n.x, n.y, 9 + k * 10, false);
       }
     }
-    if (row.off) { label(g, '+' + row.off + ' off', x, y, 60, C.dim); if (!side) x += 64; else y += 20; }
-    if (row.stale) label(g, 'STALE', x, y, 52, C.failure, 'left', true);
-    // Static dot grid, kept behind the pods and out of the bay strip.
-    g.fillStyle = C.edge;
-    for (let yy = r.y + 30; yy < r.y + r.h - 28; yy += 12)
-      for (let xx = G.gridX + 8; xx < r.x + r.w - 6; xx += 12) g.fillRect(xx, yy, 1, 1);
-    if (r.linkNote) label(g, 'links not reported', r.linkNote.x, r.linkNote.y + 10, r.linkNote.w);
-    if (!row.bays.length) label(g, row.hasInventory ? 'no worktrees' : 'branch data not available', G.gridX + 7, r.y + r.h - 14, G.gridW - 16);
   }
-  for (const { pod: p, bay: b } of G.links) {
-    const x = p.x + p.w / 2, y = p.y + p.h, bx = b.x + b.w / 2;
-    g.globalAlpha = p.entry.stale ? .15 : .4; g.strokeStyle = p.entry.status === 'wait' ? C.wait : p.entry.color;
-    g.setLineDash(p.entry.status === 'idle' ? [2, 3] : []); g.beginPath(); g.moveTo(x, y);
-    g.bezierCurveTo(x, y + 5, bx, b.y - 5, bx, b.y); g.stroke(); g.setLineDash([]);
+  const effects = flowEffects(model, G, now, reduced);
+  for (const t of effects.handoffs) {
+    curve(g, t.from, t.to); g.strokeStyle = t.color; g.lineWidth = 9; g.globalAlpha = .13; g.stroke();
+    g.lineWidth = 2; g.globalAlpha = .85; g.stroke();
+    g.fillStyle = C.white; dot(g, t.point.x, t.point.y, 2.6);
+    if (t.arrival) { g.strokeStyle = t.color; g.globalAlpha = 1 - t.arrival * .7; dot(g, t.to.x, t.to.y, 8 + t.arrival * 12, false); }
   }
-  for (const b of G.items) {
-    const e = b.entry; g.globalAlpha = e?.stale ? .45 : 1;
-    if (b.kind === 'more') {
-      g.strokeStyle = C.idle; g.setLineDash([3, 3]); g.strokeRect(b.x + .5, b.y + .5, b.w - 1, b.h - 1); g.setLineDash([]);
-      label(g, '+' + b.n, b.x + b.w / 2, b.y + b.h / 2, b.w - 4, C.ink, 'center', true); continue;
+  for (const p of effects.pulses) {
+    g.globalAlpha = .22; g.fillStyle = p.color; dot(g, p.x, p.y, 6);
+    g.fillStyle = C.white;
+    for (let i = 7; i >= 1; i--) {
+      const length = p.points.at(-1).x - p.points[0].x, f = p.f - i * 5 / (length || 1);
+      if (f < 0) continue;
+      const q = pointOnLine(p.points, f); g.globalAlpha = (1 - i / 8) * .45; dot(g, q.x, q.y, 1.8 - i * .12);
     }
-    if (b.kind === 'pod') {
-      const busy = e.status === 'busy', waiting = e.status === 'wait';
-      const color = waiting ? C.wait : busy ? e.color : e.stage === 'you' ? C.ink : C.idle;
-      podPath(g, b); g.fillStyle = C.well; g.fill();
-      if (busy || waiting) {
-        const alpha = g.globalAlpha; g.globalAlpha *= waiting ? .17 + .1 * Math.sin(t * 2.6) : !reducedMotion && e.flash ? .8 : .22;
-        g.fillStyle = color; g.fill(); g.globalAlpha = alpha;
-      }
-      g.strokeStyle = color; g.setLineDash(e.inferred ? [2, 2] : []); g.stroke(); g.setLineDash([]);
-      const tool = text(e.tool).slice(0, 1).toUpperCase();
-      label(g, e.stage === 'you' ? compact ? 'Y' : 'YOU' : !reducedMotion && e.flash && tool ? tool : compact ? e.tag.slice(0, 1) : e.tag,
-        b.x + b.w / 2, b.y + b.h / 2, b.w - 4, busy || waiting ? C.ink : C.dim, 'center', true);
-    } else if (b.kind === 'bay') {
-      g.fillStyle = C.well; g.fillRect(b.x, b.y, b.w, b.h);
-      g.strokeStyle = e.orphan ? C.idle : C.edge;
-      if (e.orphan) {
-        g.save(); g.beginPath(); g.rect(b.x, b.y, b.w, b.h); g.clip(); g.globalAlpha *= .4;
-        for (let x = b.x - b.h; x < b.x + b.w; x += 7) { g.beginPath(); g.moveTo(x, b.y + b.h); g.lineTo(x + b.h, b.y); g.stroke(); }
-        g.restore(); g.setLineDash([3, 3]);
-      }
-      g.strokeRect(b.x + .5, b.y + .5, b.w - 1, b.h - 1); g.setLineDash([]);
-      let name = (e.missing ? '! ' : '') + e.label;
-      if (e.orphan) {
-        label(g, 'DRY', b.x + 4, b.y + 10, 22, C.dim, 'left', true);
-        label(g, ageText(e.ageS), b.x + b.w - 4, b.y + 10, 36, C.dim, 'right');
-        label(g, name, b.x + 30, b.y + 10, b.w - 72, e.missing ? C.failure : C.dim);
-      } else label(g, name, b.x + 6, b.y + 10, b.w - 12, e.missing ? C.failure : C.ink);
-    } else if (b.kind === 'tile') {
-      const waiting = e.kind === 'wait', color = waiting ? C.wait : C.failure;
-      g.globalAlpha = waiting ? .65 + .3 * Math.sin(t * 3) : e.opacity;
-      g.fillStyle = waiting ? '#211708' : '#210a10'; g.fillRect(b.x, b.y, b.w, b.h);
-      g.strokeStyle = color; g.strokeRect(b.x + .5, b.y + .5, b.w - 1, b.h - 1);
-      label(g, waiting ? e.name : e.tool + ' failed', b.x + 6, b.y + 12, b.w - 12, color, 'left', true);
-      label(g, waiting ? e.machineName + ' · ' + (e.waitS === null ? 'waiting' : ageText(e.waitS)) : e.name + ' · ' + e.machineName,
-        b.x + 6, b.y + b.h - 11, b.w - 12, C.dim);
-    }
+    g.globalAlpha = 1; dot(g, p.x, p.y, 2.4);
   }
+  g.globalAlpha = 1; g.lineWidth = 1; g.fillStyle = C.panel;
+  g.beginPath(); g.roundRect(1, G.footerY, Math.max(0, W - 2), Math.min(44, H), 12); g.fill(); g.strokeStyle = C.edge; g.stroke();
+  const labels = ['Flow ' + model.counts.busy + ' / ' + model.counts.agents, 'Reviews ' + model.counts.reviews, 'Blocked ' + model.counts.waiting];
+  G.items.filter(i => i.kind === 'footer').forEach((b, i) => label(g, labels[i], b.x + b.w / 2, b.y + 22,
+    b.w - 6 - (i === 0 ? 36 : 0), i === 2 && model.counts.waiting ? C.red : C.ink, 'center', G.compact ? 11 : 13));
+  if (history.length) {
+    const x = W * .44 - 38, y = G.footerY + 14, high = Math.max(1, ...history);
+    g.beginPath(); history.forEach((v, i) => { const px = x + i * 32 / Math.max(1, history.length - 1), py = y + 14 - v / high * 12;
+      if (i) g.lineTo(px, py); else g.moveTo(px, py); }); g.strokeStyle = C.cyan; g.lineWidth = 1.5; g.stroke();
+  }
+  if (G.moreMachines) label(g, '+' + G.moreMachines + ' machines · keyboard list has all', 8, G.footerY - 8, W - 16, C.dim, 'left', 11);
+  if (!model.rows.length) label(g, 'No machines yet', W / 2, H / 2, W - 16, C.dim, 'center');
   g.globalAlpha = 1;
-  if (G.moreMachines) label(g, '+' + G.moreMachines + ' machines · keyboard list has all', 8, H - 31, W - 16, C.dim);
-  label(g, model.rows.length ? 'busy · wait · idle · bay = worktree · DRY = orphan' : 'No machines yet', 8, H - 10, W - 16);
 }
 
 export function mount(el, ctx) {
   const doc = el.ownerDocument;
   el.setAttribute('aria-label', 'Pipeline Board');
-  const root = doc.createElement('section'); root.className = 'pw-board';
-  root.setAttribute('aria-label', 'Pipeline Board: machines by recorded role');
-  root.innerHTML = '<canvas aria-hidden="true"></canvas><p class="pw-summary" data-board-summary aria-live="polite" aria-atomic="true"></p>'
-    + '<ol class="pw-a11y" aria-label="Board cards: attention, agents and worktrees"></ol>';
+  const root = doc.createElement('section'); root.className = 'pw-board'; root.setAttribute('aria-label', 'Pipeline Board: stage flow by machine');
+  root.innerHTML = '<canvas aria-hidden="true" data-anim="width height style"></canvas>'
+    + '<p class="pw-summary" data-board-summary aria-live="polite" aria-atomic="true"></p>'
+    + '<ol class="pw-a11y" aria-label="Board machines, stages, agents and footer"></ol>'
+    + '<section class="pv-card" role="dialog" aria-modal="true" aria-labelledby="pv-card-title" data-anim="style hidden" hidden>'
+    + '<button type="button" class="pv-close" data-board-close aria-label="Close card">×</button><div data-board-card></div></section>';
   el.append(root);
   const canvas = root.querySelector('canvas'), mirror = root.querySelector('ol'), summary = root.querySelector('[data-board-summary]');
-  let w = el.clientWidth || 0, h = el.clientHeight || 0, state = null, model = null, geometry = null, html = '', destroyed = false;
-  const tokens = new Map();
+  const card = root.querySelector('.pv-card'), content = root.querySelector('[data-board-card]');
+  let w = el.clientWidth || 0, h = el.clientHeight || 0, state = null, model = null, geometry = null, destroyed = false;
+  let selected = null, returnKey = null, cardHTML = '', mirrorHTML = '', reading = null;
+  let builtAt = -Infinity, resized = true;
+  const history = [], tokens = new Map();
   const token = key => { if (!tokens.has(key)) tokens.set(key, { key }); return tokens.get(key); };
-  const resolve = e => {
-    const button = e.target?.closest?.('[data-board-key]');
-    if (button && mirror.contains(button)) return token(button.dataset.boardKey);
+  function resolve(e) {
+    const button = e.target?.closest?.('[data-board-key], [data-board-inspect], [data-board-close]');
+    if (button && root.contains(button)) return token(button.dataset.boardKey || (button.dataset.boardInspect ? 'inspect:' + button.dataset.boardInspect : 'close'));
     if (e.target !== canvas || !geometry) return null;
-    const rect = canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) * w / (rect.width || w), y = (e.clientY - rect.top) * h / (rect.height || h);
-    const item = geometry.items.find(b => b.entry && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-    return item ? token(item.entry.key) : null;
-  };
+    const rect = canvas.getBoundingClientRect(), x = (e.clientX - rect.left) * w / (rect.width || w), y = (e.clientY - rect.top) * h / (rect.height || h);
+    const item = geometry.items.find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+    return item ? token(item.key) : null;
+  }
   const taps = bindTapGuard(root, resolve);
-  const open = (target, keyboard) => {
-    const entry = model?.entries.find(x => x.key === target?.key);
-    if (!entry) return;
-    const ref = { ...entry.ref, ...(keyboard ? { kbd: true } : {}) };
-    if (ctx.openInspector) ctx.openInspector(ref); else ctx.select?.(ref);
-  };
+  function close(restore = true) {
+    selected = null; card.hidden = true; mirror.inert = false;
+    if (restore && returnKey) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === returnKey)?.focus({ preventScroll: true });
+    ctx.invalidate?.('ui');
+  }
+  function refreshCard() {
+    const data = boardCard(model, selected);
+    if (!data) { close(); return; }
+    const next = boardCardHTML(data); if (next !== cardHTML) {
+      const active = content.contains(doc.activeElement) ? doc.activeElement.dataset.boardInspect : null;
+      patchHTML(content, next); cardHTML = next;
+      if (active) [...content.querySelectorAll('[data-board-inspect]')].find(b => b.dataset.boardInspect === active)?.focus({ preventScroll: true });
+    }
+    card.style.setProperty('--c', hex(data.color)); card.hidden = false; mirror.inert = true;
+  }
+  function open(target, keyboard) {
+    const key = target?.key; if (!key) return;
+    if (key === 'close') { close(); return; }
+    if (key.startsWith('inspect:')) {
+      const p = allAgents(model).find(p => p.key === key.slice(8)); if (!p) return;
+      close(false); const ref = { ...p.ref, ...(keyboard ? { kbd: true } : {}) };
+      if (ctx.openInspector) ctx.openInspector(ref); else ctx.select?.(ref); return;
+    }
+    if (!boardCard(model, key)) return;
+    selected = key; returnKey = key; refreshCard(); root.querySelector('[data-board-close]').focus({ preventScroll: true }); ctx.invalidate?.('ui');
+  }
   const click = e => { const target = resolve(e); if (target && taps.accept(e, target)) open(target, e.detail === 0); };
-  const key = e => {
-    if (!['Enter', ' '].includes(e.key) || !e.target.closest?.('[data-board-key]')) return;
-    e.preventDefault(); open(resolve(e), true);
+  const keydown = e => {
+    if (!card.hidden && e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (!card.hidden && e.key === 'Tab') {
+      const buttons = card.querySelectorAll('button'), index = buttons.indexOf ? buttons.indexOf(doc.activeElement) : [...buttons].indexOf(doc.activeElement);
+      e.preventDefault(); buttons[(index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus({ preventScroll: true }); return;
+    }
+    if (!['Enter', ' '].includes(e.key)) return;
+    const target = resolve(e); if (target) { e.preventDefault(); open(target, true); }
   };
-  root.addEventListener('click', click); root.addEventListener('keydown', key);
+  root.addEventListener('click', click); root.addEventListener('keydown', keydown);
   function render(s) {
     if (destroyed || !s) return;
-    state = s;
     const now = ctx.now ? ctx.now() : Date.now(), reduced = !!ctx.reducedMotion?.();
-    model = buildBoard(s, now); geometry = layoutBoard(model, w, h);
-    const active = mirror.contains(doc.activeElement) ? doc.activeElement.dataset.boardKey : null;
-    const next = accessibleHTML(model);
-    if (html !== next) {
-      html = next; mirror.innerHTML = next;
-      if (active) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === active)?.focus({ preventScroll: true });
+    if (s !== state || resized || now - builtAt >= 1000 || now < builtAt) {
+      state = s; model = buildBoard(s, now, reduced); geometry = layoutBoard(model, w, h); builtAt = now; resized = false;
     }
+    // Feed slices identify a new reading; the page calls render on every animation frame too.
+    if (!reading || reading.machines !== s.machines || reading.hosts !== s.hosts || reading.hookAgents !== s.hookAgents || reading.storeId !== s.storeId) {
+      if (reading && reading.storeId !== s.storeId) history.length = 0;
+      history.push(model.counts.busy); if (history.length > 12) history.shift();
+      reading = { machines: s.machines, hosts: s.hosts, hookAgents: s.hookAgents, storeId: s.storeId };
+    }
+    const active = mirror.contains(doc.activeElement) ? doc.activeElement.dataset.boardKey : null;
+    const nextMirror = accessibleHTML(model);
+    if (nextMirror !== mirrorHTML) { patchHTML(mirror, nextMirror); mirrorHTML = nextMirror; }
+    if (active) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === active)?.focus({ preventScroll: true });
     if (summary.textContent !== model.summary) summary.textContent = model.summary;
-    const keys = new Set(model.entries.map(e => e.key));
-    for (const k of tokens.keys()) if (!keys.has(k)) tokens.delete(k);
-    const dpr = ctx.dpr ? ctx.dpr() : 1;
-    const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    const keys = new Set(geometry.items.map(b => b.key).concat(allAgents(model).map(p => p.key), ['close']));
+    for (const k of tokens.keys()) if (!keys.has(k) && !k.startsWith('inspect:')) tokens.delete(k);
+    if (selected) refreshCard();
+    const dpr = ctx.dpr ? ctx.dpr() : 1, cw = Math.round(w * dpr), ch = Math.round(h * dpr);
     if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
     const g = canvas.getContext('2d');
-    if (g && w > 0 && h > 0) { g.setTransform(dpr, 0, 0, dpr, 0, 0); drawBoard(g, model, geometry, now, reduced); }
+    if (g && w > 0 && h > 0) { g.setTransform(dpr, 0, 0, dpr, 0, 0); drawBoard(g, model, geometry, now, reduced, history, selected); }
     if (!doc.hidden && !reduced) ctx.invalidate?.('pulses');
   }
-  return { render,
-    resize(width, height) { w = Math.max(0, width || 0); h = Math.max(0, height || 0); if (state) render(state); },
-    destroy() { destroyed = true; taps.destroy(); tokens.clear(); root.removeEventListener('click', click); root.removeEventListener('keydown', key); root.remove(); },
+  return { render, geometry: () => geometry, model: () => model, history: () => history.slice(),
+    resize(width, height) { w = Math.max(0, width || 0); h = Math.max(0, height || 0); resized = true; if (state) render(state); },
+    destroy() { destroyed = true; taps.destroy(); tokens.clear(); root.removeEventListener('click', click); root.removeEventListener('keydown', keydown); root.remove(); },
   };
 }

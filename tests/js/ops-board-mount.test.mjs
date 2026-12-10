@@ -39,43 +39,17 @@ test('PW3 focused pipeline mounts only Board; ops retains the role cards and Act
     assert.ok(s.el.querySelector('.pl-bus')); assert.equal(s.el.querySelector('.pw-board'), null); h.destroy();
   } finally { x.handle.destroy(); }
 });
-test('PW3 Board is named, announces counts, mirrors every entry and restores keyboard focus after updates', () => {
+test('PV1 Board announces counts and keeps keyboard focus on an agent across updates', () => {
   const x = setup();
   try {
-    const region = x.el.querySelector('.pw-board'); assert.ok(region);
-    assert.match(region.getAttribute('aria-label'), /Pipeline Board/);
     assert.equal(x.el.querySelector('[data-board-summary]').getAttribute('aria-live'), 'polite');
-    assert.match(x.el.querySelector('[data-board-summary]').textContent, /2 agents.*1 busy.*1 waiting.*2 worktrees/);
-    const buttons = x.el.querySelectorAll('[data-board-key]'); assert.equal(buttons.length, 5);
-    for (const b of buttons) { fire(b, 'keydown', { key: 'Enter' }); assert.ok(x.selected.at(-1)?.kbd); }
-    const target = buttons[1], key = target.dataset.boardKey; target.focus();
+    assert.match(x.el.querySelector('[data-board-summary]').textContent, /2 agents.*1 busy.*1 waiting.*1 at review/);
+    const key = 'pod:alpha|agent|lane-1';
+    const button = x.el.querySelectorAll('[data-board-key]').find(b => b.dataset.boardKey === key); button.focus();
     const s = state(); s.machines[0].agents[0].status = 'idle'; x.handle.render(s);
     const replacement = x.el.querySelectorAll('[data-board-key]').find(b => b.dataset.boardKey === key);
     assert.equal(x.doc.activeElement, replacement); assert.equal(replacement.focusOptions.preventScroll, true);
   } finally { x.handle.destroy(); }
-});
-test('PW3 canvas pod, attention tile and bay all use the shared tap guard and the same inspector refs', () => {
-  const x = setup();
-  try {
-    const cv = x.el.querySelector('canvas'); assert.ok(cv);
-    const g = board.layoutBoard(board.buildBoard(state(), 1000000), 669, 831);
-    for (const kind of ['pod', 'tile', 'bay']) {
-      const item = g.items.find(x => x.kind === kind), xy = { clientX: item.x + item.w / 2, clientY: item.y + item.h / 2, detail: 1, pointerId: 1, button: 0, isPrimary: true };
-      const tap = () => { fire(cv, 'pointerdown', xy); fire(cv, 'pointerup', xy); fire(cv, 'click', xy); };
-      x.tick(400); const before = x.selected.length;
-      fire(cv, 'pointerdown', xy); fire(cv, 'pointermove', { ...xy, clientY: xy.clientY + 20 }); fire(x.doc, 'scroll'); fire(cv, 'pointerup', xy); fire(cv, 'click', xy);
-      assert.equal(x.selected.length, before, kind + ' ignores scrolling');
-      tap(); assert.equal(x.selected.length, before, kind + ' ignores momentum stop');
-      x.tick(300); tap(); assert.equal(x.selected.length, before + 1, kind + ' opens on real tap');
-      assert.deepEqual(x.selected.at(-1), item.entry.ref);
-    }
-    // The press and release must be on the very same drawn item.
-    const [a, b] = g.items.filter(x => x.kind === 'bay'); x.tick(400); const n = x.selected.length;
-    fire(cv, 'pointerdown', { pointerId: 1, clientX: a.x + 2, clientY: a.y + 2 });
-    fire(cv, 'pointerup', { pointerId: 1, clientX: b.x + 2, clientY: b.y + 2 });
-    fire(cv, 'click', { detail: 1, clientX: a.x + 2, clientY: a.y + 2 }); assert.equal(x.selected.length, n);
-  } finally { x.handle.destroy(); }
-  assert.equal(x.doc.captureHandlers.pointerdown.size, 0);
 });
 test('PW3 worktree inspector shows repo, folder, branch/detached, missing, linked agents and age safely', () => {
   const s = state(), ref = { type: 'worktree', machine: 'alpha', id: 'aaaaaaaaaaaa' };
@@ -107,10 +81,10 @@ test('PW3c worktree card keeps every labelled value distinct from its heading an
     ['Missing', 'yes'], ['Linked agents', 'none'], ['Age', 'age unknown'],
   ]);
 });
-test('PW3 header links preserve the key, mark Board by default (PG5 keeps Board and Circuit), and pipeline stays in the viewport plan', () => {
+test('PW3 header links preserve the key, mark Board by default (PV1 keeps only Board), and pipeline stays in the viewport plan', () => {
   const html = viewLinkHTML('pipeline', path => path + '?k=demo');
   assert.match(html, /href="\/view\/pipeline\?k=demo#board"[^>]*aria-current="page"[^>]*>Board</);
-  assert.match(html, /Run Log/); assert.doesNotMatch(html, />Systems</); assert.match(html, />Circuit</);
+  assert.match(html, /Run Log/); assert.doesNotMatch(html, />Systems</); assert.doesNotMatch(html, />Circuit</);
   assert.equal((html.match(/aria-current/g) || []).length, 1);
   assert.equal(planFor('pipeline').scroll, false);
   const index = readFileSync(new URL('../../skill/assets/ops/index.html', import.meta.url), 'utf8');
@@ -132,7 +106,7 @@ test('PW3 approval hooks join by observed pid and tool failures open the same re
   assert.equal(model.tiles.some(t => t.kind === 'wait' && t.name === 'lane-1'), false);
   assert.equal(model.tiles.find(t => t.kind === 'failure').ref.name, 'lane-1');
 });
-test('PW3 default and unsupported hashes resolve to Board (PG5 keeps only #board and #circuit) without changing other pages', () => {
+test('PW3 default and unsupported hashes resolve to Board (PV1 keeps only #board) without changing other pages', () => {
   const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
   const begin = source.indexOf('function boardHash()'), end = source.indexOf('\nboardHash();', begin);
   for (const view of ['pipeline', 'ops']) for (const hash of ['', '#board', '#systems', '#circuit', '#other']) {
@@ -141,7 +115,7 @@ test('PW3 default and unsupported hashes resolve to Board (PG5 keeps only #board
       plan: { view }, location: { hash, pathname: '/view/' + view }, search: '?k=demo', pipelineViewOf, pipelineViewChange: null,
       history: { replaceState(state, title, url) { next = url; } },
     });
-    assert.equal(next, view === 'pipeline' && ['', '#systems', '#other'].includes(hash) ? '/view/pipeline?k=demo#board' : null);
+    assert.equal(next, view === 'pipeline' && ['', '#systems', '#circuit', '#other'].includes(hash) ? '/view/pipeline?k=demo#board' : null);
   }
 });
 test('PW3 a reduced-motion clock tick expires failures and updates wait ages without new feed data', () => {
