@@ -126,14 +126,17 @@ const C = { ink: '#e8ecff', dim: '#8d96bf', edge: '#1c2340', panel: '#0a0d1c', f
   red: '#ff3b5c', cyan: '#00e5ff', white: '#ffffff' };
 const stageName = stage => stage === 'you' ? 'approval' : stage;
 const allAgents = model => model.rows.flatMap(r => r.all);
-const activeFirst = agents => agents.filter(p => p.status !== 'off').concat(agents.filter(p => p.status === 'off'));
+const isActive = p => ['busy', 'review', 'wait', 'check'].includes(p.status);
+const splitAgents = agents => ({ active: agents.filter(isActive), idleOff: agents.filter(p => !isActive(p)) });
+const activeFirst = agents => { const { active, idleOff } = splitAgents(agents); return active.concat(idleOff); };
 export function boardCard(model, key) {
   if (!model || !key) return null;
   const row = model.rows.find(r => key === 'machine:' + r.id || STAGES.some(s => key === 'node:' + r.id + ':' + s));
   if (row) {
     const stage = STAGES.find(s => key === 'node:' + row.id + ':' + s);
+    const { active, idleOff } = splitAgents(row.all);
     return { key, title: row.name + (stage ? ' · ' + stage : ''), color: row.color,
-      sub: stage ? 'Agents at ' + stage : row.pods.length + ' active · ' + row.off + ' off' + (row.stale ? ' · stale' : ''),
+      sub: stage ? 'Agents at ' + stage : active.length + ' active · ' + idleOff.length + ' idle/off' + (row.stale ? ' · stale' : ''),
       agents: stage ? row.pods.filter(p => p.stage === stage) : activeFirst(row.all) };
   }
   const agents = allAgents(model);
@@ -147,8 +150,7 @@ export function boardCard(model, key) {
 }
 export function boardCardHTML(card, expanded = false) {
   const split = card.agents.length > 1;
-  const active = split ? card.agents.filter(p => p.status !== 'off') : card.agents;
-  const off = split ? card.agents.filter(p => p.status === 'off') : [];
+  const { active, idleOff } = split ? splitAgents(card.agents) : { active: card.agents, idleOff: [] };
   const rows = agents => agents.map(p => '<li' + (p.status === 'wait' ? ' class="blocked"' : '') + '>'
       + '<span class="pv-role">' + esc(stageName(p.stage)) + '</span><span class="pv-agent"><b>' + esc(p.name) + '</b> · '
       + esc(p.lane || 'no worktree link') + ' · ' + esc(p.harness) + (p.tool ? ' · ' + esc(p.tool) : '')
@@ -156,10 +158,10 @@ export function boardCardHTML(card, expanded = false) {
       + '<button type="button" data-board-inspect="' + esc(p.key) + '">Inspect agent</button></span>'
       + '<span class="pv-age">' + esc(ageText(p.ageS)) + '</span></li>').join('');
   return '<h2 id="pv-card-title">' + esc(card.title) + '</h2><p class="pv-sub">' + esc(card.sub) + '</p><ul>'
-    + (card.agents.length ? rows(active) : '<li class="pv-empty">No agents at this stage</li>') + '</ul>'
-    + (off.length ? '<button type="button" data-board-off-toggle data-anim="aria-expanded" aria-expanded="' + expanded + '">'
-      + (expanded ? 'Hide off' : 'Show ' + off.length + ' off') + '</button><ul data-board-off data-anim="hidden"'
-      + (expanded ? '' : ' hidden') + '>' + rows(off) + '</ul>' : '');
+    + (active.length ? rows(active) : '<li class="pv-empty">' + (idleOff.length ? 'No active agents' : 'No agents at this stage') + '</li>') + '</ul>'
+    + (idleOff.length ? '<button type="button" data-board-off-toggle data-anim="aria-expanded" aria-expanded="' + expanded + '">'
+      + (expanded ? 'Hide idle/off' : 'Show ' + idleOff.length + ' idle/off') + '</button><ul data-board-off aria-label="Idle/Off" data-anim="hidden"'
+      + (expanded ? '' : ' hidden') + '>' + rows(idleOff) + '</ul>' : '');
 }
 export function paintBoardCard(content, expanded) {
   const toggle = content.querySelector('[data-board-off-toggle]'), off = content.querySelector('[data-board-off]');
@@ -171,9 +173,12 @@ const agentLabel = p => p.name + ' on ' + p.machineName + ', ' + stageName(p.sta
   + (p.stale ? ', stale' : '') + (p.inferred ? ', inferred, not in records' : '');
 export function accessibleHTML(model) {
   const button = (key, label) => '<li><button type="button" data-board-key="' + esc(key) + '" aria-haspopup="dialog">' + esc(label) + '</button></li>';
-  return model.rows.map(r => button('machine:' + r.id, r.name + ', ' + r.pods.length + ' active, ' + r.off + ' off')
+  return model.rows.map(r => {
+    const { active, idleOff } = splitAgents(r.all);
+    return button('machine:' + r.id, r.name + ', ' + active.length + ' active, ' + idleOff.length + ' idle/off')
     + STAGES.map(s => button('node:' + r.id + ':' + s, r.name + ', ' + s + ', ' + r.pods.filter(p => p.stage === s).length + ' agents')).join('')
-    + r.all.map(p => button(p.key, agentLabel(p))).join('')).join('')
+    + r.all.map(p => button(p.key, agentLabel(p))).join('');
+  }).join('')
     + button('flow', 'Flow ' + model.counts.busy + ' / ' + model.counts.agents)
     + button('reviews', 'Reviews ' + model.counts.reviews) + button('blocked', 'Blocked ' + model.counts.waiting)
     + array(model.chains).map(c => {
@@ -299,7 +304,8 @@ export function drawBoard(g, model, G, now, reduced, history = [], selected = nu
     if (focus) { g.fillStyle = row.color; g.globalAlpha *= .1; g.beginPath(); g.roundRect(r.x, r.y + 3, G.left - 12, r.h - 6, 10); g.fill(); g.globalAlpha = row.stale ? .35 : 1; }
     g.fillStyle = row.color; dot(g, r.x + 12, r.y + r.h / 2 - 14, 4.5);
     label(g, row.name, r.x + 24, r.y + r.h / 2 - 14, G.left - r.x - 32, C.ink, 'left', 14, true);
-    label(g, row.pods.length + ' · ' + row.off + ' off', r.x + 8, r.y + r.h / 2 + (r.h < 72 ? 0 : 6), G.left - 24, C.dim, 'left', 12);
+    const { active, idleOff } = splitAgents(row.all);
+    label(g, active.length + ' · ' + idleOff.length + ' idle/off', r.x + 8, r.y + r.h / 2 + (r.h < 72 ? 0 : 6), G.left - 24, C.dim, 'left', 12);
     r.badges.forEach((badge, j) => {
       const x = r.x + 8 + j * 24, y = r.y + r.h / 2 + (r.h < 72 ? 16 : 25);
       g.fillStyle = row.color; const alpha = g.globalAlpha; g.globalAlpha *= .14;

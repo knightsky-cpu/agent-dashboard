@@ -15,12 +15,12 @@ const names = card => card.agents.map(p => p.name);
 const visible = node => { for (let n = node; n; n = n.parentNode) if (n.hidden) return false; return true; };
 const shown = content => [...content.querySelectorAll('.pv-agent b')].filter(visible).map(n => n.textContent);
 
-test('SP4B shared card stably partitions active before off without changing the headline or Board pods', () => {
+test('IO1 shared card stably partitions active before idle/off without changing Board pods', () => {
   const m = board.buildBoard(state(), 3600000);
-  assert.deepEqual(names(board.boardCard(m, 'machine:alpha')), ['lane-1', 'lane-3', 'lane-0', 'lane-2']);
-  assert.equal(board.boardCard(m, 'machine:alpha').sub, '2 active · 2 off');
+  assert.deepEqual(names(board.boardCard(m, 'machine:alpha')), ['lane-1', 'lane-0', 'lane-2', 'lane-3']);
+  assert.equal(board.boardCard(m, 'machine:alpha').sub, '1 active · 3 idle/off');
   assert.deepEqual(m.rows[0].all.map(p => p.name), ['lane-0', 'lane-1', 'lane-2', 'lane-3']);
-  assert.deepEqual(names(board.boardCard(m, 'flow')), ['lane-1', 'lane-3', 'lane-1', 'lane-3', 'lane-0', 'lane-2', 'lane-0', 'lane-2']);
+  assert.deepEqual(names(board.boardCard(m, 'flow')), ['lane-1', 'lane-1', 'lane-0', 'lane-2', 'lane-3', 'lane-0', 'lane-2', 'lane-3']);
 });
 
 function mounted(view, s) {
@@ -46,21 +46,22 @@ for (const [name, view] of [['Board', board], ['Spectrum', spectrum]]) {
       const toggle = () => x.content.querySelector('[data-board-off-toggle]');
       assert.ok(toggle(), 'off agents have one toggle');
       assert.equal(x.content.querySelectorAll('[data-board-off-toggle]').length, 1);
-      assert.equal(toggle().textContent, 'Show 2 off'); assert.equal(toggle().getAttribute('aria-expanded'), 'false');
-      assert.deepEqual(shown(x.content), ['lane-1', 'lane-3']);
+      assert.equal(toggle().textContent, 'Show 3 idle/off'); assert.equal(toggle().getAttribute('aria-expanded'), 'false');
+      assert.equal(x.content.querySelector('[data-board-off]').getAttribute('aria-label'), 'Idle/Off');
+      assert.deepEqual(shown(x.content), ['lane-1']);
       toggle().focus(); fire(toggle(), 'keydown', { key: 'Tab' });
       assert.equal(x.doc.activeElement, x.el.querySelector('.pv-close'), 'collapsed Inspect buttons are outside the focus loop');
       fire(toggle(), 'click');
-      assert.equal(toggle().textContent, 'Hide off'); assert.equal(toggle().getAttribute('aria-expanded'), 'true');
-      assert.deepEqual(shown(x.content), ['lane-1', 'lane-3', 'lane-0', 'lane-2']);
+      assert.equal(toggle().textContent, 'Hide idle/off'); assert.equal(toggle().getAttribute('aria-expanded'), 'true');
+      assert.deepEqual(shown(x.content), ['lane-1', 'lane-0', 'lane-2', 'lane-3']);
       x.close(); x.open('bravo');
-      assert.equal(toggle().textContent, 'Show 2 off', 'another card starts collapsed');
-      assert.deepEqual(shown(x.content), ['lane-1', 'lane-3']);
-      x.close(); x.open('alpha'); assert.equal(toggle().textContent, 'Hide off', 'first card keeps its state');
+      assert.equal(toggle().textContent, 'Show 3 idle/off', 'another card starts collapsed');
+      assert.deepEqual(shown(x.content), ['lane-1']);
+      x.close(); x.open('alpha'); assert.equal(toggle().textContent, 'Hide idle/off', 'first card keeps its state');
       fire(toggle(), 'keydown', { key: ' ' });
-      assert.equal(toggle().textContent, 'Show 2 off'); assert.deepEqual(shown(x.content), ['lane-1', 'lane-3']);
+      assert.equal(toggle().textContent, 'Show 3 idle/off'); assert.deepEqual(shown(x.content), ['lane-1']);
       fire(toggle(), 'keydown', { key: 'Enter' });
-      assert.equal(toggle().textContent, 'Hide off');
+      assert.equal(toggle().textContent, 'Hide idle/off');
       const inspect = x.content.querySelector('[data-board-inspect]');
       fire(inspect, 'click'); assert.equal(x.inspected[0].name, 'lane-1', 'existing Inspect agent action stays wired');
     } finally { x.handle.destroy(); }
@@ -85,10 +86,10 @@ for (const [name, view] of [['Board', board], ['Spectrum', spectrum]]) {
       assert.equal(x.content.querySelector('[data-board-off]'), off);
       assert.equal(x.doc.activeElement, toggle);
       assert.ok(writes.every(v => v === 'true' || v === false), 'patch never collapses an expanded card');
-      assert.equal(off.hidden, false); assert.equal(toggle.textContent, 'Hide off');
-      assert.deepEqual(shown(x.content), ['lane-1', 'lane-2', 'lane-3', 'renamed-off']);
-      fire(toggle, 'click'); assert.equal(toggle.textContent, 'Show 1 off');
-      assert.deepEqual(shown(x.content), ['lane-1', 'lane-2', 'lane-3']);
+      assert.equal(off.hidden, false); assert.equal(toggle.textContent, 'Hide idle/off');
+      assert.deepEqual(shown(x.content), ['lane-1', 'renamed-off', 'lane-2', 'lane-3']);
+      fire(toggle, 'click'); assert.equal(toggle.textContent, 'Show 3 idle/off');
+      assert.deepEqual(shown(x.content), ['lane-1']);
     } finally { x.handle.destroy(); }
   });
 
@@ -100,11 +101,11 @@ for (const [name, view] of [['Board', board], ['Spectrum', spectrum]]) {
       fire(toggle, 'pointerdown', pointer);
       const changed = state(); changed.machines[0].name = 'Renamed'; x.handle.render(changed);
       fire(toggle, 'pointerup', pointer); fire(toggle, 'click', { ...pointer, detail: 1 });
-      assert.equal(toggle.textContent, 'Hide off');
+      assert.equal(toggle.textContent, 'Hide idle/off');
     } finally { x.handle.destroy(); }
   });
 
-  for (const statuses of [[], ['busy'], ['off']]) test(`SP4B ${name} handles ${JSON.stringify(statuses)} without spurious agents or toggles`, () => {
+  for (const statuses of [[], ['busy'], ['idle'], ['off'], ['unknown']]) test(`SP4B ${name} handles ${JSON.stringify(statuses)} without spurious agents or toggles`, () => {
     const x = mounted(view, state(statuses));
     try {
       const toggle = x.content.querySelector('[data-board-off-toggle]');
