@@ -46,3 +46,7 @@ Files: `skill/assets/ops/js/accounts-model.js` and tests under `tests/js/`. Page
 ## Bar
 
 Page only. A lead Claude reviewer reviews it, and the lead checks the live Accounts panel after deploy.
+
+## AB1b (lead review)
+
+The card joins machine names with ` · `, so the label `<name> · app` reads as a separate machine called "app". Use `<name> (app)` instead, everywhere the brief says `<name> · app`, and update the tests to match. Nothing else changes.
