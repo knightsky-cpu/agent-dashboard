@@ -29,3 +29,7 @@ For both the Board and the Spectrum:
 ## Bar
 
 Page only. A lead Claude reviewer reviews it, and the lead checks it visually: tap a point, close the card, and confirm no list appears.
+
+## KF1b (lead review of 81c703a)
+
+In `spectrum.js` `close`, a keyboard-opened card returns focus with the old lookup: the first `[data-spectrum-key]` in the view (the visible legend button when there is one), not one inside the hidden list. The KF1 brief wrongly said "its list entry". The KF1 change sends a keyboard user who opened from the legend into the hidden list, and that opens the list panel for them. Keep the keyboard gating and the pointer blur. Add a RED test: a keyboard open from a legend button, then Escape, returns focus to that legend button, and the list panel stays closed.
