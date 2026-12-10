@@ -484,3 +484,12 @@ The AC1 review failed on D1: a reading with a null `read_at` sorted as older, so
 - A10, test gap, `accounts-model.js`: no test covers a failed command reading whose `attempt_at` equals the statusline reading's (mutant `>` to `>=` survives).
 - A12, test gap, `accounts-model.js`: the newer-failure check uses `failedReading(command)`; replacing it with "any error" (`!!command.error`) survives, so no test covers a newer command reading with an error that is not a failure (for example `identity_unverified` with meters).
 - AC1 review notes M5, M10, M11: surviving mutants judged equivalent; no change needed.
+
+## Codex usage per machine, CX1 (`skill/assets/ops/js/{store,accounts-model}.js`; page-only; review PASS, lead Claude reviewer)
+
+CX1 keeps each machine's newest Codex reading (hub snapshot, live and replayed `token.usage`), so a builder's reading no longer vanishes 30 minutes after its last turn. 29 of 31 mutants killed. Remaining:
+
+1. Test gap, `store.js` `keepCodexReading`: no test sends two readings with the same `read_at` from different sources (mutant `>=` to `>` survives). Not user-visible: two readings stamped the same second differ by at most one turn.
+2. Test gap, `accounts-model.js` `codexCards`: the guard against an entry with neither window is unreachable through the store (mutant survives); only a hand-built state differs.
+3. Nit, `store.js`: timestamps are checked finite and positive but not capped at 1e11 like the hub's `account_number`; a millisecond `resets_at` would show a far-future reset. The hub already filters these.
+4. Nit, wording: the reset note shows as the meter label with "—" plus "reset · no Codex turn since", not one combined line; reads well in the visual check.
