@@ -321,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers(); self.wfile.write(hit[0]); return
         if ACCOUNTS.send(self, path, query):
             return
-        if path in ("/events", "/history", "/snapshot"):
+        if path in ("/events", "/history", "/snapshot", "/rollups"):
             self.hub_GET(path, query)
             return
         body = kind = None
@@ -367,6 +367,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         store, puller = hub
+        if path == "/rollups":
+            self.hub_rollups(store, puller, query)
+            return
         try:
             params = parse_qs(query, keep_blank_values=True)
             since = max(0, _hub_integer(params["since"][-1])) if "since" in params else None
@@ -393,6 +396,34 @@ class Handler(BaseHTTPRequestHandler):
             for host_id, host in result["hosts"].items():
                 host["machine_id"] = mappings.get(host_id)
             body = _hub_json(result)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def hub_rollups(self, store, puller, query):
+        try:
+            params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=3)
+            if (set(params) - {"since", "res", "k"}
+                    or any(len(values) != 1 for values in params.values())):
+                raise ValueError("invalid parameters")
+            since_text, res_text = params["since"][0], params["res"][0]
+            if (re.fullmatch(r"0|[1-9][0-9]{0,18}", since_text) is None
+                    or res_text not in ("60", "900")):
+                raise ValueError("invalid parameters")
+            since, res = int(since_text), int(res_text)
+        except (ValueError, KeyError):
+            self.send_error(400)
+            return
+        now = time.time()
+        mappings = {machine["host_id"]: machine["id"] for machine in puller.machines}
+        hosts = {host_id: {"machine": mappings.get(host_id), "buckets": buckets}
+                 for host_id, buckets in store.activity_rollups(since, res, now).items()}
+        body = _hub_json({"res": res, "now": now, "hosts": hosts})
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
