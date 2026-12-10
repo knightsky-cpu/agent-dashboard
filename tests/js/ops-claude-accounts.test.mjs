@@ -19,19 +19,20 @@ const snap = (s, a, b, extra = {}) => reduce(s, { type: 'snapshot', now: NOW, bo
 const event = (s, id, data, host_id = 'wire-a') => reduce(s, { type: 'event', id, now: NOW,
   env: { kind: 'accounts.reading', host_id, ts: T, data } });
 
-test('AC1 snapshot and SSE retain newest per-machine/source readings by read_at then attempt_at', () => {
+test('AC1b snapshot and SSE retain newest per-machine/source readings by attempt_at then read_at', () => {
   const r = reading(), status = reading({ source: 'statusline', account: { state: 'unknown' } });
   let s = snap(base(), { command: r, statusline: status }, { command: reading({ read_at: T - 5 }) });
   assert.deepEqual(s.claudeAccounts.alpha, { command: r, statusline: status });
   assert.equal(s.claudeAccounts.beta.command.read_at, T - 5);
   s = event(s, 1, reading({ read_at: T - 1, attempt_at: T + 5 }));
-  assert.deepEqual(s.claudeAccounts.alpha.command, r);
-  s = event(s, 2, reading({ attempt_at: T + 2, error: 'timeout' }));
+  assert.equal(s.claudeAccounts.alpha.command.read_at, T - 1);
+  assert.equal(s.claudeAccounts.alpha.command.attempt_at, T + 5);
+  s = event(s, 2, reading({ attempt_at: T + 6, error: 'timeout' }));
   assert.equal(s.claudeAccounts.alpha.command.error, 'timeout');
   s = snap(s, { command: reading({ attempt_at: T + 1 }) });
   assert.equal(s.claudeAccounts.alpha.command.error, 'timeout');
-  s = event(s, 3, reading({ read_at: T + 3, attempt_at: T + 3 }));
-  assert.equal(s.claudeAccounts.alpha.command.read_at, T + 3);
+  s = event(s, 3, reading({ read_at: T + 7, attempt_at: T + 7 }));
+  assert.equal(s.claudeAccounts.alpha.command.read_at, T + 7);
   assert.equal(s.claudeAccounts.alpha.statusline.source, 'statusline');
   assert.ok(SSE_KINDS.includes('accounts.reading'));
   assert.deepEqual(reduce(s, { type: 'reset' }).claudeAccounts, {});
@@ -49,14 +50,48 @@ test('AC1 snapshot mapping alone identifies machines; unmapped readings are igno
   assert.equal(s.claudeAccounts.beta.command.read_at, T - 10);
 });
 
-test('AC1 history applies accounts readings and null read_at compares below successful readings', () => {
-  let s = snap(base());
-  s = reduce(s, { type: 'history', now: NOW, body: { events: [{ id: 1, kind: 'accounts.reading', host_id: 'wire-a',
-    ts: T, data: reading({ read_at: null, error: 'timeout', meters: [] }) }] } });
-  assert.equal(s.claudeAccounts.alpha.command.read_at, null);
-  s = event(s, 2, reading({ read_at: T - 2 }));
-  s = event(s, 3, reading({ read_at: null, attempt_at: T + 20, meters: [] }));
-  assert.equal(s.claudeAccounts.alpha.command.read_at, T - 2);
+test('AC1b newer null-read sign-outs and failures replace good readings through snapshot, SSE and history', () => {
+  for (const source of ['command', 'statusline']) {
+    for (const account of [{ state: 'signed_out' }, { state: 'unknown' }]) {
+      const latest = reading({ source, account, read_at: null, attempt_at: T, meters: [],
+        ...(account.state === 'unknown' ? { error: 'timeout' } : {}) });
+      if (account.state === 'signed_out') delete latest.error;
+      const good = reading({ source, read_at: T - 600, attempt_at: T - 600 });
+      for (const apply of [
+        s => snap(s, { [source]: latest }),
+        s => event(s, 1, latest),
+        s => reduce(s, { type: 'history', now: NOW, body: { events: [{ id: 1, kind: 'accounts.reading',
+          host_id: 'wire-a', ts: T, data: latest }] } }),
+      ]) {
+        let s = apply(snap(base(), { [source]: good }));
+        assert.deepEqual(s.claudeAccounts.alpha[source], latest);
+        s = event(s, 2, good);
+        s = snap(s, { [source]: good });
+        assert.deepEqual(s.claudeAccounts.alpha[source], latest, 'older attempts cannot resurrect a good reading');
+        if (source === 'command') {
+          if (account.state === 'signed_out') {
+            assert.equal(signedOutText(s), 'Not signed in: Alpha');
+            assert.deepEqual(claude(s), []);
+          } else assert.equal(claude(s)[0].note, 'Reading failed');
+        }
+      }
+    }
+  }
+});
+
+test('AC1b equal attempts keep the newer read_at, with null older only in that tie', () => {
+  for (const source of ['command', 'statusline']) {
+    const empty = reading({ source, read_at: null, meters: [], error: 'timeout' });
+    const older = reading({ source, read_at: T - 10 });
+    const newer = reading({ source, read_at: T - 5 });
+    for (const first of [empty, older, newer]) {
+      let s = snap(base(), { [source]: first });
+      s = event(s, 1, newer);
+      s = event(s, 2, empty);
+      s = snap(s, { [source]: older });
+      assert.deepEqual(s.claudeAccounts.alpha[source], newer);
+    }
+  }
 });
 
 test('AC1 account events retain the existing bounded hook-state lifetime and never keep extra event text', () => {
@@ -136,6 +171,58 @@ test('AC1 command meters win; fallback statusline meters never identify an accou
   }
 });
 
+test('AC1b a command sign-out suppresses statusline meters regardless of their age', () => {
+  const command = reading({ account: { state: 'signed_out' }, meters: [], read_at: null });
+  delete command.error;
+  for (const offset of [-10, 0, 10]) {
+    const s = snap(base(), { command, statusline: reading({ source: 'statusline',
+      read_at: T + offset, attempt_at: T + offset, meters: pct(99) }) });
+    assert.deepEqual(claude(s), []);
+    assert.equal(signedOutText(s), 'Not signed in: Alpha');
+    assert.equal(chip(cards(null, s, NOW)), 'Accounts');
+  }
+});
+
+test('AC1b a newer command failure without meters suppresses old statusline meters', () => {
+  const statusline = reading({ source: 'statusline', read_at: T - 10, attempt_at: T - 10, meters: pct(99) });
+  for (const read_at of [null, T - 20]) {
+    const s = snap(base(), { statusline, command: reading({ account: { state: 'unknown' },
+      read_at, attempt_at: T, meters: [], error: 'timeout' }) });
+    assert.equal(claude(s).length, 1);
+    assert.equal(claude(s)[0].note, 'Reading failed');
+    assert.equal(claude(s)[0].status, 'error');
+    assert.deepEqual(claude(s)[0].meters, []);
+    assert.equal(chip(cards(null, s, NOW)), 'Accounts');
+  }
+  const s = snap(base(), { statusline, command: reading({ read_at: null,
+    attempt_at: T - 20, meters: [], error: 'timeout' }) });
+  assert.equal(claude(s)[0].meters[0].percent, 99, 'a later statusline can still supply fallback meters');
+});
+
+test('AC1b unidentified empty readings without a real error produce no card (M27)', () => {
+  for (const source of ['command', 'statusline']) {
+    for (const error of [undefined, 'identity_unverified']) {
+      const r = reading({ source, account: { state: 'unknown' }, meters: [], read_at: null });
+      if (error === undefined) delete r.error;
+      const s = snap(base(), { [source]: r });
+      assert.deepEqual(claude(s), []);
+      assert.equal(signedOutText(s), '');
+    }
+  }
+});
+
+test('AC1b grouped readings break equal read_at ties by attempt_at in either machine order (M8b)', () => {
+  const s = snap(base(), { command: reading({ read_at: T - 20, attempt_at: T - 10, meters: pct(25) }) },
+    { command: reading({ read_at: T - 20, attempt_at: T, meters: pct(75), error: 'timeout' }) });
+  for (const machines of [s.machines, [...s.machines].reverse()]) {
+    const cs = claude({ ...s, machines });
+    assert.equal(cs.length, 1);
+    assert.equal(cs[0].meters[0].percent, 75);
+    assert.equal(cs[0].note, 'Last reading failed · as of under 1 min ago');
+    assert.equal(cs[0].status, 'error');
+  }
+});
+
 test('AC1 statusline-only failures without meters remain visible and unidentified', () => {
   const s = snap(base(), { statusline: reading({ source: 'statusline', meters: [], read_at: null, error: 'timeout' }) });
   assert.equal(claude(s).length, 1);
@@ -157,6 +244,7 @@ test('AC1 unidentified machines stay separate, signed-out machines get no card, 
   assert.equal(signedOutText(s), 'Not signed in: Alpha');
   s = snap(base(), { command: { ...out, error: 'timeout' } });
   assert.equal(signedOutText(s), 'Not signed in: Alpha (Reading failed)');
+  assert.deepEqual(claude(s), [], 'signed-out failures remain only in the quiet summary (M13)');
 });
 
 test('AC1 ignores malformed snapshot hosts and strips masks with trailing newlines or overlong suffixes', () => {
@@ -184,6 +272,7 @@ test('AC1 normalized meter labels, resets, colours, errors and stale boundary', 
   }
   const c = claude(snap(base(), { command: reading({ error: 'timeout', read_at: T - 120 }) }))[0];
   assert.equal(c.note, 'Last reading failed · as of 2 min ago');
+  assert.equal(c.status, 'error', 'failed readings carry the error badge (M35)');
   assert.equal(c.meters[0].percent, 37);
   for (const account of [{ state: 'unknown' }, reading().account]) {
     const c = claude(snap(base(), { command: reading({ account, meters: [], read_at: null, error: 'missing' }) }))[0];
@@ -229,5 +318,6 @@ test('AC1 panel and chip share cards live, render machines, signed-out summary a
     s = event(s, 2, reading({ error: 'timeout', attempt_at: T + 2 }));
     for (const f of subs) f();
     assert.match(el.textContent, /Last reading failed · as of/);
+    assert.match(el.textContent, /error/);
   } finally { panel.destroy(); handle.destroy(); }
 });

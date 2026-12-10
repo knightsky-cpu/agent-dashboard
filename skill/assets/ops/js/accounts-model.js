@@ -275,7 +275,10 @@ function machineReadings(state) {
       ? st.claudeAccounts[m.id] : null;
     if (!isObj(sources)) return [];
     const command = sources.command, statusline = sources.statusline;
-    const r = command?.meters?.length ? command : statusline?.meters?.length ? statusline : command || statusline;
+    // A command sign-out is authoritative; an older status line cannot hide a failed attempt.
+    const useCommand = command?.account?.state === 'signed_out' || command?.meters?.length
+      || (command && failedReading(command) && command.attempt_at > (statusline?.attempt_at ?? -Infinity));
+    const r = useCommand ? command : statusline?.meters?.length ? statusline : command || statusline;
     if (!isObj(r)) return [];
     return [{ r, order, name: str(m.name) || m.id,
       account: r.source === 'statusline' ? { state: 'unknown' } : r.account }];

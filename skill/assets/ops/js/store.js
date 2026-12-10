@@ -171,8 +171,9 @@ function keepClaudeReading(accounts, machine, data, source = data?.source) {
   const r = cleanClaudeReading(data);
   if (!r || r.source !== source) return accounts;
   const sources = own(accounts, machine) || {}, prev = own(sources, source);
-  if (prev && ((prev.read_at ?? -Infinity) > (r.read_at ?? -Infinity)
-    || (prev.read_at === r.read_at && prev.attempt_at >= r.attempt_at))) return accounts;
+  // A newer attempt can report a sign-out or failure without a successful read.
+  if (prev && (prev.attempt_at > r.attempt_at
+    || (prev.attempt_at === r.attempt_at && (prev.read_at ?? -Infinity) >= (r.read_at ?? -Infinity)))) return accounts;
   return { ...accounts, [machine]: { ...sources, [source]: r } };
 }
 
