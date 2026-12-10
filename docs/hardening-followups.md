@@ -667,3 +667,11 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 3. m3: a folded phone held sideways (about 562×382) gets the 240px clear zone too. That matches the rule, but confirm it on the device.
 4. m4: the tests check CSS source, not rendered pixels. The dock offset assumes a one-line strip, so a wrapped strip could sit lower than the dock calculation expects.
 5. Follow-up (TR1 builder): the general inspector (`.insp`) is right-anchored at 900px and wider (top 5.4rem, right 1rem), so its close control can sit in the top-right area. Move it per the standing rule.
+
+## Board hand-off chain, BC1 (`skill/scripts/{lab_handoff,collector,hub_store}.py`, `skill/assets/ops/js/{store,board}.js`; Claude CLI review 241 PASS on 6f1b1d0)
+
+1. BC1-R1 (minor): a lane is never reopened after its merge. A new `build-<lane>` after `merge-<lane>` joins the finished chain and expires with it. Start a new chain when a hand-off arrives after the merge.
+2. BC1-R2 (minor): a lead-recorded hand-off from a recording host that maps to no machine still draws a link. Check the recording host too.
+3. BC1-R3 (test gap): the presence-host filter on snapshot `handoffs` is untested (P16 survives).
+4. BC1-R4 (minor): an incomplete chain whose links are all older than 24 hours disappears on a fresh page load, because `/snapshot` serves 24 hours. An open page keeps it.
+5. BC1-R5 (nit): a link whose two ends are the same stage point draws a zero-length curve with a stray arrowhead.
