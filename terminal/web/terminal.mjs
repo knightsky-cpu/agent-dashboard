@@ -19,7 +19,10 @@ export class TerminalPane {
   constructor({ host, Terminal, FitAddon, WebglAddon, ResizeObserver = globalThis.ResizeObserver,
     viewport = globalThis.visualViewport, connection, onLatest = () => {}, onKeys = () => {}, onInput = () => {}, fontSize = OPTIONS.fontSize,
     hardwareKeys = touchKeyboard() }) {
-    // onInput: anything this pane sends, or a key bar tap, restarts the page's idle clock (PBc).
+    // onInput: real input to this pane restarts the page's idle clock (PBc). PBc2 (review 237 F1): only
+    // the owner's own key, key-bar tap, paste, composition or text input counts. xterm's own replies come
+    // through onData too, so onData and onBinary never count by themselves: the event that produced
+    // typed data has already counted it.
     Object.assign(this, { host, connection, viewport, onLatest, onKeys, onInput });
     this.keys = new KeyMap();
     this.scrollVersion = 0;
@@ -36,25 +39,32 @@ export class TerminalPane {
     // they go out unchanged, never use up a sticky Ctrl or Alt and never move the view
     // (audit terminal-web-3). Only other input is the user's typing.
     this.term.onData(data => {
-      this.onInput();
       if (/^[\x1b\x9b]/.test(data)) { this.connection.send(data); return; }
       this.latest(); this.connection.send(this.keys.input(data)); this.onKeys();
     });
+    // A key xterm turned into input (it fires just before that key's onData).
+    this.term.onKey(() => this.onInput());
+    // Paste, IME composition and text input (dictation, the on-screen keyboard) reach xterm's text field
+    // without an onKey; their data follows through onData, the composed text a turn later. Capturing on
+    // the terminal's element runs before xterm's own handlers, which stop a paste from bubbling.
+    for (const type of ['paste', 'compositionstart', 'compositionupdate', 'compositionend', 'input'])
+      this.term.element.addEventListener(type, () => this.onInput(), { capture: true });
     // iPhone and iPad hardware keyboards: Ctrl, Esc, Tab and the arrows by name (see keys.mjs).
+    // A key mapped here never reaches xterm's onKey, so it counts as input here.
     if (hardwareKeys) {
       this.term.attachCustomKeyEventHandler(event => {
         // Shift+Page Up/Down scroll the scrollback, as in a desktop terminal (review 157 K2).
         const pages = scrollKey(event);
-        if (pages !== null) { event.preventDefault?.(); this.term.scrollPages(pages); return false; }
+        if (pages !== null) { this.onInput(); event.preventDefault?.(); this.term.scrollPages(pages); return false; }
         const sequence = hardwareKey(event, this.term.modes?.applicationCursorKeysMode);
         if (sequence === null) return true;
+        this.onInput();
         event.preventDefault?.();
         this.term.input(sequence, true);
         return false;
       });
     }
     this.term.onBinary(data => {
-      this.onInput();
       this.latest(); this.connection.send(Uint8Array.from(data, char => char.charCodeAt(0)));
     });
     this.term.onScroll(() => {

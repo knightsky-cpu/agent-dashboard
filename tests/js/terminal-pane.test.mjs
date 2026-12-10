@@ -10,6 +10,7 @@ export function paneFixture({ glFails = false, fontSize, hardwareKeys } = {}) {
     loadAddon(addon) { if (addon.isGL && glFails) throw new Error('no renderer'); },
     open(host) { this.host = host; },
     onData(fn) { events.data = fn; }, onBinary(fn) { events.binary = fn; }, onScroll(fn) { events.scroll = fn; },
+    onKey(fn) { events.onKey = fn; }, element: { addEventListener() {} },
     write(data, done) { this.written = data; this.buffer.active.baseY++; done(); },
     scrollToBottom() { this.buffer.active.viewportY = this.buffer.active.baseY; this.scrolled = (this.scrolled ?? 0) + 1; },
     focus() { this.focused = true; }, dispose() { disposals.push('terminal'); },

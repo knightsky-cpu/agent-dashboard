@@ -397,22 +397,24 @@ test("a code from an earlier session's answer never shows in a later one", async
 
 // ---- The pane reports input (terminal.mjs) ----
 
-test("every input a pane sends reports itself, and the pane's own fitting does not", () => {
+// PBc2 (review 237 F1): a key event, not the data xterm sends, reports input; terminal-pbc2-web covers the rest.
+test("every key a pane takes reports itself, and the pane's own fitting does not", () => {
   const events = {}, sent = [];
   const term = { buffer: { active: { viewportY: 0, baseY: 0 } }, rows: 24, cols: 80, modes: { applicationCursorKeysMode: false },
     loadAddon() {}, open() {}, onData(fn) { events.data = fn; }, onBinary(fn) { events.binary = fn; }, onScroll(fn) { events.scroll = fn; },
+    onKey(fn) { events.onKey = fn; }, element: { addEventListener() {} },
     scrollToBottom() {}, focus() {}, dispose() {}, attachCustomKeyEventHandler(fn) { events.key = fn; }, input(data) { events.data(data); }, scrollPages() {} };
   let inputs = 0;
   const pane = new TerminalPane({ host: { hidden: false }, Terminal: class { constructor() { return term; } }, FitAddon: class { fit() {} },
     WebglAddon: class { onContextLoss() {} }, ResizeObserver: class { observe() {} disconnect() {} }, viewport: null,
     connection: { send: v => sent.push(v), resize() {}, stop() {} }, onInput: () => { inputs++; }, hardwareKeys: true });
   assert.equal(inputs, 0, 'opening and fitting are not input');
-  events.data('ls'); assert.equal(inputs, 1);
-  events.data('\x1b[A'); assert.equal(inputs, 2);
-  events.binary('\x00'); assert.equal(inputs, 3);
-  pane.key('esc'); assert.equal(inputs, 4);
-  pane.key('ctrl'); assert.equal(inputs, 5);
+  events.onKey({ key: 'l' }); events.data('l'); assert.equal(inputs, 1);
+  events.onKey({ key: '\x1b[A' }); events.data('\x1b[A'); assert.equal(inputs, 2);
+  events.binary('\x00'); assert.equal(inputs, 2, 'a mouse report alone is not input');
+  pane.key('esc'); assert.equal(inputs, 3);
+  pane.key('ctrl'); assert.equal(inputs, 4);
   pane.setActive(true); events.scroll();
-  assert.equal(inputs, 5);
+  assert.equal(inputs, 4);
   assert.equal(sent.length, 4);
 });

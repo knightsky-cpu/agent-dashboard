@@ -12,6 +12,7 @@ function pane({ focusReports = true } = {}) {
     modes: { applicationCursorKeysMode: false },
     loadAddon() {}, open() {},
     onData(fn) { events.data = fn; }, onBinary(fn) { events.binary = fn; }, onScroll(fn) { events.scroll = fn; },
+    onKey() {}, element: { addEventListener() {} },
     write(data, done) { done(); },
     scrollToBottom() { this.buffer.active.viewportY = this.buffer.active.baseY; this.scrolled = (this.scrolled ?? 0) + 1; },
     focus() { if (focusReports && !this.hasFocus) { this.hasFocus = true; events.data('\x1b[I'); } },
