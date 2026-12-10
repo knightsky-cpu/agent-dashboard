@@ -73,3 +73,43 @@ The review FAILED 9eb04d8 on one defect a user sees. Files: as SP2. Report: `.tm
 5. **Tests that must kill the review's blocking survivors:** M5/M6 stale dimming reaches the drawing (`ridge.opacity` used, stale rows 0.3); M7 solo dims the other ridges to 0.15; M8 every row is scaled by the shared `model.maxEvents`, not its own maximum; M12 the poller is stopped on destroy and a reply that lands after destroy changes nothing. Also cover, as minor: M9 no strip slide under reduced motion; M10 gaps get no swell at any time; F3 a late rejection after teardown sets nothing; M15 negative or non-finite busy is rejected.
 
 Failing tests first: D1 (rollups up to −10 min plus store counts at −5…−1 give measured heights for −5…−1 and gaps only for unwatched minutes; a rollup bucket wins; a filled minute's busy from samples, null without a valid sample; two wires on one machine sum), the single fetch per open, `#abc` colours, and the mutants above. Run JS test files directly; the lead runs the full `node --test` before merge.
+
+## Pass SP3: the Spectrum streams (owner request 2026-12-10; page-only; page bar; lead Claude review)
+
+The owner, looking at the live Spectrum beside a busy Run Log: "its supposed to flow like a river though and lots of calls are showing up in the run log", "i wanted this to be a stream, even if its heavy like the holo graph while on the page and back to light when viewing the other metrics". Today it is 60 one-minute slices: the ridges step left once a minute and all activity sits in the newest slice, so it barely moves.
+
+Files: `skill/assets/ops/js/{spectrum,store}.js`, `skill/assets/ops/pipeline.css`, and their tests (`tests/js/ops-spectrum*.test.mjs`). No server change, no new route.
+
+1. **Live mode (the default).** The window is the last 10 minutes in 5-second slices (120 per machine), built only from what the page already receives: agent-action events (the same kinds SP1 counts) by ingest time per machine, and the mean busy agents per slice from `host.sample` with a valid `procs` list (the SP1b rule; no valid sample gives no points). Ridge height is events per slice, scaled across machines with a floor of 2 events; twinkling crest points are busy agents (cap 8), as now.
+2. **It flows.** The mesh scrolls continuously: each frame shifts by the fraction of a slice that has elapsed (sub-pixel), so the ridges glide left like a river rather than stepping. A new slice enters at the right edge as it begins.
+3. **Sparks.** Each new agent-action event (live, not backfilled) spawns a short spark (about 1.2 s) at its machine's right edge that rises into the crest, in the machine's colour; at most 24 sparks alive at once.
+4. **Live · 60 min.** A small two-option switch in the Spectrum header; "60 min" is today's SP2 view unchanged (rollups plus the page's own minutes). The choice is kept for the session.
+5. **Heavy only while watched.** Full animation (requestAnimationFrame) only while the Spectrum is mounted and the page is visible; it stops when the view changes or the page is hidden, and resumes from the current time. Reduced motion: no scrolling or sparks, one still redraw per second.
+6. **Gaps and stale machines** as SP2: no data is no ridge movement (never an invented zero beyond the floor), stale machines dimmed with their stamp. Painter-owned attributes keep `data-anim` (no flicker).
+
+Failing tests first: slice binning (5 s, 120 slices, ingest time, machine mapping, the event kinds), busy per slice (valid samples only), the floor and shared scaling, the sub-pixel scroll offset as a function of time, spark spawn only for live events and the cap, the switch and its default, animation start and stop on mount, view change and visibility, reduced motion, no flicker. Run JS test files directly; the lead runs the full `node --test`.
+
+Sizes: 786×669, 669×951, 382×562 and 1440×900; the lead checks them visually and on the Duo.
+
+## Pass SP3b: the stream moves faster (lead tuning after the visual check, 2026-12-10; page bar)
+
+The lead watched SP3 with live events: bursts travel about 6% of the width in 35 seconds, so a 10-second look still reads as almost still. The owner wants it to "flow like a river when activity fires". Files: as SP3.
+
+1. **Live window:** 90 seconds in 1-second slices (90 per machine). A burst crosses the whole surface in 90 seconds. The label reads "events/s · points: busy agents · live 90 s".
+2. **Height:** events per slice, floor of 1 event, shared scaling as before.
+3. **Busy points per slice:** the most recent valid `host.sample` busy count taken within the 10 seconds before the slice's end. With no valid sample in that time there are no points (never invented).
+4. **Sparks, continuous scroll, the Live · 60 min switch, animation only while watched, reduced motion, no flicker:** unchanged.
+
+Update the SP3 tests to the new constants and add a test for the 10-second busy carry and its expiry. Run JS test files directly; the lead runs the full `node --test`.
+
+## Pass SP3c: review 228 polish (after SP3b, 1563a84; page bar)
+
+Review 228 (Claude Code on the Charlie) found no code defect; it left two blocking test gaps and one behaviour the owner will see on the phone. Files: as SP3. Report: `.tmp/rev228.md` in your clone.
+
+1. **Clock offset (F4).** The live window runs on the page clock while slices use the hub's `ts_ingest`, so a phone a few seconds off draws new events late. The store keeps an estimate of the hub-minus-page clock offset from live events as they arrive (`ts_ingest − local receive time`): the median of the last 32, never from backfilled or replayed events. The live window and scroll use page time plus that offset. With no estimate yet, the offset is 0.
+2. **Tests that kill the blocking survivors:** F1/M25 (a frame past a second boundary with no new events rebuilds to the new current slice: no jump back, tested through `mount`); F2/M4 (`liveRidgeHeight(1, 1) === 1`, the floor of 1).
+3. **F3:** under reduced motion, soloing or closing a machine repaints the canvas at once (`paintedAt = -Infinity` in `open()` and `close()`, as the mode switch does).
+4. **F5:** after the clock steps backwards, stored sparks newer than the new now are dropped, not shown late.
+5. **F6 M37:** a test where both wires on one machine have busy agents, proving the counts are summed.
+
+Failing tests first for items 1, 3 and 4 and the two survivors. Run JS test files directly; the lead runs the full `node --test`.

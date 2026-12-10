@@ -12,10 +12,50 @@ export { ACTIVITY_KINDS };
 const array = x => Array.isArray(x) ? x : [];
 const finite = x => typeof x === 'number' && Number.isFinite(x);
 const own = (o, k) => o && Object.hasOwn(o, k) ? o[k] : undefined;
+const sessionModes = new WeakMap();
 const clock = t => finite(t) ? new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'unknown';
 export const busyPoints = busy => finite(busy) ? Math.min(8, Math.max(0, Math.round(busy))) : 0;
 export const ridgeHeight = (events, max) => !finite(events) ? null : events < 3 ? .075
   : .075 + .925 * Math.min(1, events / Math.max(3, max));
+export const liveRidgeHeight = (events, max) => !finite(events) ? null : events < 1 ? .075
+  : .075 + .925 * Math.min(1, events / Math.max(1, max));
+export const streamOffset = (now, reduced) => reduced ? 0 : (now % 1000) / 1000;
+
+export function buildLiveSpectrum(state, nowMs) {
+  const board = buildBoard(state, nowMs), current = Math.floor(nowMs / 1000), first = current-89;
+  const rows = board.rows.map(row => {
+    const host = hostOf(state, row.id), stale = host?.stale === true;
+    const wires = Object.entries(state.hostMap || {}).filter(([, m]) => m === row.id).map(([wire]) => wire);
+    const slices = Array.from({ length: 90 }, (_, i) => {
+      const bucket = first+i; let events = null, busy = null;
+      for (const wire of wires) {
+        const counts = array(own(state.streamActivity, wire)).find(r => r[0] === bucket);
+        const sample = array(own(state.streamBusy, wire)).findLast(r => r[2] >= bucket+1-10 && r[2] < bucket+1);
+        const since = own(state.activitySince, wire);
+        // A partial first slice may carry real readings, but cannot invent a quiet zero.
+        const watched = finite(since) && bucket >= Math.ceil(since);
+        if (stale && (!finite(host.staleSince) || bucket >= Math.floor(host.staleSince))) continue;
+        if (counts || sample?.[0] === bucket || watched) events = (events ?? 0)+(counts?.[1] ?? 0);
+        if (sample) busy = (busy ?? 0)+sample[1];
+      }
+      return { bucket, events, busy };
+    });
+    return { ...row, slices, stale, opacity: stale ? .3 : 1,
+      staleText: stale ? 'no data since '+clock(host?.staleSince) : '' };
+  });
+  const ids = new Map(rows.map(r => [r.id, r]));
+  const events = array(state.log).filter(e => ACTIVITY_KINDS.includes(e.kind) && ids.has(e.host)
+    && finite(e.ts_ingest) && e.ts_ingest >= first && e.ts_ingest <= nowMs/1000)
+    .sort((a,b) => a.ts_ingest-b.ts_ingest || a.id-b.id).slice(-220)
+    .map(e => ({ id: e.id, machine: e.host, kind: e.kind, at: e.ts_ingest, color: ids.get(e.host).color }));
+  const sparks = array(state.streamSparks).flatMap(p => {
+    const row = ids.get(own(state.hostMap, p.hostId));
+    return row && !row.stale ? [{ ...p, machine: row.id, color: row.color }] : [];
+  }).slice(-24);
+  return { mode: 'live', rows, board, current, maxEvents: Math.max(1, ...rows.flatMap(r => r.slices.map(s => s.events ?? 0))),
+    events, sparks, agents: board.counts.agents,
+    summary: board.counts.agents+' agents · '+rows.length+' channels · live 90 s · height: Run Log events/s · points: busy agents' };
+}
 
 export function buildSpectrum(state, history, nowMs) {
   const board = buildBoard(state, nowMs), current = Math.floor(nowMs / 60000) * 60, first = current - 59 * 60;
@@ -78,19 +118,23 @@ function project(W, H, t, d) {
 }
 // Interpolate measured neighbours only. No spline bridges a missing minute.
 function readingAt(row, index, max) {
-  const i = Math.max(0, Math.min(59, index)), a = row.minutes[Math.floor(i)], b = row.minutes[Math.ceil(i)];
-  if (a.events === null || b.events === null) return ridgeHeight(row.minutes[Math.round(i)].events, max);
+  const values = row.slices || row.minutes, height = row.slices ? liveRidgeHeight : ridgeHeight;
+  // In Live, a new slice enters at the right boundary; do not stretch the last reading past it.
+  if (row.slices && (index < 0 || index > values.length-1)) return null;
+  const i = Math.max(0, Math.min(values.length-1, index)), a = values[Math.floor(i)], b = values[Math.ceil(i)];
+  if (a.events === null || b.events === null) return height(values[Math.round(i)].events, max);
   const f = i - Math.floor(i), u = f*f*(3 - 2*f);
-  return ridgeHeight(a.events, max) * (1-u) + ridgeHeight(b.events, max) * u;
+  return height(a.events, max) * (1-u) + height(b.events, max) * u;
 }
-export function layoutSpectrum(model, width, height, now, reduced) {
+export function layoutSpectrum(model, width, height, now, reduced, receiptNow = now) {
   const W = Math.max(1, width), H = Math.max(1, height - 62), tm = reduced ? 0 : now / 1000;
   // A slow sub-minute drift keeps measured hills flowing without changing their values.
-  const drift = reduced ? 0 : (now / 60000) % 1;
+  const live = model.mode === 'live', drift = live ? streamOffset(now, reduced) : reduced ? 0 : (now / 60000) % 1;
   const amplitude = Math.min(.36*H, .5*W);
   const ridges = model.rows.map((row, i) => {
+    const values = row.slices || row.minutes, span = live ? values.length : values.length-1;
     const depth = model.rows.length < 2 ? 0 : 1 - i / (model.rows.length - 1);
-    const vertex = (t, j, at = t*59 + drift) => {
+    const vertex = (t, j, at = live ? t*span - 1 + drift : t*span + drift) => {
       const f = j / (NL-1), d = depth + (f-.5)*2*BAND, base = project(W, H, t, d);
       const reading = readingAt(row, at + (f-.5)*.32, model.maxEvents);
       // Quiet motion is a small baseline swell, never a synthetic activity peak.
@@ -99,14 +143,21 @@ export function layoutSpectrum(model, width, height, now, reduced) {
         * envelope(t) * ((reading ?? 0) + swell), baseY: base.y, events: reading };
     };
     const mesh = Array.from({ length: NL }, (_, j) => Array.from({ length: N }, (_, s) => vertex(s/(N-1), j)));
-    const points = row.minutes.flatMap((m, minute) => Array.from({ length: busyPoints(m.busy) }, (_, k) => {
-      const t = Math.max(.005, Math.min(.995, (minute - drift + (k+.5)/Math.max(1, busyPoints(m.busy)) - .5) / 59));
+    const points = values.flatMap((m, minute) => Array.from({ length: busyPoints(m.busy) }, (_, k) => {
+      const t = Math.max(.005, Math.min(.995, (minute + (live ? 1 : 0) - drift + (k+.5)/Math.max(1, busyPoints(m.busy)) - .5) / span));
       const p = vertex(t, MID, minute);
-      return { ...p, phase: minute*7.13 + k*2.399 + i*1.37, minute, k };
+      return { ...p, phase: (live ? m.bucket/5 : minute)*7.13 + k*2.399 + i*1.37, minute, k };
     }));
     return { id: row.id, color: row.color, depth, opacity: row.opacity, mesh, crest: mesh[MID], points };
   });
-  return { width: W, height: Math.max(1, height), terrainHeight: H, ridges };
+  const sparks = reduced || !live ? [] : array(model.sparks).flatMap(p => {
+    const age = receiptNow-p.at, ridge = ridges.find(r => r.id === p.machine);
+    if (!ridge || age < 0 || age >= 1200) return [];
+    const k = age/1200, t = .985 - k*.025, base = project(W,H,t,ridge.depth);
+    const crest = ridge.crest[Math.round(t*(N-1))];
+    return [{ ...p, x: base.x, y: base.y+(crest.y-base.y)*k-18*Math.sin(k*Math.PI/2), alpha: (1-k)*ridge.opacity }];
+  });
+  return { width: W, height: Math.max(1, height), terrainHeight: H, ridges, ...(live ? { sparks } : {}) };
 }
 export function hitRidge(scene, x, y) {
   for (const r of scene.ridges.slice().reverse()) {
@@ -168,6 +219,13 @@ export function drawSpectrum(g, model, scene, now, reduced, solo) {
       g.fillStyle = '#ffffff'; g.beginPath(); g.arc(p.x,p.y,1.1+strength*.6,0,Math.PI*2); g.fill();
     }
   }
+  for (const p of scene.sparks || []) {
+    g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = p.alpha*(solo === null || solo === p.machine ? 1 : .15);
+    for (const [r,a] of [[8,.1],[4,.35],[1.5,1]]) {
+      g.fillStyle = rgba(p.color,a); g.beginPath(); g.arc(p.x,p.y,r,0,Math.PI*2); g.fill();
+    }
+  }
   // Only real action events appear in the strip, newest at the right.
   const bottom = scene.height-9; g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
   g.fillStyle = 'rgba(141,150,191,.14)'; g.fillRect(10,bottom,W-20,1); g.globalCompositeOperation = 'lighter';
@@ -186,9 +244,14 @@ export function mount(el, ctx) {
   const doc = el.ownerDocument, win = doc.defaultView;
   el.setAttribute('aria-label', 'Pipeline Activity Spectrum');
   const root = doc.createElement('section'); root.className = 'pw-spectrum';
-  root.setAttribute('aria-label', 'Activity Spectrum by machine over the last 60 minutes');
+  const preference = 'ops-spectrum-mode';
+  let mode = sessionModes.get(win) || 'live';
+  try { if (win.sessionStorage?.getItem(preference) === '60') mode = '60'; } catch { /* Private browsing may deny storage. */ }
+  root.setAttribute('aria-label', 'Activity Spectrum by machine');
   root.innerHTML = '<canvas aria-hidden="true" data-anim="width height style"></canvas>'
-    + '<div class="sp-title"><b>ACTIVITY SPECTRUM</b><span data-spectrum-count></span></div>'
+    + '<div class="sp-title"><b>ACTIVITY SPECTRUM</b><div class="sp-modes" role="group" aria-label="Spectrum time window" data-anim="inert">'
+    + '<button type="button" data-spectrum-mode="live" data-anim="aria-pressed" aria-pressed="false">Live</button><span>·</span>'
+    + '<button type="button" data-spectrum-mode="60" data-anim="aria-pressed" aria-pressed="false">60 min</button></div><span data-spectrum-count></span></div>'
     + '<div class="sp-legend" role="group" aria-label="Solo a machine" data-anim="inert"></div>'
     + '<p class="pw-summary" data-spectrum-summary aria-live="polite" aria-atomic="true"></p>'
     + '<p class="sp-note" data-spectrum-note>Height: events/min · points: busy agents · 60 min</p>'
@@ -202,6 +265,7 @@ export function mount(el, ctx) {
   let w = el.clientWidth || 0, h = el.clientHeight || 0, state = null, model = null, geometry = null, history = null;
   let solo = null, returnKey = null, destroyed = false, builtAt = -Infinity, resized = true, storeId;
   let legendHTML = '', mirrorHTML = '', cardHTML = '', historyVersion = 0, builtVersion = -1, historyFailed = false;
+  let frame = null, stillTimer = null, paintedAt = -Infinity, paintedReduced = null;
   const tokens = new Map(), token = key => { if (!tokens.has(key)) tokens.set(key, { key }); return tokens.get(key); };
   const now = () => ctx.now ? ctx.now() : Date.now();
   const poller = ctx.fetchJSON ? createRollupFeed({ getJSON: ctx.fetchJSON, now,
@@ -213,18 +277,20 @@ export function mount(el, ctx) {
     }, onError() { historyFailed = true; ctx.invalidate?.('ui'); },
   }) : null;
   const visibility = () => {
-    if (doc.hidden) poller?.pause();
-    else { poller?.resume(); ctx.invalidate?.('ui'); }
+    if (doc.hidden) { poller?.pause(); stopAnimation(); }
+    else { poller?.resume(); paintedAt = -Infinity; if (state) render(state); ctx.invalidate?.('ui'); }
   };
   doc.addEventListener('visibilitychange', visibility);
   if (poller) { poller.start(); if (doc.hidden) poller.pause(); }
   function close(restore = true) {
-    solo = null; card.hidden = true; legend.inert = false; mirror.inert = false;
+    paintedAt = -Infinity;
+    solo = null; card.hidden = true; legend.inert = false; mirror.inert = false; modesInert(false);
     paintSelection();
     if (restore && returnKey) [...root.querySelectorAll('[data-spectrum-key]')].find(n => n.dataset.spectrumKey === returnKey)?.focus({ preventScroll: true });
     ctx.invalidate?.('ui');
   }
   function paintSelection() {
+    for (const n of root.querySelectorAll('[data-spectrum-mode]')) n.setAttribute('aria-pressed', String(n.dataset.spectrumMode === mode));
     for (const n of root.querySelectorAll('[data-spectrum-key]')) {
       n.setAttribute('aria-pressed', String(n.dataset.spectrumKey === solo));
       const r = model?.rows.find(r => r.id === n.dataset.spectrumKey);
@@ -243,11 +309,12 @@ export function mount(el, ctx) {
       patchHTML(content, next); cardHTML = next;
       if (focused) [...content.querySelectorAll('[data-board-inspect]')].find(n => n.dataset.boardInspect === focused)?.focus({ preventScroll: true });
     }
-    card.style.setProperty('--c', hex(data.color)); card.hidden = false; legend.inert = true; mirror.inert = true;
+    card.style.setProperty('--c', hex(data.color)); card.hidden = false; legend.inert = true; mirror.inert = true; modesInert(true);
   }
+  function modesInert(value) { root.querySelector('.sp-modes').inert = value; }
   function resolve(e) {
-    const n = e.target?.closest?.('[data-spectrum-key], [data-board-inspect], [data-spectrum-close]');
-    if (n && root.contains(n)) return token(n.dataset.spectrumKey || (n.dataset.boardInspect ? 'inspect:' + n.dataset.boardInspect : 'close'));
+    const n = e.target?.closest?.('[data-spectrum-key], [data-board-inspect], [data-spectrum-close], [data-spectrum-mode]');
+    if (n && root.contains(n)) return token(n.dataset.spectrumMode ? 'mode:'+n.dataset.spectrumMode : n.dataset.spectrumKey || (n.dataset.boardInspect ? 'inspect:' + n.dataset.boardInspect : 'close'));
     if (e.target !== canvas || !geometry) return null;
     const rect = canvas.getBoundingClientRect(), id = hitRidge(geometry,
       (e.clientX-rect.left)*w/(rect.width || w), (e.clientY-rect.top)*h/(rect.height || h));
@@ -257,6 +324,15 @@ export function mount(el, ctx) {
   function open(target, keyboard) {
     if (!model || !target) return;
     const key = target.key;
+    if (key.startsWith('mode:')) {
+      const next = key.slice(5);
+      if (next === mode) return;
+      mode = next;
+      sessionModes.set(win, mode);
+      try { win.sessionStorage?.setItem(preference, mode); } catch { /* Keep the choice for this mount. */ }
+      builtAt = -Infinity; paintedAt = -Infinity;
+      render(state); return;
+    }
     if (key === 'close' || solo === key) { close(); return; }
     if (key.startsWith('inspect:')) {
       const p = model.board.rows.flatMap(r => r.all).find(p => p.key === key.slice(8));
@@ -264,7 +340,7 @@ export function mount(el, ctx) {
       return;
     }
     if (!model.rows.some(r => r.id === key)) return;
-    solo = key; returnKey = key; refreshCard(); paintSelection();
+    solo = key; returnKey = key; paintedAt = -Infinity; refreshCard(); paintSelection();
     root.querySelector('[data-spectrum-close]').focus({ preventScroll: true }); ctx.invalidate?.('ui');
   }
   const click = e => { const t = resolve(e); if (t && taps.accept(e, t)) open(t, e.detail === 0); };
@@ -277,15 +353,38 @@ export function mount(el, ctx) {
     if (['Enter', ' '].includes(e.key)) { const t = resolve(e); if (t) { e.preventDefault(); open(t, true); } }
   };
   root.addEventListener('click', click); root.addEventListener('keydown', keydown);
+  function stopAnimation() {
+    if (frame !== null) win.cancelAnimationFrame(frame);
+    if (stillTimer !== null) win.clearTimeout(stillTimer);
+    frame = null; stillTimer = null;
+  }
+  function animate(reduced) {
+    if (destroyed || doc.hidden) { stopAnimation(); return; }
+    if (reduced) {
+      if (frame !== null) { win.cancelAnimationFrame(frame); frame = null; }
+      if (stillTimer === null) stillTimer = win.setTimeout(() => { stillTimer = null; if (!destroyed && !doc.hidden && state) render(state); }, 1000);
+    } else {
+      if (stillTimer !== null) { win.clearTimeout(stillTimer); stillTimer = null; }
+      if (frame === null && win.requestAnimationFrame) frame = win.requestAnimationFrame(() => {
+        frame = null; if (!destroyed && !doc.hidden && state) render(state);
+      });
+    }
+  }
   function render(s) {
     if (destroyed || !s) return;
-    const time = now(), reduced = !!ctx.reducedMotion?.();
+    if (doc.hidden) { state = s; builtAt = -Infinity; stopAnimation(); return; }
+    const receiptTime = now(), time = receiptTime + (mode === 'live' && finite(s.hubOffset) ? s.hubOffset : 0);
+    const reduced = !!ctx.reducedMotion?.();
+    animate(reduced);
+    const skipPaint = !resized && reduced && paintedReduced === true && receiptTime >= paintedAt && receiptTime-paintedAt < 1000;
     if (storeId != null && storeId !== s.storeId) {
       history = null; historyVersion++; poller?.stop(); poller?.start(); if (doc.hidden) poller?.pause();
     }
     storeId = s.storeId;
-    if (s !== state || resized || builtVersion !== historyVersion || time-builtAt >= 1000 || time < builtAt) {
-      state = s; model = buildSpectrum(s, history, time); builtAt = time; builtVersion = historyVersion; resized = false;
+    if (s !== state || resized || builtVersion !== historyVersion || time-builtAt >= 1000 || time < builtAt
+      || (mode === 'live' && model?.current !== Math.floor(time/1000))) {
+      state = s; model = mode === 'live' ? buildLiveSpectrum(s, time) : buildSpectrum(s, history, time);
+      builtAt = time; builtVersion = historyVersion; resized = false;
       const button = (r, label) => '<button type="button" data-act="sp:' + esc(r.id) + '" data-spectrum-key="' + esc(r.id)
         + '" data-anim="aria-pressed style" aria-pressed="false" aria-haspopup="dialog">' + label + '</button>';
       const nextLegend = model.rows.map(r => button(r, '<i aria-hidden="true"></i><span>' + esc(r.name)
@@ -300,20 +399,22 @@ export function mount(el, ctx) {
       if (focused) [...(inList ? mirror : legend).querySelectorAll('[data-spectrum-key]')].find(n => n.dataset.spectrumKey === focused)?.focus({ preventScroll: true });
       count.textContent = model.agents + ' AGENTS · ' + model.rows.length + ' CHANNELS'; summary.textContent = model.summary;
       const keys = new Set(model.rows.map(r => r.id));
-      for (const k of tokens.keys()) if (!keys.has(k) && !k.startsWith('inspect:') && k !== 'close') tokens.delete(k);
+      for (const k of tokens.keys()) if (!keys.has(k) && !k.startsWith('inspect:') && !k.startsWith('mode:') && k !== 'close') tokens.delete(k);
     }
-    note.textContent = historyFailed ? 'History unavailable · live edge only · 60 min' : 'Height: events/min · points: busy agents · 60 min';
+    note.textContent = mode === 'live' ? 'Height: events/s · points: busy agents · live 90 s'
+      : historyFailed ? 'History unavailable · live edge only · 60 min' : 'Height: events/min · points: busy agents · 60 min';
     if (solo !== null) refreshCard(); paintSelection();
-    geometry = layoutSpectrum(model, w, h, time, reduced);
+    if (skipPaint) return;
+    geometry = layoutSpectrum(model, w, h, time, reduced, receiptTime);
     const dpr = ctx.dpr ? ctx.dpr() : 1, cw = Math.round(w*dpr), ch = Math.round(h*dpr);
     if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
     const g = canvas.getContext('2d');
     if (g && w > 0 && h > 0) { g.setTransform(dpr,0,0,dpr,0,0); drawSpectrum(g,model,geometry,time,reduced,solo); }
-    if (!doc.hidden && !reduced) ctx.invalidate?.('pulses');
+    paintedAt = receiptTime; paintedReduced = reduced;
   }
   return { render, model: () => model, geometry: () => geometry, solo: () => solo,
     resize(width, height) { w = Math.max(0,width || 0); h = Math.max(0,height || 0); resized = true; if (state) render(state); },
-    destroy() { destroyed = true; poller?.stop(); doc.removeEventListener('visibilitychange', visibility); taps.destroy(); tokens.clear();
+    destroy() { destroyed = true; stopAnimation(); poller?.stop(); doc.removeEventListener('visibilitychange', visibility); taps.destroy(); tokens.clear();
       root.removeEventListener('click', click); root.removeEventListener('keydown', keydown); root.remove(); },
   };
 }
