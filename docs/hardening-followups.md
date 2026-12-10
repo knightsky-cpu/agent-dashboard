@@ -645,3 +645,15 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 14. F5 (test gap): a case-insensitive Origin match (M37) survives; there is no case-mismatch or wrong-port Origin test.
 15. F6 (minor, pre-existing): `devices.json` version 1 accepts `"devices": null` and missing `killed` and `usedIds`. Item 8 covers the nested passkey nulls.
 16. Design follow-up (owner, 2026-12-10): rethink the hub-served page and single-unlock ceremony; see item 5 and the owner's decision.
+
+## Usage-check leak and live Spectrum stream, SP4a–SP4d2 (`skill/scripts/{accounts_feed,collector}.py`, `skill/assets/ops/js/{spectrum,store,board}.js`, `pipeline.css`; SP4a: Claude CLI review 235 PASS on 9e0afc0 (agy review 234 never ran, quota); SP4b: lead Claude review FAIL on B1, fixed in SP4c; page SP4b–SP4d2: Claude CLI review 236 PASS on 26d2456)
+
+1. T1 (test gap, review 235): "a missing key is never remembered" is pinned only for a pid with no memory yet. If a pid already stored with key K later reads None while its group is still active, M3 (`if current is not None` becomes `if True`) survives.
+2. T2 (test gap): a mutant that refreshes the expiry on every read while the group is active survives (M11). The test reads only once.
+3. T3 (test gap, minor): a remembered pid returns before the older direct-child check. For a pid that is both remembered and a direct child, a start key of None now means "not ignored" (M15 survives).
+4. T4 (test gap, nit): never replacing a stored key survives (M17); it only matters for a pid reused within one active group.
+5. Review 236 m1: the two event-dedupe controls (store and model) cannot be reached through any path the tests use.
+6. Review 236 m2: the twinkle test never samples near the dimmest point, so a 0.3 floor passes where 0.55 is required.
+7. Review 236 m3: no test covers the `e[0] <= now` bound in the live model.
+8. Review 236 nits: an all-off machine card shows an empty list above `Show N off`. The live mesh is now 7 × 361 vertices per channel per frame. The 60-minute drift rate is unpinned (from before SP4).
+9. SP4b review minor items: focus-restore lines after the toggle (M26 and M33) are uncovered; the arrival cutoff is off by one (M11, unused row).
