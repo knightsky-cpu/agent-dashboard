@@ -85,7 +85,9 @@ type registryState struct {
 	usedIDs     map[string]bool // Tombstones survive Reset: a device ID is never reused.
 	grants      map[[32]byte]grant
 	challenges  map[[32]byte]pending
-	saved       []byte // The durable state last handed to Config.Save (state.go).
+	saved       []byte    // The durable state last handed to Config.Save (state.go).
+	unsaved     bool      // The durable state differs from saved after a failed save (DS1).
+	tried       time.Time // When a save was last attempted, on the registry's clock.
 }
 
 func New(c Config) (*Registry, error) {
@@ -123,7 +125,19 @@ func New(c Config) (*Registry, error) {
 // once; state helpers take this borrow and never acquire another. The borrow is
 // synchronous and must not escape. Session calls stay here through commit.
 // Kill and ClearKill keep their ordered handoff to the session table outside it.
-func (r *Registry) with(fn func(*registryState)) { r.mu.Lock(); defer r.mu.Unlock(); fn(r.state) }
+// A borrow first retries an unsaved state when one is due (DS1, state.go).
+func (r *Registry) with(fn func(*registryState)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.state.retry(r)
+	fn(r.state)
+}
+
+// Unsaved reports whether durable state is waiting for a save that failed.
+func (r *Registry) Unsaved() (out bool) {
+	r.with(func(s *registryState) { out = s.unsaved })
+	return
+}
 func (s *registryState) prepare(r *Registry) error {
 	if s.killed {
 		return errors.New("device: killed")
@@ -467,13 +481,9 @@ func (r *Registry) AddPasskey(id string, ch, cd, ao []byte) (err error) {
 }
 func (r *Registry) Revoke(actor, target string) (err error) {
 	kind := audit.DeviceRevokedOther
-	defer func() {
-		if err == nil {
-			r.record(kind, actor, target, audit.NoReason)
-		}
-	}()
+	defer func() { r.recordSaved(kind, actor, target, err) }()
 	r.with(func(s *registryState) {
-		defer s.persist(r)
+		defer s.report(r, &err)
 		if err = s.prepare(r); err != nil {
 			return
 		}
@@ -506,28 +516,57 @@ func (r *Registry) Revoke(actor, target string) (err error) {
 	})
 	return
 }
-func (r *Registry) Kill() {
+
+// Kill, ClearKill, Revoke and Reset keep their in-memory effect when the save
+// fails and return ErrNotSaved (DS1): a restart would undo them.
+func (r *Registry) Kill() (err error) {
 	r.with(func(s *registryState) {
-		defer s.persist(r)
+		defer func() { err = s.persist(r) }()
 		s.killed = true
 		clear(s.grants)
 		clear(s.challenges)
 		s.clearPairing()
 	})
 	r.config.Sessions.Kill()
+	r.recordKillNotSaved(err)
+	return
 }
-func (r *Registry) ClearKill() {
+func (r *Registry) ClearKill() (err error) {
 	r.config.Sessions.ClearKill()
-	r.with(func(s *registryState) { defer s.persist(r); s.killed = false })
+	r.with(func(s *registryState) { defer func() { err = s.persist(r) }(); s.killed = false })
+	r.recordKillNotSaved(err)
+	return
+}
+
+// report sets *err to the save's result unless the borrow already failed.
+func (s *registryState) report(r *Registry, err *error) {
+	if e := s.persist(r); *err == nil {
+		*err = e
+	}
+}
+
+// recordSaved writes a restrictive change's event when it took effect: with
+// no reason when saved, with not_saved when the save failed.
+func (r *Registry) recordSaved(kind audit.Kind, sid, did string, err error) {
+	switch {
+	case err == nil:
+		r.record(kind, sid, did, audit.NoReason)
+	case errors.Is(err, ErrNotSaved):
+		r.record(kind, sid, did, audit.NotSaved)
+	}
+}
+
+// recordKillNotSaved adds one kill_switch event with not_saved after the
+// session table's own event, when the kill switch's change was not saved.
+func (r *Registry) recordKillNotSaved(err error) {
+	if errors.Is(err, ErrNotSaved) && r.config.Audit != nil {
+		_ = r.config.Audit.Record(audit.KillSwitch, "", "", audit.KillRoute, audit.NotSaved)
+	}
 }
 func (r *Registry) Reset() (err error) {
-	defer func() {
-		if err == nil {
-			r.record(audit.RegistryReset, "", "", audit.NoReason)
-		}
-	}()
+	defer func() { r.recordSaved(audit.RegistryReset, "", "", err) }()
 	r.with(func(s *registryState) {
-		defer s.persist(r)
+		defer s.report(r, &err)
 		if err = s.prepare(r); err != nil {
 			return
 		}

@@ -5,7 +5,7 @@ import "go/ast"
 // Compare the actual receiver and callback names; callback type aliases and
 // moved methods do not change this three-statement lock contract.
 func registryLockOwnerValid(fn *ast.FuncDecl) bool {
-	if len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 || fn.Type.Params == nil || len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) != 1 || len(fn.Body.List) != 3 {
+	if len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 || fn.Type.Params == nil || len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) != 1 || (len(fn.Body.List) != 3 && len(fn.Body.List) != 4) {
 		return false
 	}
 	if _, ok := fn.Recv.List[0].Type.(*ast.StarExpr); !ok {
@@ -36,7 +36,26 @@ func registryLockOwnerValid(fn *ast.FuncDecl) bool {
 	if !ok || !mutexCall(unlock.Call, "Unlock") {
 		return false
 	}
-	last, ok := fn.Body.List[2].(*ast.ExprStmt)
+	// DS1: one optional statement between them, exactly recv.state.retry(recv),
+	// retries an unsaved state under the lock before the borrow.
+	if len(fn.Body.List) == 4 {
+		mid, ok := fn.Body.List[2].(*ast.ExprStmt)
+		if !ok {
+			return false
+		}
+		c, ok := mid.X.(*ast.CallExpr)
+		if !ok || len(c.Args) != 1 {
+			return false
+		}
+		s, ok := c.Fun.(*ast.SelectorExpr)
+		if !ok || s.Sel.Name != "retry" || !field(s.X, "state") {
+			return false
+		}
+		if arg, ok := c.Args[0].(*ast.Ident); !ok || arg.Name != receiver {
+			return false
+		}
+	}
+	last, ok := fn.Body.List[len(fn.Body.List)-1].(*ast.ExprStmt)
 	if !ok {
 		return false
 	}

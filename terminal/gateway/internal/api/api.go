@@ -149,6 +149,11 @@ func registryError(w http.ResponseWriter, err error) {
 		refuse(w, 403, "not_paired")
 		return
 	}
+	// DS1: the change took effect but was not saved; a restart could undo it.
+	if errors.Is(err, device.ErrNotSaved) {
+		refuse(w, 500, "not_saved")
+		return
+	}
 	switch err.Error() {
 	case "device: killed":
 		refuse(w, 503, "killed")

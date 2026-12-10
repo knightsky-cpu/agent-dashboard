@@ -43,8 +43,8 @@ type recorder struct{ calls []string }
 func (r *recorder) commands() Commands {
 	return Commands{
 		Bootstrap: func() (string, error) { r.calls = append(r.calls, "bootstrap"); return "CODE-1", nil },
-		Kill:      func() { r.calls = append(r.calls, "kill") },
-		ClearKill: func() { r.calls = append(r.calls, "clear-kill") },
+		Kill:      func() error { r.calls = append(r.calls, "kill"); return nil },
+		ClearKill: func() error { r.calls = append(r.calls, "clear-kill"); return nil },
 		Reset:     func() error { r.calls = append(r.calls, "reset"); return nil },
 		Status:    func() string { r.calls = append(r.calls, "status"); return "devices=1 revoked=0 killed=false" },
 	}

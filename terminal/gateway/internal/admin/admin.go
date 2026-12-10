@@ -18,13 +18,14 @@ import (
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
 	"agentdashboard/terminal/gateway/internal/agents"
+	"agentdashboard/terminal/gateway/internal/device"
 )
 
 // Commands are the only actions the socket can run.
 type Commands struct {
 	Bootstrap func() (string, error)
-	Kill      func()
-	ClearKill func()
+	Kill      func() error
+	ClearKill func() error
 	Reset     func() error
 	Status    func() string
 	// Terminal agents (T4).
@@ -49,7 +50,7 @@ const (
 
 // errorReplies are the only replies the client reads as failures. A reply
 // line is never one of these otherwise: agent lines end in online or offline.
-var errorReplies = map[string]bool{"error forbidden": true, "error bad request": true, "error unavailable": true, "error unknown command": true, "error not found": true}
+var errorReplies = map[string]bool{"error forbidden": true, "error bad request": true, "error unavailable": true, "error unknown command": true, "error not found": true, "error not_saved": true}
 
 var errNoPeerCredentials = errors.New("peer credentials unavailable")
 
@@ -151,19 +152,17 @@ func run(commands Commands, command string) string {
 		if commands.Kill == nil {
 			return "error unavailable"
 		}
-		commands.Kill()
-		return "ok"
+		return saved(commands.Kill())
 	case "clear-kill":
 		if commands.ClearKill == nil {
 			return "error unavailable"
 		}
-		commands.ClearKill()
-		return "ok"
+		return saved(commands.ClearKill())
 	case "reset":
-		if commands.Reset == nil || commands.Reset() != nil {
+		if commands.Reset == nil {
 			return "error unavailable"
 		}
-		return "ok"
+		return saved(commands.Reset())
 	case "status":
 		if commands.Status == nil {
 			return "error unavailable"
@@ -210,6 +209,19 @@ func run(commands Commands, command string) string {
 		}
 	}
 	return "error unknown command"
+}
+
+// saved is the reply to kill, clear-kill and reset: a change that took effect
+// but could not be saved says so (DS1); any other failure is unavailable.
+func saved(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, device.ErrNotSaved):
+		return "error not_saved"
+	default:
+		return "error unavailable"
+	}
 }
 
 // Client sends one command and returns the reply: one line, or one line per

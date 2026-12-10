@@ -125,18 +125,40 @@ func decodeState(data []byte) (map[string]*Device, map[string]bool, bool, error)
 	return devices, used, in.Killed, nil
 }
 
+// ErrNotSaved: the change took effect in memory but could not be saved (DS1).
+var ErrNotSaved = errors.New("device: not saved")
+
 // persist is deferred at the start of every borrow that can change durable
 // state, so it runs under the lock after the change. It saves only when the
-// durable state changed; a failed save is retried on the next such borrow.
-func (s *registryState) persist(r *Registry) {
+// durable state changed. A failed save keeps the change in memory, marks the
+// registry unsaved and returns ErrNotSaved; it is retried on the next such
+// borrow, and by any borrow once retryEvery has passed (Registry.with).
+func (s *registryState) persist(r *Registry) error {
 	if r.config.Save == nil {
-		return
+		return nil
 	}
 	b := encodeState(s.devices, s.usedIDs, s.killed)
 	if bytes.Equal(b, s.saved) {
-		return
+		s.unsaved = false
+		return nil
 	}
-	if r.config.Save(b) == nil {
-		s.saved = b
+	s.tried = r.config.Now()
+	if r.config.Save(b) != nil {
+		s.unsaved = true
+		return ErrNotSaved
+	}
+	s.saved = b
+	s.unsaved = false
+	return nil
+}
+
+// retryEvery bounds the read-time retry of an unsaved state (DS1).
+const retryEvery = 10 * time.Second
+
+// retry saves an unsaved state again once retryEvery has passed since the
+// last attempt, on the registry's clock. It runs at the start of every borrow.
+func (s *registryState) retry(r *Registry) {
+	if s.unsaved && r.config.Now().Sub(s.tried) >= retryEvery {
+		_ = s.persist(r)
 	}
 }

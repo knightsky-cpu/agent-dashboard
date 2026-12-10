@@ -389,9 +389,10 @@ func openAgents(dir, origin, hub string, killed func() bool, log *audit.Log, std
 // agentCommands are the admin socket's agent commands, and its kill switch,
 // which also ends every agent connection, stream and handshake at once, and
 // the enrollment window.
-func agentCommands(reg *agents.Registry, kill func()) admin.Commands {
+func agentCommands(reg *agents.Registry, kill func() error) admin.Commands {
 	return admin.Commands{
-		Kill:      func() { kill(); reg.CloseAll() },
+		// A kill that could not be saved still ends every agent connection.
+		Kill:      func() error { err := kill(); reg.CloseAll(); return err },
 		AgentCode: reg.NewCode,
 		Agents: func() []string {
 			var lines []string
@@ -519,7 +520,12 @@ func assemble(c serveConfig, sh shells.Config, log *audit.Log, stderr io.Writer)
 	commands.Reset = registry.Reset
 	commands.Status = func() string {
 		n := registry.Counts()
-		return fmt.Sprintf("devices=%d revoked=%d passkeys=%d killed=%t", n.Devices, n.Revoked, n.Passkeys, n.Killed)
+		line := fmt.Sprintf("devices=%d revoked=%d passkeys=%d killed=%t", n.Devices, n.Revoked, n.Passkeys, n.Killed)
+		// DS1: devices.json is behind memory until a save succeeds.
+		if registry.Unsaved() {
+			line += " unsaved=1"
+		}
+		return line
 	}
 	return gateway, commands, nil
 }

@@ -49,7 +49,7 @@ function withIds(api) {
   } });
 }
 function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlock = false, hold = {}, inApp = false, unlockError = null,
-  paired = null, font = null, signInError = null, storageOverride, rawTabs } = {}) {
+  paired = null, font = null, signInError = null, storageOverride, rawTabs, revokeError = null } = {}) {
   const nodes = Object.fromEntries(ids.map(id => [id, new Element()]));
   const rules = {};
   const document = { getElementById: id => nodes[id], createElement: tag => Object.assign(new Element(), { tagName: tag }),
@@ -80,7 +80,7 @@ function fixture({ error, fresh = true, saved = [], answer = true, mintNeedsUnlo
     async unlock() { calls.push(['unlock']); if (hold.unlock) await hold.unlock; if (unlockError) throw { code: unlockError }; fresh = true; },
     async devices() { return { devices: [{ id: 'device-a', label: 'Browser', self: true, passkeys: 1 },
       { id: 'device-b', label: '<fake label>', self: false, passkeys: 1 }] }; },
-    async revoke(target) { calls.push(['revoke', target]); },
+    async revoke(target) { calls.push(['revoke', target]); if (revokeError) throw { code: revokeError }; },
     async pair(code, label) { calls.push(['pair', code, label]); error = null; fresh = false; },
     async signIn() { calls.push(['signIn']); if (signInError) throw { code: signInError }; error = null; fresh = true; },
     async mintPairing() {
@@ -1376,4 +1376,35 @@ test('an old-session + new finishing leaves the new session\'s pending start gua
   held[1].resolve({ name: 'lab-term-9' }); await fresh; await Promise.all(taps);
   assert.ok(f.stored().includes('alpha/lab-term-9'));
   assert.ok(!f.stored().includes('alpha/lab-term-8'));
+});
+
+// DS1: a revoke the gateway made but could not save says so, and the list is refreshed;
+// a self-revoke shows it and keeps today's path (forget, then sign in again).
+const NOT_SAVED = "Revoked for now, but not saved: a restart could bring this device back. Check the gateway's disk.";
+test('a not-saved revoke of another device refreshes the list and banners the message', async () => {
+  const f = fixture({ revokeError: 'not_saved' }); await f.app.start();
+  let listed = 0; const devices = f.api.devices.bind(f.api); f.api.devices = async () => { listed++; return devices(); };
+  await f.app.run(() => f.app.revoke({ id: 'device-b', label: 'Other', self: false }));
+  assert.equal(listed, 1, 'the list was refreshed');
+  assert.equal(f.nodes.message.textContent, NOT_SAVED);
+  assert.equal(f.nodes.message.hidden, false);
+  assert.equal(f.nodes['panel-title'].textContent, 'Devices');
+});
+test('a not-saved self-revoke banners the message, forgets the pairing and goes to sign-in', async () => {
+  const f = fixture({ revokeError: 'not_saved', paired: '1' }); await f.app.start();
+  await f.app.run(() => f.app.revoke({ id: 'device-a', label: 'Browser', self: true }));
+  assert.equal(f.store['terminal-paired'], null);
+  assert.equal(f.nodes['signin-title'].textContent, 'Sign in this device');
+  assert.equal(f.nodes.message.textContent, NOT_SAVED);
+  assert.equal(f.nodes.message.hidden, false);
+});
+test('a saved revoke shows no message; another revoke error is handled as before', async () => {
+  const f = fixture(); await f.app.start();
+  await f.app.run(() => f.app.revoke({ id: 'device-b', label: 'Other', self: false }));
+  assert.equal(f.nodes.message.hidden, true);
+  const g = fixture({ revokeError: 'forbidden' }); await g.app.start();
+  let listed = 0; const devices = g.api.devices.bind(g.api); g.api.devices = async () => { listed++; return devices(); };
+  await g.app.run(() => g.app.revoke({ id: 'device-b', label: 'Other', self: false }));
+  assert.equal(listed, 0, 'a refused revoke does not refresh');
+  assert.match(g.nodes.message.textContent, /could not be allowed/);
 });

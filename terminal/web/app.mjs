@@ -11,6 +11,8 @@ const ENDED = 'Shell ended · reopen it with +';
 const shellOf = entry => `${entry.machine}/${entry.id}`;
 // "+ new" gave up waiting for the shell (review 156 R4).
 const START_TIMEOUT = Symbol('start timeout');
+// What a revoke the gateway could not save says (DS1).
+const NOT_SAVED = "Revoked for now, but not saved: a restart could bring this device back. Check the gateway's disk.";
 
 export class TerminalApp {
   constructor({ document, window, api = new Api(), storage, confirm = message => window.confirm(message),
@@ -533,8 +535,12 @@ export class TerminalApp {
   async revoke(device) {
     if (!this.confirm(`Revoke ${device.label}? Its terminal connections will close.`)) return;
     const epoch = this.epoch;
-    await this.api.revoke(device.id);
-    if (device.self) { this.forget(); this.signin('enroll'); } else if (epoch === this.epoch) await this.devices(); // review 158 M1
+    // DS1: the gateway revoked the device but could not save that; it is revoked
+    // in memory, so the page carries on as for a revoke and says so.
+    let unsaved = false;
+    try { await this.api.revoke(device.id); } catch (error) { if (error?.code !== 'not_saved') throw error; unsaved = true; }
+    if (device.self) { this.forget(); this.signin('enroll'); if (unsaved) this.message(NOT_SAVED); }
+    else if (epoch === this.epoch) { await this.devices(); if (unsaved && epoch === this.epoch) this.message(NOT_SAVED); } // review 158 M1
   }
   fontPanel() {
     const body = this.panel('Text size');

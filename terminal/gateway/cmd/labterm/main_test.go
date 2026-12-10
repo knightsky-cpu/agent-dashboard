@@ -270,7 +270,7 @@ func TestAgentAdminCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := agentCommands(reg, func() { killed = true })
+	c := agentCommands(reg, func() error { killed = true; return nil })
 	code, err := c.AgentCode()
 	if err != nil || len(code) != 8 {
 		t.Fatal(code, err)
@@ -292,7 +292,9 @@ func TestAgentAdminCommands(t *testing.T) {
 	// Review 145 F3: a code from before the kill switch dies with it, and none
 	// is given out while it is on.
 	code, _ = c.AgentCode()
-	c.Kill()
+	if err := c.Kill(); err != nil {
+		t.Fatal(err)
+	}
 	if !killed {
 		t.Fatal("kill not passed on")
 	}

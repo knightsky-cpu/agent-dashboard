@@ -150,7 +150,8 @@ func registryStructureProblems(fset *token.FileSet, files []*ast.File) (problems
 					return true
 				})
 			}
-			walk(fn.Body, helpers[fn.Name.Name])
+			// The lock owner's body runs under the lock it takes (DS1's retry).
+			walk(fn.Body, helpers[fn.Name.Name] || owner)
 		}
 	}
 	if owners != 1 {

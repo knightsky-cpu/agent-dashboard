@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +41,9 @@ type fixture struct {
 	audit    bytes.Buffer
 	commands [][]string
 	names    []string
+	// DS1: the registry's saves fail while failSave is set; saves counts them.
+	failSave atomic.Bool
+	saves    atomic.Int32
 }
 
 // clock and advance guard now for tests whose server goroutines read it.
@@ -69,7 +74,14 @@ func setupWeb(t *testing.T, web string) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.devices, err = device.New(device.Config{Sessions: f.table, Now: f.clock, WebAuthn: webauthn.Config{RPID: "alpha.invalid", Origin: origin}, Audit: log})
+	f.devices, err = device.New(device.Config{Sessions: f.table, Now: f.clock, WebAuthn: webauthn.Config{RPID: "alpha.invalid", Origin: origin}, Audit: log,
+		Save: func([]byte) error {
+			f.saves.Add(1)
+			if f.failSave.Load() {
+				return errors.New("disk full")
+			}
+			return nil
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
