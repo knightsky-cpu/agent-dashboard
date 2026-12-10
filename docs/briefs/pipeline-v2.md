@@ -57,3 +57,19 @@ Review 220 (agy) FAILED e72ad44 on one code defect and blocking test gaps. Files
 4. F7, F8 and F11 are recorded on the hardening list; change them only if a test shows a defect.
 
 Failing tests first for D1 and for item 3.
+
+## Pass SP2b: lead Claude review of SP2 (9eb04d8) fixes (page bar)
+
+The review FAILED 9eb04d8 on one defect a user sees. Files: as SP2. Report: `.tmp/rev-sp2.md` in your clone (read-only copy of the review).
+
+1. **D1: recent minutes drawn as gaps.** The hub writes `/rollups` buckets only at housekeeping (every 600 s, `hub_pull.py`), so the closed minutes since the last housekeeping are never in `/rollups`, and `buildSpectrum` takes store activity only for the current minute. The 1 to 10 minutes behind the live edge are drawn as floor gaps, and after a hub start the whole history is empty for 10 minutes. Lead ruling, within the approved metric (the same per-minute count the hub rolls up): for each machine, a minute in the 60-minute window that `/rollups` does not supply is filled from what the page measured itself.
+   - `events`: the summed `state.activity` count of that machine's wires for that minute, only for minutes from the page's first observation of that wire onward (a minute the page did not watch from its start is not invented; keep it a gap). The first observation is the first event the store received for that wire after load or after a store reset (the `/history` backfill counts).
+   - `busy`: the store keeps, per wire and per minute (last 60 minutes), the mean count of `act: "busy"` process groups over the `host.sample` readings that carried a valid `procs` list in that minute (the hub's SP1b rule); no valid sample in the minute gives `null`. A filled minute uses it.
+   - A `/rollups` bucket always wins over a page-measured one for the same minute.
+   - Two wires mapped to one machine sum their events (both for `/rollups` buckets and filled minutes) instead of one overwriting the other; busy takes the sum of the wires' means where both are known, else the known one.
+2. **One `/rollups` fetch per open.** The first snapshot moving `storeId` from null (or undefined) to an id is not a store restart; reset history only when a previous non-null id changes (review finding 6).
+3. **Colours.** `rgba()` accepts the 3-digit `#abc` form `fmt.hex` allows (review finding 7).
+4. **Stale legend label** at 390 px wide: "no data since 02:57 AM" must stay on one line and readable (no ridge drawn over the legend text: give the legend a backing or keep the label from wrapping).
+5. **Tests that must kill the review's blocking survivors:** M5/M6 stale dimming reaches the drawing (`ridge.opacity` used, stale rows 0.3); M7 solo dims the other ridges to 0.15; M8 every row is scaled by the shared `model.maxEvents`, not its own maximum; M12 the poller is stopped on destroy and a reply that lands after destroy changes nothing. Also cover, as minor: M9 no strip slide under reduced motion; M10 gaps get no swell at any time; F3 a late rejection after teardown sets nothing; M15 negative or non-finite busy is rejected.
+
+Failing tests first: D1 (rollups up to −10 min plus store counts at −5…−1 give measured heights for −5…−1 and gaps only for unwatched minutes; a rollup bucket wins; a filled minute's busy from samples, null without a valid sample; two wires on one machine sum), the single fetch per open, `#abc` colours, and the mutants above. Run JS test files directly; the lead runs the full `node --test` before merge.
