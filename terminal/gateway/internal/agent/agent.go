@@ -52,6 +52,11 @@ type Config struct {
 	Jitter func(n int64) int64
 	// Log receives one plain line per connection event; nil discards.
 	Log func(string)
+	// StateDir is the agent's private state folder, which holds owner.json
+	// (PB). Run requires it.
+	StateDir string
+	// Now is the agent's clock for the owner checks; nil means time.Now.
+	Now func() time.Time
 }
 
 // Terminal is a running PTY, as internal/term.Process and the gateway's wsterm.Terminal.
@@ -72,6 +77,11 @@ type Agent struct {
 	slots chan struct{}
 	// beatExit, a test seam, runs as a session's heartbeat goroutine returns.
 	beatExit atomic.Pointer[func()]
+	// owner is the pinned owner keys (PB, owner.go).
+	owner ownerPins
+	// nonces are the tab nonces accepted in the last 5 minutes, with when.
+	nonceMu sync.Mutex
+	nonces  map[string]time.Time
 }
 
 // ParseHub accepts only an https origin: a host and an optional numeric port,
@@ -148,8 +158,11 @@ func New(c Config) (*Agent, error) {
 	if c.Log == nil {
 		c.Log = func(string) {}
 	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
 	return &Agent{config: c, origin: origin, host: strings.TrimPrefix(origin, "https://"), transport: transport,
-		slots: make(chan struct{}, maxStreams)}, nil
+		slots: make(chan struct{}, maxStreams), nonces: make(map[string]time.Time)}, nil
 }
 
 // validKey: a P-256 key whose D is in [1, N-1] and whose X, Y are exactly D

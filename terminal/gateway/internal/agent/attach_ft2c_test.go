@@ -39,7 +39,7 @@ func TestFT2cAttachChecksTheWholeBinding(t *testing.T) {
 		{otherID, "not_found"},
 		{ft2cAttach("r5", "$1", "0"), "bad_request"},
 	} {
-		send(t, hc, c.f)
+		send(t, hc, signed(t, h.origin, c.f))
 		if got := receive(t, hc); got.ID != c.f.ID || got.Error != c.want {
 			t.Fatalf("%+v: %+v", c.f, got)
 		}
@@ -61,7 +61,7 @@ func TestFT2cDelayedResizeRefusesARestartedServer(t *testing.T) {
 	r.tmux.sessions["lab-term-1"] = false
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
-	send(t, hc, ft2cAttach("s1", "$1", "4242"))
+	send(t, hc, signed(t, h.origin, ft2cAttach("s1", "$1", "4242")))
 	hs := waitFor(t, h.streams, "verified stream")
 	if res := receive(t, hc); res.Error != "" {
 		t.Fatalf("attach %+v", res)

@@ -113,7 +113,7 @@ func TestBadSavedStateRefusesToStart(t *testing.T) {
 	f, s := savingSetup(t)
 	enroll(t, f, 1)
 	good := string(s.last)
-	for _, bad := range []string{"", "{", `{"version":2,"devices":[]}`, strings.Replace(good, `"version":1`, `"version":1,"extra":1`, 1),
+	for _, bad := range []string{"", "{", `{"version":3,"devices":[]}`, `{"version":2,"devices":[]}`, strings.Replace(good, `"version":2`, `"version":2,"extra":1`, 1),
 		strings.Replace(good, `"label":"lane-1"`, `"label":"<bad>"`, 1)} {
 		tbl, _ := session.New(session.Config{AbsoluteTTL: time.Hour, IdleTTL: time.Hour, TicketTTL: time.Second, BootstrapTTL: time.Minute, BootstrapAttempts: 3})
 		if _, e := New(Config{Sessions: tbl, WebAuthn: webauthn.Config{RPID: "alpha.invalid", Origin: origin}, Saved: []byte(bad)}); e == nil && bad != "" {

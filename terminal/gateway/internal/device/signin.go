@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"agentdashboard/terminal/gateway/internal/agentproto"
 	"agentdashboard/terminal/gateway/internal/session"
 )
 
@@ -79,7 +80,13 @@ func (r *Registry) SignInWithKey(ch, pub, sig []byte) (Device, session.Session, 
 	return r.SignInWithKeyFrom("", ch, pub, sig)
 }
 
-func (r *Registry) SignInWithKeyFrom(source string, ch, pub, sig []byte) (device Device, next session.Session, err error) {
+func (r *Registry) SignInWithKeyFrom(source string, ch, pub, sig []byte) (Device, session.Session, error) {
+	return r.SignInWithKeyPassFrom(source, "", ch, pub, sig)
+}
+
+// SignInWithKeyPassFrom is SignInWithKeyFrom with an optional pass (PB item
+// 1): with one, the proof is over SHA-256(pass), whose nonce is ch.
+func (r *Registry) SignInWithKeyPassFrom(source, pass string, ch, pub, sig []byte) (device Device, next session.Session, err error) {
 	did := ""
 	defer func() { r.recordStepFrom(source, next.ID, did, err) }()
 	r.with(func(s *registryState) {
@@ -91,7 +98,12 @@ func (r *Registry) SignInWithKeyFrom(source string, ch, pub, sig []byte) (device
 			err = e
 			return
 		}
-		k, e := r.keyProof("assert", ch, pub, sig)
+		signed, e := r.passChallenge(pass, ch)
+		if e != nil {
+			err = e
+			return
+		}
+		k, e := r.keyProof("assert", signed, pub, sig)
 		if e != nil {
 			err = e
 			return
@@ -121,7 +133,13 @@ func (r *Registry) SignInWithPasskey(ch, credentialID, cd, ad, sig []byte) (Devi
 	return r.SignInWithPasskeyFrom("", ch, credentialID, cd, ad, sig)
 }
 
-func (r *Registry) SignInWithPasskeyFrom(source string, ch, credentialID, cd, ad, sig []byte) (device Device, next session.Session, err error) {
+func (r *Registry) SignInWithPasskeyFrom(source string, ch, credentialID, cd, ad, sig []byte) (Device, session.Session, error) {
+	return r.SignInWithPasskeyPassFrom(source, "", ch, credentialID, cd, ad, sig)
+}
+
+// SignInWithPasskeyPassFrom is SignInWithPasskeyFrom with an optional pass
+// (PB item 1): with one, the assertion's challenge is SHA-256(pass).
+func (r *Registry) SignInWithPasskeyPassFrom(source, pass string, ch, credentialID, cd, ad, sig []byte) (device Device, next session.Session, err error) {
 	did := ""
 	defer func() { r.recordStepFrom(source, next.ID, did, err) }()
 	r.with(func(s *registryState) {
@@ -130,6 +148,11 @@ func (r *Registry) SignInWithPasskeyFrom(source string, ch, credentialID, cd, ad
 			return
 		}
 		if e := s.take(r, Binding{SignIn: true}, Assert, ch); e != nil {
+			err = e
+			return
+		}
+		signed, e := r.passChallenge(pass, ch)
+		if e != nil {
 			err = e
 			return
 		}
@@ -142,7 +165,7 @@ func (r *Registry) SignInWithPasskeyFrom(source string, ch, credentialID, cd, ad
 					continue
 				}
 				did = d.ID
-				result, e := r.verifier.VerifyAssertion(ch, c, credentialID, cd, ad, sig)
+				result, e := r.verifier.VerifyAssertion(signed, c, credentialID, cd, ad, sig)
 				if e != nil {
 					err = e
 					return
@@ -214,4 +237,22 @@ func (s *registryState) openStepped(r *Registry, d *Device) (session.Session, er
 		return session.Session{}, errors.New("device: session")
 	}
 	return next, nil
+}
+
+// passChallenge is the challenge an unlock's proof covers (PB item 1):
+// without a pass, the issued challenge ch itself, as before; with one,
+// C = SHA-256(pass). The pass must be for this hub's origin, expire in the
+// future and at most 12 h 2 min ahead (hub clock), carry a valid P-256
+// session key, and name ch, the challenge taken for this ceremony, as its
+// nonce. Callers take ch first, so a refused pass still uses it up.
+func (r *Registry) passChallenge(pass string, ch []byte) ([]byte, error) {
+	if pass == "" {
+		return ch, nil
+	}
+	p, e := agentproto.ParsePass(pass)
+	if e != nil || p.Origin != r.config.WebAuthn.Origin || !p.Current(r.config.Now()) || !bytes.Equal(p.Nonce, ch) {
+		return nil, errors.New("device: pass")
+	}
+	c := sha256.Sum256([]byte(pass))
+	return c[:], nil
 }

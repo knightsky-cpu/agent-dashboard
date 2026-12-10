@@ -167,7 +167,7 @@ func TestFT2cHubDelayedResizeRefusesAReplacedShell(t *testing.T) {
 func TestFT2cAgentSocketRefusesARestartedServer(t *testing.T) {
 	f, a := ft2Remote(t)
 	f.request(t, "POST", "/api/shells", map[string]any{"machine": "beta"}, 201)
-	ticket := f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+	ticket := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 	a.mu.Lock()
 	a.shells[0].Server = "4343"
 	a.mu.Unlock()
@@ -186,7 +186,7 @@ func TestFT2cAgentAttachCarriesTheServer(t *testing.T) {
 	a.mu.Lock()
 	bound := a.shells[0]
 	a.mu.Unlock()
-	ticket := f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+	ticket := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 	f.request(t, "GET", "/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", nil, 426) // this test speaks no WebSocket
 	a.mu.Lock()
 	defer a.mu.Unlock()

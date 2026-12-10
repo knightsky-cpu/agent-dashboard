@@ -202,6 +202,7 @@ func runAgent(t *testing.T, h *fakeHub, tweak func(*Config)) *running {
 	c.Shells = newShells(t, r.tmux)
 	c.Start = r.starts.start
 	c.MinBackoff, c.MaxBackoff = 10*time.Millisecond, 40*time.Millisecond
+	c.StateDir = stateFolder(t)
 	c.Log = func(s string) {
 		select {
 		case r.logs <- s:
@@ -329,7 +330,7 @@ func TestRequests(t *testing.T) {
 	if got := ask(agentproto.Frame{Type: "create", ID: "a3", Name: "lab-term-x"}); got.Name != "lab-term-x" || got.Error != "" {
 		t.Fatalf("named create %+v", got)
 	}
-	if got := ask(agentproto.Frame{Type: "end", ID: "a4", Name: "lab-term-x"}); got.Error != "" || got.Name != "" {
+	if got := ask(signed(t, h.origin, agentproto.Frame{Type: "end", ID: "a4", Name: "lab-term-x"})); got.Error != "" || got.Name != "" {
 		t.Fatalf("end %+v", got)
 	}
 	r.tmux.mu.Lock()
@@ -342,19 +343,19 @@ func TestRequests(t *testing.T) {
 		f    agentproto.Frame
 		want string
 	}{
-		{agentproto.Frame{Type: "end", ID: "e1", Name: "lab-term-9"}, "not_found"},
+		{signed(t, h.origin, agentproto.Frame{Type: "end", ID: "e1", Name: "lab-term-9"}), "not_found"},
 		{agentproto.Frame{Type: "end", ID: "e2", Name: "other"}, "bad_request"},
 		{agentproto.Frame{Type: "end", ID: "e3"}, "bad_request"},
 		{agentproto.Frame{Type: "create", ID: "e4", Name: "../x"}, "bad_request"},
 		{agentproto.Frame{Type: "create", ID: "e5", Name: "lab-term-1"}, "limit"},
 		{agentproto.Frame{Type: "list", ID: "e6", Name: "lab-term-1"}, "bad_request"},
-		{agentproto.Frame{Type: "end", ID: "e7", Name: "lab-term-1", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "bad_request"},
-		{agentproto.Frame{Type: "attach", ID: "e8", Name: "lab-term-9", Session: "$9", ShellID: "id-of-lab-term-9", Server: "4242", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "not_found"},
-		{agentproto.Frame{Type: "attach", ID: "e9", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: "short"}, "bad_request"},
-		{agentproto.Frame{Type: "attach", ID: "e10", Name: "lab-term-1"}, "bad_request"},
+		{signed(t, h.origin, agentproto.Frame{Type: "end", ID: "e7", Name: "lab-term-1", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}), "bad_request"},
+		{signed(t, h.origin, agentproto.Frame{Type: "attach", ID: "e8", Name: "lab-term-9", Session: "$9", ShellID: "id-of-lab-term-9", Server: "4242", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}), "not_found"},
+		{signed(t, h.origin, agentproto.Frame{Type: "attach", ID: "e9", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: "short"}), "bad_request"},
+		{signed(t, h.origin, agentproto.Frame{Type: "attach", ID: "e10", Name: "lab-term-1"}), "bad_request"},
 		{agentproto.Frame{Type: "attach", ID: "e11", Name: "lab", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "bad_request"},
 		{agentproto.Frame{Type: "create", ID: "e12", Name: "lab-term-7", Stream: "c3RyZWFtLWlkLTAwMDAwMQ"}, "bad_request"},
-		{agentproto.Frame{Type: "attach", ID: "e13", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: "c3RyZWFtLWlkLTAwMDAwMQ", Machine: "alpha"}, "bad_request"},
+		{signed(t, h.origin, agentproto.Frame{Type: "attach", ID: "e13", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: "c3RyZWFtLWlkLTAwMDAwMQ", Machine: "alpha"}), "bad_request"},
 	} {
 		if got := ask(c.f); got.Error != c.want || got.Name != "" || got.Shells != nil {
 			t.Fatalf("%+v: got %+v, want %s", c.f, got, c.want)
@@ -373,7 +374,7 @@ func TestRequests(t *testing.T) {
 	r.tmux.mu.Lock()
 	r.tmux.fail = true
 	r.tmux.mu.Unlock()
-	for _, f := range []agentproto.Frame{{Type: "list", ID: "u1"}, {Type: "create", ID: "u2"}, {Type: "end", ID: "u3", Name: "lab-term-1"}} {
+	for _, f := range []agentproto.Frame{{Type: "list", ID: "u1"}, {Type: "create", ID: "u2"}, signed(t, h.origin, agentproto.Frame{Type: "end", ID: "u3", Name: "lab-term-1"})} {
 		if got := ask(f); got.Error != "unavailable" {
 			t.Fatalf("tmux down, %+v: %+v", f, got)
 		}
@@ -411,7 +412,7 @@ func TestBadFramesCloseAndReconnect(t *testing.T) {
 	}{
 		"binary":  {websocket.MessageBinary, []byte("x")},
 		"json":    {websocket.MessageText, []byte("{")},
-		"unknown": {websocket.MessageText, []byte(`{"type":"list","id":"1","owner":"x"}`)},
+		"unknown": {websocket.MessageText, []byte(`{"type":"list","id":"1","stranger":"x"}`)},
 		"type":    {websocket.MessageText, []byte(`{"type":"shell","id":"1"}`)},
 		"two":     {websocket.MessageText, []byte(`{"type":"list","id":"1"}{"type":"list","id":"2"}`)},
 		"large":   {websocket.MessageText, []byte(`{"type":"list","id":"` + strings.Repeat("a", agentproto.MaxFrame) + `"}`)},

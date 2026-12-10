@@ -75,7 +75,8 @@ func TestFT2bFloodThroughAnAgentFlowsAndStaysBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	pty := &ft2bFlood{closed: make(chan struct{})}
-	a, err := agent.New(agent.Config{Hub: origin, Machine: "beta", Key: newAgentKey(t), Client: client, Shells: manager,
+	state := pbStateDir(t)
+	a, err := agent.New(agent.Config{Hub: origin, Machine: "beta", Key: newAgentKey(t), Client: client, Shells: manager, StateDir: state, Now: f.clock,
 		Start: func(context.Context, []string, term.Options) (agent.Terminal, error) { return pty, nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +92,7 @@ func TestFT2bFloodThroughAnAgentFlowsAndStaysBounded(t *testing.T) {
 	f.step(t, 1)
 	for {
 		m := f.request(t, "GET", "/api/machines", nil, 200)["machines"].([]any)
-		if len(m) == 2 && m[1].(map[string]any)["online"] == true {
+		if len(m) == 2 && m[1].(map[string]any)["online"] == true && pbPinned(state) {
 			break
 		}
 		select {
@@ -100,7 +101,7 @@ func TestFT2bFloodThroughAnAgentFlowsAndStaysBounded(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	ticket := f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+	ticket := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 	phone, _, err := websocket.Dial(ctx, "wss://alpha.invalid/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", &websocket.DialOptions{
 		HTTPClient: client, HTTPHeader: http.Header{"Origin": {origin}, "Cookie": {f.cookie.Name + "=" + f.cookie.Value}}})
 	if err != nil {

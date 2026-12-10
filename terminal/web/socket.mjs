@@ -4,6 +4,8 @@ import { validShellId } from './model.mjs';
 // even when timers are held back (a background tab); a timer acks smaller output within 100 ms.
 export const ACK_BYTES = 64 * 1024;
 export const ACK_DELAY = 100;
+// PBb F1: the WebSocket close code the hub uses, with reason owner_unverified, when an agent refuses.
+export const CLOSE_OWNER_UNVERIFIED = 4403;
 // A connection owns one attachment, never the tmux shell itself.
 // later and cancel are called as this.later(...): the defaults wrap the browser's timers,
 // which throw when called with any `this` but the window (FT2e: every output frame threw).
@@ -55,17 +57,22 @@ export class Connection {
         else if (this.ackTimer === null) this.ackTimer = this.later(() => { this.ackTimer = null; ack(); }, ACK_DELAY);
         this.onData(new Uint8Array(event.data));
       };
-      socket.onclose = () => {
+      socket.onclose = event => {
         if (this.socket !== socket) return;
         this.socket = null;
         this.cancelAck();
+        // PBb F1: an agent that refuses this device's owner proof is reported by the hub as close
+        // code 4403 after the upgrade (a browser cannot read an HTTP status on /ws). It would refuse
+        // again on every retry, so stop and say so. Any other close retries.
+        if (event?.code === CLOSE_OWNER_UNVERIFIED) { this.stop(); this.onError({ code: 'owner_unverified' }); return; }
         this.retry();
       };
       // Browsers follow an error with close. Keep details out of the page and logs.
       socket.onerror = () => {};
     } catch (error) {
       if (this.stopped) return;
-      if (['unauthorized', 'stepup_required', 'killed', 'forbidden', 'not_found', 'not_paired'].includes(error?.code)) {
+      // PB: an agent refusing the owner proof, or a reset app key, would refuse again on every retry.
+      if (['unauthorized', 'stepup_required', 'killed', 'forbidden', 'not_found', 'not_paired', 'owner_unverified', 'key_reset'].includes(error?.code)) {
         this.stop();
         this.onError(error);
       } else this.retry();

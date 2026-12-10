@@ -145,8 +145,8 @@ func TestAgentMachineRoutesOffline(t *testing.T) {
 			t.Fatal("offline error")
 		}
 		f.request(t, "POST", "/api/shells", map[string]any{"machine": m}, 503)
-		f.request(t, "POST", "/api/shells/end", map[string]any{"machine": m, "name": "lab-term-1"}, 503)
-		f.request(t, "POST", "/api/ticket", map[string]any{"machine": m, "shell": "lab-term-1"}, 503)
+		f.request(t, "POST", "/api/shells/end", f.tabbed(t, "end", map[string]any{"machine": m, "name": "lab-term-1"}), 503)
+		f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": m, "shell": "lab-term-1"}), 503)
 	}
 	// A malformed machine name is a bad request; the hub's own name is the hub.
 	f.request(t, "GET", "/api/shells?machine=a%20b", nil, 400)
@@ -219,10 +219,16 @@ type fakeAgent struct {
 	inputs  chan []byte // input bytes the agent's PTY received, as far as the buffer holds
 	streams chan *websocket.Conn
 	closed  chan struct{}
+	// PB: the owners frames the hub sent, the end frames, and an error
+	// to answer every attach and end with ("unauthorized" plays an agent
+	// that did not verify the owner).
+	owners chan agentproto.Frame
+	ends   []agentproto.Frame
+	refuse string
 }
 
 func newFakeAgent(t *testing.T, server *httptest.Server, machine string, k *ecdsa.PrivateKey) *fakeAgent {
-	return &fakeAgent{t: t, server: server, machine: machine, key: k, resizes: make(chan [2]uint16, 8), inputs: make(chan []byte, 64), streams: make(chan *websocket.Conn, 8), closed: make(chan struct{})}
+	return &fakeAgent{t: t, server: server, machine: machine, key: k, resizes: make(chan [2]uint16, 8), inputs: make(chan []byte, 64), streams: make(chan *websocket.Conn, 8), closed: make(chan struct{}), owners: make(chan agentproto.Frame, 8)}
 }
 
 // handshake answers the hub's challenge; sign lets a test send a bad signature.
@@ -291,8 +297,23 @@ func (a *fakeAgent) serve(ctx context.Context, c *websocket.Conn) {
 		if err != nil {
 			return
 		}
+		if f.Type == "owners" {
+			// Not a request: the agent answers nothing (PB).
+			select {
+			case a.owners <- f:
+			default:
+			}
+			continue
+		}
 		res := agentproto.Frame{Type: "result", ID: f.ID}
 		a.mu.Lock()
+		if f.Type == "end" {
+			a.ends = append(a.ends, f)
+		}
+		if a.refuse != "" && (f.Type == "end" || f.Type == "attach") {
+			res.Error = a.refuse
+			f.Type = "refused"
+		}
 		switch f.Type {
 		case "list":
 			res.Shells = append([]agentproto.Shell{}, a.shells...)
@@ -483,17 +504,17 @@ func TestAgentShellsEndToEnd(t *testing.T) {
 				t.Fatal("agent create")
 			}
 			f.request(t, "POST", "/api/shells", map[string]any{"machine": "beta", "name": "lab-term-x"}, 201)
-			f.request(t, "POST", "/api/shells/end", map[string]any{"machine": "beta", "name": "lab-term-x"}, 204)
-			f.request(t, "POST", "/api/shells/end", map[string]any{"machine": "beta", "name": "lab-term-x"}, 404)
+			f.request(t, "POST", "/api/shells/end", f.tabbed(t, "end", map[string]any{"machine": "beta", "name": "lab-term-x"}), 204)
+			f.request(t, "POST", "/api/shells/end", f.tabbed(t, "end", map[string]any{"machine": "beta", "name": "lab-term-x"}), 404)
 			if shells := f.request(t, "GET", "/api/shells?machine=beta", nil, 200)["shells"].([]any); len(shells) != 1 || len(f.names) != 0 {
 				t.Fatal("forwarded to the wrong machine", shells, f.names)
 			}
-			f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-9"}, 404)
+			f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-9"}), 404)
 			// A ticket for beta's shell is bound to beta.
-			ticket := f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+			ticket := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 			f.request(t, "GET", "/ws?ticket="+ticket+"&shell=lab-term-1", nil, 403)
 			// A foreign Origin is refused before the agent is asked to attach.
-			ticket = f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+			ticket = f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 			if _, err := dialHub(ctx, server, "/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", http.Header{"Origin": {"https://evil.invalid"}, "Cookie": {f.cookie.Name + "=" + f.cookie.Value}}); err == nil {
 				t.Fatal("foreign origin accepted")
 			}
@@ -502,7 +523,7 @@ func TestAgentShellsEndToEnd(t *testing.T) {
 				t.Fatal("agent attached for a refused socket")
 			case <-time.After(100 * time.Millisecond):
 			}
-			ticket = f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+			ticket = f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 			header := http.Header{"Origin": {origin}, "Cookie": {f.cookie.Name + "=" + f.cookie.Value}}
 			browser, err := dialHub(ctx, server, "/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", header)
 			if err != nil {
@@ -658,7 +679,7 @@ func TestAgentInputRefreshesIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(t, "POST", "/api/shells", map[string]any{"machine": "beta"}, 201)
-	ticket := f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+	ticket := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 	c, err := dialHub(ctx, server, "/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", http.Header{"Origin": {origin}, "Cookie": {f.cookie.Name + "=" + f.cookie.Value}})
 	if err != nil {
 		t.Fatal(err)

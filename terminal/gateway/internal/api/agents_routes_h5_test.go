@@ -289,7 +289,7 @@ func TestH5AgentSocketRechecks(t *testing.T) {
 	}
 	path := func(ticket string) string { return "/ws?ticket=" + ticket + "&shell=lab-term-1&machine=beta" }
 	ticket := func() string {
-		return f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+		return f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 	}
 
 	// A stale step-up, with the ticket itself still fresh (tickets last 30 s).
@@ -502,7 +502,7 @@ func TestH5AgentStreamRefusesInputAfterSessionEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(t, "POST", "/api/shells", map[string]any{"machine": "beta"}, 201)
-	ticket := f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+	ticket := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 	c, status := h5tDialStatus(ctx, server, "/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", http.Header{"Origin": {origin}, "Cookie": {f.cookie.Name + "=" + f.cookie.Value}})
 	if status != 101 {
 		t.Fatal(status)

@@ -115,7 +115,7 @@ func TestH5RedirectsRefused(t *testing.T) {
 		r.tmux.sessions["lab-term-1"] = false
 		r.tmux.mu.Unlock()
 		hc := waitFor(t, h.controls, "control connection")
-		send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID})
+		send(t, hc, signed(t, h.origin, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID}))
 		if res := receive(t, hc); res.Error != "unavailable" {
 			t.Fatalf("redirected stream: %+v", res)
 		}
@@ -185,7 +185,7 @@ func TestH5BadStreamChallenge(t *testing.T) {
 			r.tmux.sessions["lab-term-1"] = false
 			r.tmux.mu.Unlock()
 			hc := waitFor(t, h.controls, "control connection")
-			send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID})
+			send(t, hc, signed(t, h.origin, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID}))
 			if res := receive(t, hc); res.Error != "unavailable" {
 				t.Fatalf("attach over a bad challenge: %+v", res)
 			}
@@ -365,7 +365,7 @@ func TestH5ControlRefusalsClose1008(t *testing.T) {
 	}{
 		"binary":  {websocket.MessageBinary, []byte("x")},
 		"json":    {websocket.MessageText, []byte("{")},
-		"unknown": {websocket.MessageText, []byte(`{"type":"list","id":"1","owner":"x"}`)},
+		"unknown": {websocket.MessageText, []byte(`{"type":"list","id":"1","stranger":"x"}`)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := startHub(t)

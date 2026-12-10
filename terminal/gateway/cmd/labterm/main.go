@@ -397,11 +397,15 @@ func agentCommands(reg *agents.Registry, kill func() error) admin.Commands {
 		Agents: func() []string {
 			var lines []string
 			for _, m := range reg.Machines() {
-				state := "offline"
+				// PB item 7: the pinned owner set the agent's hello reported.
+				state, owner := "offline", "-"
 				if m.Online {
-					state = "online"
+					state, owner = "online", "unpinned"
+					if m.Owner != "" {
+						owner = m.Owner
+					}
 				}
-				lines = append(lines, m.Name+" "+state)
+				lines = append(lines, m.Name+" "+state+" owner="+owner)
 			}
 			return lines
 		},

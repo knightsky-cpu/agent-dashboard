@@ -25,7 +25,7 @@ func attached(t *testing.T, h *fakeHub, tweak func(*Config)) (*running, *hubConn
 	r.tmux.sessions["lab-term-1"] = false
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID})
+	send(t, hc, signed(t, h.origin, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID}))
 	hs := waitFor(t, h.streams, "verified stream")
 	if res := receive(t, hc); res.Type != "result" || res.ID != "s1" || res.Error != "" {
 		t.Fatalf("attach result %+v", res)
@@ -190,7 +190,7 @@ func TestAttachUnavailable(t *testing.T) {
 	r.tmux.sessions["lab-term-1"] = false
 	r.tmux.mu.Unlock()
 	hc := waitFor(t, h.controls, "control connection")
-	send(t, hc, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID})
+	send(t, hc, signed(t, h.origin, agentproto.Frame{Type: "attach", ID: "s1", Name: "lab-term-1", Session: "$1", ShellID: "id-of-lab-term-1", Server: "4242", Stream: streamID}))
 	if res := receive(t, hc); res.Error != "unavailable" {
 		t.Fatalf("refused stream: %+v", res)
 	}

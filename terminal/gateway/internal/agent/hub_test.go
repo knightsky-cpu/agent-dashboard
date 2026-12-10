@@ -50,6 +50,8 @@ type fakeHub struct {
 	streamHook func(c *websocket.Conn, raw net.Conn, r *http.Request)
 	// refuseStreams makes /agent/stream answer 503.
 	refuseStreams atomic.Bool
+	// noOwners: send no owners frame after ready (PB).
+	noOwners atomic.Bool
 	// done ends every handler still holding a connection, at cleanup.
 	done chan struct{}
 }
@@ -314,6 +316,13 @@ func (h *fakeHub) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := c.Write(ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "ready"})); err != nil {
 		return
+	}
+	// PB: as the hub does after ready, the owners frame, which pins the
+	// test owner's key on an agent that has none yet.
+	if !h.noOwners.Load() {
+		if err := c.Write(ctx, websocket.MessageText, agentproto.Encode(agentproto.Frame{Type: "owners", Owners: &agentproto.Owners{Keys: []agentproto.OwnerKey{ownerOf(testOwner())}, Endorsements: []agentproto.Endorsement{}}})); err != nil {
+			return
+		}
 	}
 	h.controls <- &hubConn{c: c, raw: raw, ctx: ctx}
 	<-h.done // the test owns the connection until cleanup
