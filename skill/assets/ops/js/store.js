@@ -30,6 +30,7 @@ export const initial = () => ({
   breaks: [],
   sessions: {},
   claudeAccounts: {}, // machine id -> newest validated reading per source
+  codexAccounts: {}, // machine id -> newest supported windows, independent of session lifetime
   edges: [],
   awaiting: [],
   hookAgents: {},
@@ -90,6 +91,7 @@ function excludePresence(state, phones) {
     unknown: map(state.unknown, k => !ids.has(k) && !wires.has(k)),
     vitals: map(state.vitals, k => !ids.has(k) && !wires.has(k)),
     claudeAccounts: map(state.claudeAccounts, k => !ids.has(k)),
+    codexAccounts: map(state.codexAccounts, k => !ids.has(k)),
     log, pulses: state.pulses.filter(e => !belongs(e)), breaks: state.breaks.filter(e => !belongs(e)),
     sessions: map(state.sessions, (k, v) => !belongs(v)),
     ...replayHooks(log, state.lastId),
@@ -177,6 +179,26 @@ function keepClaudeReading(accounts, machine, data, source = data?.source) {
   return { ...accounts, [machine]: { ...sources, [source]: r } };
 }
 
+const positive = v => fin(v) !== null && v > 0;
+// Snapshot meters and passive turn limits share this small retained shape. No session
+// identifiers, token counts, identity or vendor text belongs in the account reading.
+function keepCodexReading(accounts, machine, rows, readAt, windowKey) {
+  if (machine === null || !positive(readAt) || !Array.isArray(rows)) return accounts;
+  const prev = own(accounts, machine);
+  if (prev && prev.read_at >= readAt) return accounts;
+  const reading = { read_at: readAt };
+  for (const row of rows) {
+    if (!isObj(row)) continue;
+    const key = row[windowKey] === 10080 ? 'weekly' : row[windowKey] === 300 ? 'fiveHour' : null;
+    if (!key) continue;
+    const meter = {};
+    if (accountNumber(row.used_percent, 100)) meter.used_percent = row.used_percent;
+    if (positive(row.resets_at)) meter.resets_at = row.resets_at;
+    reading[key] = meter;
+  }
+  return reading.weekly || reading.fiveHour ? { ...accounts, [machine]: reading } : accounts;
+}
+
 // Point every host-tagged entry at the machine its hostId maps to now.
 function rehome(state) {
   const at = x => {
@@ -225,14 +247,20 @@ function onSnapshot(state, { body, seen }) {
     && Object.entries(hostMap).every(([k, v]) => own(base.hostMap, k) === v);
   const next = { ...base, hostMap, hosts, unknown, vitals, storeId: storeId ?? base.storeId, errors };
   let accounts = Object.fromEntries(Object.entries(base.claudeAccounts).filter(([id]) => Object.values(hostMap).includes(id)));
+  let codexAccounts = Object.fromEntries(Object.entries(base.codexAccounts).filter(([id]) => Object.values(hostMap).includes(id)));
   for (const [id, h] of Object.entries(body.hosts)) {
     if (!isObj(h)) continue;
     const machine = machineOf(next, id);
     const readings = own(own(h.accounts, 'claude'), 'command');
     accounts = keepClaudeReading(accounts, machine, readings, 'command');
     accounts = keepClaudeReading(accounts, machine, own(own(h.accounts, 'claude'), 'statusline'), 'statusline');
+    const codex = own(own(h.accounts, 'codex'), 'session');
+    if (isObj(codex) && codex.provider === 'codex' && codex.source === 'session') {
+      codexAccounts = keepCodexReading(codexAccounts, machine, codex.meters, codex.read_at, 'window');
+    }
   }
   next.claudeAccounts = accounts;
+  next.codexAccounts = codexAccounts;
   return same ? next : rehome(next);
 }
 
@@ -505,6 +533,11 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   const host = machineOf(state, hostId);
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
+  if (kind === 'token.usage' && d.harness === 'codex') {
+    next.codexAccounts = keepCodexReading(state.codexAccounts, host,
+      [own(d.rate_limits, 'primary'), own(d.rate_limits, 'secondary')],
+      d.observed_at ?? env.ts, 'window_minutes');
+  }
   if (kind === 'accounts.reading') return { ...next,
     claudeAccounts: keepClaudeReading(state.claudeAccounts, host, d),
     ...(Object.keys(state.hookAgents || {}).length ? replayHooks(state.log, id) : {}) };

@@ -51,6 +51,7 @@ function check(state, machine, machineId = machine) {
   assert.equal(codex.asOfText, `from the last Codex turn on ${machine}, 12 min ago`);
   assert.deepEqual(codex.account, { email: null, plan: null, org: null });
   assert.deepEqual(codex.meters.map((m) => [m.label, m.text, m.level, m.resets]), [
+    ['Five hour', '12%', 'ok', 'resets in 10 min'],
     ['Weekly window', '96%', 'orange', 'resets in 5 d'],
   ]);
   const row = contexts(state).find((c) => c.provider === 'codex');
@@ -61,7 +62,7 @@ function check(state, machine, machineId = machine) {
 test('cross: SSE-shaped event actions through store.reduce give the Codex card', { skip: SKIP }, async () => {
   const { initial, reduce } = await import(storeUrl.href);
   const d = deps();
-  let s = reduce(initial(), { type: 'snapshot', body: SNAPSHOT, now: NOW }, d);
+  let s = reduce({ ...initial(), machines: [{ id: 'alpha', name: 'alpha' }] }, { type: 'snapshot', body: SNAPSHOT, now: NOW }, d);
   // feed.js emits each SSE message as {type: 'event', id, kind: <event name>, env: <parsed data>}.
   for (const e of EVENTS) s = reduce(s, { type: 'event', id: e.id, kind: e.kind, env: e, now: NOW }, d);
   check(s, 'alpha');
@@ -70,15 +71,18 @@ test('cross: SSE-shaped event actions through store.reduce give the Codex card',
 test('cross: a /history body of flat envelopes through store.reduce gives the same card', { skip: SKIP }, async () => {
   const { initial, reduce } = await import(storeUrl.href);
   const d = deps();
-  let s = reduce(initial(), { type: 'snapshot', body: SNAPSHOT, now: NOW }, d);
+  let s = reduce({ ...initial(), machines: [{ id: 'alpha', name: 'alpha' }] }, { type: 'snapshot', body: SNAPSHOT, now: NOW }, d);
   s = reduce(s, { type: 'history', body: { events: EVENTS, next: 13 }, now: NOW }, d);
   check(s, 'alpha');
 });
 
-test('cross: a host with no snapshot mapping is labelled "unknown machine"', { skip: SKIP }, async () => {
+test('cross: a host with no snapshot mapping has no account card but retains unknown context', { skip: SKIP }, async () => {
   const { initial, reduce } = await import(storeUrl.href);
   const d = deps();
   let s = initial();
   for (const e of EVENTS) s = reduce(s, { type: 'event', id: e.id, kind: e.kind, env: e, now: NOW }, d);
-  check(s, 'unknown machine', null);
+  const c = cards(null, s, NOW).find(c => c.provider === 'codex');
+  assert.equal(c.note, 'No Codex reading yet');
+  assert.deepEqual(c.meters, []);
+  assert.equal(contexts(s).find(c => c.provider === 'codex').machine, null);
 });

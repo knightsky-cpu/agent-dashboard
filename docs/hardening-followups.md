@@ -484,3 +484,23 @@ The AC1 review failed on D1: a reading with a null `read_at` sorted as older, so
 - A10, test gap, `accounts-model.js`: no test covers a failed command reading whose `attempt_at` equals the statusline reading's (mutant `>` to `>=` survives).
 - A12, test gap, `accounts-model.js`: the newer-failure check uses `failedReading(command)`; replacing it with "any error" (`!!command.error`) survives, so no test covers a newer command reading with an error that is not a failure (for example `identity_unverified` with meters).
 - AC1 review notes M5, M10, M11: surviving mutants judged equivalent; no change needed.
+
+## Codex usage per machine, CX1 (`skill/assets/ops/js/{store,accounts-model}.js`; page-only; review PASS, lead Claude reviewer)
+
+CX1 keeps each machine's newest Codex reading (hub snapshot, live and replayed `token.usage`), so a builder's reading no longer vanishes 30 minutes after its last turn. 29 of 31 mutants killed. Remaining:
+
+1. Test gap, `store.js` `keepCodexReading`: no test sends two readings with the same `read_at` from different sources (mutant `>=` to `>` survives). Not user-visible: two readings stamped the same second differ by at most one turn.
+2. Test gap, `accounts-model.js` `codexCards`: the guard against an entry with neither window is unreachable through the store (mutant survives); only a hand-built state differs.
+3. Nit, `store.js`: timestamps are checked finite and positive but not capped at 1e11 like the hub's `account_number`; a millisecond `resets_at` would show a far-future reset. The hub already filters these.
+4. Nit, wording: the reset note shows as the meter label with "—" plus "reset · no Codex turn since", not one combined line; reads well in the visual check.
+
+## External source audit, 2026-12-10 (verified by three lead Claude reviewers at ca71cc8)
+
+An external read-only audit was checked claim by claim. Low findings recorded here; D1 (attention waits drop out of the 400-id window within minutes because vitals use ids) and the swallowed device-save error are scheduled as fixes; 7b, 7c, D2, D3, the chat feed and Phase A trust are by design or owner decisions.
+
+1. Terminal, `shells.go` End / `web/app.mjs` picker: End acts by shell name only (`{machine, name}` through api.go and the agent path), and names are reused (lowest free `lab-term-<n>`). A picker left open while its shell ends and a new one takes the name would end the new shell. Carry the shell id and refuse a mismatch, as tickets already do.
+2. Terminal, `web/socket.mjs` / `web/terminal.mjs`: output is acked on receipt, before xterm parses it; the 256 KiB window bounds the network, not xterm's queue. Vendored xterm discards writes past 50,000,000 pending bytes ("write data discarded"). Reachable with long fast output in a background tab (throttled timers). Tie acks to the write callback or pause when the parser queue is large; show a visible notice on discard.
+3. Hub, `snapshot.py` `clean_procs` (and `sane`): known fields are checked, unknown fields kept (documented as legacy). Bounded by hub depth, string and size caps, and the collector's privacy filter runs first. Close the nested schema at ingestion.
+4. Fallback probe, `snapshot.py` probe path: still used for stale or unselected machines; its label check is an exact username match (`probe.py` `_label`), while the collector filter matches normalized words case-insensitively (a compound label such as "<user> lane" differs). Apply the same rule.
+5. Fallback probe, `snapshot.py` `subprocess.run(... capture_output=True)`: no byte cap on stdout (time-bounded only); the hub pull caps replies. Add a cap.
+6. Network page, `tailnet.py` / `network.js`: a failed or unrecognised Serve reading leaves `funnel_off` false, and the page says "Funnel is on" and "Not tailnet only" (warning style). Fails safe, but claims a measurement; show "unknown" instead.

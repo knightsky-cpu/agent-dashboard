@@ -83,6 +83,11 @@ test('resetsIn: past reset says due; missing or bad gives empty', () => {
 // {used_percent, window_minutes, resets_at}; context uses last_input_tokens (newest turn).
 const SEC = (ms) => ms / 1000;
 const byProvider = (cs) => Object.fromEntries(cs.map((c) => [c.provider, c]));
+// Retained machine readings are independent of the live-session fixture used by context tests.
+const accountState = () => ({ ...fx('state-sessions.json'), machines: [{ id: 'bravo', name: 'bravo' }],
+  codexAccounts: { bravo: { read_at: SEC(NOW - 12 * MIN),
+    fiveHour: { used_percent: 12, resets_at: SEC(NOW + 10 * MIN) },
+    weekly: { used_percent: 96, resets_at: SEC(NOW + 5 * 86400000) } } } });
 const one = (usage, usageTs = SEC(NOW), extra = {}) => ({ sessions: { 'alpha|a': {
   host: 'alpha', harness: 'codex', sessionId: 'a', usage, usageTs, ...extra } } });
 
@@ -105,7 +110,7 @@ test('codexLimits: absent and odd shapes give []', () => {
 test('codexLimits: the old state.codex shape is no longer read', () => {
   const old = { codex: { alpha: { sessions: { a: { limits: { primary: { used_percent: 1 } }, ts: SEC(NOW) } } } } };
   assert.deepEqual(codexLimits(old), []);
-  assert.equal(cards(null, old, NOW)[0].note, 'No weekly Codex reading yet');
+  assert.equal(cards(null, old, NOW)[0].note, 'No Codex reading yet');
   assert.deepEqual(contexts(old).map((c) => c.provider), ['claude', 'agy']);
 });
 
@@ -134,7 +139,7 @@ test('codexLimits: usageTs in ms is accepted as-is; the session id falls back to
 test('machine label: an unmapped host (store host null) is "unknown machine", never the raw host_id key', () => {
   const s = { sessions: { 'h-zulu|s-z': { hostId: 'h-zulu', host: null, harness: 'codex', sessionId: 's-z',
     usageTs: SEC(NOW - MIN), usage: { rate_limits: { primary: { used_percent: 5, window_minutes: 10080 } } } } } };
-  assert.equal(cards(null, s, NOW)[0].asOfText, 'from the last Codex turn on unknown machine, 1 min ago');
+  assert.equal(cards(null, s, NOW)[0].note, 'No Codex reading yet');
   assert.equal(contexts(s)[0].machine, null);
   assert.ok(!/h-zulu/.test(JSON.stringify(cards(null, s, NOW))));
   const mapped = { sessions: { 'h-zulu|s-z': { ...s.sessions['h-zulu|s-z'], host: 'zulu' } } };
@@ -144,8 +149,8 @@ test('machine label: an unmapped host (store host null) is "unknown machine", ne
 test('machine label: the store-mapped session.machine wins over the host id', () => {
   const s = one({ rate_limits: { primary: { used_percent: 3, window_minutes: 10080 } }, last_input_tokens: 1, context_window: 4 },
     SEC(NOW - 2 * MIN), { host: 'h-golf', machine: 'golf', hostname: 'real-hostname' });
-  const c = cards(null, s, NOW)[0];
-  assert.equal(c.asOfText, 'from the last Codex turn on golf, 2 min ago');
+  const c = codexLimits(s)[0];
+  assert.equal(c.machine, 'golf');
   assert.ok(!/h-golf|real-hostname/.test(JSON.stringify(c)));
   assert.equal(contexts(s)[0].machine, 'golf');
   // An empty or non-string machine falls back to the host id.
@@ -154,44 +159,41 @@ test('machine label: the store-mapped session.machine wins over the host id', ()
   }
 });
 
-test('cards: Codex card from the newest reading, labelled from the last turn, never live', () => {
-  const c = byProvider(cards(fx('server-enabled.json'), fx('state-sessions.json'), NOW)).codex;
+test('cards: Codex card from a retained machine reading, labelled from the last turn, never live', () => {
+  const c = byProvider(cards(fx('server-enabled.json'), accountState(), NOW)).codex;
   assert.equal(c.status, 'ok');
   assert.equal(c.asOf, NOW - 12 * MIN);
   assert.equal(c.asOfText, 'from the last Codex turn on bravo, 12 min ago');
   assert.ok(!/live/i.test(JSON.stringify(c)));
   assert.deepEqual(c.account, { email: null, plan: null, org: null });
   assert.deepEqual(c.meters.map((m) => [m.label, m.text, m.level, m.window]), [
+    ['Five hour', '12%', 'ok', '5h'],
     ['Weekly window', '96%', 'orange', 'wk'],
   ]);
-  assert.equal(c.meters[0].resets, 'resets in 5 d');
+  assert.equal(c.meters[1].resets, 'resets in 5 d');
 });
 
 test('cards: a stray plan_type and resets_in_seconds are ignored (P1 never sends them)', () => {
-  const c = cards(null, one({ rate_limits: { plan_type: 'plan-b',
-    primary: { used_percent: 10, window_minutes: 10080, resets_in_seconds: 600 } } }), NOW)[0];
+  const c = cards(null, { machines: [{ id: 'alpha' }], codexAccounts: { alpha: {
+    read_at: SEC(NOW), plan_type: 'plan-b', weekly: { used_percent: 10, resets_in_seconds: 600 } } } }, NOW)[0];
   assert.equal(c.account.plan, null);
   assert.equal(c.meters[0].resets, '');
 });
 
 test('cards: Codex severity ignores a stray severity field (thresholds only)', () => {
-  const c = cards(null, one({ rate_limits: { primary: { used_percent: 10, severity: 'critical', window_minutes: 10080 } } }), NOW)[0];
+  const c = cards(null, { machines: [{ id: 'alpha' }], codexAccounts: { alpha: {
+    read_at: SEC(NOW), weekly: { used_percent: 10, severity: 'critical' } } } }, NOW)[0];
   assert.equal(c.meters[0].level, 'ok');
 });
 
-test('PG5 Codex shows only the weekly window from primary or secondary and drives the chip', () => {
-  for (const slot of ['primary', 'secondary']) {
-    const other = slot === 'primary' ? 'secondary' : 'primary';
-    const c = cards(null, one({ rate_limits: {
-      [slot]: { used_percent: 43, window_minutes: 10080 },
-      [other]: { used_percent: 98, window_minutes: 300 },
-    } }), NOW)[0];
-    assert.deepEqual(c.meters.map(m => [m.label, m.percent, m.window]), [['Weekly window', 43, 'wk']]);
-    assert.equal(chip([c]), 'Codex 43% wk');
-  }
+test('CX1 Codex shows both retained windows and the chip prefers weekly', () => {
+  const c = cards(null, { machines: [{ id: 'alpha' }], codexAccounts: { alpha: {
+    read_at: SEC(NOW), fiveHour: { used_percent: 98 }, weekly: { used_percent: 43 } } } }, NOW)[0];
+  assert.deepEqual(c.meters.map(m => [m.label, m.percent, m.window]), [['Five hour', 98, '5h'], ['Weekly window', 43, 'wk']]);
+  assert.equal(chip([c]), 'Codex 43% wk');
 });
 
-test('PG5 Codex without a weekly window shows the no-reading state', () => {
+test('CX1 session windows alone cannot supply retained account cards', () => {
   for (const length of [300, 60, 2880, 37, 0, -10080, null, undefined, '10080', NaN, Infinity]) {
     const c = cards(null, one({ rate_limits: {
       primary: { used_percent: 98, window_minutes: length }, secondary: { used_percent: 50 },
@@ -200,16 +202,17 @@ test('PG5 Codex without a weekly window shows the no-reading state', () => {
     assert.equal(c.status, 'none');
     assert.equal(c.asOf, null);
     assert.equal(c.asOfText, '');
-    assert.equal(c.note, 'No weekly Codex reading yet');
+    assert.equal(c.note, 'No Codex reading yet');
     assert.equal(chip([c]), 'Accounts');
   }
 });
 
-test('PG5 Codex selects the newest reading containing a weekly window', () => {
+test('CX1 retained reading wins independently of newer or older session windows', () => {
   for (const slot of ['primary', 'secondary']) {
     const record = (minutes, percent, ts) => ({ harness: 'codex', host: 'alpha', usageTs: SEC(ts),
       usage: { rate_limits: { [slot]: { used_percent: percent, window_minutes: minutes } } } });
-    const s = { sessions: {
+    const s = { machines: [{ id: 'alpha' }], codexAccounts: { alpha: {
+      read_at: SEC(NOW - 2 * MIN), weekly: { used_percent: 44 } } }, sessions: {
       'alpha|a': record(10080, 18, NOW - 3 * MIN),
       'alpha|b': record(10080, 44, NOW - 2 * MIN),
       'alpha|c': record(300, 99, NOW - MIN),
@@ -224,15 +227,15 @@ test('PG5 Codex selects the newest reading containing a weekly window', () => {
   }
 });
 
-test('PG5 Codex keeps a weekly meter with an unknown percent grey', () => {
-  const c = cards(null, one({ rate_limits: { primary: { window_minutes: 10080 } } }), NOW)[0];
+test('CX1 Codex keeps a weekly meter with an unknown percent grey', () => {
+  const c = cards(null, { machines: [{ id: 'alpha' }], codexAccounts: { alpha: { read_at: SEC(NOW), weekly: {} } } }, NOW)[0];
   assert.deepEqual(c.meters.map(m => [m.label, m.text, m.level]), [['Weekly window', '—', 'none']]);
   assert.equal(chip([c]), 'Accounts');
 });
 
 test('cards: ago text in minutes, hours and days', () => {
-  const at = (ago) => cards(null, { sessions: { 'z|s': { host: 'z', harness: 'codex', sessionId: 's',
-    usageTs: SEC(NOW - ago), usage: { rate_limits: { primary: { used_percent: 1, window_minutes: 10080 } } } } } }, NOW)[0].asOfText;
+  const at = (ago) => cards(null, { machines: [{ id: 'z' }], codexAccounts: {
+    z: { read_at: SEC(NOW - ago), weekly: { used_percent: 1 } } } }, NOW)[0].asOfText;
   assert.equal(at(30000), 'from the last Codex turn on z, under 1 min ago');
   assert.equal(at(-5 * MIN), 'from the last Codex turn on z, under 1 min ago');
   assert.equal(at(59 * MIN), 'from the last Codex turn on z, 59 min ago');
@@ -291,7 +294,7 @@ test('cards: no Codex reading gives an empty Codex card', () => {
     assert.deepEqual(c.meters, []);
     assert.equal(c.asOf, null);
     assert.equal(c.asOfText, '');
-    assert.equal(c.note, 'No weekly Codex reading yet');
+    assert.equal(c.note, 'No Codex reading yet');
   }
 });
 
@@ -338,7 +341,7 @@ test('cards: Codex state-odd has no weekly reading', () => {
   const c = byProvider(cards(null, fx('state-odd.json'), NOW)).codex;
   assert.equal(c.asOfText, '');
   assert.deepEqual(c.meters, []);
-  assert.equal(c.note, 'No weekly Codex reading yet');
+  assert.equal(c.note, 'No Codex reading yet');
 });
 
 test('cards: masked email shapes pass, anything else becomes hidden', () => {
@@ -352,11 +355,11 @@ test('cards: masked email shapes pass, anything else becomes hidden', () => {
 
 // ---- slice 2: chip ----
 test('AC1 chip: hub Claude meter cannot override passive Codex', () => {
-  assert.equal(chip(cards(fx('server-enabled.json'), fx('state-sessions.json'), NOW)), 'Codex 96% wk');
+  assert.equal(chip(cards(fx('server-enabled.json'), accountState(), NOW)), 'Codex 96% wk');
 });
 
 test('chip: falls back to Codex, then agy, then Accounts', () => {
-  assert.equal(chip(cards(null, fx('state-sessions.json'), NOW)), 'Codex 96% wk');
+  assert.equal(chip(cards(null, accountState(), NOW)), 'Codex 96% wk');
   const agyOnly = { enabled: true, providers: fx('server-enabled.json').providers.slice(1) };
   assert.equal(chip(cards(agyOnly, {}, NOW)), 'agy 25% wk');
   assert.equal(chip(cards(null, {}, NOW)), 'Accounts');
@@ -450,6 +453,7 @@ test('AC1 cards: collector meters without a percent remain grey', () => {
 
 test('LP1 account labels use display names; context rows retain machine ids for rendering', () => {
   const s = one({ rate_limits: { primary: { used_percent: 3, window_minutes: 10080 } }, last_input_tokens: 1, context_window: 4 }, SEC(NOW));
+  s.codexAccounts = { alpha: { read_at: SEC(NOW), weekly: { used_percent: 3 } } };
   for (const name of ['Alpha display', '', null, undefined]) {
     s.machines = [{ id: 'alpha', name }];
     const expected = name || 'alpha';

@@ -55,15 +55,16 @@ test('AI1c: unknown source time keeps poll ts; real envelopes never produce a 19
   assert.equal(done.status, 0, done.stderr);
   const cases = JSON.parse(done.stdout);
   assert.equal(cases.length, 4);
-  for (const events of cases) {
+  for (const [index, events] of cases.entries()) {
     const token = events.find(e => e.kind === 'token.usage');
     assert.equal(token.ts, 1800000000);
-    let state = reduce(initial(), { type: 'snapshot', body: { hosts: { alpha: { machine_id: 'alpha' } } }, now: 1800000000000 }, {});
+    let state = reduce({ ...initial(), machines: [{ id: 'alpha', name: 'Alpha' }] },
+      { type: 'snapshot', body: { hosts: { alpha: { machine_id: 'alpha' } } }, now: 1800000000000 }, {});
     state = reduce(state, { type: 'history', body: { events }, now: 1800000000000 }, {});
     assert.equal(codexLimits(state)[0].ts, 1800000000000);
     const card = cards(null, state, 1800000000000).find(c => c.provider === 'codex');
     assert.equal(card.status, 'ok');
-    assert.equal(card.asOf, 1800000000000);
-    assert.match(card.asOfText, /under 1 min ago/);
+    assert.equal(card.asOf, index === 3 ? 1799999940000 : 1800000000000);
+    assert.match(card.asOfText, index === 3 ? /, 1 min ago/ : /under 1 min ago/);
   }
 });

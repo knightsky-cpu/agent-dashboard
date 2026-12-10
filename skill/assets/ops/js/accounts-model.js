@@ -238,32 +238,30 @@ function serverCard(p, now) {
   };
 }
 
-function codexWindow(r) {
-  return [r.primary, r.secondary].find(w => w && w.window_minutes === 10080);
-}
-
-function codexCard(state, now) {
-  const r = codexLimits(state).find(r => codexWindow(r));
-  const card = {
-    provider: 'codex',
-    name: NAMES.codex,
-    account: { email: null, plan: null, org: null }, // P1 sends no plan for Codex
-    meters: [],
-    status: r ? 'ok' : 'none',
-    asOf: r ? r.ts : null,
-    asOfText: r ? `from the last Codex turn on ${r.machine}, ${ago(r.ts, now)}` : '',
-    note: r ? '' : 'No weekly Codex reading yet',
-  };
-  if (!r) return card;
-  const w = codexWindow(r);
-  card.meters.push(meter({
-    label: 'Weekly window',
-    percent: w.used_percent,
-    resetsAt: w.resets_at,
-    active: true,
-    window: 'wk', // no severity: thresholds only outside Claude
-  }, now));
-  return card;
+function codexCards(state, now) {
+  const st = isObj(state) ? state : {};
+  const cs = (Array.isArray(st.machines) ? st.machines : []).flatMap((m, order) => {
+    const r = isObj(m) && Object.prototype.hasOwnProperty.call(st.codexAccounts || {}, m.id)
+      ? st.codexAccounts[m.id] : null;
+    if (!isObj(r) || (!isObj(r.weekly) && !isObj(r.fiveHour))) return [];
+    const name = str(m.name) || m.id, asOf = r.read_at * 1000;
+    const meters = [];
+    for (const [key, label, window] of [['fiveHour', 'Five hour', '5h'], ['weekly', 'Weekly window', 'wk']]) {
+      const w = r[key];
+      if (!isObj(w)) continue;
+      const reset = num(w.resets_at) !== null && w.resets_at * 1000 <= now;
+      const row = meter({ label, percent: reset ? null : w.used_percent, resetsAt: w.resets_at, window }, now);
+      if (reset) row.resets = 'reset · no Codex turn since';
+      meters.push(row);
+    }
+    return [{ provider: 'codex', name: NAMES.codex, machines: [name], order,
+      account: { email: null, plan: null, org: null }, meters, status: 'ok', asOf,
+      asOfText: `from the last Codex turn on ${name}, ${ago(asOf, now)}`,
+      stale: now - asOf > 15 * 60 * 1000, note: '' }];
+  });
+  return cs.length ? cs.sort((a, b) => weeklyUse(b) - weeklyUse(a) || a.order - b.order)
+    : [{ provider: 'codex', name: NAMES.codex, account: { email: null, plan: null, org: null },
+      meters: [], status: 'none', asOf: null, asOfText: '', note: 'No Codex reading yet' }];
 }
 
 // Command identity is never borrowed by the status-line fallback.
@@ -326,7 +324,7 @@ export function signedOutText(state) {
   return names.length ? 'Not signed in: ' + names.join(' · ') : '';
 }
 
-/** Claude cards come only from collectors; agy remains on /accounts.json, Codex on passive sessions. */
+/** Claude and Codex cards use retained per-machine readings; agy remains on /accounts.json. */
 export function cards(serverBody, state, now) {
   const found = {};
   if (isObj(serverBody) && serverBody.enabled === true && Array.isArray(serverBody.providers)) {
@@ -335,8 +333,7 @@ export function cards(serverBody, state, now) {
       if (!found[p.provider]) found[p.provider] = serverCard(p, now);
     }
   }
-  found.codex = codexCard(state, now);
-  return [...claudeCards(state, now), found.codex, ...(found.agy ? [found.agy] : [])];
+  return [...claudeCards(state, now), ...codexCards(state, now), ...(found.agy ? [found.agy] : [])];
 }
 
 /** Header chip text, e.g. "Claude 42% wk"; "Accounts" when no card has a reading. */
