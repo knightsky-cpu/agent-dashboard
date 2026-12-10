@@ -3,9 +3,12 @@ package api
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -57,7 +60,12 @@ func TestRealAgentThroughHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := make(chan []string, 4)
-	a, err := agent.New(agent.Config{Hub: origin, Machine: "beta", Key: newAgentKey(t), Client: client, Shells: manager,
+	// PB: the agent's state folder, where it pins the owner's keys.
+	state := filepath.Join(t.TempDir(), "state")
+	if err := agent.PrepareStateDir(state); err != nil {
+		t.Fatal(err)
+	}
+	a, err := agent.New(agent.Config{Hub: origin, Machine: "beta", Key: newAgentKey(t), Client: client, Shells: manager, StateDir: state, Now: f.clock,
 		Start: func(_ context.Context, argv []string, _ term.Options) (agent.Terminal, error) {
 			started <- argv
 			return newEcho(), nil
@@ -80,12 +88,15 @@ func TestRealAgentThroughHub(t *testing.T) {
 		}
 	}()
 
-	// The phone signs in to the hub and waits for beta to come online.
+	// The phone signs in to the hub and waits for beta to come online, and
+	// (PB) to pin the phone's passkey: the hub sends it no owners frame
+	// until a device exists, then the one with this device's key.
 	f.enroll(t)
 	f.step(t, 1)
 	for {
 		m := f.request(t, "GET", "/api/machines", nil, 200)["machines"].([]any)
-		if len(m) == 2 && m[1].(map[string]any)["name"] == "beta" && m[1].(map[string]any)["online"] == true {
+		_, pinned := os.Stat(filepath.Join(state, "owner.json"))
+		if len(m) == 2 && m[1].(map[string]any)["name"] == "beta" && m[1].(map[string]any)["online"] == true && pinned == nil {
 			break
 		}
 		select {
@@ -98,14 +109,14 @@ func TestRealAgentThroughHub(t *testing.T) {
 		t.Fatal("create on beta", got)
 	}
 	f.request(t, "POST", "/api/shells", map[string]any{"machine": "beta", "name": "lab-term-x"}, 201)
-	f.request(t, "POST", "/api/shells/end", map[string]any{"machine": "beta", "name": "lab-term-x"}, 204)
+	f.request(t, "POST", "/api/shells/end", f.tabbed(t, "end", map[string]any{"machine": "beta", "name": "lab-term-x"}), 204)
 	list := f.request(t, "GET", "/api/shells?machine=beta", nil, 200)
 	if shells := list["shells"].([]any); len(shells) != 1 || shells[0].(map[string]any)["name"] != "lab-term-1" || len(f.names) != 0 {
 		t.Fatal("beta's list", list, f.names)
 	}
 
 	// Attach from the phone: resize starts beta's PTY on tmux, bytes echo back.
-	ticket := f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+	ticket := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 	phone, _, err := websocket.Dial(ctx, "wss://alpha.invalid/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", &websocket.DialOptions{
 		HTTPClient: client, HTTPHeader: http.Header{"Origin": {origin}, "Cookie": {f.cookie.Name + "=" + f.cookie.Value}}})
 	if err != nil {
@@ -139,6 +150,22 @@ func TestRealAgentThroughHub(t *testing.T) {
 	if !bytes.Equal(got, data) {
 		t.Fatalf("echo %q", got)
 	}
+	// PB: the real agent checks the tab. One signed for another shell gets
+	// a ticket (the hub does not read tabs), but the attach is refused and
+	// the socket is answered 403 owner_unverified.
+	wrong := map[string]any{"machine": "beta", "shell": "lab-term-1", "tab": f.tab(t, "attach", "beta", "lab-term-9")}
+	ticket = f.request(t, "POST", "/api/ticket", wrong, 200)["ticket"].(string)
+	_, resp, err := websocket.Dial(ctx, "wss://alpha.invalid/ws?ticket="+ticket+"&shell=lab-term-1&machine=beta", &websocket.DialOptions{
+		HTTPClient: client, HTTPHeader: http.Header{"Origin": {origin}, "Cookie": {f.cookie.Name + "=" + f.cookie.Value}}})
+	if err == nil || resp == nil || resp.StatusCode != 403 {
+		t.Fatal("an attach with another shell's tab was not refused", err)
+	}
+	if b, _ := io.ReadAll(resp.Body); !strings.Contains(string(b), `"owner_unverified"`) {
+		t.Fatalf("refusal body %s", b)
+	}
+	// Ending with a tab for another shell is refused the same way.
+	wrong = map[string]any{"machine": "beta", "name": "lab-term-1", "tab": f.tab(t, "end", "beta", "lab-term-9")}
+	wantCode(t, f.request(t, "POST", "/api/shells/end", wrong, 403), "owner_unverified")
 	// Removing beta at the hub closes the phone's socket.
 	if err := f.api.config.Agents.Remove("beta"); err != nil {
 		t.Fatal(err)

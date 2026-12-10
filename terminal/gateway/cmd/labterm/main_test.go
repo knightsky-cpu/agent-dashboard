@@ -277,7 +277,7 @@ func TestAgentAdminCommands(t *testing.T) {
 	}
 	enrollAgent(t, reg, "gamma")
 	enrollAgent(t, reg, "beta")
-	if got := strings.Join(c.Agents(), "|"); got != "beta offline|gamma offline" {
+	if got := strings.Join(c.Agents(), "|"); got != "beta offline owner=-|gamma offline owner=-" {
 		t.Fatal(got)
 	}
 	if err := c.AgentRemove("beta"); err != nil {
@@ -286,7 +286,7 @@ func TestAgentAdminCommands(t *testing.T) {
 	if err := c.AgentRemove("beta"); err == nil {
 		t.Fatal("removed twice")
 	}
-	if got := strings.Join(c.Agents(), "|"); got != "gamma offline" {
+	if got := strings.Join(c.Agents(), "|"); got != "gamma offline owner=-" {
 		t.Fatal(got)
 	}
 	// Review 145 F3: a code from before the kill switch dies with it, and none

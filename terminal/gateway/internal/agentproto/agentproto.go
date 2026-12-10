@@ -127,10 +127,18 @@ type Frame struct {
 	Server    string  `json:"server,omitempty"`  // an attach's tmux server pid (FT2c)
 	Rows      uint16  `json:"rows,omitempty"`
 	Cols      uint16  `json:"cols,omitempty"`
+	// PB (docs/briefs/pb-owner-pass.md): an attach's or end's pass, owner
+	// proof and tab; an owners frame's keys; a hello's pinned-set status.
+	Pass   string      `json:"pass,omitempty"`
+	Proof  *OwnerProof `json:"proof,omitempty"`
+	Tab    *Tab        `json:"tab,omitempty"`
+	Owners *Owners     `json:"owners,omitempty"`
+	Owner  string      `json:"owner,omitempty"`
 }
 
 var frameTypes = map[string]bool{"challenge": true, "hello": true, "ready": true, "stream": true,
-	"list": true, "create": true, "end": true, "attach": true, "result": true, "resize": true, "ack": true}
+	"list": true, "create": true, "end": true, "attach": true, "result": true, "resize": true, "ack": true,
+	"owners": true} // PB: the hub's owner keys and endorsements
 
 // Decode reads one frame strictly: one object, known fields and types only, size-capped.
 func Decode(b []byte) (Frame, error) {
@@ -145,5 +153,7 @@ func Decode(b []byte) (Frame, error) {
 	}
 	return f, nil
 }
+
+var b64 = base64.RawURLEncoding
 
 func Encode(f Frame) []byte { b, _ := json.Marshal(f); return b }

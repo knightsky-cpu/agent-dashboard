@@ -72,6 +72,9 @@ func agentError(w http.ResponseWriter, err error) {
 		refuse(w, 404, "not_found")
 	case errors.Is(err, agents.ErrLimit):
 		refuse(w, 409, "limit")
+	case errors.Is(err, agents.ErrUnauthorized):
+		// PB item 6: the agent did not verify the owner.
+		refuse(w, 403, "owner_unverified")
 	default:
 		refuse(w, 503, "unavailable")
 	}
@@ -134,7 +137,11 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 		}
 		reply(w, 201, map[string]any{"name": s.Name, "id": s.ID})
 	case "/api/shells/end":
-		if err := a.config.Agents.End(r.Context(), machine, p.Name); err != nil {
+		owner, ok := a.ownerAuth(w, sessionID, p.Tab)
+		if !ok {
+			return
+		}
+		if err := a.config.Agents.EndAs(r.Context(), machine, p.Name, owner); err != nil {
 			agentError(w, err)
 			return
 		}
@@ -142,6 +149,10 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 	case "/api/ticket":
 		if !shells.Valid(p.Shell) || p.ID != "" && !shells.ValidID(p.ID) {
 			refuse(w, 400, "bad_request")
+			return
+		}
+		owner, ok := a.ownerAuth(w, sessionID, p.Tab)
+		if !ok {
 			return
 		}
 		s, ok, err := a.config.Agents.Lookup(r.Context(), machine, p.Shell)
@@ -153,7 +164,7 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 			refuse(w, 404, "not_found")
 			return
 		}
-		a.mintTicket(w, sessionID, machine, s.Name, s.ID, s.Session, s.Server)
+		a.mintTicket(w, sessionID, machine, s.Name, s.ID, s.Session, s.Server, owner)
 	}
 }
 
@@ -388,7 +399,8 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	// (review 184 F1); each request written to it is flowing output only.
 	var progress liveness.Progress
 	hello, ch, sig, ok := a.handshake(ctx, c, agentproto.Connect)
-	if !ok {
+	// PB item 7: the hello's owner status is absent or "<n>:<8 hex>".
+	if !ok || hello.Owner != "" && !agentproto.ValidOwnerStatus(hello.Owner) {
 		c.fail()
 		return
 	}
@@ -415,6 +427,7 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer link.Close()
+	link.SetOwner(hello.Owner)
 	if hook := agentReadyHook.Load(); hook != nil {
 		(*hook)()
 	}
@@ -426,6 +439,8 @@ func (a *API) agentConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	openReady()
 	c.done()
+	// PB item 3: the owners frame, after ready and on every change.
+	link.StartOwners()
 	go a.untilKilled(link.Done(), link.Close)
 	every, within := a.heartbeat()
 	go beat(ctx, link.Done(), every, within, a.allowance(), &progress, c.Conn.Ping, link.Close)
@@ -479,12 +494,12 @@ func (a *API) agentStream(w http.ResponseWriter, r *http.Request) {
 
 // agentSocket is /ws for another machine: the agent's stream is the terminal,
 // behind the same bridge and session checks as this hub's own shells.
-func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, machine string, bound agentproto.Shell) {
+func (a *API) agentSocket(w http.ResponseWriter, r *http.Request, sessionID, machine string, bound agentproto.Shell, owner *agents.OwnerAuth) {
 	if values := r.Header.Values("Origin"); len(values) != 1 || values[0] != "https://"+a.config.Host {
 		refuse(w, 403, "forbidden")
 		return
 	}
-	s, err := a.config.Agents.OpenStream(r.Context(), machine, bound)
+	s, err := a.config.Agents.OpenStreamAs(r.Context(), machine, bound, owner)
 	if err != nil {
 		agentError(w, err)
 		return

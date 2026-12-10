@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"agentdashboard/terminal/gateway/internal/agentproto"
 	"agentdashboard/terminal/gateway/internal/audit"
 	"agentdashboard/terminal/gateway/internal/session"
 	"agentdashboard/terminal/gateway/internal/webauthn"
@@ -46,6 +47,11 @@ type Device struct {
 	Passkeys   []webauthn.Credential
 	DeviceKeys []*ecdsa.PublicKey
 	Revoked    bool
+	// Root: the device was paired before Phase B, when devices.json was
+	// migrated to version 2 (PB, Q3). Endorsements are other devices' owner
+	// proofs for this device's keys (owners.go).
+	Root         bool
+	Endorsements []agentproto.Endorsement
 }
 type Config struct {
 	Sessions *session.Table
@@ -107,7 +113,7 @@ func New(c Config) (*Registry, error) {
 	st := &registryState{codes: make(map[string]pairingCode), devices: make(map[string]*Device), usedIDs: make(map[string]bool), grants: make(map[[32]byte]grant), challenges: make(map[[32]byte]pending)}
 	// Nil means no file; anything else, even empty, must decode in full.
 	if c.Saved != nil {
-		devices, used, killed, err := decodeState(c.Saved)
+		devices, used, killed, err := decodeState(c.Saved, c.WebAuthn.Origin)
 		if err != nil {
 			return nil, err
 		}
@@ -372,7 +378,12 @@ func (s *registryState) hasCredential(id []byte) bool {
 	}
 	return false
 }
-func (r *Registry) StepUp(id string, ch, credentialID, cd, ad, sig []byte) (next session.Session, err error) {
+func (r *Registry) StepUp(id string, ch, credentialID, cd, ad, sig []byte) (session.Session, error) {
+	return r.StepUpPass(id, "", ch, credentialID, cd, ad, sig)
+}
+
+// StepUpPass is StepUp with an optional pass (PB item 1, signin.go).
+func (r *Registry) StepUpPass(id, pass string, ch, credentialID, cd, ad, sig []byte) (next session.Session, err error) {
 	did := ""
 	defer func() { r.recordStep(id, did, err) }()
 	r.with(func(s *registryState) {
@@ -390,11 +401,16 @@ func (r *Registry) StepUp(id string, ch, credentialID, cd, ad, sig []byte) (next
 			return
 		}
 		did = d.ID
+		signed, e := r.passChallenge(pass, ch)
+		if e != nil {
+			err = e
+			return
+		}
 		for i, c := range d.Passkeys {
 			if !bytes.Equal(c.ID, credentialID) {
 				continue
 			}
-			result, e := r.verifier.VerifyAssertion(ch, c, credentialID, cd, ad, sig)
+			result, e := r.verifier.VerifyAssertion(signed, c, credentialID, cd, ad, sig)
 			if e != nil {
 				err = e
 				return
@@ -653,7 +669,12 @@ func (r *Registry) AddDeviceKey(id string, ch, pub, sig []byte) (err error) {
 	})
 	return
 }
-func (r *Registry) DeviceKeyStepUp(id string, ch, pub, sig []byte) (next session.Session, err error) {
+func (r *Registry) DeviceKeyStepUp(id string, ch, pub, sig []byte) (session.Session, error) {
+	return r.DeviceKeyStepUpPass(id, "", ch, pub, sig)
+}
+
+// DeviceKeyStepUpPass is DeviceKeyStepUp with an optional pass (PB item 1, signin.go).
+func (r *Registry) DeviceKeyStepUpPass(id, pass string, ch, pub, sig []byte) (next session.Session, err error) {
 	did := ""
 	defer func() { r.recordStep(id, did, err) }()
 	r.with(func(s *registryState) {
@@ -670,7 +691,12 @@ func (r *Registry) DeviceKeyStepUp(id string, ch, pub, sig []byte) (next session
 			return
 		}
 		did = d.ID
-		k, e := r.keyProof("assert", ch, pub, sig)
+		signed, e := r.passChallenge(pass, ch)
+		if e != nil {
+			err = e
+			return
+		}
+		k, e := r.keyProof("assert", signed, pub, sig)
 		if e != nil {
 			err = e
 			return
@@ -706,6 +732,7 @@ func cloneDevice(d *Device) Device {
 		c.ID = bytes.Clone(c.ID)
 		c.PublicKey = cloneKey(c.PublicKey)
 	}
+	out.Endorsements = append([]agentproto.Endorsement(nil), d.Endorsements...)
 	out.DeviceKeys = make([]*ecdsa.PublicKey, len(d.DeviceKeys))
 	for i, k := range d.DeviceKeys {
 		out.DeviceKeys[i] = cloneKey(k)

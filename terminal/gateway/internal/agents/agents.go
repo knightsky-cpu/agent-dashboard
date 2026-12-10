@@ -44,6 +44,9 @@ var (
 	ErrOffline = errors.New("agents: unavailable")
 	// ErrSessionEnded: the stream's Touch reports the owner's session over.
 	ErrSessionEnded = errors.New("agents: session ended")
+	// ErrUnauthorized: the agent refused an attach or end because the owner's
+	// pass, proof or tab did not verify (PB item 6).
+	ErrUnauthorized = errors.New("agents: owner unverified")
 )
 
 const (
@@ -71,11 +74,36 @@ type Config struct {
 	// Audit receives the agents' enrollments, removals, connections and
 	// disconnections, with the machine name tagged (nil: none).
 	Audit *audit.Log
+	// Owners is the owners frame's content: the live devices' owner keys and
+	// endorsements (PB item 3; nil: no owners frame is sent). Each link
+	// looks every OwnersEvery (1 s when zero) and sends it when it changed.
+	Owners      func() agentproto.Owners
+	OwnersEvery time.Duration
 }
 
 type Machine struct {
 	Name   string
 	Online bool
+	// Owner is the connected agent's hello status, "<n>:<8 hex>" (PB item
+	// 7): "" when offline or when it reported none (not pinned).
+	Owner string
+}
+
+// OwnerAuth is what binds an attach or end to the owner (PB item 2): the
+// session's pass and its owner proof, and the page's tab for this request.
+type OwnerAuth struct {
+	Pass  string
+	Proof agentproto.OwnerProof
+	Tab   agentproto.Tab
+}
+
+// apply puts the owner's parts on a frame; nil leaves it unsigned.
+func (o *OwnerAuth) apply(f *agentproto.Frame) {
+	if o == nil {
+		return
+	}
+	proof, tab := o.Proof, o.Tab
+	f.Pass, f.Proof, f.Tab = o.Pass, &proof, &tab
 }
 
 type agent struct {
@@ -137,6 +165,9 @@ func New(c Config) (*Registry, error) {
 	}
 	if c.StreamTimeout <= 0 {
 		c.StreamTimeout = StreamTimeout
+	}
+	if c.OwnersEvery <= 0 {
+		c.OwnersEvery = time.Second
 	}
 	r := &Registry{config: c, agents: make(map[string]agent), links: make(map[string]*Link), pending: make(map[string]*pendingStream), streams: make(map[*Stream]struct{})}
 	r.epoch, r.cut = context.WithCancel(context.Background())
@@ -518,7 +549,11 @@ func (r *Registry) Machines() []Machine {
 	defer r.mu.Unlock()
 	out := make([]Machine, 0, len(r.agents))
 	for _, a := range r.agents {
-		out = append(out, Machine{Name: a.machine, Online: r.links[a.machine] != nil})
+		m := Machine{Name: a.machine}
+		if l := r.links[a.machine]; l != nil {
+			m.Online, m.Owner = true, l.owner
+		}
+		out = append(out, m)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -535,6 +570,69 @@ type Link struct {
 	waiting  map[string]chan agentproto.Frame
 	once     sync.Once
 	done     chan struct{}
+	// owner is the agent's hello status (PB item 7), under the registry's lock.
+	owner string
+}
+
+// UseOwners sets the owners frame's source (Config.Owners), for a registry
+// made before the device registry it reads.
+func (r *Registry) UseOwners(source func() agentproto.Owners) {
+	r.mu.Lock()
+	r.config.Owners = source
+	r.mu.Unlock()
+}
+
+// SetOwner records the agent's hello status, already checked by the caller
+// with agentproto.ValidOwnerStatus ("" for none).
+func (l *Link) SetOwner(status string) {
+	l.registry.mu.Lock()
+	l.owner = status
+	l.registry.mu.Unlock()
+}
+
+// StartOwners starts the link's owners frames, once the agent has its ready:
+// the owners list now, and again each time it changes, until the link ends.
+// An agent that reported no pin is never sent an empty list (the lead's
+// ruling): its first frame waits until a device exists. A failed write ends
+// the link, as a failed request does.
+func (l *Link) StartOwners() {
+	l.registry.mu.Lock()
+	source := l.registry.config.Owners
+	pinned := l.owner != ""
+	l.registry.mu.Unlock()
+	if source == nil {
+		return
+	}
+	go func() {
+		var last []byte
+		tick := time.NewTicker(l.registry.config.OwnersEvery)
+		defer tick.Stop()
+		for {
+			o := source()
+			if o.Keys == nil {
+				o.Keys = []agentproto.OwnerKey{}
+			}
+			if o.Endorsements == nil {
+				o.Endorsements = []agentproto.Endorsement{}
+			}
+			b := agentproto.Encode(agentproto.Frame{Type: "owners", Owners: &o})
+			if !bytes.Equal(b, last) && (pinned || len(o.Keys) > 0) {
+				ctx, cancel := context.WithTimeout(context.Background(), l.registry.config.RequestTimeout)
+				err := l.send(ctx, b)
+				cancel()
+				if err != nil {
+					l.Close()
+					return
+				}
+				last, pinned = b, true
+			}
+			select {
+			case <-l.done:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 }
 
 // Connect checks the agent's connect signature over the hub's challenge and,
@@ -666,6 +764,8 @@ func (r *Registry) request(ctx context.Context, machine string, f agentproto.Fra
 			return res, ErrLimit
 		case "bad_request":
 			return res, ErrBadRequest
+		case "unauthorized":
+			return res, ErrUnauthorized
 		default:
 			return res, ErrOffline
 		}
@@ -717,10 +817,17 @@ func (r *Registry) CreateShell(ctx context.Context, machine, name string) (agent
 }
 
 func (r *Registry) End(ctx context.Context, machine, name string) error {
+	return r.EndAs(ctx, machine, name, nil)
+}
+
+// EndAs ends the shell with the owner's pass, proof and tab (PB item 2).
+func (r *Registry) EndAs(ctx context.Context, machine, name string, owner *OwnerAuth) error {
 	if !shells.Valid(name) {
 		return ErrBadRequest
 	}
-	_, err := r.request(ctx, machine, agentproto.Frame{Type: "end", Name: name})
+	f := agentproto.Frame{Type: "end", Name: name}
+	owner.apply(&f)
+	_, err := r.request(ctx, machine, f)
 	return err
 }
 
@@ -762,6 +869,12 @@ type StreamConn interface {
 // pid, the session id and the shell id; the agent checks all three before it
 // attaches, and again before the PTY starts.
 func (r *Registry) OpenStream(ctx context.Context, machine string, bound agentproto.Shell) (*Stream, error) {
+	return r.OpenStreamAs(ctx, machine, bound, nil)
+}
+
+// OpenStreamAs is OpenStream with the owner's pass, proof and tab on the
+// attach (PB item 2).
+func (r *Registry) OpenStreamAs(ctx context.Context, machine string, bound agentproto.Shell, owner *OwnerAuth) (*Stream, error) {
 	if !shells.Valid(bound.Name) || !shells.ValidSession(bound.Session) || !shells.ValidID(bound.ID) || !shells.ValidServer(bound.Server) {
 		return nil, ErrBadRequest
 	}
@@ -799,7 +912,9 @@ func (r *Registry) OpenStream(ctx context.Context, machine string, bound agentpr
 		}
 		return nil, err
 	}
-	if _, err := r.request(ctx, machine, agentproto.Frame{Type: "attach", Name: bound.Name, Stream: id, Session: bound.Session, ShellID: bound.ID, Server: bound.Server}); err != nil {
+	attach := agentproto.Frame{Type: "attach", Name: bound.Name, Stream: id, Session: bound.Session, ShellID: bound.ID, Server: bound.Server}
+	owner.apply(&attach)
+	if _, err := r.request(ctx, machine, attach); err != nil {
 		return giveUp(err)
 	}
 	select {

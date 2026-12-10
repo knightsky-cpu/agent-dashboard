@@ -10,6 +10,7 @@ import (
 	"sort"
 	"time"
 
+	"agentdashboard/terminal/gateway/internal/agentproto"
 	"agentdashboard/terminal/gateway/internal/webauthn"
 )
 
@@ -25,7 +26,22 @@ type savedState struct {
 	UsedIDs []string      `json:"usedIds"`
 	Devices []savedDevice `json:"devices"`
 }
+
+// savedDevice is version 2 (PB): version 1's fields, then root and the
+// endorsements stored beside the device. Version 1 files still load, as
+// savedStateV1, and every device in one becomes a root (Q3).
 type savedDevice struct {
+	savedDeviceV1
+	Root         bool                     `json:"root"`
+	Endorsements []agentproto.Endorsement `json:"endorsements"`
+}
+type savedStateV1 struct {
+	Version int             `json:"version"`
+	Killed  bool            `json:"killed"`
+	UsedIDs []string        `json:"usedIds"`
+	Devices []savedDeviceV1 `json:"devices"`
+}
+type savedDeviceV1 struct {
 	ID         string         `json:"id"`
 	Label      string         `json:"label"`
 	IssuerID   string         `json:"issuerId"`
@@ -46,13 +62,14 @@ func marshalKey(k *ecdsa.PublicKey) []byte { return elliptic.Marshal(elliptic.P2
 
 // encodeState is deterministic, so an unchanged state gives the same bytes.
 func encodeState(devices map[string]*Device, used map[string]bool, killed bool) []byte {
-	out := savedState{Version: 1, Killed: killed, UsedIDs: []string{}, Devices: []savedDevice{}}
+	out := savedState{Version: 2, Killed: killed, UsedIDs: []string{}, Devices: []savedDevice{}}
 	for id := range used {
 		out.UsedIDs = append(out.UsedIDs, id)
 	}
 	sort.Strings(out.UsedIDs)
 	for _, d := range devices {
-		sd := savedDevice{ID: d.ID, Label: d.Label, IssuerID: d.IssuerID, Created: d.Created.UTC(), Revoked: d.Revoked, Passkeys: []savedPasskey{}, DeviceKeys: [][]byte{}}
+		sd := savedDevice{savedDeviceV1{ID: d.ID, Label: d.Label, IssuerID: d.IssuerID, Created: d.Created.UTC(), Revoked: d.Revoked, Passkeys: []savedPasskey{}, DeviceKeys: [][]byte{}},
+			d.Root, append([]agentproto.Endorsement{}, d.Endorsements...)}
 		for _, c := range d.Passkeys {
 			sd.Passkeys = append(sd.Passkeys, savedPasskey{c.ID, marshalKey(c.PublicKey), c.SignCount, c.BackupEligible, c.BackedUp})
 		}
@@ -66,17 +83,60 @@ func encodeState(devices map[string]*Device, used map[string]bool, killed bool) 
 	return b
 }
 
-// decodeState runs before the registry exists, on the bytes of an earlier run.
-func decodeState(data []byte) (map[string]*Device, map[string]bool, bool, error) {
-	bad := errors.New("device: saved state is not valid")
-	var in savedState
+// strict decodes exactly one object into v: no unknown fields, nothing after it.
+func strict(data []byte, v any) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if d.Decode(&in) != nil || in.Version != 1 {
-		return nil, nil, false, bad
+	if d.Decode(v) != nil {
+		return false
 	}
 	// Exactly one object: anything after it, even a stray bracket, refuses the file.
-	if _, err := d.Token(); err != io.EOF {
+	_, err := d.Token()
+	return err == io.EOF
+}
+
+// decodeState runs before the registry exists, on the bytes of an earlier
+// run. origin is the hub's: stored endorsements are checked again for it.
+func decodeState(data []byte, origin string) (map[string]*Device, map[string]bool, bool, error) {
+	bad := errors.New("device: saved state is not valid")
+	var probe struct {
+		Version int `json:"version"`
+	}
+	if json.Unmarshal(data, &probe) != nil {
+		return nil, nil, false, bad
+	}
+	var in savedState
+	switch probe.Version {
+	case 1:
+		// Migration (PB, Q3): every device of a version-1 file is a root.
+		var v1 savedStateV1
+		if !strict(data, &v1) || v1.Version != 1 {
+			return nil, nil, false, bad
+		}
+		in = savedState{Version: 1, Killed: v1.Killed, UsedIDs: v1.UsedIDs}
+		for _, sd := range v1.Devices {
+			in.Devices = append(in.Devices, savedDevice{sd, true, []agentproto.Endorsement{}})
+		}
+	case 2:
+		if !strict(data, &in) || in.Version != 2 {
+			return nil, nil, false, bad
+		}
+		// Version 2 always writes every field: a missing one is damage.
+		var shape struct {
+			Killed  json.RawMessage              `json:"killed"`
+			UsedIDs json.RawMessage              `json:"usedIds"`
+			Devices []map[string]json.RawMessage `json:"devices"`
+		}
+		if json.Unmarshal(data, &shape) != nil || shape.Killed == nil || shape.UsedIDs == nil || shape.Devices == nil {
+			return nil, nil, false, bad
+		}
+		for _, sd := range shape.Devices {
+			root, endorsements := sd["root"], sd["endorsements"]
+			if root == nil || endorsements == nil || string(endorsements) == "null" {
+				return nil, nil, false, bad
+			}
+		}
+	default:
 		return nil, nil, false, bad
 	}
 	used := make(map[string]bool)
@@ -94,7 +154,10 @@ func decodeState(data []byte) (map[string]*Device, map[string]bool, bool, error)
 		if sd.ID == "" || !used[sd.ID] || devices[sd.ID] != nil || !validLabel(sd.Label) || len(sd.Passkeys) > 4 || len(sd.DeviceKeys) > 2 {
 			return nil, nil, false, bad
 		}
-		dev := &Device{ID: sd.ID, Label: sd.Label, IssuerID: sd.IssuerID, Created: sd.Created, Revoked: sd.Revoked}
+		if len(sd.Endorsements) > maxEndorsements {
+			return nil, nil, false, bad
+		}
+		dev := &Device{ID: sd.ID, Label: sd.Label, IssuerID: sd.IssuerID, Created: sd.Created, Revoked: sd.Revoked, Root: sd.Root, Endorsements: sd.Endorsements}
 		for _, p := range sd.Passkeys {
 			pub, e := devicePublic(p.PublicKey)
 			// The registration verifier's credential-ID bounds: 16 to 1023 bytes.
@@ -121,6 +184,9 @@ func decodeState(data []byte) (map[string]*Device, map[string]bool, bool, error)
 		if dev.IssuerID != "" && (dev.IssuerID == dev.ID || devices[dev.IssuerID] == nil) {
 			return nil, nil, false, bad
 		}
+	}
+	if !validEndorsements(devices, origin) {
+		return nil, nil, false, bad
 	}
 	return devices, used, in.Killed, nil
 }
@@ -161,4 +227,30 @@ func (s *registryState) retry(r *Registry) {
 	if s.unsaved && r.config.Now().Sub(s.tried) >= retryEvery {
 		_ = s.persist(r)
 	}
+}
+
+// validEndorsements checks every stored endorsement as Endorse made it: of
+// one of the device's own keys, by a key of another device in the file
+// (revoked or not), each pair once, and its proof verifies for origin. The
+// passkey sign count is not checked again.
+func validEndorsements(devices map[string]*Device, origin string) bool {
+	for _, d := range devices {
+		mine := ownerKeys(d)
+		seen := make(map[[2]agentproto.OwnerKey]bool)
+		for _, e := range d.Endorsements {
+			if !holds(mine, e.Key) || holds(mine, e.By) || seen[[2]agentproto.OwnerKey{e.Key, e.By}] {
+				return false
+			}
+			seen[[2]agentproto.OwnerKey{e.Key, e.By}] = true
+			found := false
+			for _, x := range devices {
+				found = found || x.ID != d.ID && holds(ownerKeys(x), e.By)
+			}
+			st, err := agentproto.EndorseStatement(origin, e.Key)
+			if !found || err != nil || !agentproto.VerifyOwnerProof(origin, e.By, e.Proof, st) {
+				return false
+			}
+		}
+	}
+	return true
 }

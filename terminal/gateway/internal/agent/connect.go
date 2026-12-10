@@ -36,6 +36,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.config.Shells == nil {
 		return errors.New("agent: shells are required to run")
 	}
+	if a.config.StateDir == "" {
+		return errors.New("agent: a state folder is required to run (owner.json)")
+	}
 	defer a.streams.Wait()
 	for attempt := 0; ; {
 		ready, err := a.session(ctx)
@@ -196,7 +199,7 @@ func (a *Agent) answer(ctx context.Context, c *websocket.Conn, p agentproto.Purp
 	if err != nil {
 		return errRefused
 	}
-	reply := agentproto.Frame{Type: "hello", Machine: a.config.Machine, Signature: sig}
+	reply := agentproto.Frame{Type: "hello", Machine: a.config.Machine, Signature: sig, Owner: a.ownerStatus()}
 	if p == agentproto.Stream {
 		reply = agentproto.Frame{Type: "stream", Machine: a.config.Machine, Stream: stream, Signature: sig}
 	}
@@ -208,6 +211,8 @@ func (a *Agent) answer(ctx context.Context, c *websocket.Conn, p agentproto.Purp
 // session is one control connection: handshake, then requests until either
 // side ends it. ready reports whether the hub accepted this agent.
 func (a *Agent) session(ctx context.Context) (ready bool, err error) {
+	// owner.json is read afresh for each connection (PB: repin).
+	a.ownersBegin()
 	c, raw, err := a.dial(ctx, "/agent/connect")
 	if err != nil {
 		return false, err
@@ -280,6 +285,12 @@ func (a *Agent) session(ctx context.Context) (ready bool, err error) {
 		}
 		switch f.Type {
 		case "list", "create", "end", "attach":
+		case "owners":
+			// PB: taken in order, before any later request is read.
+			if same(f, agentproto.Frame{Type: "owners", Owners: f.Owners}) {
+				a.ownersFrame(f.Owners)
+			}
+			continue
 		default:
 			continue // not a request: nothing to do
 		}
@@ -375,8 +386,12 @@ func (a *Agent) handle(conn context.Context, f agentproto.Frame) agentproto.Fram
 		res.Name, res.ShellID = s.Name, s.ID
 		return res
 	case "end":
-		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name}) || !shells.Valid(f.Name) {
+		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, Pass: f.Pass, Proof: f.Proof, Tab: f.Tab}) || !shells.Valid(f.Name) {
 			return fail("bad_request")
+		}
+		// PB: only the owner, through a pinned key's pass and its tab.
+		if !a.authorize(f, "end", f.Name) {
+			return fail("unauthorized")
 		}
 		if err := m.End(conn, f.Name); err != nil {
 			return fail(code(err))
@@ -388,9 +403,13 @@ func (a *Agent) handle(conn context.Context, f agentproto.Frame) agentproto.Fram
 		// Only exactly that shell is attached, by its session id, and it is
 		// checked again before the PTY starts.
 		bound := shells.Shell{Name: f.Name, ID: f.ShellID, Session: f.Session, Server: f.Server}
-		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, Stream: f.Stream, Session: f.Session, ShellID: f.ShellID, Server: f.Server}) || !shells.Valid(f.Name) || !agentproto.ValidStream(f.Stream) ||
+		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, Stream: f.Stream, Session: f.Session, ShellID: f.ShellID, Server: f.Server, Pass: f.Pass, Proof: f.Proof, Tab: f.Tab}) || !shells.Valid(f.Name) || !agentproto.ValidStream(f.Stream) ||
 			!shells.ValidSession(f.Session) || !shells.ValidID(f.ShellID) || !shells.ValidServer(f.Server) {
 			return fail("bad_request")
+		}
+		// PB: only the owner, through a pinned key's pass and its tab.
+		if !a.authorize(f, "attach", f.Name) {
+			return fail("unauthorized")
 		}
 		if !m.Verify(conn, bound) {
 			return fail("not_found")

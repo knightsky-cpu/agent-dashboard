@@ -201,7 +201,7 @@ func TestFT2AgentShellIDs(t *testing.T) {
 		t.Fatal("list", got, id)
 	}
 	for _, body := range []map[string]any{{"machine": "beta", "shell": "lab-term-1"}, {"machine": "beta", "shell": "lab-term-1", "id": id}} {
-		if out := f.request(t, "POST", "/api/ticket", body, 200); out["id"] != id {
+		if out := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", body), 200); out["id"] != id {
 			t.Fatal("ticket reply", out)
 		}
 	}
@@ -213,14 +213,14 @@ func TestFT2AgentTicketRefusesAnotherID(t *testing.T) {
 	a.mu.Lock()
 	a.shells[0].ID = strings.Repeat("r", 24) // ended and made again
 	a.mu.Unlock()
-	wantCode(t, f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1", "id": old}, 404), "not_found")
-	wantCode(t, f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1", "id": "x"}, 400), "bad_request")
+	wantCode(t, f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1", "id": old}), 404), "not_found")
+	wantCode(t, f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1", "id": "x"}), 400), "bad_request")
 }
 
 func TestFT2AgentSocketRefusesAReplacedShell(t *testing.T) {
 	f, a := ft2Remote(t)
 	f.request(t, "POST", "/api/shells", map[string]any{"machine": "beta"}, 201)
-	ticket := f.request(t, "POST", "/api/ticket", map[string]any{"machine": "beta", "shell": "lab-term-1"}, 200)["ticket"].(string)
+	ticket := f.request(t, "POST", "/api/ticket", f.tabbed(t, "attach", map[string]any{"machine": "beta", "shell": "lab-term-1"}), 200)["ticket"].(string)
 	a.mu.Lock()
 	a.shells[0].ID = strings.Repeat("r", 24)
 	a.mu.Unlock()

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,8 @@ type fixture struct {
 	// DS1: the registry's saves fail while failSave is set; saves counts them.
 	failSave atomic.Bool
 	saves    atomic.Int32
+	// PB: the page's session key, which every step-up's pass names.
+	sessionKey *ecdsa.PrivateKey
 }
 
 // clock and advance guard now for tests whose server goroutines read it.
@@ -184,9 +187,11 @@ func (f *fixture) step(t *testing.T, count uint32) {
 		t.Fatal("allowCredentials")
 	}
 	ch := decode(t, options["challenge"])
-	id, cd, ad, sig := assertion(f.seed, ch, count)
+	// PB: the step-up mints a pass, as the page does at every unlock.
+	pass, c := f.passFor(t, ch, f.clock().Add(12*time.Hour))
+	id, cd, ad, sig := assertion(f.seed, c, count)
 	old := f.cookie.Value
-	out := f.request(t, "POST", "/api/stepup/finish", map[string]any{"challenge": encode(ch), "credentialId": encode(id), "clientDataJSON": encode(cd), "authenticatorData": encode(ad), "signature": encode(sig)}, 200)
+	out := f.request(t, "POST", "/api/stepup/finish", map[string]any{"challenge": encode(ch), "credentialId": encode(id), "clientDataJSON": encode(cd), "authenticatorData": encode(ad), "signature": encode(sig), "pass": pass}, 200)
 	if f.cookie.Value == old || f.table.Allowed(old) || out["stepUpUntil"] != float64(f.now.Add(5*time.Minute).UnixMilli()) {
 		t.Fatal("step-up rotation")
 	}

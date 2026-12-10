@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"agentdashboard/terminal/gateway/internal/agentproto"
 	"agentdashboard/terminal/gateway/internal/agents"
 	"agentdashboard/terminal/gateway/internal/audit"
 	"agentdashboard/terminal/gateway/internal/device"
@@ -44,10 +45,11 @@ type Config struct {
 	Agents *agents.Registry
 }
 type ticketBinding struct {
-	session, machine, shell string // machine "" is this hub
-	id                      string // the shell's id when the ticket was minted (FT2)
-	tmux                    string // tmux's own session id then ("$N", FT2b)
-	server                  string // and its server's pid (FT2c)
+	session, machine, shell string            // machine "" is this hub
+	owner                   *agents.OwnerAuth // an agent machine's pass, proof and tab (PB)
+	id                      string            // the shell's id when the ticket was minted (FT2)
+	tmux                    string            // tmux's own session id then ("$N", FT2b)
+	server                  string            // and its server's pid (FT2c)
 	expires                 time.Time
 }
 type API struct {
@@ -58,6 +60,9 @@ type API struct {
 	mu        sync.Mutex
 	tickets   map[[32]byte]ticketBinding
 	assets    map[string]asset
+	// passes are each session's pass and owner proof (PB item 1), in memory
+	// only, by session id; guarded by mu.
+	passes map[string]ownerPass
 	// The agent handshakes in progress, by source (maxAgentHandshakes each);
 	// guarded by mu.
 	handshakes map[string]int
@@ -93,8 +98,8 @@ func New(c Config) (*API, error) {
 			return term.Start(ctx, args, o)
 		}
 	}
-	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), handshakes: make(map[string]int), pingEvery: PingInterval, pongWithin: PingTimeout, pongAllowance: liveness.Allowance, routes: map[string][]string{
-		"/": {"GET"}, "/api/enroll/begin": {"POST"}, "/api/challenge": {"POST"}, "/api/enroll/finish": {"POST"}, "/api/stepup/finish": {"POST"}, "/api/passkeys/add": {"POST"}, "/api/me": {"GET"}, "/api/devices": {"GET"}, "/api/devices/revoke": {"POST"}, "/api/shells": {"GET", "POST"}, "/api/shells/end": {"POST"}, "/api/ticket": {"POST"}, "/ws": {"GET"}, "/api/pair/mint": {"POST"}, "/api/pair/redeem": {"POST"}, "/api/pair/finish": {"POST"},
+	a := &API{config: c, tickets: make(map[[32]byte]ticketBinding), passes: make(map[string]ownerPass), handshakes: make(map[string]int), pingEvery: PingInterval, pongWithin: PingTimeout, pongAllowance: liveness.Allowance, routes: map[string][]string{
+		"/": {"GET"}, "/api/enroll/begin": {"POST"}, "/api/challenge": {"POST"}, "/api/enroll/finish": {"POST"}, "/api/stepup/finish": {"POST"}, "/api/passkeys/add": {"POST"}, "/api/me": {"GET"}, "/api/devices": {"GET"}, "/api/devices/revoke": {"POST"}, "/api/devices/endorse": {"POST"}, "/api/shells": {"GET", "POST"}, "/api/shells/end": {"POST"}, "/api/ticket": {"POST"}, "/ws": {"GET"}, "/api/pair/mint": {"POST"}, "/api/pair/redeem": {"POST"}, "/api/pair/finish": {"POST"},
 		"/api/pair/finish-key": {"POST"}, "/api/stepup/key": {"POST"},
 		"/api/signin/challenge": {"POST"}, "/api/signin/key": {"POST"}, "/api/signin/passkey": {"POST"},
 		"/api/machines": {"GET"}, "/agent/enroll": {"POST"}, "/agent/enroll/finish": {"POST"}, "/agent/connect": {"GET"}, "/agent/stream": {"GET"},
@@ -117,7 +122,10 @@ func New(c Config) (*API, error) {
 				delete(a.tickets, key)
 			}
 		}
+		delete(a.passes, id)
 	})
+	// The agents are sent the live devices' owner keys (PB item 3).
+	c.Agents.UseOwners(c.Devices.Owners)
 	return a, nil
 }
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +167,7 @@ func registryError(w http.ResponseWriter, err error) {
 		refuse(w, 503, "killed")
 	case "device: stale step-up":
 		refuse(w, 403, "stepup_required")
-	case "device: passkey limit", "device: key limit", "device: pairing limit", "device: challenge limit":
+	case "device: passkey limit", "device: key limit", "device: pairing limit", "device: challenge limit", "device: endorsement limit":
 		refuse(w, 409, "limit")
 	default:
 		refuse(w, 403, "forbidden")
@@ -184,6 +192,11 @@ type payload struct {
 	Machine           string `json:"machine"`
 	// ID asks for a ticket to the shell with this id only (FT2).
 	ID string `json:"id"`
+	// PB: an unlock's pass statement, an agent machine's tab, and an
+	// endorsement's owner proof.
+	Pass  string                 `json:"pass"`
+	Tab   *agentproto.Tab        `json:"tab"`
+	Proof *agentproto.OwnerProof `json:"proof"`
 }
 
 func bin(s string) ([]byte, error) {
@@ -304,10 +317,22 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 		list := make([]any, 0)
 		for _, d := range a.config.Devices.Devices() {
 			if !d.Revoked {
-				list = append(list, map[string]any{"id": d.ID, "label": d.Label, "created": d.Created.UnixMilli(), "self": d.ID == item.DeviceID, "passkeys": d.Passkeys})
+				list = append(list, map[string]any{"id": d.ID, "label": d.Label, "created": d.Created.UnixMilli(), "self": d.ID == item.DeviceID, "passkeys": d.Passkeys,
+					"endorsed": d.Endorsed, "ownerKeys": d.OwnerKeys})
 			}
 		}
 		reply(w, 200, map[string]any{"devices": list})
+	case "/api/devices/endorse":
+		// PB item 4: the registry checks the fresh step-up and the proof.
+		if p.Proof == nil {
+			refuse(w, 400, "bad_request")
+			return
+		}
+		if e := a.config.Devices.Endorse(item.ID, p.Target, *p.Proof); e != nil {
+			registryError(w, e)
+			return
+		}
+		reply(w, 204, nil)
 	case "/api/devices/revoke":
 		if e := a.config.Devices.Revoke(item.ID, p.Target); e != nil {
 			registryError(w, e)
@@ -423,11 +448,13 @@ func (a *API) stepupKey(w http.ResponseWriter, p payload, item session.Session) 
 		refuse(w, 400, "bad_request")
 		return
 	}
-	next, e := a.config.Devices.DeviceKeyStepUp(item.ID, ch, pub, sig)
+	old, had := a.pass(item.ID)
+	next, e := a.config.Devices.DeviceKeyStepUpPass(item.ID, p.Pass, ch, pub, sig)
 	if e != nil {
 		registryError(w, e)
 		return
 	}
+	a.keepPass(next.ID, p, keyProof(p), old, had)
 	gate.SetSessionCookie(w, next.ID, 0)
 	reply(w, 200, map[string]any{"stepUpUntil": next.StepUp.Add(StepWindow).UnixMilli()})
 }
@@ -470,7 +497,7 @@ func (a *API) signin(w http.ResponseWriter, p payload, key bool, source string) 
 			refuse(w, 400, "bad_request")
 			return
 		}
-		_, next, e = a.config.Devices.SignInWithKeyFrom(source, ch, pub, sig)
+		_, next, e = a.config.Devices.SignInWithKeyPassFrom(source, p.Pass, ch, pub, sig)
 		if e != nil {
 			registryError(w, e)
 			return
@@ -483,12 +510,17 @@ func (a *API) signin(w http.ResponseWriter, p payload, key bool, source string) 
 			refuse(w, 400, "bad_request")
 			return
 		}
-		_, next, e = a.config.Devices.SignInWithPasskeyFrom(source, ch, id, cd, ad, sig)
+		_, next, e = a.config.Devices.SignInWithPasskeyPassFrom(source, p.Pass, ch, id, cd, ad, sig)
 		if e != nil {
 			registryError(w, e)
 			return
 		}
 	}
+	proof := passkeyProof(p)
+	if key {
+		proof = keyProof(p)
+	}
+	a.keepPass(next.ID, p, proof, ownerPass{}, false)
 	gate.SetSessionCookie(w, next.ID, 0)
 	reply(w, 200, map[string]any{"stepUpUntil": next.StepUp.Add(StepWindow).UnixMilli()})
 }
@@ -503,11 +535,13 @@ func (a *API) stepup(w http.ResponseWriter, p payload, item session.Session) {
 		refuse(w, 400, "bad_request")
 		return
 	}
-	next, e := a.config.Devices.StepUp(item.ID, ch, id, cd, ad, sig)
+	old, had := a.pass(item.ID)
+	next, e := a.config.Devices.StepUpPass(item.ID, p.Pass, ch, id, cd, ad, sig)
 	if e != nil {
 		registryError(w, e)
 		return
 	}
+	a.keepPass(next.ID, p, passkeyProof(p), old, had)
 	gate.SetSessionCookie(w, next.ID, 0)
 	reply(w, 200, map[string]any{"stepUpUntil": next.StepUp.Add(StepWindow).UnixMilli()})
 }
@@ -601,13 +635,13 @@ func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item
 			refuse(w, 404, "not_found")
 			return
 		}
-		a.mintTicket(w, item.ID, "", s.Name, s.ID, s.Session, s.Server)
+		a.mintTicket(w, item.ID, "", s.Name, s.ID, s.Session, s.Server, nil)
 	}
 }
 
 // mintTicket binds a single-use socket ticket to the session, machine and
 // shell, by its name, its id (FT2) and tmux's own session id (FT2b).
-func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell, id, tmux, server string) {
+func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell, id, tmux, server string, owner *agents.OwnerAuth) {
 	value, e := a.config.Sessions.MintTicket(sessionID)
 	switch {
 	case errors.Is(e, session.ErrSessionUnavailable):
@@ -627,7 +661,7 @@ func (a *API) mintTicket(w http.ResponseWriter, sessionID, machine, shell, id, t
 			delete(a.tickets, k)
 		}
 	}
-	a.tickets[sha256.Sum256([]byte(value))] = ticketBinding{sessionID, machine, shell, id, tmux, server, expires}
+	a.tickets[sha256.Sum256([]byte(value))] = ticketBinding{sessionID, machine, shell, owner, id, tmux, server, expires}
 	a.mu.Unlock()
 	reply(w, 200, map[string]any{"ticket": value, "expiresAt": expires.UnixMilli(), "id": id})
 }
@@ -670,7 +704,7 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request, item session.Sessio
 			refuse(w, 404, "not_found")
 			return
 		}
-		a.agentSocket(w, r, item.ID, machine, s)
+		a.agentSocket(w, r, item.ID, machine, s, binding.owner)
 		return
 	}
 	bound, ok := a.config.Shells.Lookup(r.Context(), name)
