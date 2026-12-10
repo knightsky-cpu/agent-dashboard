@@ -58,6 +58,37 @@ class HandoffCommandTests(unittest.TestCase):
                 self.invoke()
         self.assertEqual(len((self.home / 'inbox/handoff.jsonl').read_text().splitlines()), 3)
 
+    def test_declared_sender_accepts_every_argument_order_and_keeps_caller(self):
+        import itertools
+        pairs = [('--to', 'beta'), ('--label', 'review-lane-1'), ('--from', 'alpha')]
+        with patch.object(self.command, '_ancestor', return_value=(42, 'claude')):
+            for order in itertools.permutations(pairs):
+                self.invoke([part for pair in order for part in pair])
+        rows = [json.loads(line) for line in (self.home / 'inbox/handoff.jsonl').read_text().splitlines()]
+        self.assertEqual(rows, [dict(from_pid=42, from_tool='claude', to='beta',
+                                    label='review-lane-1', **{'from': 'alpha', 'declared': True})] * 6)
+
+    def test_declared_sender_fails_closed_before_ancestry_and_needs_agent(self):
+        with patch.object(self.command, '_ancestor', return_value=(42, 'claude')) as ancestor:
+            for value in ('', 'Alpha', 'a' * 33, '../alpha', 'alpha.local', '192-0-2-1', 'fd00::1'):
+                self.invoke(['--from', value, '--to', 'beta', '--label', 'build-lane-1'])
+            for args in (['--from', 'alpha', '--to', 'beta', '--to', 'gamma'],
+                         ['--from', 'alpha', '--label', 'x', '--label', 'y'],
+                         ['--to', 'beta', '--label', 'x', '--other', 'alpha'],
+                         ['--from', 'alpha', '--to', 'beta', '--label', 'x', '--from', 'gamma']):
+                self.invoke(args)
+            ancestor.assert_not_called()
+        with patch.object(self.command, '_ancestor', return_value=None):
+            self.invoke(['--from', 'alpha', '--to', 'beta', '--label', 'x'])
+        self.assertFalse(self.home.exists())
+
+    def test_declared_sender_machine_id_boundaries(self):
+        with patch.object(self.command, '_ancestor', return_value=(42, 'codex')):
+            for value in ('a', 'b' * 32):
+                self.invoke(['--from', value, '--to', 'beta', '--label', 'build-lane-1'])
+        rows = [json.loads(line) for line in (self.home / 'inbox/handoff.jsonl').read_text().splitlines()]
+        self.assertEqual([row['from'] for row in rows], ['a', 'b' * 32])
+
     def test_valid_maximum_target_label_and_existing_file_mode(self):
         with patch.object(self.command, '_parent', return_value=(0, 'agy')):
             self.invoke(['--label', 'a' * 64, '--to', 'b' * 32])

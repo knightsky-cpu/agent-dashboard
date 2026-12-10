@@ -309,7 +309,11 @@ def _data(kind, data, adapter=None):
     if kind == "handoff":
         if adapter != "handoff":
             raise ValueError("invalid handoff source")
-        if (set(data) != {"from_pid", "from_tool", "to", "label"}
+        if (not {"from_pid", "from_tool", "to", "label"} <= set(data)
+                or set(data) - {"from_pid", "from_tool", "to", "label", "from", "declared"}
+                or ("from" in data and (not isinstance(data["from"], str)
+                    or re.fullmatch(HOST_PATTERN, data["from"]) is None or not _address_free(data["from"])))
+                or ("declared" in data and (data["declared"] is not True or "from" not in data))
                 or not _integer(data.get("from_pid")) or not 1 <= data["from_pid"] <= 2147483647
                 or data.get("from_tool") not in ("claude", "codex", "agy")
                 or not isinstance(data.get("to"), str)
@@ -514,6 +518,8 @@ class Store:
                 ON rollups(host_id, res, bucket) WHERE events IS NOT NULL""")
             self.db.execute("CREATE INDEX IF NOT EXISTS events_attention "
                             "ON events(ts_ingest DESC, id DESC) WHERE " + ATTENTION_WHERE)
+            self.db.execute("CREATE INDEX IF NOT EXISTS events_handoffs "
+                            "ON events(ts_ingest DESC, id DESC) WHERE kind = 'handoff'")
             self.db.execute("""CREATE INDEX IF NOT EXISTS events_wait_closers ON events(
                 host_id, json_extract(body, '$.data.harness'),
                 json_extract(body, '$.data.session_id'),
@@ -828,6 +834,11 @@ class Store:
                     hosts[row["host_id"]].setdefault("accounts", {}).setdefault(row["provider"], {})[
                         row["source"]] = json.loads(row["body"])
             maximum = self.id_range()[1]
+            handoffs = [dict(json.loads(row["body"]), id=row["id"], ts_ingest=row["ts_ingest"])
+                        for row in self.db.execute(
+                            "SELECT id, ts_ingest, body FROM events WHERE kind = 'handoff' "
+                            "AND ts_ingest >= ? AND ts_ingest <= ? "
+                            "ORDER BY ts_ingest DESC, id DESC LIMIT 200", (now - 86400, now))]
             attention = [dict(json.loads(row["body"]), id=row["id"], ts_ingest=row["ts_ingest"])
                          for row in self.db.execute(
                              "SELECT id, ts_ingest, body FROM events WHERE " + ATTENTION_WHERE
@@ -871,7 +882,7 @@ class Store:
                                     "closer_ts": row["ts_host"]})
             return {"last_id": maximum, "store_id": self.store_id(), "hosts": hosts,
                     "deploy": {"collector_code": self.collector_code},
-                    "attention": attention, "attention_closers": closers}
+                    "attention": attention, "attention_closers": closers, "handoffs": handoffs}
 
     def events_since(self, since, limit):
         with self.lock:

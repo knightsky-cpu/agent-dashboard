@@ -49,6 +49,7 @@ export const initial = () => ({
   edges: [],
   awaiting: [],
   attention: [],
+  handoffs: [], // newest 200 observed hand-offs, independent of the short activity log
   attentionClosers: [],
   attentionSeedIds: [], // Only open snapshot waits extend the hook replay window.
   presenceHostIds: [], // Former wire ids remain excluded after their mapping is dropped.
@@ -332,6 +333,9 @@ function onSnapshot(state, { body, seen }) {
   }
   next.claudeAccounts = accounts;
   next.codexAccounts = codexAccounts;
+  if (Array.isArray(body.handoffs)) next.handoffs = keepHandoffs([
+    ...(base.handoffs || []), ...body.handoffs,
+  ]).filter(e => !presenceHost(next, e.host_id));
   if (Array.isArray(body.attention)) {
     const incoming = body.attention.map(cleanAttention).filter(e => e && !presenceHost(next, e.host_id));
     const newer = (base.attention || []).filter(e => e.id > body.last_id && !presenceHost(next, e.host_id));
@@ -655,10 +659,24 @@ function eventJoinKey(hostId, kind, d) {
 }
 
 function handoffData(d) {
-  return Object.keys(d).length === 4 && Number.isInteger(d.from_pid) && d.from_pid > 0 && d.from_pid <= 2147483647
+  return isObj(d) && ['from_pid', 'from_tool', 'to', 'label'].every(k => Object.hasOwn(d, k))
+    && Object.keys(d).every(k => ['from_pid', 'from_tool', 'to', 'label', 'from', 'declared'].includes(k))
+    && (!Object.hasOwn(d, 'from') || (typeof d.from === 'string' && /^[a-z0-9-]{1,32}$/.test(d.from)))
+    && (!Object.hasOwn(d, 'declared') || (d.declared === true && Object.hasOwn(d, 'from')))
+    && Number.isInteger(d.from_pid) && d.from_pid > 0 && d.from_pid <= 2147483647
     && ['claude', 'codex', 'agy'].includes(d.from_tool) && typeof d.to === 'string' && /^[a-z0-9-]{1,32}$/.test(d.to)
     && typeof d.label === 'string' && /^[A-Za-z0-9 ._:-]{1,64}$/.test(d.label)
-    ? { from_pid: d.from_pid, from_tool: d.from_tool, to: d.to, label: d.label } : null;
+    ? { from_pid: d.from_pid, from_tool: d.from_tool, to: d.to, label: d.label,
+      ...(Object.hasOwn(d, 'from') ? { from: d.from } : {}), ...(d.declared === true ? { declared: true } : {}) } : null;
+}
+
+function keepHandoffs(events) {
+  const clean = events.filter(e => isObj(e) && Number.isInteger(e.id) && e.id > 0 && e.kind === 'handoff'
+    && e.provenance === 'observed' && typeof e.host_id === 'string' && fin(e.ts_ingest) !== null && handoffData(e.data))
+    .map(e => ({ id: e.id, kind: e.kind, host_id: e.host_id, provenance: e.provenance,
+      ts: fin(e.ts), ts_ingest: e.ts_ingest, data: handoffData(e.data) }));
+  return [...new Map(clean.map(e => [e.id, e])).values()]
+    .sort((a, b) => b.ts_ingest - a.ts_ingest || b.id - a.id).slice(0, 200);
 }
 
 // env is the P1 stored envelope (plus id and ts_ingest), from SSE data or a /history item.
@@ -671,6 +689,7 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   const host = machineOf(state, hostId);
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
+  if (kind === 'handoff') next.handoffs = keepHandoffs([...(state.handoffs || []), { ...env, id, kind }]);
   const attention = cleanAttention({ ...env, id, kind });
   if (attention) next.attention = [attention, ...(state.attention || []).filter(e => e.id !== id)]
     .sort((a, b) => b.ts_ingest - a.ts_ingest || b.id - a.id).slice(0, 200);
@@ -832,9 +851,11 @@ export function traceEvents(state, nodes, previous = null) {
   const machines = new Set(traceList(state?.machines).filter(m => m && typeof m.id === 'string').map(m => m.id)), out = Object.create(null);
   for (const e of traceList(state?.log)) {
     if (e?.provenance !== 'observed' || !['handoff', 'subagent.start', 'message.send'].includes(e.kind)) continue;
-    const fromMachine = own(state?.hostMap, e.hostId ?? e.joinKey?.hostId);
-    if (!machines.has(fromMachine) || fromMachine !== e.host) continue;
-    const d = e.handoff, machine = e.kind === 'handoff' ? d?.to : fromMachine;
+    const sourceMachine = own(state?.hostMap, e.hostId ?? e.joinKey?.hostId), d = e.handoff;
+    if (!machines.has(sourceMachine) || sourceMachine !== e.host) continue;
+    const fromMachine = e.kind === 'handoff' && d?.declared === true ? d.from : sourceMachine;
+    const machine = e.kind === 'handoff' ? d?.to : fromMachine;
+    if (!machines.has(fromMachine)) continue;
     if (!machines.has(machine)) continue;
     const old = own(previous, e.id);
     if (old && old.ts === e.ts && old.type === e.kind && old.fromMachine === fromMachine && old.machine === machine) {
@@ -842,7 +863,7 @@ export function traceEvents(state, nodes, previous = null) {
     }
     let fromNode, node;
     if (e.kind === 'handoff') {
-      fromNode = uniqueTraceNode(nodes.filter(n => n.machine === fromMachine &&
+      fromNode = d.declared === true ? null : uniqueTraceNode(nodes.filter(n => n.machine === fromMachine &&
         [...traceList(n.hookPids), ...traceList(n.hooks).map(h => h.pid), ...(n.proc ? [n.proc] : traceList(n.procs)).flatMap(p => traceList(p.pids))].includes(d.from_pid)));
       node = uniqueTraceNode(nodes.filter(n => n.machine === machine && n.name === d.label));
     } else {
@@ -853,7 +874,7 @@ export function traceEvents(state, nodes, previous = null) {
       node = uniqueTraceNode(nodes.filter(n => n.machine === machine && n.hookKeys?.includes(toKey)));
       if (!fromNode || !node || fromNode === node) continue;
     }
-    out[e.id] = { id: e.id, type: e.kind, ts: e.ts, fromMachine, machine, fromNode, node };
+    out[e.id] = { id: e.id, type: e.kind, ts: e.ts, sourceMachine, fromMachine, machine, fromNode, node };
   }
   return out;
 }
@@ -871,7 +892,7 @@ export function travellingTraces(state, selection, now, reduced = false) {
   const seen = new Set(), out = [];
   for (const p of traceList(state?.pulses)) {
     const e = own(selection?.traceEvents, p?.id);
-    if (!e || seen.has(p.id) || e.type !== p.kind || p.host !== e.fromMachine || !traceFinite(p.at)) continue;
+    if (!e || seen.has(p.id) || e.type !== p.kind || p.host !== (e.sourceMachine ?? e.fromMachine) || !traceFinite(p.at)) continue;
     seen.add(p.id);
     const age = now - p.at, life = reduced ? 1300 : TRACE_LIFE;
     if (age < 0 || age >= life || own(state?.hosts, e.fromMachine)?.stale || own(state?.hosts, e.machine)?.stale

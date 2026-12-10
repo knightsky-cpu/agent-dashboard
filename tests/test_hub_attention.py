@@ -122,7 +122,7 @@ class AttentionTests(unittest.TestCase):
         self.snap()
         self.store.db.set_trace_callback(None)
         selects = [q for q in queries if q.lstrip().upper().startswith('SELECT') and 'FROM events' in q and 'body' in q]
-        self.assertEqual(len(selects), 3)
+        self.assertEqual(len(selects), 4)
         for query in selects:
             plan = ' '.join(r[3] for r in self.store.db.execute('EXPLAIN QUERY PLAN ' + query))
             self.assertIn('USING INDEX', plan)

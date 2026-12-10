@@ -9,6 +9,10 @@ import { bindTapGuard } from './tap.js';
 import { patchHTML } from './patch-html.js';
 
 export const STAGES = ['plan', 'build', 'review', 'merge'];
+export function parseChainLabel(label) {
+  const m = typeof label === 'string' && /^(plan|build|review|merge)-([a-z0-9-]{1,40})$/.exec(label);
+  return m && m[0] === label ? { stage: m[1], lane: m[2] } : null;
+}
 const array = x => Array.isArray(x) ? x : [];
 const finite = x => typeof x === 'number' && Number.isFinite(x);
 const text = x => x == null ? '' : String(x);
@@ -22,6 +26,25 @@ const tagOf = c => {
   return ((Object.hasOwn(aliases, base.toLowerCase()) ? aliases[base.toLowerCase()] : base.replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase() || 'AGT')
     + (match ? match[2] : '')).slice(0, 6).padEnd(3, '_');
 };
+
+function boardChains(state, rows, nowMs) {
+  const machines = new Map(rows.map(r => [r.id, r])), chains = new Map();
+  const events = [...new Map(array(state?.handoffs).filter(e => e && e.kind === 'handoff'
+    && e.provenance === 'observed' && finite(e.ts_ingest)).map(e => [e.id, e])).values()]
+    .sort((a, b) => a.ts_ingest - b.ts_ingest || a.id - b.id);
+  for (const e of events) {
+    const parsed = parseChainLabel(e.data?.label), d = e.data;
+    const fromMachine = d?.declared === true ? d.from : state.hostMap?.[e.host_id], machine = d?.to;
+    if (!parsed || !machines.has(fromMachine) || !machines.has(machine)) continue;
+    const chain = chains.get(parsed.lane) || { lane: parsed.lane, links: [], complete: false, mergeAt: null };
+    chain.links.push({ id: e.id, fromMachine, machine, fromStage: chain.links.at(-1)?.stage || 'plan',
+      stage: parsed.stage, declared: d.declared === true, ts: e.ts_ingest,
+      fromName: machines.get(fromMachine).name, machineName: machines.get(machine).name });
+    if (parsed.stage === 'merge') { chain.complete = true; chain.mergeAt = e.ts_ingest * 1000; }
+    chains.set(parsed.lane, chain);
+  }
+  return [...chains.values()].filter(c => !c.complete || nowMs < c.mergeAt + 120000);
+}
 
 export function buildBoard(state, nowMs, reduced = false) {
   const base = buildModel(state), machines = hookMachines(state), now = nowMs / 1000;
@@ -89,7 +112,8 @@ export function buildBoard(state, nowMs, reduced = false) {
   for (const e of array(state?.log)) if (traces[e?.id]) traces[e.id].observedAt = traceTime(state, e, nowMs);
   const handoffs = travellingTraces(state, { traceEvents: traces, byId }, nowMs, reduced)
     .filter(t => t.type === 'handoff' && t.fromMachine !== t.machine);
-  return { rows, tiles, entries, counts, handoffs, summary: counts.agents + ' agents, ' + counts.busy + ' busy, '
+  const chains = boardChains(state, rows, nowMs);
+  return { rows, tiles, entries, counts, handoffs, chains, summary: counts.agents + ' agents, ' + counts.busy + ' busy, '
     + counts.waiting + ' waiting, ' + counts.reviews + ' at review' };
 }
 
@@ -146,7 +170,17 @@ export function accessibleHTML(model) {
     + STAGES.map(s => button('node:' + r.id + ':' + s, r.name + ', ' + s + ', ' + r.pods.filter(p => p.stage === s).length + ' agents')).join('')
     + r.all.map(p => button(p.key, agentLabel(p))).join('')).join('')
     + button('flow', 'Flow ' + model.counts.busy + ' / ' + model.counts.agents)
-    + button('reviews', 'Reviews ' + model.counts.reviews) + button('blocked', 'Blocked ' + model.counts.waiting);
+    + button('reviews', 'Reviews ' + model.counts.reviews) + button('blocked', 'Blocked ' + model.counts.waiting)
+    + array(model.chains).map(c => {
+      // A missing observed connection is a separator, never an invented arrow.
+      let route = '', previous = null;
+      for (const l of c.links) {
+        if (!previous || previous.machine !== l.fromMachine) route += (route ? '; ' : '') + l.fromName + ' ' + l.fromStage;
+        route += ' → ' + l.machineName + ' ' + l.stage; previous = l;
+      }
+      return '<li tabindex="0" data-board-chain="' + esc(c.lane) + '">'
+        + esc('Chain ' + c.lane + ': ' + route + (c.complete ? ' (complete)' : ' (incomplete)')) + '</li>';
+    }).join('');
 }
 
 export function layoutBoard(model, width, height) {
@@ -170,7 +204,15 @@ export function layoutBoard(model, width, height) {
     items.push({ kind: 'machine', key: 'machine:' + row.id, x: pad, y: r.y + 3, w: Math.max(0, left - pad - 4), h: rowH - 6 });
     return r;
   });
+  const chainLinks = array(model.chains).flatMap(c => c.links.map(l => ({ ...l, lane: c.lane }))).flatMap(l => {
+    const fromRow = rows.find(r => r.row.id === l.fromMachine), toRow = rows.find(r => r.row.id === l.machine);
+    if (!fromRow || !toRow) return [];
+    return [{ ...l, from: fromRow.nodes[STAGES.indexOf(l.fromStage)], to: toRow.nodes[STAGES.indexOf(l.stage)],
+      color: fromRow.row.color, stale: fromRow.row.stale || toRow.row.stale }];
+  });
   const handoffs = array(model.handoffs).flatMap(t => {
+    const link = chainLinks.find(l => l.id === t.id);
+    if (link) return [{ ...t, from: link.from, to: link.to, color: link.color }];
     const fromRow = rows.find(r => r.row.id === t.fromMachine), toRow = rows.find(r => r.row.id === t.machine);
     const from = fromRow?.points.at(-1);
     if (!from || !toRow) return [];
@@ -184,7 +226,7 @@ export function layoutBoard(model, width, height) {
   for (const [i, key] of ['flow', 'reviews', 'blocked'].entries()) {
     items.push({ kind: 'footer', key, x, y: footerY, w: footerWidths[i], h: Math.min(44, h) }); x += footerWidths[i];
   }
-  return { width: w, height: h, compact, rows, items, handoffs, xs, left, top, bottom, footerY,
+  return { width: w, height: h, compact, rows, items, handoffs, chainLinks, xs, left, top, bottom, footerY,
     moreMachines: model.rows.length - rows.length };
 }
 const pointOnLine = (points, f) => {
@@ -278,6 +320,16 @@ export function drawBoard(g, model, G, now, reduced, history = [], selected = nu
         g.strokeStyle = C.red; dot(g, n.x, n.y, 9 + k * 10, false);
       }
     }
+  }
+  for (const l of array(G.chainLinks)) {
+    g.globalAlpha = l.stale ? .35 : .8; g.strokeStyle = l.color; g.lineWidth = 1.8;
+    g.setLineDash(l.declared ? [6, 4] : []); curve(g, l.from, l.to); g.stroke(); g.setLineDash([]);
+    const near = curveAt(l.from, l.to, .96), angle = Math.atan2(l.to.y - near.y, l.to.x - near.x);
+    g.fillStyle = l.color; g.beginPath(); g.moveTo(l.to.x, l.to.y);
+    g.lineTo(l.to.x - 7 * Math.cos(angle - .45), l.to.y - 7 * Math.sin(angle - .45));
+    g.lineTo(l.to.x - 7 * Math.cos(angle + .45), l.to.y - 7 * Math.sin(angle + .45)); g.closePath(); g.fill();
+    const middle = curveAt(l.from, l.to, .5);
+    label(g, l.stage + ' ' + l.lane, middle.x, middle.y - 10, Math.max(60, Math.abs(l.to.x - l.from.x)), l.color, 'center', 10);
   }
   const effects = flowEffects(model, G, now, reduced);
   for (const t of effects.handoffs) {

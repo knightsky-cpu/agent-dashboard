@@ -484,7 +484,7 @@ class StoreTests(unittest.TestCase):
                     self.assertFalse(reader.is_alive())
                 self.assertTrue(completed_before_release, "reply validation held the store lock")
                 self.assertEqual(errors, [])
-                self.assertEqual(reads, [{"last_id": 0, "store_id": store.store_id(), "attention": [], "attention_closers": [], "hosts": {},
+                self.assertEqual(reads, [{"last_id": 0, "store_id": store.store_id(), "attention": [], "attention_closers": [], "handoffs": [], "hosts": {},
                                           "deploy": {"collector_code": store.collector_code}}])
                 self.assertEqual(len(self.bodies(store)), 1)
 
@@ -554,11 +554,11 @@ class StoreTests(unittest.TestCase):
     def test_snapshot_empty_shape_and_never_successful_host_creation_time(self):
         store = self.open_store()
         self.assertEqual(store.snapshot(100.0, 3),
-                         {"last_id": 0, "store_id": store.store_id(), "attention": [], "attention_closers": [], "hosts": {},
+                         {"last_id": 0, "store_id": store.store_id(), "attention": [], "attention_closers": [], "handoffs": [], "hosts": {},
                           "deploy": {"collector_code": store.collector_code}})
         store.record_error("alpha", "timeout", 100.0)
         store.record_error("alpha", "timeout", 110.0)
-        self.assertEqual(store.snapshot(120.0, 3), {"last_id": 0, "store_id": store.store_id(), "attention": [], "attention_closers": [],
+        self.assertEqual(store.snapshot(120.0, 3), {"last_id": 0, "store_id": store.store_id(), "attention": [], "attention_closers": [], "handoffs": [],
             "deploy": {"collector_code": store.collector_code}, "hosts": {
             "alpha": {"last_seq": 0, "stale": True, "stale_since": 100.0,
                       "offset_s": None, "sample_fresh": False, "latest_sample": None, "worktrees": None,
@@ -723,7 +723,7 @@ class StoreTests(unittest.TestCase):
             self.ingest(store, [self.event(), self.event(2)], self.header(last=2))
         self.assertEqual(self.bodies(store), [])
         self.assertEqual(store.snapshot(100.0, 3),
-                         {"last_id": 0, "store_id": store.store_id(), "attention": [], "attention_closers": [], "hosts": {},
+                         {"last_id": 0, "store_id": store.store_id(), "attention": [], "attention_closers": [], "handoffs": [], "hosts": {},
                           "deploy": {"collector_code": store.collector_code}})
 
     def test_sqlite_integer_overflow_rejects_one_line_and_next_pull_is_unaffected(self):

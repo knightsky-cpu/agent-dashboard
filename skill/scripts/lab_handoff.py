@@ -134,7 +134,8 @@ def main(argv=None, environ=None):
             return 0
         argv = sys.argv[1:] if argv is None else argv
         # No argparse diagnostics or help output may escape into the caller.
-        if len(argv) != 4 or set(argv[::2]) != {'--to', '--label'}:
+        if (len(argv) not in (4, 6) or set(argv[::2]) !=
+                ({'--to', '--label'} if len(argv) == 4 else {'--to', '--label', '--from'})):
             return 0
         args = dict(zip(argv[::2], argv[1::2]))
         target, label = args['--to'], args['--label']
@@ -142,10 +143,16 @@ def main(argv=None, environ=None):
                 or not _address_free(target) or not isinstance(label, str)
                 or re.fullmatch(r'[A-Za-z0-9 ._:-]{1,64}', label) is None or not _address_free(label)):
             return 0
+        if '--from' in args and (not isinstance(args['--from'], str)
+                or re.fullmatch(r'[a-z0-9-]{1,32}', args['--from']) is None
+                or not _address_free(args['--from'])):
+            return 0
         sender = _ancestor(deadline)
         if sender is None:
             return 0
         data = dict(from_pid=sender[0], from_tool=sender[1], to=target, label=label)
+        if '--from' in args:
+            data.update({'from': args['--from'], 'declared': True})
         raw = (json.dumps(data, separators=(',', ':'), allow_nan=False) + '\n').encode('utf-8')
         environ = os.environ if environ is None else environ
         home = environ.get('LAB_COLLECTOR_HOME')

@@ -110,7 +110,7 @@ DEFAULT_CONFIG = {"sample_interval": 5, "adapter_interval": 2, "vitals_interval"
                   "codex_limits_enabled": False}
 DATA_KEYS = {
     "context.reading": {"harness", "session_id", "used_percent", "window"},
-    "handoff": {"from_pid", "from_tool", "to", "label"},
+    "handoff": {"from_pid", "from_tool", "to", "label", "from", "declared"},
     "accounts.reading": {"provider", "source", "account", "meters", "read_at", "attempt_at", "error"},
     "collector.start": {"version", "python", "os"},
     "heartbeat": set(),
@@ -181,7 +181,12 @@ def _hook_check(value, form):
 
 
 def _handoff_data(data):
-    if (not isinstance(data, dict) or set(data) != DATA_KEYS["handoff"]
+    if (not isinstance(data, dict) or not {"from_pid", "from_tool", "to", "label"} <= set(data)
+            or set(data) - DATA_KEYS["handoff"]
+            or ("from" in data and (not isinstance(data["from"], str)
+                or re.fullmatch(r"[a-z0-9-]{1,32}", data["from"]) is None
+                or not _address_free(data["from"])))
+            or ("declared" in data and (data["declared"] is not True or "from" not in data))
             or not _hook_check(data.get("from_pid"), "pid")
             or data.get("from_tool") not in ("claude", "codex", "agy")
             or not isinstance(data.get("to"), str)
