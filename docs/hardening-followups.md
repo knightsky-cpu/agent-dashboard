@@ -536,3 +536,15 @@ SP1 added per-minute busy agents and agent-action events to the hub rollups and 
 4. F4: `k=` (even blank) is accepted when key protection is disabled.
 5. F5: the lock in `Store.activity_rollups` is untested.
 6. F6 (nit): `group.get("act")` assumes every `procs` element is a dict (rows come from the cleaned ingest path).
+
+## Codex command trust, CX2b and CX2c (`skill/scripts/accounts_feed.py`; agy review 219 FAIL on three trust defects, re-review 221 FAIL on test gaps only, merged under use-first)
+
+CX2b lets the Codex check run from a group-writable folder whose group is owner-only (this user, plus root and, on macOS only, `_mbsetupuser`). Review 219 found empty groups trusted, duplicate group records bypassing the member check, and no check that the caller's own identity resolved; CX2c fixed all three. Review 221 found no code defect (55/55 break-it cases refused) and left these surviving mutants:
+
+1. F1 (blocking test gap): in `command_environment()`, a failed `pwd.getpwuid()` defaulting `owner_only` to `{0}`, `{os.getgid()}` or `{uid}` survives; the lookup-error test only uses gid 34567.
+2. F2 (blocking test gap): the same in `_command_execution()` (direct `#!` and `#!/usr/bin/env`).
+3. F3 (blocking test gap): `_group_trust()` returning `{0}` on failed self-verification survives; the test never offers gid 0.
+4. F4 (blocking test gap): stripping whitespace on the user's own name survives; add a padded user entry (`"laneuser "`).
+5. F5 (blocking test gap): `root` uid check `== 0` to `<= 0` survives; add negative root uids.
+6. F6 (minor): eight disallowed-member cases omit this user from `members`, so they stop at the membership check; also test `/` in the cross-group target check.
+7. F7 (minor): `sys.platform == "darwin"` is not pinned against `startswith("darwin")`.
