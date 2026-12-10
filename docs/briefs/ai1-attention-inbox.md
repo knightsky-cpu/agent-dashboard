@@ -20,3 +20,8 @@ Files: `skill/scripts/{hub_store,live}.py` and their tests; `skill/assets/ops/js
 Failing tests first: hub: the kinds kept and refused (including `turn.stop` with `ok: true`), the 24-hour window, the 200 cap, newest first, closers matched by host, harness, session and agent and never across sessions, the bounded query; page: a reload with more than 400 vitals ids after a wait still shows "Waiting for approval" (the D1 reproduction must fail before the fix), a closer clears it, the three groups and their wording, stalled after 10 minutes, the count, dismiss and dismiss all persisting and bounded, no free text, dialog focus and Escape, no flicker. Mutants of every named control (the kind set, `ok: false`, the window, the cap, closer matching) must die. Never run the real probe; invented fixtures only. Run JS test files directly; the lead runs the full `node --test` before merge.
 
 Sizes: 786×669, 669×951, 382×562 and 1440×900; the lead checks them visually and on the Duo.
+
+## Lead ruling after the builder's first stop (2026-12-10)
+
+1. Add `inbox` to `data-modules` in `skill/assets/ops/index.html` (the boot list; `tests/test_ops_routes.py` checks every module is listed). That one line is in scope.
+2. The new `attention` and `attention_closers` snapshot fields change the exact shapes existing tests pin. Update those expectations in `tests/test_hub_store.py` (and any other test that pins the snapshot's exact keys) to include the new fields; change nothing else in them, and say which assertions changed.
