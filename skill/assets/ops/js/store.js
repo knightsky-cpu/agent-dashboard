@@ -36,6 +36,8 @@ export const initial = () => ({
   streamActivity: {}, // wire -> last 90 [one-second bucket, action count] rows
   streamBusy: {}, // wire -> last 99 [one-second bucket, latest busy count, ingest time] rows (includes carry)
   streamSparks: [], // live receipt times only; history never animates
+  hubOffsets: [], // last 32 live hub-minus-page clock readings, in receipt order (ms)
+  hubOffset: 0, // median of hubOffsets; backfill and replay never estimate the clock
   pulses: [],
   breaks: [],
   sessions: {},
@@ -584,12 +586,21 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   const host = machineOf(state, hostId);
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
+  if (animate && fin(env.ts_ingest) !== null && fin(now) !== null) {
+    const offset = env.ts_ingest * 1000 - now;
+    if (fin(offset) !== null) {
+      next.hubOffsets = [...(state.hubOffsets || []), offset].slice(-32);
+      const sorted = [...next.hubOffsets].sort((a,b) => a-b), mid = Math.floor(sorted.length/2);
+      next.hubOffset = sorted.length % 2 ? sorted[mid] : sorted[mid-1]/2 + sorted[mid]/2;
+    }
+  }
   if (hostId && fin(env.ts_ingest) !== null) {
     const bucket = Math.floor(env.ts_ingest);
     const action = ACTIVITY_KINDS.includes(kind);
     const sample = kind === 'host.sample' && Array.isArray(d.procs);
     // Nine extra seconds retain a reading ten seconds before the oldest slice's end.
-    const cutoff = Math.floor((fin(now) ?? env.ts_ingest * 1000) / 1000) - (sample ? 98 : 89);
+    const streamNow = fin(now) === null ? env.ts_ingest * 1000 : now + (next.hubOffset || 0);
+    const cutoff = Math.floor(streamNow / 1000) - (sample ? 98 : 89);
     if (bucket >= cutoff) {
       if (action || sample) {
         const field = action ? 'streamActivity' : 'streamBusy';
@@ -706,9 +717,12 @@ export function reduce(state, action, deps) {
   const now = fin(action && action.now);
   let bounded = next;
   if (now !== null) {
+    const sparks = (next.streamSparks || []).filter(p => p.at <= now);
+    if (sparks.length !== (next.streamSparks || []).length) bounded = { ...bounded, streamSparks: sparks };
     for (const field of ['activity', 'busySamples', 'streamActivity', 'streamBusy']) {
       const stream = field.startsWith('stream'), step = stream ? 1 : 60;
-      const cutoff = Math.floor(now / (step*1000)) * step - (stream ? field === 'streamBusy' ? 98 : 89 : 59)*step;
+      const seriesNow = stream ? now + (next.hubOffset || 0) : now;
+      const cutoff = Math.floor(seriesNow / (step*1000)) * step - (stream ? field === 'streamBusy' ? 98 : 89 : 59)*step;
       let series = next[field];
       for (const [wire, rows] of Object.entries(series || {})) if (rows.some(([t]) => t < cutoff)) {
         if (series === next[field]) series = { ...series };

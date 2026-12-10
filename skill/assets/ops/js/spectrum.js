@@ -126,7 +126,7 @@ function readingAt(row, index, max) {
   const f = i - Math.floor(i), u = f*f*(3 - 2*f);
   return height(a.events, max) * (1-u) + height(b.events, max) * u;
 }
-export function layoutSpectrum(model, width, height, now, reduced) {
+export function layoutSpectrum(model, width, height, now, reduced, receiptNow = now) {
   const W = Math.max(1, width), H = Math.max(1, height - 62), tm = reduced ? 0 : now / 1000;
   // A slow sub-minute drift keeps measured hills flowing without changing their values.
   const live = model.mode === 'live', drift = live ? streamOffset(now, reduced) : reduced ? 0 : (now / 60000) % 1;
@@ -151,7 +151,7 @@ export function layoutSpectrum(model, width, height, now, reduced) {
     return { id: row.id, color: row.color, depth, opacity: row.opacity, mesh, crest: mesh[MID], points };
   });
   const sparks = reduced || !live ? [] : array(model.sparks).flatMap(p => {
-    const age = now-p.at, ridge = ridges.find(r => r.id === p.machine);
+    const age = receiptNow-p.at, ridge = ridges.find(r => r.id === p.machine);
     if (!ridge || age < 0 || age >= 1200) return [];
     const k = age/1200, t = .985 - k*.025, base = project(W,H,t,ridge.depth);
     const crest = ridge.crest[Math.round(t*(N-1))];
@@ -283,6 +283,7 @@ export function mount(el, ctx) {
   doc.addEventListener('visibilitychange', visibility);
   if (poller) { poller.start(); if (doc.hidden) poller.pause(); }
   function close(restore = true) {
+    paintedAt = -Infinity;
     solo = null; card.hidden = true; legend.inert = false; mirror.inert = false; modesInert(false);
     paintSelection();
     if (restore && returnKey) [...root.querySelectorAll('[data-spectrum-key]')].find(n => n.dataset.spectrumKey === returnKey)?.focus({ preventScroll: true });
@@ -339,7 +340,7 @@ export function mount(el, ctx) {
       return;
     }
     if (!model.rows.some(r => r.id === key)) return;
-    solo = key; returnKey = key; refreshCard(); paintSelection();
+    solo = key; returnKey = key; paintedAt = -Infinity; refreshCard(); paintSelection();
     root.querySelector('[data-spectrum-close]').focus({ preventScroll: true }); ctx.invalidate?.('ui');
   }
   const click = e => { const t = resolve(e); if (t && taps.accept(e, t)) open(t, e.detail === 0); };
@@ -372,9 +373,10 @@ export function mount(el, ctx) {
   function render(s) {
     if (destroyed || !s) return;
     if (doc.hidden) { state = s; builtAt = -Infinity; stopAnimation(); return; }
-    const time = now(), reduced = !!ctx.reducedMotion?.();
+    const receiptTime = now(), time = receiptTime + (mode === 'live' && finite(s.hubOffset) ? s.hubOffset : 0);
+    const reduced = !!ctx.reducedMotion?.();
     animate(reduced);
-    const skipPaint = !resized && reduced && paintedReduced === true && time >= paintedAt && time-paintedAt < 1000;
+    const skipPaint = !resized && reduced && paintedReduced === true && receiptTime >= paintedAt && receiptTime-paintedAt < 1000;
     if (storeId != null && storeId !== s.storeId) {
       history = null; historyVersion++; poller?.stop(); poller?.start(); if (doc.hidden) poller?.pause();
     }
@@ -403,12 +405,12 @@ export function mount(el, ctx) {
       : historyFailed ? 'History unavailable · live edge only · 60 min' : 'Height: events/min · points: busy agents · 60 min';
     if (solo !== null) refreshCard(); paintSelection();
     if (skipPaint) return;
-    geometry = layoutSpectrum(model, w, h, time, reduced);
+    geometry = layoutSpectrum(model, w, h, time, reduced, receiptTime);
     const dpr = ctx.dpr ? ctx.dpr() : 1, cw = Math.round(w*dpr), ch = Math.round(h*dpr);
     if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
     const g = canvas.getContext('2d');
     if (g && w > 0 && h > 0) { g.setTransform(dpr,0,0,dpr,0,0); drawSpectrum(g,model,geometry,time,reduced,solo); }
-    paintedAt = time; paintedReduced = reduced;
+    paintedAt = receiptTime; paintedReduced = reduced;
   }
   return { render, model: () => model, geometry: () => geometry, solo: () => solo,
     resize(width, height) { w = Math.max(0,width || 0); h = Math.max(0,height || 0); resized = true; if (state) render(state); },
