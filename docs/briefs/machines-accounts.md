@@ -1,0 +1,20 @@
+# Accounts & usage as a Machines tab, and room for the app's tab bar (owner decision 2026-12-09)
+
+The owner, on the iPhone Duo app (safe areas on): "can we put accounts and usage in a tab on the machines page. the same phone menu bar problem exists for this page as well and i cannot reach the refresh button or see the header". In the app, Accounts sits under More inside a native screen with its own top bar, so the page's title and Refresh are drawn under it. The scrolling focused pages (Machines, Network, Accounts) also leave no room at the bottom for the app's floating tab bar, so their last rows sit under it. Pipeline and Run Log already reserve `4.5rem + env(safe-area-inset-bottom)` (SA1). Network moved into Machines on 2026-12-08 the same way this pass moves Accounts.
+
+## Pass MA1 (page only; page bar)
+
+Files: `skill/assets/ops/js/{machines-view,header,main,tiers}.js` as needed, `skill/assets/ops/{chrome,accounts,machines}.css` as needed, and their tests under `tests/js/`. No server change, no route, port, bind, Host or key change. `/view/accounts` stays served and keeps working on its own.
+
+1. **A third Machines view.** `/view/machines` gets **Overview | Network | Accounts** in its existing view switch, chosen by the fragment exactly as Network is: `#accounts` opens Accounts, a click on the button replaces the hash and switches with no reload, and `hashchange` follows. The Accounts view mounts the existing accounts panel through `accounts-slot.js` `mount` with the region's ctx (so `addSheet('accounts')`, `fetchJSON`, `getState` and `subscribe` work as on `/view/accounts`). Switching away destroys it like the other views. An unknown fragment still opens Overview; `#telemetry` still becomes Overview.
+2. **Links to Accounts.** The header's `accounts` link goes to `/view/machines#accounts` (as `network` goes to `/view/machines#network`), with the key kept. The accounts chip's `openPanel` scrolls to a panel on the same page when there is one (unchanged); otherwise it goes to `/view/machines#accounts`. On `/view/machines` with the Accounts view not shown, the chip switches the view to Accounts (no reload). `/view/accounts` itself is unchanged.
+3. **Room for the tab bar.** Every scrolling focused page (`.app.view.scroll-view`, which includes Machines with all three views and `/view/accounts`) reserves `calc(4.5rem + env(safe-area-inset-bottom, 0px))` below its last content, so the last row can scroll fully clear of the app's tab bar. The top keeps its safe-area handling (the header strip already pads `env(safe-area-inset-top)`). At the four SA1 sizes, the Accounts view's **Refresh** button lies outside the top-right corner zone (`ops-safe-area.test.mjs` ZONE) and keeps a 44px tap target on coarse pointers, and the Machines view switch stays where it is today.
+4. **Nothing else moves.** Overview and Network look and behave as today; the accounts panel's content and refresh cooldown are unchanged.
+
+Failing tests first: the three-button switch and its `aria-pressed` states; `#accounts` mounts the accounts panel (with an injected importer) and switching away destroys it; the header link and the chip's fallback target `/view/machines#accounts` with the key; the chip on Machines switches views without a reload; the scroll-view bottom room in the CSS harness at the four sizes; Refresh outside the corner zone at the four sizes. Run JS test files directly (`node tests/js/<file>`); the lead runs the full `node --test` before merge.
+
+Sizes: 786×669 (Duo landscape), 669×951, 382×562 and 1440×900. The lead checks each visually before merge, and on the Duo simulator in the app.
+
+## App change (lab-ops-ios; the lead, on the Alpha)
+
+As commit 50c483c did for Network: Accounts leaves More (More keeps Settings), and a main-frame, `target=_blank` or `window.open` request to the dashboard's own `view/accounts` switches to the Machines tab and loads `view/machines#accounts`, query kept and key added if missing. A fragment-only change on the Machines page stays a same-document change. Build after MA1 is live.
