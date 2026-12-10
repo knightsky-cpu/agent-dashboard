@@ -26,3 +26,9 @@ Sizes: 786×669, 669×951, 382×562 and 1440×900; the lead checks them visually
 ## Lead ruling after the builder's first stop (2026-12-10)
 
 Item 3 uses only the session events the hub already accepts; the event contract does not change. Today that is Claude `session.start` / `session.update` and Codex `session.start` (each with its cleaned `version`); Codex `session.update` and every agy session event are refused upstream and stay refused. So the hub keeps `harness.claude` and `harness.codex` from those accepted events only; agy never gets a version in DV1, and the page shows "—" for agy (and for any harness with no reading). No collector or hook-adapter change for item 3.
+
+## Lead ruling after the builder's second stop (2026-12-10)
+
+1. Add `deploy-view` to `data-modules` in `skill/assets/ops/index.html` (the boot list that `tests/test_ops_routes.py` checks). In scope.
+2. The new shared helper `skill/scripts/deploy_code.py` is a collector file. Add it to the collector installed-file list in `docs/p1-design.md` and to the explicit installed set in `tests/test_fix_fc_collectors.py`; change nothing else in them. (The lead's rollout copies it with the other collector files.)
+3. The collector never emits an empty or invalid `version`: it sends the 12-hex fingerprint or `"unknown"`, so its own redaction and the hub's strict check agree. Fix that in `collector.py`. Update only the `collector.start` version expectations in `tests/test_fix_fc2c_privacy.py` to the new forms; keep every privacy assertion.
