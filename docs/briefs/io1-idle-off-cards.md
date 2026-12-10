@@ -35,3 +35,11 @@ Files: `skill/assets/ops/js/board.js` and tests under `tests/js/`. Page only. Th
 ## Bar
 
 Page only. A lead Claude reviewer reviews it, and the lead checks it visually: tap a point, and confirm idle agents sit under "Show N idle/off".
+
+## IO1b (lead visual check of 005fad5)
+
+At phone width (382 px) the Board's row label `N · M idle/off` is cut off as `2 · 2 idl…`.
+- Draw `N · M idle/off` when it fits the label width at the current font, measured with the canvas's `measureText` before drawing.
+- Otherwise draw `N active`. It always fits, and the card shows the idle/off count.
+- Never draw an ellipsis for this label.
+- Tests: wide gives the full form, narrow gives `N active`, and neither has an ellipsis.
