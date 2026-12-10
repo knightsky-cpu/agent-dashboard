@@ -579,7 +579,10 @@ test('with the real model and fixtures: chip and panel', { skip: !(await modelRe
   const NOW = Date.UTC(2026, 11, 6, 12, 0, 0);
   const mk = () => {
     const h = makeCtx({ replies: { '/accounts.json': fx('server-enabled.json') } });
-    delete h.ctx.model; h.ctx.getState = () => fx('state-sessions.json'); h.ctx.now = () => NOW;
+    delete h.ctx.model;
+    h.ctx.getState = () => ({ ...fx('state-sessions.json'), machines: [{ id: 'bravo', name: 'bravo' }],
+      codexAccounts: { bravo: { read_at: NOW / 1000 - 720, weekly: { used_percent: 96, resets_at: NOW / 1000 + 432000 } } } });
+    h.ctx.now = () => NOW;
     return h;
   };
   const ce = fakeEl(); const ch = mk();
