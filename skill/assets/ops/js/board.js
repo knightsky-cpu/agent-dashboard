@@ -305,7 +305,11 @@ export function drawBoard(g, model, G, now, reduced, history = [], selected = nu
     g.fillStyle = row.color; dot(g, r.x + 12, r.y + r.h / 2 - 14, 4.5);
     label(g, row.name, r.x + 24, r.y + r.h / 2 - 14, G.left - r.x - 32, C.ink, 'left', 14, true);
     const { active, idleOff } = splitAgents(row.all);
-    label(g, active.length + ' · ' + idleOff.length + ' idle/off', r.x + 8, r.y + r.h / 2 + (r.h < 72 ? 0 : 6), G.left - 24, C.dim, 'left', 12);
+    g.font = '12px ui-monospace, monospace';
+    g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillStyle = C.dim;
+    const count = active.length + ' · ' + idleOff.length + ' idle/off';
+    g.fillText(g.measureText(count).width <= G.left - 24 ? count : active.length + ' active',
+      r.x + 8, r.y + r.h / 2 + (r.h < 72 ? 0 : 6));
     r.badges.forEach((badge, j) => {
       const x = r.x + 8 + j * 24, y = r.y + r.h / 2 + (r.h < 72 ? 16 : 25);
       g.fillStyle = row.color; const alpha = g.globalAlpha; g.globalAlpha *= .14;
