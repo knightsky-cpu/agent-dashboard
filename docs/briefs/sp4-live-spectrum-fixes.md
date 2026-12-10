@@ -243,3 +243,16 @@ Files: `skill/scripts/accounts_feed.py`, `skill/scripts/collector.py` (only if w
 - every SP4a test still passes.
 
 Each named control must kill its mutants.
+
+## SP4e2: the suite must not depend on LAB_COLLECTOR_HOME (lead, after the rerun, 2026-12-10)
+
+The lead reran SP4e (cb25a69) with `LAB_COLLECTOR_HOME` unset: `env -u LAB_COLLECTOR_HOME TMPDIR=… python3 -I -m unittest discover -s tests -t . -p 'test_*.py'`.
+- Result: 42 failures and 3 errors, among them `test_accounts_feed` `SubprocessRunnerTests` (`KeyError: 'cwd'`, `6 != 3` subprocess calls, a truncated-output check) and `test_fix_fc2_commands` `test_f1_scripted_env_is_never_executed`.
+- With it set to a temporary folder, the suite passes.
+
+The real home was not touched, but test results must never depend on the machine's environment, and nothing may ever reach the real `~/.lab-collector`.
+
+1. Find why the default registry path changes these tests' behaviour (for example, extra subprocess calls or changed `Popen` arguments when the home is resolved), and fix the root cause in production code or test isolation. Six questions apply.
+2. **Isolation.** Every test that constructs a `CommandRunner`, `Feed` or collector uses a registry under a temporary folder, through an explicit parameter or a per-test patch. No test may resolve the real home.
+   - Add one guard test that fails if the registry path resolves outside the temporary folder during the suite.
+3. **Verification.** The full suite must pass in both forms: `LAB_COLLECTOR_HOME` unset (with `env -u`) and set. Report both counts.
