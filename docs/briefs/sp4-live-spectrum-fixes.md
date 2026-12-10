@@ -192,3 +192,17 @@ The owner's words: "stale and idle are the same, the machines are being pulled s
   - the activity crest sits on top of the idle wave;
   - reduced motion draws it still;
   - the 60-minute view keeps its stale marking.
+
+## SP4d2: make the idle wave visible (lead, after the visual check, 2026-12-10)
+
+SP4d's idle wave is one cosine across the whole 90 s width, scaled by the row factors. On screen it reads as a slight slope, not a gentle flowing wave. Tune it as follows.
+
+- Wavelength `LIVE_IDLE_WAVELENGTH = 15` seconds of the time axis, so about six gentle swells across the width. The wave is tied to time, so it flows with the stream from the TIME edge, at the same speed as the data.
+- `LIVE_IDLE_AMPLITUDE = 0.04`. The margin rule becomes: a single event's crest is at least 5 times the idle amplitude. Update that test.
+- Keep the soft glow along the line. Stale (not connected) channels: still no wave and no glow. Reduced motion: still, no travel.
+- Files: `skill/assets/ops/js/spectrum.js` and tests under `tests/js/`.
+- Tests:
+  - between 5 and 7 idle crests across the window;
+  - the amplitude cap and the 5× margin;
+  - the wave shifts left by exactly the stream's distance as time advances;
+  - all the SP4d stale and reduced-motion tests still pass.
