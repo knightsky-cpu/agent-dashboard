@@ -28,7 +28,7 @@ Failing tests first: both counts from invented samples and events, including emp
 
 ## Pass SP2: the Activity Spectrum (page only; page bar; after SP1)
 
-Files: `skill/assets/ops/js/{views,pipeline,feed,store}.js` as needed, a new `spectrum.js`, `skill/assets/ops/pipeline.css`, tests.
+Files: `skill/assets/ops/js/{views,pipeline,feed,store}.js` as needed, a new `spectrum.js`, `skill/assets/ops/pipeline.css`, `skill/assets/ops/index.html` (add `spectrum` to `data-modules`, remove the leftover `circuit`), tests.
 
 1. `PIPELINE_VIEWS` becomes `['board','spectrum']`; the switch shows Board, Spectrum, Run Log.
 2. The drawing as in the prototype: five glowing mesh ridges (one per machine, page order back to front as the prototype), floor grid, "TIME →", left legend, event strip. Window: the last 60 minutes.
