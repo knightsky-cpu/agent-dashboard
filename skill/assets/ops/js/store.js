@@ -163,6 +163,9 @@ function cleanClaudeReading(d, provider = 'claude') {
     || !Array.isArray(d.meters) || d.meters.length > 64 || (d.account.state === 'signed_out' && d.meters.length)
     || ('error' in d && !ACCOUNT_ERRORS.has(d.error))) return null;
   const account = { state: d.account.state }, meters = [];
+  if (((provider === 'codex' && account.state === 'unknown') || (provider === 'claude' && account.state === 'signed_in'))
+    && typeof d.account.fingerprint === 'string' && /^[0-9a-f]{16}$/.test(d.account.fingerprint)
+    && d.account.fingerprint.length === 16) account.fingerprint = d.account.fingerprint;
   if (account.state === 'signed_in') {
     const mask = d.account.email_masked;
     if (typeof mask === 'string' && (mask === 'hidden' || /^[A-Za-z0-9]•••@[A-Za-z0-9]•••\.[A-Za-z]{2,12}$/.test(mask))) account.email_masked = mask;
@@ -198,7 +201,8 @@ function keepCodexReading(accounts, machine, rows, readAt, windowKey) {
   if (machine === null || !positive(readAt) || !Array.isArray(rows)) return accounts;
   const prev = own(accounts, machine);
   if (prev && prev.read_at >= readAt) return accounts;
-  const reading = { read_at: readAt, ...(prev?.command ? { command: prev.command } : {}) };
+  const reading = { read_at: readAt, ...(prev?.command ? { command: prev.command } : {}),
+    ...(prev?.identity ? { identity: prev.identity } : {}) };
   for (const row of rows) {
     if (!isObj(row)) continue;
     const key = row[windowKey] === 10080 ? 'weekly' : row[windowKey] === 300 ? 'fiveHour' : null;
@@ -221,8 +225,13 @@ function keepCodexCommand(accounts, machine, data) {
   const best = own(updated, machine);
   const latest = command && (command.attempt_at > r.attempt_at || (command.attempt_at === r.attempt_at
     && (command.read_at ?? -Infinity) >= (r.read_at ?? -Infinity))) ? command : r;
-  if (updated === accounts && latest === command) return accounts;
-  return { ...updated, [machine]: { ...best, ...(best !== prev ? { source: 'command' } : {}), command: latest } };
+  const before = prev?.identity;
+  const identity = r.account.fingerprint && (!before || r.attempt_at > before.attempt_at
+    || (r.attempt_at === before.attempt_at && (r.read_at ?? -Infinity) > (before.read_at ?? -Infinity)))
+    ? { fingerprint: r.account.fingerprint, attempt_at: r.attempt_at, read_at: r.read_at } : before;
+  if (updated === accounts && latest === command && identity === before) return accounts;
+  return { ...updated, [machine]: { ...best, ...(best !== prev ? { source: 'command' } : {}), command: latest,
+    ...(identity ? { identity } : {}) } };
 }
 
 function accountAttempt(previous, data) {

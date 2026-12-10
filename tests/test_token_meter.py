@@ -120,7 +120,7 @@ class CodexExchangeTests(unittest.TestCase):
                   "time.sleep(30)")
         code, out = self.run_job()
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out), {"status": "ok", "meters": METERS})
+        self.assertEqual(json.loads(out), {"status": "ok", "meters": METERS, "fingerprint": "8f4448a51e608de3"})
         self.assertEqual(json.loads(self.transcript.read_text()), MESSAGES)
         self.assertNotIn("private-marker", out.decode())
         self.assertIn(signal.SIGTERM, self.signals)
@@ -400,19 +400,20 @@ class CodexParseTests(unittest.TestCase):
     def test_strict_windows_percentages_resets_and_private_fields(self):
         ar = load("account_reader")
         self.assertTrue(hasattr(ar, "parse_codex_limits"), "Codex window parser missing")
-        self.assertEqual(ar.parse_codex_limits(reply(WINDOW)), {"status":"ok", "meters":METERS})
+        self.assertEqual(ar.parse_codex_limits(reply(WINDOW)), {"status":"ok", "meters":METERS,
+                                                               "fingerprint":"8f4448a51e608de3"})
         for key, values in (("windowDurationMins", (None, True, 0, -1, 525601, 1.5, "300")),
                             ("usedPercent", (None, True, -1, 101, 2.5, "23"))):
             for value in values:
                 with self.subTest(key=key,value=value):
                     self.assertEqual(ar.parse_codex_limits(reply(dict(WINDOW, **{key:value}))),
-                                     {"status":"unsupported", "meters":[]})
+                                     {"status":"unsupported", "meters":[], "fingerprint":"8f4448a51e608de3"})
         for value in (None, True, 0, -1, 100000000001, 1.5, "2000000000"):
             parsed = ar.parse_codex_limits(reply(dict(WINDOW, resetsAt=value)))
             self.assertEqual(parsed["meters"], [dict(group="codex", label="primary", window=300, used_percent=23)])
         for window, percent, reset in ((1,0,1),(525600,100,100000000000)):
             parsed = ar.parse_codex_limits(reply(None, dict(windowDurationMins=window, usedPercent=percent, resetsAt=reset)))
-            self.assertEqual(parsed, {"status":"ok", "meters":[dict(group="codex",label="secondary",
+            self.assertEqual(parsed, {"status":"ok", "fingerprint":"8f4448a51e608de3", "meters":[dict(group="codex",label="secondary",
                 window=window,used_percent=percent,resets_at=reset)]})
         for raw in (b'{}', b'[]', b'broken', b'{"id":2,"result":null}', b'{"id":2,"result":{"rateLimits":[]}}'):
             self.assertEqual(ar.parse_codex_limits(raw), {"status":"unsupported","meters":[]})

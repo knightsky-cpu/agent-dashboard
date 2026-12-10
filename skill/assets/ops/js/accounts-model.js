@@ -240,11 +240,24 @@ function serverCard(p, now) {
 
 function codexCards(state, now) {
   const st = isObj(state) ? state : {};
-  const cs = (Array.isArray(st.machines) ? st.machines : []).flatMap((m, order) => {
+  const groups = new Map();
+  for (const [order, m] of (Array.isArray(st.machines) ? st.machines : []).entries()) {
     const r = isObj(m) && Object.prototype.hasOwnProperty.call(st.codexAccounts || {}, m.id)
       ? st.codexAccounts[m.id] : null;
-    if (!isObj(r) || (!isObj(r.weekly) && !isObj(r.fiveHour))) return [];
-    const name = str(m.name) || m.id, asOf = r.read_at * 1000;
+    if (!isObj(r)) continue;
+    const name = str(m.name) || m.id, fingerprint = r.identity?.fingerprint ?? r.command?.account?.fingerprint;
+    const key = fingerprint || order;
+    const group = groups.get(key) || { machines: [], order };
+    group.machines.push(name);
+    if ((isObj(r.weekly) || isObj(r.fiveHour)) && (!group.r || r.read_at > group.r.read_at
+      || (r.read_at === group.r.read_at && (r.command?.attempt_at ?? -Infinity) > (group.r.command?.attempt_at ?? -Infinity)))) {
+      group.r = r; group.name = name;
+    }
+    groups.set(key, group);
+  }
+  const cs = [...groups.values()].flatMap(({ r, name, machines, order }) => {
+    if (!r) return [];
+    const asOf = r.read_at * 1000;
     const meters = [];
     for (const [key, label, window] of [['fiveHour', 'Five hour', '5h'], ['weekly', 'Weekly window', 'wk']]) {
       const w = r[key];
@@ -254,7 +267,7 @@ function codexCards(state, now) {
       if (reset) row.resets = r.source === 'command' ? 'reset · no reading since' : 'reset · no Codex turn since';
       meters.push(row);
     }
-    return [{ provider: 'codex', name: NAMES.codex, machines: [name], order,
+    return [{ provider: 'codex', name: NAMES.codex, machines, order,
       account: { email: null, plan: null, org: null }, meters, status: 'ok', asOf,
       asOfText: (r.source === 'command' ? `as of ${ago(asOf, now)}` : `from the last Codex turn on ${name}, ${ago(asOf, now)}`)
         + (r.command?.error && r.command.attempt_at > r.read_at ? ' · last check failed' : ''),
@@ -265,7 +278,7 @@ function codexCards(state, now) {
       meters: [], status: 'none', asOf: null, asOfText: '', note: 'No Codex reading yet' }];
 }
 
-// Command identity is never borrowed by the status-line fallback.
+// Statusline meters join the machine's account group, without claiming identity themselves.
 function machineReadings(state) {
   const st = isObj(state) ? state : {};
   return (Array.isArray(st.machines) ? st.machines : []).flatMap((m, order) => {
@@ -280,6 +293,7 @@ function machineReadings(state) {
     const r = useCommand ? command : statusline?.meters?.length ? statusline : command || statusline;
     if (!isObj(r)) return [];
     return [{ r, order, name: str(m.name) || m.id,
+      groupAccount: command?.account?.state === 'signed_in' ? command.account : r.account,
       account: r.source === 'statusline' ? { state: 'unknown' } : r.account }];
   });
 }
@@ -292,10 +306,14 @@ function claudeCards(state, now) {
     if (a.state === 'signed_out') continue;
     const identified = a.state === 'signed_in' && a.email_masked && a.email_masked !== 'hidden';
     if (!identified && !r.meters.length && !failedReading(r)) continue;
-    const key = identified ? JSON.stringify([a.email_masked, a.plan]) : order;
+    const grouping = x.groupAccount;
+    const groupIdentified = grouping.state === 'signed_in' && grouping.email_masked && grouping.email_masked !== 'hidden';
+    const key = grouping.fingerprint ? `fingerprint:${grouping.fingerprint}`
+      : groupIdentified ? JSON.stringify([grouping.email_masked, grouping.plan]) : order;
     const group = groups.get(key);
     if (group) {
       group.machines.push(name);
+      if (identified && !group.identified) { group.identified = true; group.account = a; }
       if ((r.read_at ?? -Infinity) > (group.r.read_at ?? -Infinity)
         || (r.read_at === group.r.read_at && r.attempt_at > group.r.attempt_at)) group.r = r;
     } else groups.set(key, { r, order, machines: [name], identified, account: a });

@@ -13,6 +13,7 @@ their output into a small allow-listed shape and serves it at /accounts.json.
   is reduced to a boolean.
 """
 import grp
+import hashlib
 import json
 import math
 import os
@@ -59,6 +60,14 @@ def mask_email(value):
     if not _alnum(local[0]) or not _alnum(name[0]):
         return "hidden"
     return local[0] + DOT + "@" + name[0] + DOT + "." + tld
+
+
+def account_fingerprint(provider, ident):
+    """Keep only a versioned, provider-separated one-way account identifier."""
+    if not isinstance(ident, str) or not 1 <= len(ident) <= 320:
+        return None
+    return hashlib.sha256(b"lab-ops-account-v1\0" + provider.encode("utf-8")
+                          + b"\0" + ident.encode("utf-8")).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------- parsers
@@ -126,13 +135,21 @@ def parse_claude_account(raw):
     org = data.get("orgName")
     if org is not None and not isinstance(org, str):
         raise _Unsupported()
-    return {"status": "ok", "account": {
+    account = {
         "email": mask_email(data.get("email")),
         "logged_in": data["loggedIn"],
         "plan": _text(data.get("subscriptionType"), optional=True),
         "plan_tier": _text(data.get("planTier"), optional=True),
         "has_org": bool(org),
-    }}
+    }
+    email = data.get("email")
+    if data["loggedIn"] and isinstance(email, str):
+        email = email.lower().strip()
+        if mask_email(email) != "hidden":
+            fingerprint = account_fingerprint("claude", email)
+            if fingerprint is not None:
+                account["fingerprint"] = fingerprint
+    return {"status": "ok", "account": account}
 
 
 def _claude_row(row):
@@ -238,6 +255,7 @@ METER_LABELS = frozenset(("all", "primary", "secondary", "Gemini", "Claude and G
                          "Gemini Pro", "Gemini Flash"))
 METER_WINDOWS = frozenset(("5h", "7d", "quota"))
 MASK_RE = re.compile(r"[A-Za-z0-9]•••@[A-Za-z0-9]•••\.[A-Za-z]{2,12}")
+FINGERPRINT_RE = re.compile(r"[0-9a-f]{16}")
 
 
 def account_number(value, low=0, high=1e11):
@@ -288,6 +306,11 @@ def clean_account_reading(data, session=False):
             or "email_masked" in account or "plan" in account):
         raise ValueError("codex identity unavailable")
     clean_account = {"state": account["state"]}
+    fingerprint = account.get("fingerprint")
+    if (not session and ((provider == "codex" and account["state"] == "unknown")
+            or (provider == "claude" and account["state"] == "signed_in"))
+            and isinstance(fingerprint, str) and FINGERPRINT_RE.fullmatch(fingerprint)):
+        clean_account["fingerprint"] = fingerprint
     if account["state"] == "signed_in" and provider != "codex":
         email = account.get("email_masked")
         if isinstance(email, str) and (email == "hidden" or MASK_RE.fullmatch(email)):

@@ -87,7 +87,8 @@ class ClaudeAccountParserTests(unittest.TestCase):
         self.assertEqual(out, {
             "status": "ok",
             "account": {"email": "u\u2022\u2022\u2022@e\u2022\u2022\u2022.com", "logged_in": True,
-                        "plan": "plan-a", "plan_tier": "tier-1", "has_org": True},
+                        "plan": "plan-a", "plan_tier": "tier-1", "has_org": True,
+                        "fingerprint": "03aec9942abea103"},
         })
 
     def test_org_name_is_only_a_boolean(self):
