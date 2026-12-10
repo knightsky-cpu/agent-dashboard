@@ -43,3 +43,7 @@ Review 227 (agy) FAILED 2859ceb on two code defects and blocking test gaps. File
 4. **Minor, also close:** F7 (`.resolve()` on the collector and hub folders, tested); F8 (escaping of the metadata string and `data-deploy-machine`, with an injection test); F9 (a planted `harness.agy` reading is not shown); F10 (`fullmatch`, not `match` with `$`); F11 (the privacy round-trip also checks the `latest_deploy` table); F12 (epoch reset through the puller's two-step flow).
 
 Failing tests first for D1 and D2 (each reproduction must fail before and pass after), then the mutants above.
+
+## Pass DV1c: test portability fix (lead, 2026-12-10; tests only)
+
+`tests/test_collector_deploy.py::test_only_plain_encodable_names_are_opened` creates a file named with an undecodable byte (`\udcff.py`). Linux allows it; macOS (APFS) refuses it with `OSError: [Errno 92] Illegal byte sequence`, so the test errors on the lead's Mac before testing anything. AGENTS.md section 5: tests must not depend on the platform. Change the test so it never needs that file to exist. `collector_code` must refuse the name before any open, so pass the name in the file set and assert `"unknown"` and that nothing was opened, using the same spy or monkeypatch approach the test uses for the other names. Change no production code. Run the full Python suite and the JS suite and give the counts.
