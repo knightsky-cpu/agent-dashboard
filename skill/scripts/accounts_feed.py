@@ -399,23 +399,33 @@ def _group_trust(user):
         groups = grp.getgrall()
     except (KeyError, OSError, ValueError):
         return private_gid, frozenset()
+    if (not user.pw_name
+            or not any(entry.pw_name == user.pw_name and entry.pw_uid == user.pw_uid
+                       for entry in entries)
+            or any(entry.pw_name == user.pw_name and entry.pw_uid != user.pw_uid
+                   for entry in entries)):
+        return private_gid, frozenset()
 
     def allowed(entry):
         return ((entry.pw_name == user.pw_name and entry.pw_uid == user.pw_uid)
                 or (entry.pw_name == "root" and entry.pw_uid == 0)
                 or (sys.platform == "darwin" and entry.pw_name == "_mbsetupuser"
-                    and entry.pw_uid < 500))
+                    and 0 < entry.pw_uid < 500))
 
     by_name = {}
     for entry in entries:
         by_name.setdefault(entry.pw_name, []).append(entry)
+    by_gid = {}
+    for group in groups:
+        by_gid.setdefault(group.gr_gid, set()).update(group.gr_mem)
     owner_only = set()
     # grp cannot expose macOS nested groups; accepted for single-user machines.
-    for group in groups:
-        if (all(member in by_name and all(allowed(entry) for entry in by_name[member])
-                for member in group.gr_mem)
-                and all(allowed(entry) for entry in entries if entry.pw_gid == group.gr_gid)):
-            owner_only.add(group.gr_gid)
+    for gid, members in by_gid.items():
+        if (user.pw_name in members
+                and all(member in by_name and all(allowed(entry) for entry in by_name[member])
+                        for member in members)
+                and all(allowed(entry) for entry in entries if entry.pw_gid == gid)):
+            owner_only.add(gid)
     return private_gid, frozenset(owner_only)
 
 

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -147,10 +148,27 @@ class CodexExchangeTests(unittest.TestCase):
     def test_success_escalates_after_five_seconds_for_term_resistant_group(self):
         self.fake("print(" + repr(reply(WINDOW).decode()) + ",flush=True)\ntime.sleep(30)", ignore_term=True)
         start = time.monotonic()
-        self.assertEqual(self.run_job()[0], 0)
+        with patch.object(self.runner.closed, "wait", wraps=self.runner.closed.wait) as grace:
+            self.assertEqual(self.run_job()[0], 0)
         elapsed = time.monotonic() - start
         self.assertGreaterEqual(elapsed, 4.9)
         self.assertLess(elapsed, 7)
+        self.assertEqual(grace.call_args.args, (5,))
+        self.assertEqual(self.signals, [signal.SIGTERM, signal.SIGKILL])
+        self.assert_closed()
+
+    def test_whole_job_budget_reserves_ten_seconds_to_read_and_five_to_kill(self):
+        self.fake("time.sleep(30)", ignore_term=True)
+        now, delays = [100], []
+        def wait(seconds):
+            delays.append(seconds)
+            now[0] += seconds
+            return []
+        with patch.object(self.ar, "time", SimpleNamespace(monotonic=lambda: now[0])), \
+                patch.object(selectors.DefaultSelector, "select", side_effect=wait), \
+                patch.object(self.runner.closed, "wait", side_effect=wait):
+            self.assertEqual(self.run_job(budget=60), (None, b""))
+        self.assertEqual(delays, [10, 5])
         self.assertEqual(self.signals, [signal.SIGTERM, signal.SIGKILL])
         self.assert_closed()
 
@@ -427,6 +445,17 @@ class RefreshCollectorTests(CollectorCase):
             with self.subTest(command=command):
                 self.assertEqual(self.read(command), (2, "", "refused\n"))
                 self.assertFalse(self.home.exists())
+
+    def test_refresh_touches_existing_marker_without_changing_its_contents(self):
+        self.config()
+        marker = self.home / "refresh-request"
+        marker.write_bytes(b"invented")
+        os.utime(marker, ns=(1000000000, 2000000000))
+        plain = self.read("read 0")
+        self.assertEqual(self.read("read 0 refresh"), plain)
+        self.assertGreater(marker.stat().st_mtime_ns, 2000000000)
+        self.assertEqual(marker.read_bytes(), b"invented")
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
 
     def test_refresh_symlink_is_refused_without_touching_target(self):
         self.config()
