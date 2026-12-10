@@ -90,3 +90,14 @@ Files: `skill/assets/ops/js/{spectrum,store}.js`, `skill/assets/ops/pipeline.css
 Failing tests first: slice binning (5 s, 120 slices, ingest time, machine mapping, the event kinds), busy per slice (valid samples only), the floor and shared scaling, the sub-pixel scroll offset as a function of time, spark spawn only for live events and the cap, the switch and its default, animation start and stop on mount, view change and visibility, reduced motion, no flicker. Run JS test files directly; the lead runs the full `node --test`.
 
 Sizes: 786×669, 669×951, 382×562 and 1440×900; the lead checks them visually and on the Duo.
+
+## Pass SP3b: the stream moves faster (lead tuning after the visual check, 2026-12-10; page bar)
+
+The lead watched SP3 with live events: bursts travel about 6% of the width in 35 seconds, so a 10-second look still reads as almost still. The owner wants it to "flow like a river when activity fires". Files: as SP3.
+
+1. **Live window:** 90 seconds in 1-second slices (90 per machine). A burst crosses the whole surface in 90 seconds. The label reads "events/s · points: busy agents · live 90 s".
+2. **Height:** events per slice, floor of 1 event, shared scaling as before.
+3. **Busy points per slice:** the most recent valid `host.sample` busy count taken within the 10 seconds before the slice's end. With no valid sample in that time there are no points (never invented).
+4. **Sparks, continuous scroll, the Live · 60 min switch, animation only while watched, reduced motion, no flicker:** unchanged.
+
+Update the SP3 tests to the new constants and add a test for the 10-second busy carry and its expiry. Run JS test files directly; the lead runs the full `node --test`.
