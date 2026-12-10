@@ -576,3 +576,11 @@ CX2q fixed the 2 px clip of the Token Meter button (the strip's content box is n
 1. S7: setting `source: 'command'` unconditionally in the store survives; when a session reading is the newest good one and a newer failed command arrives, the card would read "as of … · last check failed" instead of "from the last Codex turn on …" (older gap, same code at base).
 2. A2: `attempt_at > read_at` to `>=` in `accounts-model.js` (same-second failure only).
 3. S5, S6: equivalent survivors (read_at tie, early return).
+
+## Account fingerprints, CX3 and CX3b (`skill/scripts/{account_reader,accounts_feed}.py`, `skill/assets/ops/js/{store,accounts-model}.js`; agy review 223 FAIL on two defects, re-review 224 PASS)
+
+CX3 groups Codex and Claude cards by a one-way 16-hex fingerprint of the account id (Codex 0.175 and later) or the signed-in address (Claude); the raw id or address is never kept. Review 223 found a status-line-only machine claiming identity and lone-surrogate ids crashing the fingerprint; CX3b fixed both. Remaining (review 224, minor):
+
+1. F1/J31: deleting `if (!r) return [];` in the Codex grouping survives; a machine holding only a failed command attempt (before `/history` arrives) would then throw and blank the panel. Add that state to the tests.
+2. F2/J13b: the Codex identity tie-break `r.attempt_at === before.attempt_at &&` is not pinned (real collectors set read_at equal to attempt_at).
+3. F3 (nit): `parse_claude_account` masks the unstripped address but fingerprints the stripped, lower-cased one (an address with spaces shows "hidden" with a fingerprint); `account_fingerprint` does not type-check `provider`; J29, which machine's account label wins when two identified machines share a fingerprint, is not pinned.

@@ -25,10 +25,15 @@ CODEX_MESSAGES = (
 
 
 def parse_codex_limits(raw):
-    """Discard everything except the two validated limit windows."""
+    """Keep validated limit windows and a one-way account fingerprint only."""
     meters = []
+    fingerprint = None
     try:
-        limits = json.loads(raw)["result"]["rateLimits"]
+        result = json.loads(raw)["result"]
+        ident = result.get("accountId")
+        if isinstance(ident, str) and ident.strip():
+            fingerprint = af.account_fingerprint("codex", ident.strip())
+        limits = result["rateLimits"]
         for label in ("primary", "secondary"):
             window = limits.get(label)
             if not isinstance(window, dict):
@@ -44,7 +49,10 @@ def parse_codex_limits(raw):
             meters.append(meter)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         pass
-    return dict(status="ok" if meters else "unsupported", meters=meters)
+    result = dict(status="ok" if meters else "unsupported", meters=meters)
+    if fingerprint is not None:
+        result["fingerprint"] = fingerprint
+    return result
 
 
 class CommandRunner(af.CommandRunner):
@@ -192,6 +200,8 @@ class Reader:
                     result = {"state": "signed_out"}
                 elif code == 0 and account.get("logged_in") is True:
                     result = dict(state="signed_in", email_masked=account["email"])
+                    if "fingerprint" in account:
+                        result["fingerprint"] = account["fingerprint"]
                     for plan in (account.get("plan_tier"), account.get("plan")):
                         if plan in af.ACCOUNT_PLANS:
                             result["plan"] = plan
@@ -205,7 +215,7 @@ class Reader:
                 if parsed.get("status") != "ok":
                     error = "unsupported"
                 else:
-                    result = parsed["meters"] if name == "codex_limits" else af.account_command_meters(name.split("_")[0], parsed["meters"])
+                    result = parsed if name == "codex_limits" else af.account_command_meters(name.split("_")[0], parsed["meters"])
         except (TimeoutError, subprocess.TimeoutExpired):
             error = "timeout"
         except ValueError:
@@ -226,8 +236,12 @@ class Reader:
     def _reading(self, provider):
         if provider == "codex":
             usage = self.cache.get("codex_limits", {})
-            result = dict(provider="codex", source="command", account={"state": "unknown"},
-                          meters=[] if usage.get("error") else usage.get("good") or [],
+            good = usage.get("good") or {}
+            account = {"state": "unknown"}
+            if not usage.get("error") and "fingerprint" in good:
+                account["fingerprint"] = good["fingerprint"]
+            result = dict(provider="codex", source="command", account=account,
+                          meters=[] if usage.get("error") else good.get("meters", []),
                           read_at=None if usage.get("error") else usage.get("read_at"),
                           attempt_at=usage.get("attempt_at", 0))
             if usage.get("error"):

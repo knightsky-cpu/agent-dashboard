@@ -496,7 +496,8 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(all(c[1] == 30 for c in self.calls))
         self.assertEqual(len({c[2] for c in self.calls}), 3)
         self.assertEqual(len(records), 2)
-        self.assertEqual(records[0]["account"], dict(state="signed_in", email_masked="u•••@e•••.com", plan="pro"))
+        self.assertEqual(records[0]["account"], dict(state="signed_in", email_masked="u•••@e•••.com",
+                                                  plan="pro", fingerprint="03aec9942abea103"))
         # Separate polls explicitly mark identity/usage pairing as uncertain.
         self.assertEqual(records[0]["error"], "identity_unverified")
         self.assertEqual(records[0]["meters"][0]["used_percent"], 37)
