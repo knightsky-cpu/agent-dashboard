@@ -10,9 +10,23 @@ from tests.test_collector_sampler import fake_probe
 
 
 def data():
-    return {"repos": [{"repo": "lab", "worktrees": [{"id": "a" * 12, "name": "lane-x",
+    return {"repos": [{"repo": "lab", "main_head": None, "worktrees": [{"id": "a" * 12, "name": "lane-x",
             "kind": "clone", "branch": "p4/demo", "detached": None, "missing": False,
-            "head_mtime": 50.0}]}]}
+            "head_mtime": 50.0, "head": None}]}]}
+
+
+def invalid_heads():
+    for key in ('head', 'main_head'):
+        for bad in ('', 'a' * 6, 'a' * 8, 'A' * 7, 'g' * 7, 'a' * 7 + '\n',
+                    True, 1, 1.0, [], {}, 'a' * 1000):
+            value = data()
+            target = value['repos'][0] if key == 'main_head' else value['repos'][0]['worktrees'][0]
+            target[key] = bad
+            yield value
+        value = data()
+        target = value['repos'][0] if key == 'main_head' else value['repos'][0]['worktrees'][0]
+        del target[key]
+        yield value
 
 
 def hostile_data():
@@ -82,6 +96,23 @@ def hostile_data():
 
 
 class WireTests(CollectorCase):
+    def test_commit_prefixes_are_exact_and_invalid_samples_reserve_no_sequence(self):
+        self.config()
+        spool = self.spool()
+        for head in (None, '0123abc', 'abcdef0'):
+            value = data()
+            value['repos'][0]['main_head'] = head
+            value['repos'][0]['worktrees'][0]['head'] = head
+            self.assertEqual(self.collector._clean_data('git.worktrees', value, 'sampler'), value)
+            spool.emit('git.worktrees', value, 100, 10, adapter='sampler')
+        refused = 0
+        for value in invalid_heads():
+            with self.assertRaises(self.collector.EventRefused):
+                spool.emit('git.worktrees', value, 100, 10, adapter='sampler')
+            refused += 1
+        self.assertEqual(refused, 26)
+        self.assertEqual(spool.state['host_seq'], 3)
+
     def test_git_worktrees_kind_keeps_exact_valid_fields_and_rejects_hostile_fields(self):
         self.assertIn("git.worktrees", self.collector.DATA_KEYS)
         self.assertEqual(self.collector._clean_data("git.worktrees", data(), "sampler"), data())
@@ -122,10 +153,21 @@ class WireTests(CollectorCase):
             self.assertEqual(self.collector._clean_data("git.worktrees", value, "sampler"), value)
         for sample in ({}, {"procs": None}, {"procs": {}}, {"procs": [None, {}, "legacy"]}):
             self.assertEqual(self.collector._clean_data("host.sample", sample, "sampler"), sample)
-        value = {"repos": [{"repo": "lab", "worktrees": []}]}
+        value = {"repos": [{"repo": "lab", "main_head": None, "worktrees": []}]}
         self.assertEqual(self.collector._clean_data("git.worktrees", value, "sampler"), value)
         self.assertEqual(self.collector._clean_data("heartbeat", {"procs": [{"wt": "invalid"}]},
                                                    "collector"), {})
+
+    def test_adapters_cannot_forge_inferred_handoff_metadata(self):
+        self.config()
+        spool = self.spool()
+        valid = {'from_pid': 42, 'from_tool': 'codex', 'to': 'beta', 'label': 'build-lane-1'}
+        for adapter in ('handoff', 'sampler', 'hub', 'collector'):
+            for value in (dict(valid, inferred=True), dict(valid, to_host='beta'),
+                          {'to_host': 'beta', 'label': 'build-lane-1', 'inferred': True}):
+                with self.subTest(adapter=adapter, value=value), self.assertRaises(self.collector.EventRefused):
+                    spool.emit('handoff', value, 100, 10, provenance='inferred', adapter=adapter)
+        self.assertEqual(spool.state['host_seq'], 0)
 
 
 class SamplingTests(CollectorCase):
@@ -169,6 +211,17 @@ class SamplingTests(CollectorCase):
         self.assertTrue(all(event["source"]["adapter"] == "sampler" for event in self.events("git.worktrees")))
         self.assertEqual(self.events("host.sample")[0]["data"]["procs"][0]["wt"], "a" * 12)
         self.assertNotIn("/invented", json.dumps(self.events("host.sample") + self.events("git.worktrees")))
+
+    def test_commit_changes_emit_at_next_sample_before_the_periodic_deadline(self):
+        self.sample(10)
+        self.current['repos'][0]['main_head'] = 'aaaaaaa'
+        self.sample(11)
+        self.current['repos'][0]['worktrees'][0]['head'] = 'bbbbbbb'
+        self.sample(12)
+        self.sample(13)
+        events = self.events('git.worktrees')
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[-1]['data'], self.current)
 
     def test_failed_discovery_does_not_clear_inventory_or_leak_and_retries(self):
         self.sample(10)

@@ -274,20 +274,24 @@ def _worktree_data(data):
         raise ValueError("repo limit")
     result, ids, count = [], set(), 0
     for repo in data["repos"]:
-        if (not isinstance(repo, dict) or set(repo) != {"repo", "worktrees"}
+        if (not isinstance(repo, dict) or set(repo) != {"repo", "worktrees", "main_head"}
                 or not name(repo["repo"]) or not isinstance(repo["worktrees"], list)):
             raise ValueError("invalid repo")
+        if repo["main_head"] is not None and not hex_string(repo["main_head"], 7):
+            raise ValueError("invalid main head")
         worktrees = []
         count += len(repo["worktrees"])
         if count > 200:
             raise ValueError("worktree limit")
         for item in repo["worktrees"]:
-            fields = {"id", "name", "kind", "branch", "detached", "missing", "head_mtime"}
+            fields = {"id", "name", "kind", "branch", "detached", "missing", "head_mtime", "head"}
             if (not isinstance(item, dict) or set(item) != fields
                     or not hex_string(item["id"], 12) or item["id"] in ids
                     or not name(item["name"]) or item["kind"] not in ("main", "linked", "clone")
                     or type(item["missing"]) is not bool):
                 raise ValueError("invalid worktree")
+            if item["head"] is not None and not hex_string(item["head"], 7):
+                raise ValueError("invalid head")
             branch, detached, mtime = item["branch"], item["detached"], item["head_mtime"]
             if branch is not None:
                 if (not isinstance(branch, str) or re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", branch) is None
@@ -303,7 +307,7 @@ def _worktree_data(data):
                 raise ValueError("invalid head time")
             ids.add(item["id"])
             worktrees.append(dict(item))
-        result.append({"repo": repo["repo"], "worktrees": worktrees})
+        result.append({"repo": repo["repo"], "main_head": repo["main_head"], "worktrees": worktrees})
     return {"repos": result}
 
 

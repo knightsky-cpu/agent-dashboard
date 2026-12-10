@@ -49,7 +49,7 @@ export const initial = () => ({
   edges: [],
   awaiting: [],
   attention: [],
-  handoffs: [], // newest 200 observed hand-offs, independent of the short activity log
+  handoffs: [], // newest 200 observed or inferred hand-offs, independent of the short activity log
   attentionClosers: [],
   attentionSeedIds: [], // Only open snapshot waits extend the hook replay window.
   presenceHostIds: [], // Former wire ids remain excluded after their mapping is dropped.
@@ -658,7 +658,12 @@ function eventJoinKey(hostId, kind, d) {
   return null;
 }
 
-function handoffData(d) {
+function handoffData(d, provenance = 'observed') {
+  if (provenance === 'inferred') return isObj(d) && Object.keys(d).length === 3
+    && d.inferred === true && typeof d.to_host === 'string'
+    && /^[a-z0-9-]{1,32}$/.exec(d.to_host)?.[0] === d.to_host
+    && typeof d.label === 'string' && /^[A-Za-z0-9 ._:-]{1,64}$/.exec(d.label)?.[0] === d.label
+    ? { to_host: d.to_host, label: d.label, inferred: true } : null;
   return isObj(d) && ['from_pid', 'from_tool', 'to', 'label'].every(k => Object.hasOwn(d, k))
     && Object.keys(d).every(k => ['from_pid', 'from_tool', 'to', 'label', 'from', 'declared'].includes(k))
     && (!Object.hasOwn(d, 'from') || (typeof d.from === 'string' && /^[a-z0-9-]{1,32}$/.test(d.from)))
@@ -672,9 +677,9 @@ function handoffData(d) {
 
 function keepHandoffs(events) {
   const clean = events.filter(e => isObj(e) && Number.isInteger(e.id) && e.id > 0 && e.kind === 'handoff'
-    && e.provenance === 'observed' && typeof e.host_id === 'string' && fin(e.ts_ingest) !== null && handoffData(e.data))
+    && ['observed', 'inferred'].includes(e.provenance) && typeof e.host_id === 'string' && fin(e.ts_ingest) !== null && handoffData(e.data, e.provenance))
     .map(e => ({ id: e.id, kind: e.kind, host_id: e.host_id, provenance: e.provenance,
-      ts: fin(e.ts), ts_ingest: e.ts_ingest, data: handoffData(e.data) }));
+      ts: fin(e.ts), ts_ingest: e.ts_ingest, data: handoffData(e.data, e.provenance) }));
   return [...new Map(clean.map(e => [e.id, e])).values()]
     .sort((a, b) => b.ts_ingest - a.ts_ingest || b.id - a.id).slice(0, 200);
 }
@@ -763,7 +768,7 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   if (!NO_LOG.has(kind)) {
     next.log = state.log.concat({ id, ts: env.ts, ts_ingest: fin(env.ts_ingest), host, hostId, kind,
       provenance: env.provenance, text: logText(kind, d), joinKey: eventJoinKey(hostId, kind, d),
-      ...(kind === 'handoff' && handoffData(d) ? { handoff: handoffData(d) } : {}),
+      ...(kind === 'handoff' && handoffData(d, env.provenance) ? { handoff: handoffData(d, env.provenance) } : {}),
       ...(hookData(kind, d) ? { hook: hookData(kind, d) } : {}) }).slice(-LOG_MAX);
   }
   if (kind === 'gap' || kind === 'collector.reset') {

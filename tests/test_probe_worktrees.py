@@ -82,7 +82,7 @@ class DiscoveryTests(unittest.TestCase):
                 ("lane-missing", missing, "linked", True, "p4/linked",
                  main / ".git/worktrees/lane-missing/HEAD")):
             self.assertEqual(worktrees[name], dict(id=identity(path), name=name, kind=kind,
-                             branch=branch, detached=None, missing=absent, head_mtime=head.stat().st_mtime))
+                             branch=branch, detached=None, missing=absent, head_mtime=head.stat().st_mtime, head=None))
         self.assertNotIn(str(self.temp), json.dumps(data))
 
     def test_relative_gitdir_and_detached_head(self):
@@ -433,7 +433,9 @@ class DiscoveryTests(unittest.TestCase):
         main = self.repo()
         linked, admin = self.linked(main)
         allowed = {str(p) for p in (main / ".git/HEAD", linked / ".git",
-                   admin / "HEAD", admin / "gitdir", admin / "commondir")}
+                   admin / "HEAD", admin / "gitdir", admin / "commondir",
+                   main / '.git/refs/heads/p4/demo', main / '.git/refs/heads/p4/linked',
+                   main / '.git/refs/heads/main', main / '.git/refs/heads/master', main / '.git/packed-refs')}
         original, directories = os.open, {}
         def opened(path, flags, *args, **kwargs):
             absolute = (str(path) if os.path.isabs(path) else
@@ -508,6 +510,122 @@ class DiscoveryTests(unittest.TestCase):
             self.linked(main, "lane-%03d" % i, True)
         data, _ = self.discover(paths[:2])
         self.assertEqual(sum(len(repo["worktrees"]) for repo in data["repos"]), 200)
+
+
+class RefTests(unittest.TestCase):
+    setUp = DiscoveryTests.setUp
+    repo = DiscoveryTests.repo
+    linked = DiscoveryTests.linked
+    discover = DiscoveryTests.discover
+
+    def ref(self, repo, name, text):
+        path = repo / '.git' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def reading(self, repo):
+        value = self.discover([repo])[0]['repos'][0]
+        self.assertIn('main_head', value)
+        self.assertIn('head', value['worktrees'][0])
+        return value['main_head'], value['worktrees'][0]['head']
+
+    def test_loose_branch_and_main_heads_are_reported_without_git(self):
+        repo = self.repo()
+        self.ref(repo, 'refs/heads/p4/demo', 'a' * 40 + '\n')
+        self.ref(repo, 'refs/heads/main', 'b' * 40 + '\n')
+        self.assertEqual(self.reading(repo), ('bbbbbbb', 'aaaaaaa'))
+
+    def test_packed_refs_loose_precedence_and_master_fallback(self):
+        repo = self.repo()
+        self.ref(repo, 'packed-refs', '# pack-refs with: peeled\n' + 'a' * 40
+                 + ' refs/heads/p4/demo\n' + 'c' * 40 + ' refs/heads/master\n'
+                 + 'd' * 40 + ' refs/heads/main\n')
+        self.assertEqual(self.reading(repo), ('ddddddd', 'aaaaaaa'))
+        self.ref(repo, 'refs/heads/p4/demo', 'b' * 40 + '\n')
+        self.ref(repo, 'refs/heads/main', 'e' * 40 + '\n')
+        self.assertEqual(self.reading(repo), ('eeeeeee', 'bbbbbbb'))
+        (repo / '.git/refs/heads/main').unlink()
+        self.ref(repo, 'packed-refs', 'c' * 40 + ' refs/heads/master\n')
+        self.assertEqual(self.reading(repo), ('ccccccc', 'bbbbbbb'))
+        (repo / '.git/packed-refs').unlink()
+        self.assertEqual(self.reading(repo), (None, 'bbbbbbb'))
+
+    def test_detached_and_linked_use_the_common_git_directory(self):
+        repo = self.repo(head='A' * 40 + '\n')
+        linked, admin = self.linked(repo)
+        self.ref(repo, 'refs/heads/main', 'b' * 40 + '\n')
+        self.ref(repo, 'refs/heads/p4/linked', 'c' * 40 + '\n')
+        (admin / 'refs/heads').mkdir(parents=True)
+        (admin / 'refs/heads/p4').mkdir()
+        (admin / 'refs/heads/p4/linked').write_text('d' * 40 + '\n')
+        value = self.discover([linked])[0]['repos'][0]
+        self.assertIn('main_head', value)
+        self.assertEqual(value['main_head'], 'bbbbbbb')
+        self.assertEqual([(w['head'], w['detached']) for w in value['worktrees']],
+                         [('aaaaaaa', 'aaaaaaa'), ('ccccccc', None)])
+
+    def test_bad_loose_refs_are_null_and_never_followed(self):
+        repo = self.repo()
+        for bad in ('a' * 39, 'a' * 41, 'g' * 40, 'A' * 40, 'a' * 40 + '\n\n',
+                    'a' * 40 + '\x00', 'a' * 40 + ' ', 'ref: refs/heads/other', 'a' * 4097):
+            with self.subTest(size=len(bad)):
+                self.ref(repo, 'refs/heads/p4/demo', bad)
+                self.ref(repo, 'refs/heads/main', bad)
+                self.assertEqual(self.reading(repo), (None, None))
+        target = self.ref(repo, 'not-a-ref', 'b' * 40 + '\n')
+        for name in ('refs/heads/p4/demo', 'refs/heads/main'):
+            path = repo / '.git' / name
+            path.unlink()
+            path.symlink_to(target)
+        original = os.read
+        def read(descriptor, count):
+            self.assertNotEqual(os.fstat(descriptor).st_ino, target.stat().st_ino)
+            return original(descriptor, count)
+        with patch.object(os, 'read', side_effect=read):
+            self.assertEqual(self.reading(repo), (None, None))
+
+    def test_packed_refs_bad_hash_exact_ref_and_size_rules(self):
+        repo = self.repo()
+        for packed in ('a' * 40 + ' refs/heads/p4/demo-extra\n',
+                       'g' * 40 + ' refs/heads/p4/demo\n',
+                       'a' * 40 + ' refs/heads/p4/demo\x00\n',
+                       'a' * 40 + ' refs/heads/p4/demo extra\n',
+                       'a' * 40 + ' refs/heads/p4/demo\n' + '#' * 4096):
+            with self.subTest(size=len(packed)):
+                self.ref(repo, 'packed-refs', packed)
+                self.assertEqual(self.reading(repo), (None, None))
+        packed = repo / '.git/packed-refs'
+        packed.unlink()
+        target = self.ref(repo, 'not-a-ref', 'a' * 40 + ' refs/heads/p4/demo\n')
+        packed.symlink_to(target)
+        self.assertEqual(self.reading(repo), (None, None))
+
+    def test_ref_parent_symlinks_nonregular_files_and_bad_loose_do_not_fall_back(self):
+        repo = self.repo()
+        self.ref(repo, 'packed-refs', 'b' * 40 + ' refs/heads/p4/demo\n')
+        loose = self.ref(repo, 'refs/heads/p4/demo', 'bad')
+        self.assertEqual(self.reading(repo), (None, None), 'unsafe loose ref is not a missing ref')
+        loose.unlink()
+        os.mkfifo(str(loose), 0o600)
+        self.assertEqual(self.reading(repo), (None, None))
+        loose.unlink()
+        target = self.temp / 'ref-folder'
+        target.mkdir()
+        (target / 'demo').write_text('a' * 40 + '\n')
+        loose.parent.rmdir()
+        loose.parent.symlink_to(target, target_is_directory=True)
+        self.assertEqual(self.reading(repo), (None, None))
+
+    def test_packed_duplicate_and_nonhex_main_are_refused_but_master_can_supply_main_head(self):
+        repo = self.repo()
+        for value in ('a'*40 + ' refs/heads/p4/demo\n' + 'a'*40 + ' refs/heads/p4/demo\n',
+                      'A'*40 + ' refs/heads/p4/demo\n'):
+            self.ref(repo, 'packed-refs', value)
+            self.assertEqual(self.reading(repo), (None, None))
+        self.ref(repo, 'refs/heads/main', 'invalid')
+        self.ref(repo, 'refs/heads/master', 'c'*40 + '\n')
+        self.assertEqual(self.reading(repo), ('ccccccc', None))
 
 
 class ProcessLinkTests(unittest.TestCase):

@@ -96,7 +96,7 @@ class PrivacyTests(CollectorCase):
             with self.subTest(branch=branch), patch.object(probe, "_wt_read", return_value=("ref: refs/heads/" + branch, 50)), \
                     patch.object(probe, "sh", side_effect=AssertionError("real reader")):
                 item = probe._wt_record(str(self.home / "lane-1"), str(self.home / "lane-1/.git"), "clone")
-                self.assert_private_free(self.emit("git.worktrees", {"repos": [{"repo": "lab", "worktrees": [item]}]}, "sampler"))
+                self.assert_private_free(self.emit("git.worktrees", {"repos": [{"repo": "lab", "main_head": None, "worktrees": [item]}]}, "sampler"))
                 data = worktrees()
                 data["repos"][0]["worktrees"][0]["branch"] = branch
                 self.assertEqual(self.emit("git.worktrees", data, "sampler")["repos"][0]["worktrees"][0]["branch"], "hidden")

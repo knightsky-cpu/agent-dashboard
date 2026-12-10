@@ -30,15 +30,20 @@ const tagOf = c => {
 function boardChains(state, rows, nowMs) {
   const machines = new Map(rows.map(r => [r.id, r])), chains = new Map();
   const events = [...new Map(array(state?.handoffs).filter(e => e && e.kind === 'handoff'
-    && e.provenance === 'observed' && finite(e.ts_ingest)).map(e => [e.id, e])).values()]
+    && (e.provenance === 'observed' || (e.provenance === 'inferred' && e.data?.inferred === true)) && finite(e.ts_ingest)).map(e => [e.id, e])).values()]
     .sort((a, b) => a.ts_ingest - b.ts_ingest || a.id - b.id);
   for (const e of events) {
     const parsed = parseChainLabel(e.data?.label), d = e.data;
-    const fromMachine = d?.declared === true ? d.from : state.hostMap?.[e.host_id], machine = d?.to;
+    const inferred = e.provenance === 'inferred' && d?.inferred === true;
+    const fromMachine = d?.declared === true ? d.from : state.hostMap?.[e.host_id], machine = d?.to ?? state.hostMap?.[d?.to_host];
     if (!parsed || !machines.has(fromMachine) || !machines.has(machine)) continue;
-    const chain = chains.get(parsed.lane) || { lane: parsed.lane, links: [], complete: false, mergeAt: null };
+    const previous = chains.get(parsed.lane);
+    const chain = (previous?.complete && parsed.stage === 'build' ? null : previous) || { lane: parsed.lane, links: [], complete: false, mergeAt: null };
+    const duplicate = chain.links.find(l => l.stage === parsed.stage && l.fromMachine === fromMachine
+      && l.machine === machine && (l.inferred || inferred));
+    if (duplicate) { duplicate.inferred ||= inferred; continue; }
     chain.links.push({ id: e.id, fromMachine, machine, fromStage: chain.links.at(-1)?.stage || 'plan',
-      stage: parsed.stage, declared: d.declared === true, ts: e.ts_ingest,
+      stage: parsed.stage, declared: d.declared === true, inferred, ts: e.ts_ingest,
       fromName: machines.get(fromMachine).name, machineName: machines.get(machine).name });
     if (parsed.stage === 'merge') { chain.complete = true; chain.mergeAt = e.ts_ingest * 1000; }
     chains.set(parsed.lane, chain);
@@ -323,7 +328,7 @@ export function drawBoard(g, model, G, now, reduced, history = [], selected = nu
   }
   for (const l of array(G.chainLinks)) {
     g.globalAlpha = l.stale ? .35 : .8; g.strokeStyle = l.color; g.lineWidth = 1.8;
-    g.setLineDash(l.declared ? [6, 4] : []); curve(g, l.from, l.to); g.stroke(); g.setLineDash([]);
+    g.setLineDash(l.declared && !l.inferred ? [6, 4] : []); curve(g, l.from, l.to); g.stroke(); g.setLineDash([]);
     const near = curveAt(l.from, l.to, .96), angle = Math.atan2(l.to.y - near.y, l.to.x - near.x);
     g.fillStyle = l.color; g.beginPath(); g.moveTo(l.to.x, l.to.y);
     g.lineTo(l.to.x - 7 * Math.cos(angle - .45), l.to.y - 7 * Math.sin(angle - .45));

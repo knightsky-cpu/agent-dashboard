@@ -376,7 +376,25 @@ def _wt_metadata(root):
     return common, admin
 
 
-def _wt_record(root, admin, kind, missing=False):
+def _wt_ref(common, branch):
+    """Read only this local branch ref; never resolve symbolic refs or objects."""
+    ref = 'refs/heads/' + branch
+    try:
+        text, _ = _wt_read(os.path.join(common, ref))
+    except FileNotFoundError:
+        try:
+            packed, _ = _wt_read(os.path.join(common, 'packed-refs'))
+            matches = [line[:40] for line in packed.split('\n')
+                       if re.fullmatch(r'[0-9a-f]{40} ' + re.escape(ref), line)]
+            return matches[0][:7] if len(matches) == 1 else None
+        except (OSError, ValueError, UnicodeError):
+            return None
+    except (OSError, ValueError, UnicodeError):
+        return None
+    return text[:7] if re.fullmatch(r'[0-9a-f]{40}', text) else None
+
+
+def _wt_record(root, admin, kind, missing=False, common=None):
     name = os.path.basename(root)
     if root in HOMES or not _wt_name(name):
         raise ValueError("invalid folder name")
@@ -393,7 +411,7 @@ def _wt_record(root, admin, kind, missing=False):
         raise ValueError("invalid HEAD")
     return {"id": hashlib.sha1(os.fsencode(root)).hexdigest()[:12], "name": _label(name, "git"),
             "kind": kind, "branch": branch, "detached": detached, "missing": missing,
-            "head_mtime": mtime}
+            "head_mtime": mtime, "head": detached if branch is None else _wt_ref(common or admin, branch)}
 
 
 def _wt_children(path):
@@ -464,13 +482,14 @@ def discover_worktrees(cwds, home=None):
                 continue
             common, admin = _wt_metadata(root)
             current = _wt_record(root, admin, "linked" if admin != common else
-                                 "clone" if root in clones else "main")
+                                 "clone" if root in clones else "main", common=common)
             if common not in repos:
                 if len(repos) >= 40 or count >= 200:
                     continue
                 main = os.path.dirname(common)
                 first = _wt_record(main, common, "clone" if main in clones else "main")
-                repo = {"repo": first["name"], "worktrees": [first]}
+                repo = {"repo": first["name"], "worktrees": [first],
+                        "main_head": _wt_ref(common, 'main') or _wt_ref(common, 'master')}
                 repos[common] = repo
                 included.add(first["id"])
                 count += 1
@@ -502,7 +521,7 @@ def discover_worktrees(cwds, home=None):
                             missing = False
                             if _wt_pointer(linked_root) != linked_admin:
                                 continue
-                        record = _wt_record(linked_root, linked_admin, "linked", missing)
+                        record = _wt_record(linked_root, linked_admin, "linked", missing, common=common)
                         if record["id"] not in included:
                             repo["worktrees"].append(record)
                             included.add(record["id"])

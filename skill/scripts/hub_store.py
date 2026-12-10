@@ -190,20 +190,24 @@ def _worktree_data(data):
         raise ValueError("repo limit")
     result, ids, count = [], set(), 0
     for repo in data["repos"]:
-        if (not isinstance(repo, dict) or set(repo) != {"repo", "worktrees"}
+        if (not isinstance(repo, dict) or set(repo) != {"repo", "worktrees", "main_head"}
                 or not name(repo["repo"]) or not isinstance(repo["worktrees"], list)):
             raise ValueError("invalid repo")
+        if repo["main_head"] is not None and not hex_string(repo["main_head"], 7):
+            raise ValueError("invalid main head")
         worktrees = []
         count += len(repo["worktrees"])
         if count > 200:
             raise ValueError("worktree limit")
         for item in repo["worktrees"]:
-            fields = {"id", "name", "kind", "branch", "detached", "missing", "head_mtime"}
+            fields = {"id", "name", "kind", "branch", "detached", "missing", "head_mtime", "head"}
             if (not isinstance(item, dict) or set(item) != fields
                     or not hex_string(item["id"], 12) or item["id"] in ids
                     or not name(item["name"]) or item["kind"] not in ("main", "linked", "clone")
                     or type(item["missing"]) is not bool):
                 raise ValueError("invalid worktree")
+            if item["head"] is not None and not hex_string(item["head"], 7):
+                raise ValueError("invalid head")
             branch, detached, mtime = item["branch"], item["detached"], item["head_mtime"]
             if branch is not None:
                 if (not isinstance(branch, str) or re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", branch) is None
@@ -219,7 +223,7 @@ def _worktree_data(data):
                 raise ValueError("invalid head time")
             ids.add(item["id"])
             worktrees.append(dict(item))
-        result.append({"repo": repo["repo"], "worktrees": worktrees})
+        result.append({"repo": repo["repo"], "main_head": repo["main_head"], "worktrees": worktrees})
     return {"repos": result}
 
 
@@ -505,7 +509,8 @@ class Store:
                 );
             """)
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(hosts)")}
-            for name, form in (("latest_worktrees", "TEXT"), ("latest_worktrees_seq", "INTEGER")):
+            for name, form in (("latest_worktrees", "TEXT"), ("latest_worktrees_seq", "INTEGER"),
+                               ("latest_worktrees_id", "INTEGER"), ("latest_sample_id", "INTEGER")):
                 if name not in columns:
                     self.db.execute("ALTER TABLE hosts ADD COLUMN " + name + " " + form)
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(rollups)")}
@@ -573,11 +578,100 @@ class Store:
               event["ts"], now, event["provenance"],
               _json(event) if serialized is None else serialized)).rowcount
 
-    def _hub_event(self, host_id, header, kind, data, now):
+    def _hub_event(self, host_id, header, kind, data, now, provenance="observed"):
         self._insert({"v": 1, "kind": kind, "host_id": host_id, "epoch": header["epoch"],
                       "boot_id": header["boot_id"], "host_seq": None, "ts": now,
-                      "mono": None, "provenance": "observed",
+                      "mono": None, "provenance": provenance,
                       "source": {"adapter": "hub", "version": "1"}, "data": data}, now)
+
+    def _infer_handoffs(self, now):
+        """Infer only from the latest validated inventories and process links.
+
+        Persist step state with the events in the ingest transaction. Repeated
+        samples and hub restarts cannot replay a step. A merged chain needs
+        new build evidence (a head/worktree change or a newly worked clone).
+        """
+        reports = []
+        for row in self.db.execute("""SELECT h.*, coalesce(h.latest_worktrees_id, e.id, 0) AS inventory_id,
+                coalesce(h.latest_sample_id, s.id, 0) AS sample_id FROM hosts h
+                LEFT JOIN events e ON e.host_id=h.host_id AND e.epoch=h.epoch
+                    AND e.host_seq=h.latest_worktrees_seq AND e.kind='git.worktrees'
+                LEFT JOIN events s ON s.host_id=h.host_id AND s.epoch=h.epoch
+                    AND s.host_seq=h.latest_sample_seq AND s.kind='host.sample'
+                WHERE h.latest_worktrees IS NOT NULL ORDER BY inventory_id"""):
+            sample = json.loads(row["latest_sample"]) if row["latest_sample"] else {}
+            procs = sample.get("procs")
+            worked = {p.get("wt") for p in (procs if isinstance(procs, list) else [])
+                      if isinstance(p, dict) and p.get("wt") is not None}
+            for repo in json.loads(row["latest_worktrees"])["repos"]:
+                for wt in repo["worktrees"]:
+                    reports.append(dict(wt, host=row["host_id"], main_head=repo.get("main_head"), head=wt.get("head"),
+                                        inventory_id=row["inventory_id"],
+                                        order=max(row["inventory_id"], row["sample_id"]),
+                                        worked=wt["id"] in worked,
+                                        epoch=row["epoch"], boot_id=row["boot_id"]))
+        saved = self.db.execute("SELECT value FROM meta WHERE key='inferred_chains'").fetchone()
+        states = json.loads(saved[0]) if saved else {}
+        branches = {r["branch"] for r in reports if r["branch"] is not None}
+        for branch in sorted(branches):
+            if branch in ("main", "master", "HEAD", "dev", "develop"):
+                continue
+            lane = re.sub(r"[^a-z0-9-]", "", branch.rsplit("/", 1)[-1].lower())[:40]
+            if not lane:
+                continue
+            homes = [r for r in reports if r["branch"] == branch and r["kind"] in ("main", "linked")]
+            if len({r["host"] for r in homes}) != 1:
+                continue
+            home = homes[-1]
+            state = states.get(branch, {})
+            if state.get("home") != home["host"]:
+                state = {"home": home["host"]}
+            # With a unique home, every same-branch worktree elsewhere is a
+            # clone: another main/linked record would have made it ambiguous.
+            builds = sorted((r for r in reports if r["branch"] == branch
+                             and r["host"] != home["host"] and r["worked"]), key=lambda r: r["order"])
+            active = [[r["host"], r["id"], r["head"]] for r in builds]
+            new_build = any(key not in state.get("active", []) for key in active)
+            if builds and (not state.get("built") or (state.get("merged") and new_build)):
+                builder = builds[-1]
+                self._hub_event(home["host"], home, "handoff",
+                                {"to_host": builder["host"], "label": "build-" + lane,
+                                 "inferred": True}, now, provenance="inferred")
+                state.update(built=True, builder=builder["host"], reviewer=None, merged=False)
+            if builds and not state.get("reviewer") and not state.get("merged"):
+                state["builder"] = builds[-1]["host"]
+            # Compare report ids, not per-host sequence numbers or host clocks.
+            # A null head is also a newer observation and invalidates old evidence.
+            prior_builder = [r for r in reports if r["branch"] == branch and r["kind"] == "clone"
+                             and r["host"] == state.get("builder")]
+            latest = max(homes + builds + prior_builder, key=lambda r: r["inventory_id"])
+            if latest["inventory_id"] > state.get("head_id", 0):
+                state.update(head=latest["head"], head_id=latest["inventory_id"])
+            reviews = sorted((r for r in reports if r["kind"] == "clone" and r["branch"] is None
+                              and state.get("head") is not None and r["detached"] == state["head"]
+                              and r["worked"]), key=lambda r: r["order"])
+            if reviews and not state.get("reviewer") and not state.get("merged"):
+                reviewer = reviews[-1]
+                sender = state.get("builder", home["host"])
+                sender_report = self.db.execute("SELECT epoch, boot_id FROM hosts WHERE host_id=?",
+                                                (sender,)).fetchone()
+                self._hub_event(sender, sender_report, "handoff",
+                                {"to_host": reviewer["host"], "label": "review-" + lane,
+                                 "inferred": True}, now, provenance="inferred")
+                state["reviewer"] = reviewer["host"]
+            if (state.get("reviewer") and not state.get("merged") and state.get("head") is not None
+                    and home["main_head"] == state["head"]):
+                sender = state["reviewer"]
+                sender_report = self.db.execute("SELECT epoch, boot_id FROM hosts WHERE host_id=?",
+                                                (sender,)).fetchone()
+                self._hub_event(sender, sender_report, "handoff",
+                                {"to_host": home["host"], "label": "merge-" + lane,
+                                 "inferred": True}, now, provenance="inferred")
+                state["merged"] = True
+            state["active"] = active
+            states[branch] = state
+        self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('inferred_chains', ?)",
+                        (_json(states),))
 
     def _deploy_latest(self, event, now):
         data = event["data"]
@@ -720,7 +814,8 @@ class Store:
                 self.db.execute("DELETE FROM latest_accounts WHERE host_id = ?", (host_id,))
                 self.db.execute("""UPDATE hosts SET last_seq = 0, latest_sample = NULL,
                     latest_sample_seq = NULL, latest_sample_ts = NULL,
-                    latest_worktrees = NULL, latest_worktrees_seq = NULL WHERE host_id = ?""", (host_id,))
+                    latest_worktrees = NULL, latest_worktrees_seq = NULL,
+                    latest_worktrees_id = NULL, latest_sample_id = NULL WHERE host_id = ?""", (host_id,))
                 self._hub_event(host_id, header, "collector.reset",
                                 {"old_epoch": host["epoch"], "new_epoch": header["epoch"]}, now)
                 if since != 0:
@@ -734,6 +829,7 @@ class Store:
             prior_seq = 0 if changed else host["last_seq"]
             cursor = max(cursor, prior_seq)
             inserted = 0
+            inference_changed = False
             for body, serialized, sample in prepared:
                 seq = body["host_seq"]
                 # Pull cursors survive restarts even though vitals do not.
@@ -750,15 +846,22 @@ class Store:
                 if count:
                     self._account_latest(body, header["now"])
                     self._deploy_latest(body, now)
+                latest_changed = 0
+                if count and body["kind"] in ("host.sample", "git.worktrees"):
+                    event_id = self.db.execute("SELECT id FROM events WHERE host_id=? AND epoch=? AND host_seq=?",
+                                               (host_id, body["epoch"], seq)).fetchone()[0]
                 if count and body["kind"] == "host.sample":
-                    self.db.execute("""UPDATE hosts SET latest_sample = ?, latest_sample_seq = ?,
-                        latest_sample_ts = ? WHERE host_id = ? AND
+                    latest_changed = self.db.execute("""UPDATE hosts SET latest_sample = ?, latest_sample_seq = ?,
+                        latest_sample_ts = ?, latest_sample_id = ? WHERE host_id = ? AND
                         (latest_sample_seq IS NULL OR latest_sample_seq < ?)""",
-                        (sample, seq, body["ts"], host_id, seq))
+                        (sample, seq, body["ts"], event_id, host_id, seq)).rowcount
                 if count and body["kind"] == "git.worktrees":
-                    self.db.execute("""UPDATE hosts SET latest_worktrees = ?, latest_worktrees_seq = ?
+                    latest_changed = self.db.execute("""UPDATE hosts SET latest_worktrees = ?, latest_worktrees_seq = ?, latest_worktrees_id = ?
                         WHERE host_id = ? AND (latest_worktrees_seq IS NULL OR latest_worktrees_seq < ?)""",
-                        (_json(body["data"]), seq, host_id, seq))
+                        (_json(body["data"]), seq, event_id, host_id, seq)).rowcount
+                inference_changed = inference_changed or bool(latest_changed)
+            if inference_changed:
+                self._infer_handoffs(now)
             self.db.execute("UPDATE hosts SET last_seq = ? WHERE host_id = ?", (cursor, host_id))
             return inserted, rejected, cursor < header["last_seq"] and cursor > since
 

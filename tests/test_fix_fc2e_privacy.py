@@ -96,7 +96,7 @@ class PrivacyTests(CollectorCase):
         items[0]["branch"] = "feature/hidden/wip"
         items.append(dict(items[0], id="b" * 12, name="lane-y", branch="main"))
         items.append(dict(items[0], id="c" * 12, name="lane-z", branch=None, detached="a" * 7))
-        expected = {"repos": [{"repo": "lab", "worktrees": items[1:]}]}
+        expected = {"repos": [{"repo": "lab", "main_head": None, "worktrees": items[1:]}]}
         with patch.object(self.collector, "USER_NAMES", {"hidden"}):
             event = self.publish(data, kind="git.worktrees", adapter="sampler")
             self.assertEqual(event["data"], expected)
