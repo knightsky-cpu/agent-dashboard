@@ -220,7 +220,7 @@ function controller(el, ctx, render, onAct, headerOnly = false) {
   const paint = () => {
     if (dead) return;
     source.observe(safe(() => ctx.getState?.(), undefined), headerOnly && ctx.feed !== false);
-    const html = render(s, view(), model);
+    const html = render(s, headerOnly ? null : view(), model);
     if (html === shown) return;
     patchHTML(el, html);
     shown = html;

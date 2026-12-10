@@ -205,11 +205,14 @@ function keepCodexCommand(accounts, machine, data) {
   const r = cleanClaudeReading(data, 'codex');
   if (machine === null || !r) return accounts;
   const prev = own(accounts, machine), command = prev?.command;
-  if (command && (command.attempt_at > r.attempt_at || (command.attempt_at === r.attempt_at
-    && (command.read_at ?? -Infinity) >= (r.read_at ?? -Infinity)))) return accounts;
+  // History can restore good windows after the snapshot supplied a newer failed attempt.
+  // Retain windows by read_at independently of the latest command attempt.
   const updated = keepCodexReading(accounts, machine, r.meters, r.read_at, 'window');
   const best = own(updated, machine);
-  return { ...updated, [machine]: { ...best, ...(best !== prev ? { source: 'command' } : {}), command: r } };
+  const latest = command && (command.attempt_at > r.attempt_at || (command.attempt_at === r.attempt_at
+    && (command.read_at ?? -Infinity) >= (r.read_at ?? -Infinity))) ? command : r;
+  if (updated === accounts && latest === command) return accounts;
+  return { ...updated, [machine]: { ...best, ...(best !== prev ? { source: 'command' } : {}), command: latest } };
 }
 
 function accountAttempt(previous, data) {

@@ -1,6 +1,6 @@
-// The accounts slot (contract §5): loads the optional P4b module accounts-panel.js by dynamic import.
-// p4/ops must work without it: the panel shows "Accounts panel not installed", the header chip stays empty.
-// accounts.css is linked only after the import succeeds, so a branch without P4b requests no stylesheet.
+// The accounts slot (contract §5): mounts the P4b panel and chip through a shared dynamic import.
+// accounts-panel.js ships with the page and is also a static dependency of header.js for Token Meter.
+// Slot load/mount failures still show the fallback panel or empty chip; accounts.css loads after import.
 export const MISSING = 'Accounts panel not installed';
 
 // One attempt per page: the chip and the panel share it, so a missing module is requested once.

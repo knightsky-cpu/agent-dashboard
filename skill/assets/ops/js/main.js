@@ -1,6 +1,7 @@
 // Page wiring (contract §5): feed -> store -> one rAF loop with dirty flags -> mounted regions.
 // Imports status.js, which ops_routes generates at request time, so Node tests never import this file;
 // the testable parts live in views.js, header.js, legend.js, inspector.js and accounts-slot.js.
+// header.js requires accounts-panel.js for Token Meter; accounts-slot.js mounts its panel/chip lazily.
 import { liveStatus, liveBasis, badgeParts } from './status.js';
 import { initial, reduce } from './store.js';
 import { createFeed } from './feed.js';

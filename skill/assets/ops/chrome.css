@@ -213,7 +213,8 @@ html.is-scroll-view.dk-max.card-open,html.is-scroll-view.dk-max.card-open body{o
 .hdr-strip .age,.hdr-strip .stl{overflow:hidden;text-overflow:ellipsis}
 @media (max-width:1180px) and (max-height:700px){.hdr-strip{height:28px}}
 @media (max-width:519.98px){.hdr-strip{gap:.4rem}.hdr-strip .age{display:none}}
-.hdr-strip{height:44px;min-height:44px}
+/* Include the bottom padding and border so the content box holds the 44 px touch target. */
+.hdr-strip{height:calc(44px + .2rem + 1px);min-height:calc(44px + .2rem + 1px)}
 @media (max-width:519.98px){.hdr-strip .strip-n,.hdr-strip .clock{display:none}}
 
 /* ---------- CSP: swatches by class (no style="" in markup; data-* hints are painted through the CSSOM) ---------- */
