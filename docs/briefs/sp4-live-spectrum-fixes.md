@@ -145,3 +145,15 @@ Files: `skill/assets/ops/js/spectrum.js`, `skill/assets/ops/js/store.js` (the li
 The lead checks the page visually against the owner's description before merging.
 
 Not in SP4c: the hub's 3 s pull interval and the 0.5 s stream poll. Both are server settings and an owner decision.
+
+### SP4c additions (owner and review, 2026-12-10)
+
+- **Direction (owner):** "the entire travel of the wave from the side that says 'Time' should be the initial spot things begin and real time stream over time they move to the other side of the graph and it should flow like a rive and not be polluted with repeated data, slices do not work because it forces the graph to plot agents more than once."
+  - The edge with the `TIME` label is "now". New activity and new plots enter there and travel across the whole width to the far edge over the 90 s.
+  - Each event and each agent start is drawn exactly once, at its own moment. Nothing is drawn per slice or repeated.
+  - A test shows one agent start yields one plot whose position moves from the TIME edge toward the far edge as time advances.
+- **Review of SP4b, B1 (code defect):** `boardCardHTML` applies the active/off split to every card, so a single off agent's own card shows an empty list and `Show 1 off`.
+  - Apply the split and toggle only to cards with more than one agent. Single-agent cards render as before.
+  - Add a regression test that opening an off agent's card shows that agent and its Inspect button.
+  - This adds `skill/assets/ops/js/board.js` (card only) to SP4c's files.
+- **Review of SP4b, n1:** the live `model.summary` matches the new note: `Run Log activity, live · points: agents starting`.
