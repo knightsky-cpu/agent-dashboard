@@ -139,11 +139,14 @@ class FingerprintTests(unittest.TestCase):
             root = Path(folder)
             (root / "sub").mkdir()
             (root / "sub" / "a.py").write_bytes(b"invented")
-            for name in ("..name.py", "back\\name.py", "\udcff.py"):
+            for name in ("..name.py", "back\\name.py"):
                 (root / name).write_bytes(b"invented")
+            # APFS cannot create the surrogate name; validation must reject it before opening.
             for name in ("sub/a.py", "..name.py", "back\\name.py", "\udcff.py", "", ".", "nul\0.py"):
                 with self.subTest(name=repr(name)):
-                    self.assertEqual(module.collector_code(root, (name,)), "unknown")
+                    with patch.object(os, "open", wraps=os.open) as opened:
+                        self.assertEqual(module.collector_code(root, (name,)), "unknown")
+                    opened.assert_not_called()
 
     def test_total_limit_and_exact_file_limit(self):
         module = self.helper()
