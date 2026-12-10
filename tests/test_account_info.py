@@ -13,6 +13,7 @@ import signal
 import tempfile
 import threading
 import unittest
+from tests.registry_isolation import guard_registry, isolated_registry
 from unittest.mock import patch, Mock
 
 from tests.test_collector_spool import CollectorCase
@@ -35,6 +36,7 @@ def load(name):
     spec = importlib.util.spec_from_file_location("ai1_" + name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    guard_registry(module)
     return module
 
 
@@ -52,6 +54,7 @@ def meter(**changes):
     return result
 
 
+@isolated_registry
 class ContractTests(unittest.TestCase):
     def setUp(self):
         self.af = load("accounts_feed")
@@ -251,6 +254,7 @@ def trusted_fixture_ancestors(folder):
     return patch.object(Path, "lstat", lstat)
 
 
+@isolated_registry
 class ReaderTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -265,6 +269,7 @@ class ReaderTests(unittest.TestCase):
         self.module = load("account_reader")
         self.killpg = self.stack.enter_context(patch.object(self.module.af.os, "killpg"))
         self.af = self.module.af
+        self.stack.enter_context(patch.object(self.af, "_local_start_key", return_value="fixture-start"))
         self.calls = []
         self.answers = {
             self.af.CLAUDE_ACCOUNT_ARGV: (0, b'{"loggedIn":true,"email":"user@example.com","subscriptionType":"pro"}'),
@@ -744,6 +749,7 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
 
+@isolated_registry
 class ObserverTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -1512,6 +1518,7 @@ class CollectorAccountTests(CollectorCase):
         self.assertNotIn("private-", json.dumps(hub.events_since(0, 10)) + out.getvalue())
 
 
+@isolated_registry
 class HubAccountTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -1774,6 +1781,7 @@ class HubAccountTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot(100, 3)["hosts"]["alpha"]["accounts"]["codex"]["session"], alpha)
 
 
+@isolated_registry
 class CommandLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()

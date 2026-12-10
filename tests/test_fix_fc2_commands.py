@@ -7,11 +7,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tests.registry_isolation import isolated_registry
 from unittest.mock import patch
 
 from tests.test_account_info import load, trusted_fixture_ancestors
 
 
+@isolated_registry
 class BinaryExecutionTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -19,6 +21,7 @@ class BinaryExecutionTests(unittest.TestCase):
         self.temp = Path(os.path.realpath(self.stack.enter_context(tempfile.TemporaryDirectory())))
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.af = load("accounts_feed")
+        self.stack.enter_context(patch.object(self.af, "_local_start_key", return_value="fixture-start"))
         self.bin = self.temp / "bin"
         self.bin.mkdir(mode=0o700)
         self.native = self.bin / "node"
@@ -55,6 +58,10 @@ class BinaryExecutionTests(unittest.TestCase):
         for runner in self.runners():
             with patch.object(subprocess, "Popen", side_effect=checked):
                 self.assertEqual(runner(self.af.CLAUDE_ACCOUNT_ARGV, 2, self.temp / "work"), (0, b"fixture-ok\n"))
+
+    def test_fixture_execution_does_not_spawn_a_platform_identity_reader(self):
+        with patch.object(self.af.sys, "platform", "darwin"):
+            self.test_f1_scripted_env_is_never_executed()
 
     def test_f2_only_ascii_space_and_tab_separate_words(self):
         for separator in (b"\r", b"\v", b"\f", b"\xc2\xa0", b"\xe2\x80\x83"):

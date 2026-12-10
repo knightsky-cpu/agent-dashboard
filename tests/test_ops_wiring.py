@@ -8,6 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from tests.registry_isolation import isolated_registry
 from unittest import mock
 
 
@@ -24,6 +25,7 @@ BASE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff"}
 
 
+@isolated_registry
 class OpsWiringTests(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()

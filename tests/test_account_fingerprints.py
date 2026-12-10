@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from tests.registry_isolation import isolated_registry
 
 from tests.test_account_info import load, reading
 from tests import test_account_info as ai1
@@ -24,6 +25,7 @@ def reply(ident=CODEX_ID):
                                      limitId=CODEX_ID))))).encode()
 
 
+@isolated_registry
 class FingerprintTests(unittest.TestCase):
     def setUp(self):
         self.af = load("accounts_feed")

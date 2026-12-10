@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from tests.registry_isolation import guard_registry, isolated_registry
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -197,9 +198,11 @@ def load(name):
     spec = importlib.util.spec_from_file_location("synthetic_" + name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    guard_registry(module)
     return module
 
 
+@isolated_registry
 class AddressTests(unittest.TestCase):
     def setUp(self):
         self.assertTrue((ROOT / "skill/scripts/lab_address.py").exists(), "shared address rule is missing")
@@ -438,6 +441,7 @@ class AddressTests(unittest.TestCase):
 
 
 
+@isolated_registry
 class HookImportTests(unittest.TestCase):
     def test_isolated_hooks_import_only_from_the_real_script_directory(self):
         for name in ("lab_hook", "codex_hook", "agy_hook"):

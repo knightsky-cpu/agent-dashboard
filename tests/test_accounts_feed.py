@@ -13,11 +13,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tests.registry_isolation import guard_registry, isolated_registry
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill" / "scripts"))
 import accounts_feed as af
+
+guard_registry(af)
 
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "p4b"
@@ -31,6 +34,7 @@ def usage_stream(report):
     return json.dumps({"type": "assistant", "message": {}, "usage_report": report}).encode()
 
 
+@isolated_registry
 class MaskEmailTests(unittest.TestCase):
     def test_contract_example(self):
         self.assertEqual(af.mask_email("user@example.com"), "u•••@e•••.com")
@@ -48,6 +52,7 @@ class MaskEmailTests(unittest.TestCase):
         self.assertTrue(masked.endswith(".org"))
 
 
+@isolated_registry
 class FixedCommandTests(unittest.TestCase):
     def test_argv_lists_are_exact(self):
         self.assertEqual(af.CLAUDE_ACCOUNT_ARGV, ("claude", "auth", "status", "--json"))
@@ -63,6 +68,7 @@ class FixedCommandTests(unittest.TestCase):
         self.assertEqual(af.OUTPUT_CAP, 1024 * 1024)
 
 
+@isolated_registry
 class ClaudeAccountParserTests(unittest.TestCase):
     def test_full_auth_shape_discards_private_fields_in_parser_and_route(self):
         raw = fixture("claude-auth-full.json")
@@ -110,6 +116,7 @@ class ClaudeAccountParserTests(unittest.TestCase):
                 self.assertEqual(af.parse_claude_account(raw), {"status": "unsupported"})
 
 
+@isolated_registry
 class ClaudeUsageParserTests(unittest.TestCase):
     def test_takes_the_last_report_and_keeps_only_allow_listed_row_fields(self):
         out = af.parse_claude_usage(fixture("claude-usage.jsonl"))
@@ -172,6 +179,7 @@ class ClaudeUsageParserTests(unittest.TestCase):
                 self.assertEqual(af.parse_claude_usage(raw), {"status": "unsupported"})
 
 
+@isolated_registry
 class AgyUsageParserTests(unittest.TestCase):
     def test_converts_remaining_fraction_to_percent_used(self):
         out = af.parse_agy_usage(fixture("agy-usage.json"))
@@ -258,6 +266,7 @@ def provider(data, name):
     return [p for p in data["providers"] if p["provider"] == name][0]
 
 
+@isolated_registry
 class DisabledFeedTests(unittest.TestCase):
     def test_disabled_is_the_default(self):
         feed = af.Feed(FakeRunner(), FakeClock())
@@ -276,6 +285,7 @@ class DisabledFeedTests(unittest.TestCase):
         self.assertEqual(kind, "application/json")
 
 
+@isolated_registry
 class CommandAndCadenceTests(unittest.TestCase):
     def test_every_command_uses_the_same_supplied_working_folder(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -333,6 +343,7 @@ class CommandAndCadenceTests(unittest.TestCase):
         self.assertEqual(len(runner.calls), 3)
 
 
+@isolated_registry
 class ForcedRefreshTests(unittest.TestCase):
     """R8: ?refresh=1 only asks; the feed's own thread runs the commands (step)."""
 
@@ -437,6 +448,7 @@ class FakeWake:
         pass
 
 
+@isolated_registry
 class BackgroundThreadTests(unittest.TestCase):
     """R8: tick and refresh run on the feed's own daemon thread, every TICK_EVERY seconds."""
 
@@ -569,6 +581,7 @@ def fake_handler_class(snippet):
     return src
 
 
+@isolated_registry
 class WiringTests(unittest.TestCase):
     """R4: the documented live.py snippet sends /accounts.json and returns before `body = kind = None`."""
 
@@ -648,6 +661,7 @@ def raw_count(raw, needle):
     return raw.count(needle)
 
 
+@isolated_registry
 class RouteTests(unittest.TestCase):
     def test_other_paths_are_none(self):
         feed, _, _ = make()
@@ -734,6 +748,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(provider(data, "claude")["status"], "unsupported")
 
 
+@isolated_registry
 class ErrorKeepsPreviousReadingTests(unittest.TestCase):
     def check_failure(self, failure, reason):
         feed, runner, _ = make()
@@ -791,6 +806,7 @@ class ErrorKeepsPreviousReadingTests(unittest.TestCase):
         self.assertEqual(claude["account"], {})
 
 
+@isolated_registry
 class SubprocessRunnerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -809,6 +825,9 @@ class SubprocessRunnerTests(unittest.TestCase):
         environment = mock.patch.dict(os.environ, {"HOME": self.temp.name, "PATH": str(self.fake_bin)})
         environment.start()
         self.addCleanup(environment.stop)
+        identity = mock.patch.object(af, "_local_start_key", return_value="fixture-start")
+        identity.start()
+        self.addCleanup(identity.stop)
         self.seen = []
         self.result = subprocess.CompletedProcess([], 0, stdout=b"{}")
 
@@ -835,6 +854,11 @@ class SubprocessRunnerTests(unittest.TestCase):
         selector = mock.patch.object(af.selectors, "DefaultSelector", return_value=ready)
         selector.start()
         self.addCleanup(selector.stop)
+
+    def test_fake_pid_never_uses_the_platform_identity_reader(self):
+        with mock.patch.object(af.sys, "platform", "darwin"), \
+             mock.patch.object(subprocess, "run", side_effect=AssertionError("fake pid reached ps")):
+            self.assertEqual(af.subprocess_runner(af.AGY_USAGE_ARGV, 30, cwd=self.cwd), (0, b"{}"))
 
     def test_no_shell_stdin_devnull_stderr_devnull_timeout(self):
         self.assertEqual(af.subprocess_runner(list(af.AGY_USAGE_ARGV), 30, cwd=self.cwd), (0, b"{}"))
@@ -892,6 +916,7 @@ class SubprocessRunnerTests(unittest.TestCase):
         self.assertEqual(len(self.seen), 3)
 
 
+@isolated_registry
 class LiveAccountsStartupTests(unittest.TestCase):
     def fresh_live(self):
         script = FIX.parents[2] / "skill" / "scripts" / "live.py"
@@ -976,6 +1001,7 @@ DEEP = b"[" * 200000 + b"]" * 200000
 PARSERS = ("parse_claude_account", "parse_claude_usage", "parse_agy_usage")
 
 
+@isolated_registry
 class DeepNestingFailsClosedTests(unittest.TestCase):
     def test_each_parser_returns_unsupported_on_deep_nesting(self):
         self.assertLess(len(DEEP), af.OUTPUT_CAP)
@@ -995,6 +1021,7 @@ class DeepNestingFailsClosedTests(unittest.TestCase):
         self.assertEqual(len(runner.calls) - before, 3)
 
 
+@isolated_registry
 class ParseCrashDoesNotWedgeTests(unittest.TestCase):
     """Defence in depth: even a parse that raises must not leave running=True."""
 
@@ -1035,6 +1062,7 @@ class ParseCrashDoesNotWedgeTests(unittest.TestCase):
         self.assertNotIn("error", agy)
 
 
+@isolated_registry
 class FreeTextCharsetTests(unittest.TestCase):
     """Review finding 2 (hardening): kept free text is a conservative charset."""
 

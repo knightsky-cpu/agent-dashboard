@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from tests.registry_isolation import isolated_registry
 from unittest.mock import patch
 
 from tests.test_account_info import load, trusted_fixture_ancestors
@@ -17,6 +18,7 @@ from tests.test_collector_sampler import fake_probe
 from tests.test_collector_worktrees import data as worktree_data
 
 
+@isolated_registry
 class TrustTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -25,6 +27,7 @@ class TrustTests(unittest.TestCase):
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.ar = load("account_reader")
         self.af = self.ar.af
+        self.stack.enter_context(patch.object(self.af, "_local_start_key", return_value="fixture-start"))
         self.bin = self.temp / "bin"
         self.bin.mkdir(mode=0o700)
         self.stack.enter_context(patch.dict(os.environ, {
@@ -229,6 +232,7 @@ class ProbeTests(CollectorCase):
                                  status if status in ("idle", "task: worker") else "")
 
 
+@isolated_registry
 class ReaderTests(unittest.TestCase):
     def test_f8_reader_closes_shared_base_runner(self):
         ar = load("account_reader")

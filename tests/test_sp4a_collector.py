@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from tests.registry_isolation import isolated_registry
 from unittest.mock import Mock, patch
 
 from tests.test_account_info import load
@@ -13,6 +14,7 @@ from tests.test_collector_sampler import fake_probe
 from tests.test_collector_spool import CollectorCase
 
 
+@isolated_registry
 class RememberedCheckTests(unittest.TestCase):
     def setUp(self):
         self.af = load("accounts_feed")

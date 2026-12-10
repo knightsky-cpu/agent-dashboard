@@ -8,6 +8,7 @@ import textwrap
 import sys
 import tempfile
 import unittest
+from tests.registry_isolation import isolated_registry
 from unittest import mock
 from html.parser import HTMLParser
 from pathlib import Path
@@ -499,6 +500,7 @@ class WiringDocTests(unittest.TestCase):
             self.assertIn(needle, doc)
 
 
+@isolated_registry
 class DevServerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

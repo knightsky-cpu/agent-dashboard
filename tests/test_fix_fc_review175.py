@@ -9,12 +9,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tests.registry_isolation import isolated_registry
 from unittest.mock import patch
 
 from tests.test_account_info import load, trusted_fixture_ancestors
 from tests.test_collector_spool import CollectorCase
 
 
+@isolated_registry
 class TrustReviewTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -23,6 +25,7 @@ class TrustReviewTests(unittest.TestCase):
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.ar = load("account_reader")
         self.af = self.ar.af
+        self.stack.enter_context(patch.object(self.af, "_local_start_key", return_value="fixture-start"))
         self.bin = self.temp / "bin"
         self.bin.mkdir(mode=0o700)
         self.stack.enter_context(patch.dict(os.environ, {

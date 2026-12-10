@@ -11,12 +11,14 @@ import sys
 from types import SimpleNamespace
 import tempfile
 import unittest
+from tests.registry_isolation import isolated_registry
 from unittest.mock import patch
 
 from tests.test_account_info import load, ROOT, trusted_fixture_ancestors
 from tests.test_collector_syntax import violations
 
 
+@isolated_registry
 class SessionMeterTests(unittest.TestCase):
     def setUp(self):
         self.af = load("accounts_feed")
@@ -70,6 +72,7 @@ class SessionMeterTests(unittest.TestCase):
                         self.af.account_command_meters("claude", parsed["meters"])
 
 
+@isolated_registry
 class ResolutionTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -88,9 +91,11 @@ class ResolutionTests(unittest.TestCase):
                     break
                 parent.chmod(0o755)
         self.stack.enter_context(patch.dict(os.environ, {
-            "HOME": str(self.home), "PATH": str(self.path)}, clear=True))
+            "HOME": str(self.home), "PATH": str(self.path),
+            "LAB_COLLECTOR_HOME": str(self.temp / "collector")}, clear=True))
         self.module = load("account_reader")
         self.af = self.module.af
+        self.stack.enter_context(patch.object(self.af, "_local_start_key", return_value="fixture-start"))
         self.stack.enter_context(patch.object(grp, "getgrall", return_value=[]))
         self.stack.enter_context(patch.object(pwd, "getpwuid",
             return_value=SimpleNamespace(pw_dir=str(self.home), pw_name="laneuser", pw_uid=12345, pw_gid=12345)))
@@ -122,6 +127,7 @@ class ResolutionTests(unittest.TestCase):
         for parent in ({"PATH": str(self.path), "KEEP_ME": "invented", "LAB_ROLE": "parent"},
                        {"PATH": str(self.path), "KEEP_ME": "invented", "LAB_ROLE": "parent",
                         "USER": "wrong", "LOGNAME": "also-wrong"}):
+            parent = dict(parent, LAB_COLLECTOR_HOME=str(self.temp / "collector"))
             for name, runner in (("feed", self.af.subprocess_runner),
                                  ("reader", self.module.CommandRunner())):
                 with self.subTest(parent=parent, runner=name), \
@@ -142,6 +148,7 @@ class ResolutionTests(unittest.TestCase):
         for error in (KeyError("synthetic"), OSError("synthetic"), ValueError("synthetic")):
             for parent in ({"PATH": str(self.path), "KEEP_ME": "invented"},
                            {"PATH": str(self.path), "USER": "existing", "LOGNAME": "existing-log"}):
+                parent = dict(parent, LAB_COLLECTOR_HOME=str(self.temp / "collector"))
                 for name, runner in (("feed", self.af.subprocess_runner),
                                      ("reader", self.module.CommandRunner())):
                     with self.subTest(error=type(error).__name__, runner=name, parent=parent), \

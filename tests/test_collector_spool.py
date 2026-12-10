@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from tests.registry_isolation import guard_registry, isolated_registry
 from unittest.mock import patch
 
 
@@ -24,6 +25,7 @@ def tearDownModule():
     GUARDS.close()
 
 
+@isolated_registry
 class CollectorCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -37,6 +39,7 @@ class CollectorCase(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("collector_c1", str(path))
         self.collector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.collector)
+        guard_registry(self.collector)
 
     def config(self, **options):
         self.home.mkdir(exist_ok=True)

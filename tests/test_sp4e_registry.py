@@ -8,11 +8,13 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from tests.registry_isolation import isolated_registry
 from unittest.mock import Mock, patch
 
 from tests.test_account_info import load
 
 
+@isolated_registry
 class RegistryTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()

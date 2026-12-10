@@ -12,6 +12,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from tests.registry_isolation import isolated_registry
 from unittest.mock import Mock, patch
 
 from tests.test_account_info import load, trusted_fixture_ancestors
@@ -34,12 +35,14 @@ def reply(primary=None, secondary=None):
         rateLimits=dict(planType="private-marker", primary=primary, secondary=secondary)))).encode()
 
 
+@isolated_registry
 class CodexExchangeTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         self.ar = load("account_reader")
+        self.stack.enter_context(patch.object(self.ar.af, "_local_start_key", return_value="fixture-start"))
         self.stack.enter_context(trusted_fixture_ancestors(self.temp))
         self.stack.enter_context(patch.object(self.ar.af, "command_environment", return_value={"PATH": str(self.temp)}))
         self.stack.enter_context(patch.dict(os.environ, {"PATH": str(self.temp)}))
@@ -313,6 +316,7 @@ class CodexExchangeTests(unittest.TestCase):
         self.assertEqual(self.children, [])
 
 
+@isolated_registry
 class CodexReaderTests(unittest.TestCase):
     def setUp(self):
         self.ar = load("account_reader")
@@ -396,6 +400,7 @@ class CodexReaderTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 12)
 
 
+@isolated_registry
 class CodexParseTests(unittest.TestCase):
     def test_strict_windows_percentages_resets_and_private_fields(self):
         ar = load("account_reader")
@@ -608,6 +613,7 @@ class RefreshCollectorTests(CollectorCase):
         self.assertEqual(store.events_since(0,10)[0]["data"],data)
 
 
+@isolated_registry
 class RefreshHubTests(unittest.TestCase):
     def test_puller_adds_refresh_once_per_machine_even_after_failure(self):
         import hub_pull
