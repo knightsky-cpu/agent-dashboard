@@ -245,10 +245,11 @@ const streaming = async (extra) => {
 };
 const es = h => h.sources[h.sources.length - 1];
 
-test('F15 SSE_KINDS includes all P1, P2, vitals and context kinds exactly once', () => {
+test('AC1 SSE_KINDS includes all P1, P2, vitals, context and accounts kinds exactly once', () => {
   assert.equal(P1_KINDS.length, 15);
-  assert.equal(SSE_KINDS.length, 27);
-  assert.equal(new Set(SSE_KINDS).size, 27);
+  assert.equal(SSE_KINDS.length, 28);
+  assert.equal(new Set(SSE_KINDS).size, 28);
+  assert.ok(SSE_KINDS.includes('accounts.reading'));
   assert.ok(SSE_KINDS.includes('context.reading'));
   assert.ok(SSE_KINDS.includes('handoff'));
   assert.ok(SSE_KINDS.includes('host.vitals'));
@@ -775,6 +776,32 @@ test('LP1 integration coverage: accounts feed backfills passive Codex usage into
   assert.equal(state.pulses.length, 0);
   assert.equal(h.sources.length, 0);
   h.feed.stop();
+});
+
+test('AC1 integration coverage: named accounts SSE updates collector cards and an older snapshot cannot undo it', async () => {
+  const { initial, reduce } = await import('../../skill/assets/ops/js/store.js');
+  const { cards, chip } = await import('../../skill/assets/ops/js/accounts-model.js');
+  const reading = percent => ({ provider: 'claude', source: 'command', account: {
+    state: 'signed_in', email_masked: 'x•••@y•••.example', plan: 'pro' },
+    meters: [{ group: 'weekly', label: 'all', window: '7d', used_percent: percent }],
+    read_at: NOW / 1000 + (percent === 83 ? 1 : 0), attempt_at: NOW / 1000 + 1, error: 'identity_unverified' });
+  let state = { ...initial(), machines: [{ id: 'alpha', name: 'Alpha' }] };
+  const h = harness(p1({ '/snapshot': (u, hub) => res(200, { ...SNAP, last_id: Math.max(1500, hub.max),
+    hosts: { 'wire-a': { machine_id: 'alpha', accounts: { claude: { command: reading(22) } } } } }) }),
+  { onAction: a => { state = reduce(state, a, {}); } });
+  h.feed.start(); await flush();
+  // The live fixture carries no inventory: restore the page's synthetic machine list.
+  state = { ...state, machines: [{ id: 'alpha', name: 'Alpha' }] };
+  try {
+    assert.equal(chip(cards(null, state, NOW)), 'Claude 22% wk');
+    h.sources.at(-1).emit('accounts.reading', 1501, JSON.stringify({ kind: 'accounts.reading',
+      host_id: 'wire-a', ts: NOW / 1000, data: reading(83) }));
+    assert.equal(chip(cards(null, state, NOW)), 'Claude 83% wk');
+    await h.advance(5000);
+    state = { ...state, machines: [{ id: 'alpha', name: 'Alpha' }] };
+    assert.equal(chip(cards(null, state, NOW)), 'Claude 83% wk');
+    assert.equal(h.feed.stats().consumerErrors, 0);
+  } finally { h.feed.stop(); }
 });
 
 test('P2 SSE receives every real hook event name for all harnesses, then history backfills the same envelopes', async () => {

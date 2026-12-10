@@ -29,6 +29,7 @@ export const initial = () => ({
   pulses: [],
   breaks: [],
   sessions: {},
+  claudeAccounts: {}, // machine id -> newest validated reading per source
   edges: [],
   awaiting: [],
   hookAgents: {},
@@ -88,6 +89,7 @@ function excludePresence(state, phones) {
     hostMap: map(state.hostMap, (k, v) => !ids.has(v) && !ids.has(k)),
     unknown: map(state.unknown, k => !ids.has(k) && !wires.has(k)),
     vitals: map(state.vitals, k => !ids.has(k) && !wires.has(k)),
+    claudeAccounts: map(state.claudeAccounts, k => !ids.has(k)),
     log, pulses: state.pulses.filter(e => !belongs(e)), breaks: state.breaks.filter(e => !belongs(e)),
     sessions: map(state.sessions, (k, v) => !belongs(v)),
     ...replayHooks(log, state.lastId),
@@ -131,6 +133,48 @@ function tailnetSeries(before, reading) {
 }
 // The machine a P1 host_id belongs to: only through the snapshot's machine_id, never by name.
 const machineOf = (state, hostId) => { const m = own(state.hostMap, hostId); return idOk(m) ? m : null; };
+
+// AI1 accounts_feed.clean_account_reading vocabulary. Rebuild at the page boundary;
+// no free text or additional vendor fields enter the account model.
+const ACCOUNT_PLANS = new Set(['free', 'pro', 'max', 'team', 'enterprise', 'ultra', 'plus', 'business', 'education', 'api']);
+const ACCOUNT_ERRORS = new Set(['timeout', 'missing', 'exit', 'runner', 'too_large', 'unsupported', 'identity_unverified']);
+const METER_GROUPS = new Set(['weekly', 'session', 'claude', 'codex', 'Gemini Models', 'Claude and GPT models']);
+const METER_LABELS = new Set(['all', 'primary', 'secondary', 'Gemini', 'Claude and GPT', 'Sonnet', 'Opus', 'Haiku',
+  'Model-A', 'Model-B', 'Claude Sonnet', 'Claude Opus', 'Claude Haiku', 'Fable', 'Claude Fable', 'Gemini Pro', 'Gemini Flash']);
+const accountNumber = (v, high = 1e11) => fin(v) !== null && v >= 0 && v <= high;
+function cleanClaudeReading(d) {
+  if (!isObj(d) || d.provider !== 'claude' || !['command', 'statusline'].includes(d.source)
+    || !isObj(d.account) || !['signed_in', 'signed_out', 'unknown'].includes(d.account.state)
+    || !accountNumber(d.attempt_at) || !(d.read_at === null || (accountNumber(d.read_at) && d.read_at <= d.attempt_at))
+    || !Array.isArray(d.meters) || d.meters.length > 64 || (d.account.state === 'signed_out' && d.meters.length)
+    || ('error' in d && !ACCOUNT_ERRORS.has(d.error))) return null;
+  const account = { state: d.account.state }, meters = [];
+  if (account.state === 'signed_in') {
+    const mask = d.account.email_masked;
+    if (typeof mask === 'string' && (mask === 'hidden' || /^[A-Za-z0-9]•••@[A-Za-z0-9]•••\.[A-Za-z]{2,12}$/.test(mask))) account.email_masked = mask;
+    if (ACCOUNT_PLANS.has(d.account.plan)) account.plan = d.account.plan;
+  }
+  for (const r of d.meters) {
+    if (!isObj(r) || !METER_GROUPS.has(r.group) || !METER_LABELS.has(r.label)
+      || !(['5h', '7d', 'quota'].includes(r.window) || (Number.isInteger(r.window) && r.window >= 1 && r.window <= 525600))) return null;
+    const row = { group: r.group, label: r.label, window: r.window };
+    for (const [key, high] of [['used_percent', 100], ['resets_at', 1e11]]) {
+      if (key in r) { if (!accountNumber(r[key], high)) return null; row[key] = r[key]; }
+    }
+    meters.push(row);
+  }
+  return { provider: 'claude', source: d.source, account, meters, read_at: d.read_at, attempt_at: d.attempt_at,
+    ...('error' in d ? { error: d.error } : {}) };
+}
+function keepClaudeReading(accounts, machine, data, source = data?.source) {
+  if (machine === null) return accounts;
+  const r = cleanClaudeReading(data);
+  if (!r || r.source !== source) return accounts;
+  const sources = own(accounts, machine) || {}, prev = own(sources, source);
+  if (prev && ((prev.read_at ?? -Infinity) > (r.read_at ?? -Infinity)
+    || (prev.read_at === r.read_at && prev.attempt_at >= r.attempt_at))) return accounts;
+  return { ...accounts, [machine]: { ...sources, [source]: r } };
+}
 
 // Point every host-tagged entry at the machine its hostId maps to now.
 function rehome(state) {
@@ -179,6 +223,15 @@ function onSnapshot(state, { body, seen }) {
   const same = Object.keys(hostMap).length === Object.keys(base.hostMap).length
     && Object.entries(hostMap).every(([k, v]) => own(base.hostMap, k) === v);
   const next = { ...base, hostMap, hosts, unknown, vitals, storeId: storeId ?? base.storeId, errors };
+  let accounts = Object.fromEntries(Object.entries(base.claudeAccounts).filter(([id]) => Object.values(hostMap).includes(id)));
+  for (const [id, h] of Object.entries(body.hosts)) {
+    if (!isObj(h)) continue;
+    const machine = machineOf(next, id);
+    const readings = own(own(h.accounts, 'claude'), 'command');
+    accounts = keepClaudeReading(accounts, machine, readings, 'command');
+    accounts = keepClaudeReading(accounts, machine, own(own(h.accounts, 'claude'), 'statusline'), 'statusline');
+  }
+  next.claudeAccounts = accounts;
   return same ? next : rehome(next);
 }
 
@@ -451,6 +504,9 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   const host = machineOf(state, hostId);
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
+  if (kind === 'accounts.reading') return { ...next,
+    claudeAccounts: keepClaudeReading(state.claudeAccounts, host, d),
+    ...(Object.keys(state.hookAgents || {}).length ? replayHooks(state.log, id) : {}) };
   if (kind === 'host.vitals') next.vitals = { ...state.vitals,
     [hostId]: vitalsSeries(own(state.vitals, hostId) || [], [{ ...env, id, kind }]) };
   if (kind === 'host.sample') {

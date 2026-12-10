@@ -139,7 +139,6 @@ export function codexLimits(state) {
 }
 
 const NAMES = Object.freeze({ claude: 'Claude', codex: 'Codex', agy: 'agy' });
-const ORDER = ['claude', 'codex', 'agy'];
 const NOTES = Object.freeze({
   ok: '',
   unsupported: 'Reading format not recognised',
@@ -267,30 +266,86 @@ function codexCard(state, now) {
   return card;
 }
 
-/**
- * One card per provider, ordered Claude, Codex, agy. Claude and agy come from the /accounts.json body
- * (only when `enabled` is true; first entry per provider wins); Codex always comes from the store.
- */
+// Command identity is never borrowed by the status-line fallback.
+function machineReadings(state) {
+  const st = isObj(state) ? state : {};
+  return (Array.isArray(st.machines) ? st.machines : []).flatMap((m, order) => {
+    if (!isObj(m)) return [];
+    const sources = isObj(st.claudeAccounts) && Object.prototype.hasOwnProperty.call(st.claudeAccounts, m.id)
+      ? st.claudeAccounts[m.id] : null;
+    if (!isObj(sources)) return [];
+    const command = sources.command, statusline = sources.statusline;
+    const r = command?.meters?.length ? command : statusline?.meters?.length ? statusline : command || statusline;
+    if (!isObj(r)) return [];
+    return [{ r, order, name: str(m.name) || m.id,
+      account: r.source === 'statusline' ? { state: 'unknown' } : r.account }];
+  });
+}
+const failedReading = r => !!r.error && r.error !== 'identity_unverified';
+const weeklyUse = c => Math.max(-1, ...c.meters.filter(m => m.window === 'wk' && num(m.percent) !== null).map(m => m.percent));
+function claudeCards(state, now) {
+  const groups = new Map();
+  for (const x of machineReadings(state)) {
+    const { r, account: a, name, order } = x;
+    if (a.state === 'signed_out') continue;
+    const identified = a.state === 'signed_in' && a.email_masked && a.email_masked !== 'hidden';
+    if (!identified && !r.meters.length && !failedReading(r)) continue;
+    const key = identified ? JSON.stringify([a.email_masked, a.plan]) : order;
+    const group = groups.get(key);
+    if (group) {
+      group.machines.push(name);
+      if ((r.read_at ?? -Infinity) > (group.r.read_at ?? -Infinity)
+        || (r.read_at === group.r.read_at && r.attempt_at > group.r.attempt_at)) group.r = r;
+    } else groups.set(key, { r, order, machines: [name], identified, account: a });
+  }
+  return [...groups.values()].map(g => {
+    const r = g.r, asOf = r.read_at === null ? null : r.read_at * 1000;
+    const asOfText = asOf === null ? '' : `as of ${ago(asOf, now)}`;
+    const failed = failedReading(r);
+    return { provider: 'claude', name: 'Claude', machines: g.machines, order: g.order,
+      account: { email: g.identified ? g.account.email_masked : null,
+        plan: g.identified ? g.account.plan ?? null : null, org: null },
+      identityText: g.identified ? '' : 'account not identified',
+      meters: r.meters.map(m => meter({ label: [m.window === '5h' ? 'Five hour' : m.window === '7d' ? 'Weekly' : 'Usage',
+        m.label === 'all' ? '' : m.label].filter(Boolean).join(' · '), percent: m.used_percent, resetsAt: m.resets_at,
+        window: m.window === '7d' ? 'wk' : m.window === '5h' ? '5h' : null }, now)),
+      status: failed ? 'error' : 'ok', asOf, asOfText,
+      stale: asOf !== null && now - asOf > 15 * 60 * 1000,
+      note: failed ? (r.meters.length ? ['Last reading failed', asOfText].filter(Boolean).join(' · ') : 'Reading failed') : '',
+    };
+  }).sort((a, b) => weeklyUse(b) - weeklyUse(a) || a.order - b.order);
+}
+
+/** Quiet signed-out summary, shared by every mounted account panel. */
+export function signedOutText(state) {
+  const names = machineReadings(state).filter(x => x.account.state === 'signed_out')
+    .map(x => x.name + (failedReading(x.r) ? ' (Reading failed)' : ''));
+  return names.length ? 'Not signed in: ' + names.join(' · ') : '';
+}
+
+/** Claude cards come only from collectors; agy remains on /accounts.json, Codex on passive sessions. */
 export function cards(serverBody, state, now) {
   const found = {};
   if (isObj(serverBody) && serverBody.enabled === true && Array.isArray(serverBody.providers)) {
     for (const p of serverBody.providers) {
-      if (!isObj(p) || (p.provider !== 'claude' && p.provider !== 'agy')) continue;
+      if (!isObj(p) || p.provider !== 'agy') continue;
       if (!found[p.provider]) found[p.provider] = serverCard(p, now);
     }
   }
   found.codex = codexCard(state, now);
-  return ORDER.filter((k) => found[k]).map((k) => found[k]);
+  return [...claudeCards(state, now), found.codex, ...(found.agy ? [found.agy] : [])];
 }
 
 /** Header chip text, e.g. "Claude 42% wk"; "Accounts" when no card has a reading. */
 export function chip(cs) {
   if (!Array.isArray(cs)) return 'Accounts';
-  for (const c of cs) {
+  const claude = cs.filter(c => isObj(c) && c.provider === 'claude' && Array.isArray(c.meters))
+    .sort((a, b) => weeklyUse(b) - weeklyUse(a));
+  for (const c of [...claude, ...cs.filter(c => !claude.includes(c))]) {
     if (!isObj(c) || !Array.isArray(c.meters)) continue;
     const ms = c.meters.filter((m) => isObj(m) && m.percent !== null && num(m.percent) !== null);
-    const m = ms.find((x) => x.window === 'wk' && x.active)
-      || ms.find((x) => x.window === 'wk')
+    const m = (c.provider === 'claude' ? ms.filter(x => x.window === 'wk').sort((a, b) => b.percent - a.percent)[0] : null)
+      || ms.find((x) => x.window === 'wk' && x.active) || ms.find((x) => x.window === 'wk')
       || ms[0];
     if (m) return [c.name, m.text, m.window].filter(Boolean).join(' ');
   }

@@ -138,13 +138,13 @@ test('panel: a no-plan-limits card shows the message in place of meters', async 
 
 test('panel: the real model renders a scoped label as escaped text', async () => {
   const el = fakeEl();
-  const body = { enabled: true, providers: [{ provider: 'claude', status: 'ok', plan_limits: true,
-    meters: [{ kind: 'weekly_scoped', label: '<Model-B>', group: 'weekly', percent: 8 }] }] };
+  const body = { enabled: true, providers: [{ provider: 'agy', status: 'ok',
+    meters: [{ kind: 'weekly', group: '<Model-B>', percent: 8 }] }] };
   const h = makeCtx({ replies: { '/accounts.json': body } });
   delete h.ctx.model;
   const panel = mountAccountsPanel(el, h.ctx);
   await flush();
-  assert.match(el.innerHTML, /weekly_scoped · &lt;Model-B&gt;/);
+  assert.match(el.innerHTML, /&lt;Model-B&gt; · Weekly/);
   assert.doesNotMatch(el.innerHTML, /<Model-B>/);
   panel.destroy();
 });
@@ -584,7 +584,7 @@ test('with the real model and fixtures: chip and panel', { skip: !(await modelRe
   };
   const ce = fakeEl(); const ch = mk();
   const c = mountAccountsChip(ce, ch.ctx); await flush();
-  assert.match(ce.innerHTML, />Claude 42% wk</);
+  assert.match(ce.innerHTML, />Codex 96% wk</);
   c.destroy();
   const pe = fakeEl(); const ph = mk();
   const p = mountAccountsPanel(pe, ph.ctx); await flush();

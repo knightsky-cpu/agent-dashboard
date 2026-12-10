@@ -50,14 +50,14 @@ function meterHtml(m, label) {
   const c = n === null ? '' : (hex(m.colour) || hex(m.color));
   const off = m.active === false;
   const cls = 'acc-m' + (t ? ' tone-' + t : '') + (off ? ' acc-m-off' : '') + (n === null ? ' acc-m-none' : '');
-  const colour = c ? ` data-c="${c}"` : ''; // applied through the CSSOM (paintStyles): CSP has no unsafe-inline
+  const colour = c ? ` data-c="${c}" data-anim="style"` : ''; // CSSOM writes survive patchHTML
   const approx = m.approx === true || m.estimate === true;
   const val = str(m.text) || (pct === null ? '—' : (approx ? '≈ ' : '') + Math.round(pct) + '%');
   const side = [str(m.resets) || str(m.resetsText), off ? 'inactive' : ''].filter(Boolean).join(' · ');
   return `<div class="${cls}"${colour}><div class="acc-m-top"><span class="acc-m-l">${esc(label)}</span>`
     + `<span class="acc-m-v">${esc(val)}</span></div>`
     + (n === null ? '' : `<div class="acc-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${n}"`
-      + ` aria-valuetext="${esc(val + ' used')}" aria-label="${esc(label)}"><i data-w="${n}"></i></div>`)
+      + ` aria-valuetext="${esc(val + ' used')}" aria-label="${esc(label)}"><i data-w="${n}" data-anim="style"></i></div>`)
     + (side ? `<div class="acc-m-r">${esc(side)}</div>` : '') + '</div>';
 }
 
@@ -94,10 +94,12 @@ function cardHtml(c) {
     + `<header class="acc-card-h"><h3>${esc(title)}</h3>`
     + (QUIET.has(status) ? '' : `<span class="acc-st">${esc(status)}</span>`) + '</header>'
     + (sub.length ? `<p class="acc-sub">${sub.map(esc).join(' · ')}</p>` : '')
+    + (c.identityText ? `<p class="acc-sub">${esc(c.identityText)}</p>` : '')
+    + (Array.isArray(c.machines) && c.machines.length ? `<p class="acc-machines acc-sub">${c.machines.map(esc).join(' · ')}</p>` : '')
     + (meters.length ? '<div class="acc-meters">'
       + meters.map((m) => meterHtml(m, str(m.label) || str(m.kind) || 'Usage')).join('') + '</div>' : '')
-    + (note ? `<p class="acc-note">${esc(note)}</p>` : '')
-    + (asOf ? `<p class="acc-asof">${esc(asOf)}</p>` : '')
+    + (note ? `<p class="acc-note${c.stale && note.startsWith('Last reading failed') ? ' acc-stale' : ''}">${esc(note)}</p>` : '')
+    + (asOf && !note.startsWith('Last reading failed') ? `<p class="acc-asof${c.stale ? ' acc-stale' : ''}">${esc(asOf)}</p>` : '')
     + '</article>';
 }
 
@@ -237,13 +239,18 @@ export function mountAccountsPanel(el, ctx) {
     else if (s.failed) msg = FAIL_TEXT;
     const ctxs = safe(() => (typeof model.contexts === 'function' ? model.contexts(v.state) : []), []);
     const list = Array.isArray(ctxs) ? ctxs : [];
+    const signedOut = str(safe(() => model.signedOutText?.(v.state), ''));
+    const claudeCards = v.cards.filter(c => c.provider === 'claude');
+    const otherCards = v.cards.filter(c => c.provider !== 'claude');
     return '<section class="acc-panel" aria-label="Accounts and usage">'
       + '<header class="acc-head"><h2 class="acc-ttl">Accounts &amp; usage</h2>'
       + `<button type="button" class="acc-refresh" data-act="refresh"${cooling ? ' disabled aria-disabled="true"' : ''}>`
       + (cooling ? 'Refreshed' : 'Refresh') + '</button></header>'
       + (msg ? `<p class="acc-msg" role="status">${esc(msg)}</p>` : '')
       + '<div class="acc-cards">'
-      + (v.cards.length ? v.cards.map(cardHtml).join('') : (s.loaded ? `<p class="acc-empty">${esc(EMPTY_TEXT)}</p>` : '<p class="acc-empty">Loading…</p>'))
+      + (v.cards.length || signedOut ? claudeCards.map(cardHtml).join('')
+        + (signedOut ? `<p class="acc-signedout acc-note">${esc(signedOut)}</p>` : '')
+        + otherCards.map(cardHtml).join('') : (s.loaded ? `<p class="acc-empty">${esc(EMPTY_TEXT)}</p>` : '<p class="acc-empty">Loading…</p>'))
       + '</div>'
       + (list.length ? '<section class="acc-ctxs" aria-label="Context per session"><h3>Context per session</h3><ul>'
         + list.map(x => contextHtml(x, v.state)).join('') + '</ul></section>' : '')

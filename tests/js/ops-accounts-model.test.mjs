@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  level, resetsIn, codexLimits, cards, chip, contexts, COLOURS,
+  level, resetsIn, codexLimits, cards, chip, contexts, COLOURS, safeEmail,
 } from '../../skill/assets/ops/js/accounts-model.js';
 
 const fx = (name) => JSON.parse(readFileSync(new URL(`../fixtures/p4b/${name}`, import.meta.url), 'utf8'));
@@ -243,43 +243,23 @@ test('cards: ago text in minutes, hours and days', () => {
 
 // ---- slice 2: cards ----
 
-test('cards: enabled body gives Claude, Codex, agy in that order', () => {
+test('AC1 cards: hub body gives Codex and agy; Claude requires collector readings', () => {
   const cs = cards(fx('server-enabled.json'), fx('state-sessions.json'), NOW);
-  assert.deepEqual(cs.map((c) => c.provider), ['claude', 'codex', 'agy']);
-  assert.deepEqual(cs.map((c) => c.name), ['Claude', 'Codex', 'agy']);
+  assert.deepEqual(cs.map((c) => c.provider), ['codex', 'agy']);
+  assert.deepEqual(cs.map((c) => c.name), ['Codex', 'agy']);
 });
 
-test('cards: Claude rows verbatim, Claude severity wins, inactive kept and marked', () => {
-  const c = byProvider(cards(fx('server-enabled.json'), {}, NOW)).claude;
-  assert.equal(c.status, 'ok');
-  assert.deepEqual(c.account, { email: 'u•••@e•••.com', plan: 'plan-a', org: true });
-  assert.deepEqual(c.meters.map((m) => m.label), ['session', 'weekly_all', 'weekly_scoped · Model-B']);
-  assert.equal(c.planLimits, true);
-  const [five, wk, scoped] = c.meters;
-  assert.equal(five.text, '18%');
-  assert.equal(five.resets, 'resets in 2 h 14 min');
-  assert.equal(five.window, '5h');
-  assert.equal(wk.window, 'wk');
-  assert.equal(wk.level, 'ok');
-  assert.equal(wk.colour, COLOURS.ok);
-  assert.equal(scoped.level, 'amber'); // severity "warning" at 61 %
-  assert.equal(scoped.colour, COLOURS.amber);
-  assert.equal(scoped.active, false);
-  assert.equal(wk.active, true);
-  assert.equal(c.asOf, 1796558100500);
-  assert.equal(c.asOfText, 'as of 4 min ago');
+test('AC1 cards: old hub Claude meters and identity are ignored', () => {
+  assert.equal(byProvider(cards(fx('server-enabled.json'), {}, NOW)).claude, undefined);
 });
 
-test('cards: no plan limits is an explicit empty reading, including the chip', () => {
+test('AC1 cards: hub Claude plan_limits and errors cannot supply cards or chip', () => {
   const body = fx('server-enabled.json');
   body.providers = [{ ...body.providers[0], plan_limits: false }];
-  const c = byProvider(cards(body, {}, NOW)).claude;
-  assert.equal(c.planLimits, false);
-  assert.deepEqual(c.meters, []);
-  assert.equal(c.note, 'No plan limits reported');
-  assert.equal(chip([c]), 'Accounts');
+  assert.equal(byProvider(cards(body, {}, NOW)).claude, undefined);
+  assert.equal(chip(cards(body, {}, NOW)), 'Accounts');
   body.providers[0].status = 'error';
-  assert.equal(byProvider(cards(body, {}, NOW)).claude.note, 'Reading failed');
+  assert.equal(byProvider(cards(body, {}, NOW)).claude, undefined);
 });
 
 test('cards: agy meters use thresholds and group labels', () => {
@@ -317,14 +297,9 @@ test('cards: no Codex reading gives an empty Codex card', () => {
 
 test('cards: odd server body fails closed', () => {
   const cs = cards(fx('server-odd.json'), {}, NOW);
-  assert.deepEqual(cs.map((c) => c.provider), ['claude', 'codex', 'agy']);
+  assert.deepEqual(cs.map((c) => c.provider), ['codex', 'agy']);
   const { claude, agy } = byProvider(cs);
-  assert.equal(claude.status, 'unsupported');
-  assert.equal(claude.note, 'Reading format not recognised');
-  assert.deepEqual(claude.meters, []);
-  assert.equal(claude.asOf, null);
-  assert.equal(claude.asOfText, '');
-  assert.equal(claude.account.email, 'hidden'); // an unmasked address is never passed on
+  assert.equal(claude, undefined);
   assert.equal(agy.status, 'pending'); // first agy entry wins
   assert.equal(agy.note, 'Waiting for the first reading');
 });
@@ -333,7 +308,7 @@ test('cards: error and unknown status notes', () => {
   const body = { enabled: true, providers: [
     { provider: 'claude', status: 'error' }, { provider: 'agy', status: 'weird' }] };
   const { claude, agy } = byProvider(cards(body, {}, NOW));
-  assert.equal(claude.note, 'Reading failed');
+  assert.equal(claude, undefined);
   assert.equal(agy.status, 'unsupported');
   assert.equal(agy.note, 'Reading format not recognised');
 });
@@ -367,8 +342,7 @@ test('cards: Codex state-odd has no weekly reading', () => {
 });
 
 test('cards: masked email shapes pass, anything else becomes hidden', () => {
-  const mk = (email) => byProvider(cards({ enabled: true, providers: [
-    { provider: 'claude', status: 'ok', account: { email } }] }, {}, NOW)).claude.account.email;
+  const mk = safeEmail;
   assert.equal(mk('u•••@e•••.com'), 'u•••@e•••.com');
   assert.equal(mk('hidden'), 'hidden');
   assert.equal(mk('user@example.com'), 'hidden');
@@ -377,8 +351,8 @@ test('cards: masked email shapes pass, anything else becomes hidden', () => {
 });
 
 // ---- slice 2: chip ----
-test('chip: Claude active weekly meter first', () => {
-  assert.equal(chip(cards(fx('server-enabled.json'), fx('state-sessions.json'), NOW)), 'Claude 42% wk');
+test('AC1 chip: hub Claude meter cannot override passive Codex', () => {
+  assert.equal(chip(cards(fx('server-enabled.json'), fx('state-sessions.json'), NOW)), 'Codex 96% wk');
 });
 
 test('chip: falls back to Codex, then agy, then Accounts', () => {
@@ -391,14 +365,11 @@ test('chip: falls back to Codex, then agy, then Accounts', () => {
 });
 
 test('chip: no weekly meter uses the first meter with a percent and its window', () => {
-  const body = { enabled: true, providers: [{ provider: 'claude', status: 'ok', meters: [
-    { kind: 'session', group: 'five_hour', percent: NaN },
-    { kind: 'session', group: 'five_hour', percent: 7.6 },
-    { kind: 'other', percent: 3 }] }] };
-  assert.equal(chip(cards(body, {}, NOW)), 'Claude 8% 5h');
-  const body2 = { enabled: true, providers: [{ provider: 'claude', status: 'ok', meters: [
-    { kind: 'other', percent: 3 }] }] };
-  assert.equal(chip(cards(body2, {}, NOW)), 'Claude 3%');
+  const cs = [{ provider: 'claude', name: 'Claude', meters: [
+    { percent: null, text: '—', window: '5h' },
+    { percent: 7.6, text: '8%', window: '5h' }, { percent: 3, text: '3%' }] }];
+  assert.equal(chip(cs), 'Claude 8% 5h');
+  assert.equal(chip([{ ...cs[0], meters: [cs[0].meters[2]] }]), 'Claude 3%');
 });
 
 // ---- slice 2 / align-accounts: contexts ----
@@ -445,8 +416,7 @@ test('contexts: rejects NaN, negative and zero', () => {
 
 // ---- fix-accounts: only the exact server mask passes ----
 test('safeEmail: only the exact server mask or "hidden" passes; everything else renders hidden', () => {
-  const mk = (email) => byProvider(cards({ enabled: true, providers: [
-    { provider: 'claude', status: 'ok', account: { email } }] }, {}, NOW)).claude.account.email;
+  const mk = safeEmail;
   for (const ok of ['u•••@e•••.com', 'A•••@9•••.io', 'z•••@q•••.' + 'a'.repeat(24), 'hidden']) {
     assert.equal(mk(ok), ok, ok);
   }
@@ -467,12 +437,12 @@ test('level: no usable percent gives none even with a severity word', () => {
   }
 });
 
-test('cards: a Claude meter with null/NaN percent and a severity is grey (none)', () => {
-  const body = { enabled: true, providers: [{ provider: 'claude', status: 'ok', meters: [
-    { kind: 'weekly_all', percent: null, severity: 'critical' },
-    { kind: 'session', percent: NaN, severity: 'warning' },
-    { kind: 'weekly_scoped', severity: 'exceeded' }] }] };
-  const c = byProvider(cards(body, {}, NOW)).claude;
+test('AC1 cards: collector meters without a percent remain grey', () => {
+  const s = { machines: [{ id: 'alpha', name: 'Alpha' }], claudeAccounts: { alpha: { command: {
+    source: 'command', account: { state: 'unknown' }, read_at: NOW / 1000, attempt_at: NOW / 1000,
+    meters: ['all', 'Fable', 'Model-B'].map(label => ({ group: 'weekly', label, window: '7d' })),
+  } } } };
+  const c = byProvider(cards(null, s, NOW)).claude;
   assert.deepEqual(c.meters.map((m) => [m.text, m.level, m.colour, m.fill]), [
     ['—', 'none', COLOURS.none, 0], ['—', 'none', COLOURS.none, 0], ['—', 'none', COLOURS.none, 0]]);
 });

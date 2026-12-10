@@ -38,6 +38,8 @@
 .acc-st { font-size: 12px; color: var(--wait); border: 1px solid currentColor; border-radius: 9px; padding: 0 .45rem; }
 .acc-sub { color: var(--dim); font: 12.5px/1.4 var(--acc-mono); }
 .acc-note, .acc-asof { color: var(--dim); font-size: 12px; }
+.acc-panel .acc-stale { color: var(--wait); }
+.acc-signedout { grid-column: 1 / -1; }
 
 .acc-meters { display: flex; flex-direction: column; gap: .45rem; }
 .acc-m { --c: var(--n1); display: flex; flex-direction: column; gap: .2rem; }
