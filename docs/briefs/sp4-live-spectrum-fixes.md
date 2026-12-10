@@ -1,0 +1,75 @@
+# SP4: live Spectrum fixes (owner, 2026-12-10)
+
+The owner reported that the live Spectrum (SP3) looks broken. The lead checked the hub's real data, counts only, with the owner's OK.
+
+The live view drew the data correctly, but:
+
+1. **The usage check leaks.** Our own 5-minute account usage check (`claude -p /usage`, tagged `LAB_ROLE=account-reader`) shows on one Linux machine as a 3-second Claude `session.start`/`session.end` pair from the session-file adapter (`ClaudeRegister`). A machine with no agents then shows activity.
+2. **Tiny counts become towers.** Height scales to the single busiest second anywhere, so two events look like a burst when nothing else is happening.
+3. **Busy agents look dead.** An agent that is thinking, or running one long command, sends no hook events, so its channel looks flat although the Board counts it active.
+4. **Off agents crowd the card.** The channel card lists off agents among active ones.
+
+Two lanes with disjoint files, on branch `mn/sp4` (base main ec2d386). TDD as always: each behaviour starts with a test that fails on main.
+
+## SP4a: the usage check never becomes a session (collector; security bar)
+
+Files: `skill/scripts/accounts_feed.py`, `skill/scripts/collector.py`, and their tests under `tests/`.
+
+**How it fails today.**
+- `CommandRunner.ignored(pid)` (`accounts_feed.py`) is true only in two cases:
+  - while the check's process group is active (the pid is the group, or `os.getpgid(pid)` is in it);
+  - for the tracked direct child, with its start key.
+- `ClaudeRegister` (`collector.py`) polls Claude's per-process session files every adapter interval and asks `ignored(pid)`.
+- If the Claude process is not the direct child, or the group has already ended, `ignored` returns false and the register file is reported as a session. The session file can still exist after the process has exited.
+
+**Required behaviour.**
+1. **Remember.** Once `ignored(pid)` answers true because the pid belonged to an active check group, it keeps answering true for that pid, with the same process start key, after the group ends.
+   - Keep at most 256 remembered pids, each for at most 15 minutes, using the monotonic clock.
+   - A pid reused by another process, which has a different start key, is not ignored.
+2. **Dead at first sight.** A Claude register file whose pid is not running when `ClaudeRegister` first sees it emits nothing: no `session.start`, and so no `session.end`.
+   - Use the start-key helper the collector already uses (`proc_start_key`, passed to `CommandRunner` as `start_key`).
+   - A register first seen while running keeps today's start, update and end behaviour.
+3. **Nothing else changes:** hook events (the `lab.role` check already exists), the Codex adapter and the event contract.
+
+**Tests** (invented pids and fake start keys; never the real probe, never real processes except those the test itself starts):
+- a check whose Claude process is a grandchild in the group, seen while active and still in the session dir after the group ends: no session events at all;
+- a register first seen after its pid has exited: nothing emitted;
+- a reused pid with a different start key: reported normally;
+- the remembered set's cap and expiry;
+- every existing `ClaudeRegister` and accounts test still passes.
+
+Each named control (remember, start-key match, cap, expiry, dead-at-first-sight) must kill its mutants.
+
+## SP4b: a calmer, truthful live view (page only; page bar)
+
+Files: `skill/assets/ops/js/spectrum.js`, `skill/assets/ops/js/store.js` (stream retention only), `skill/assets/ops/js/board.js` (card only), `skill/assets/ops/pipeline.css` if needed, and tests under `tests/js/`.
+
+1. **Scale floor.** Live height scales to `max(8, busiest live slice)` events per second, instead of the busiest slice alone.
+   - One or two events then read as small ticks.
+   - A genuine burst still reaches full height.
+   - Name the constant `LIVE_SCALE_FLOOR = 8`. The 60-minute view is unchanged.
+2. **Working glow.** In live mode, a slice where the channel's latest busy reading is above 0 is drawn at least at height `LIVE_BUSY_FLOOR = 0.16` (quiet stays 0.075), even with no events. A thinking agent's channel visibly hums instead of lying flat.
+   - Busy readings arrive about every 15 s. Widen the lookup from 10 s to 20 s: a reading counts for slices up to 20 s after it.
+   - Keep the retained `streamBusy` window to match: `98` becomes `108` in both places in `store.js`.
+   - Stale channels keep today's gap and dimming. Busy points (the dots) stay as they are.
+3. **Note text.** The live note reads `Height: events/s · glow: busy agents · live 90 s`.
+4. **Card: active first.** In `boardCard`, which the Board and the Spectrum share, list every agent that is not off first, in today's order, then the off agents.
+   - When a machine has any off agents, they sit behind one toggle button `Show N off` / `Hide off`, collapsed by default.
+   - The toggle state is per card and survives re-renders.
+   - It follows the no-flicker rule: painter-owned attributes carry `data-anim`.
+   - Only the toggle is new and clickable.
+   - The card's headline count (`3 active · 13 off`) is unchanged.
+
+**Tests**:
+- scale floor: two events give a small height, and a 40-event slice gives full height;
+- busy floor: a busy reading 18 s old lifts the slice, a 21 s old one does not, and a stale channel stays a gap;
+- `streamBusy` keeps a reading 108 s back;
+- the note text;
+- card order, the toggle's labels and state across a re-render, and no off agents shown while collapsed;
+- the existing Spectrum, Board and pipeline tests still pass.
+
+The lead checks the page visually before merging.
+
+## Not in SP4
+
+The 60-minute view, the hub, and the Board's stage layout. Do not touch `live.py`, any route, any port or any host check.
