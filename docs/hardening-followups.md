@@ -659,3 +659,11 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 9. SP4b review minor items: focus-restore lines after the toggle (M26 and M33) are uncovered; the arrival cutoff is off by one (M11, unused row).
 10. N1 (minor, review 235, pre-existing): `_kill_group` skips `killpg` once the leader has been reaped normally, so a grandchild still alive can outlive the group's removal from `active`. If nothing queried it while the group was active, it is never remembered. Kill the group regardless, or remember all members at reap time.
 11. N2 (minor, by design): a real Claude session that starts and exits between two register polls emits nothing. A register file that is never removed is re-checked on every poll, which on macOS spawns `ps` each time. Cache dead-at-first-sight files by name and mtime.
+
+## Nothing in the top-right corner, TR1 (`skill/assets/ops/js/header.js`, `chrome.css`; page only; Claude CLI review 238 found test gaps only on 6e74c65)
+
+1. B1 (test gap): the Pipeline header's clear zone (`chrome.css` near line 254) has no test that fails if it is removed.
+2. m2: older SA1 safe-area guarantees for Pipeline and Run Log are relaxed at 560px and above. Re-pin them with the new layout.
+3. m3: a folded phone held sideways (about 562×382) gets the 240px clear zone too. That matches the rule, but confirm it on the device.
+4. m4: the tests check CSS source, not rendered pixels. The dock offset assumes a one-line strip, so a wrapped strip could sit lower than the dock calculation expects.
+5. Follow-up (TR1 builder): the general inspector (`.insp`) is right-anchored at 900px and wider (top 5.4rem, right 1rem), so its close control can sit in the top-right area. Move it per the standing rule.
