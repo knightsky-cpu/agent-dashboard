@@ -66,8 +66,11 @@ def account_fingerprint(provider, ident):
     """Keep only a versioned, provider-separated one-way account identifier."""
     if not isinstance(ident, str) or not 1 <= len(ident) <= 320:
         return None
-    return hashlib.sha256(b"lab-ops-account-v1\0" + provider.encode("utf-8")
-                          + b"\0" + ident.encode("utf-8")).hexdigest()[:16]
+    try:
+        payload = b"lab-ops-account-v1\0" + provider.encode("utf-8") + b"\0" + ident.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return hashlib.sha256(payload).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------- parsers

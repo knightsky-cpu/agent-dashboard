@@ -47,6 +47,30 @@ class FingerprintTests(unittest.TestCase):
             self.assertIsInstance(fingerprint, str)
             self.assertRegex(fingerprint, r"^[0-9a-f]{16}$")
 
+    def test_unencodable_identity_returns_none_without_printing_or_raising(self):
+        printed = io.StringIO()
+        with redirect_stdout(printed), redirect_stderr(printed):
+            for provider in ("codex", "claude"):
+                for ident in ("\ud800", "invented-\udfff-account"):
+                    with self.subTest(provider=provider, ident=ident):
+                        self.assertIsNone(self.af.account_fingerprint(provider, ident))
+        self.assertEqual(printed.getvalue(), "")
+
+    def test_unencodable_codex_id_keeps_valid_meters_without_fingerprint(self):
+        printed = io.StringIO()
+        with redirect_stdout(printed), redirect_stderr(printed):
+            parsed = self.ar.parse_codex_limits(reply("\ud800"))
+        self.assertEqual(parsed, dict(status="ok", meters=METERS))
+        self.assertEqual(printed.getvalue(), "")
+
+    def test_unencodable_claude_address_keeps_masked_account_without_fingerprint(self):
+        printed = io.StringIO()
+        with redirect_stdout(printed), redirect_stderr(printed):
+            parsed = self.af.parse_claude_account(b'{"loggedIn":true,"email":"a\\ud800@b.com"}')
+        self.assertEqual(parsed, dict(status="ok", account=dict(email="a•••@b•••.com",
+            logged_in=True, plan=None, plan_tier=None, has_org=False)))
+        self.assertEqual(printed.getvalue(), "")
+
     def test_codex_parser_keeps_fingerprint_only_and_old_replies_still_work(self):
         expected = dict(status="ok", meters=METERS, fingerprint=CODEX_FP)
         self.assertEqual(self.ar.parse_codex_limits(reply()), expected)
@@ -60,6 +84,37 @@ class FingerprintTests(unittest.TestCase):
             parsed = self.ar.parse_codex_limits(reply(value))
             self.assertIn("fingerprint", parsed)
             self.assertRegex(parsed["fingerprint"], r"^[0-9a-f]{16}$")
+
+    def test_codex_id_is_stripped_before_hashing_and_applying_length_bound(self):
+        # Fixed vector for 320 invented ASCII characters after stripping.
+        for ident, fingerprint in ((" \t" + CODEX_ID + "\n ", CODEX_FP),
+                                   (" " + "a" * 320 + " ", "02238193056d1679"),
+                                   (" " + "a" * 321 + " ", None)):
+            with self.subTest(ident=ident):
+                expected = dict(status="ok", meters=METERS)
+                if fingerprint is not None:
+                    expected["fingerprint"] = fingerprint
+                self.assertEqual(self.ar.parse_codex_limits(reply(ident)), expected)
+
+    def test_failed_codex_poll_drops_cached_fingerprint_for_every_failure(self):
+        for answer, error in (((None, b""), "timeout"), ((1, b""), "exit"),
+                              ((127, b""), "missing"), ((0, b'{"status":"unsupported"}'), "unsupported")):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as temp:
+                now = 100
+                current = (0, json.dumps(dict(status="ok", meters=METERS, fingerprint=CODEX_FP)).encode())
+                def runner(argv, timeout, cwd):
+                    return current if tuple(argv) == self.ar.CODEX_ARGV else (127, b"")
+                reader = self.ar.Reader(Path(temp) / "accounts", runner=runner, enabled=True,
+                    codex_limits_enabled=True, clock=lambda: now, mono=lambda: 0, jitter=lambda: 0)
+                reader.step(0)
+                good = next(r for r in reader.drain() if r["provider"] == "codex")
+                self.assertEqual(good["account"], dict(state="unknown", fingerprint=CODEX_FP))
+                now, current = 400, answer
+                reader.step(300)
+                failed = next(r for r in reader.drain() if r["provider"] == "codex")
+                self.assertEqual(failed, dict(provider="codex", source="command", account=dict(state="unknown"),
+                    meters=[], read_at=None, attempt_at=400, error=error))
+                self.assertEqual(reader.cache["codex_limits"]["good"]["fingerprint"], CODEX_FP)
 
     def test_claude_fingerprints_only_valid_normalized_signed_in_addresses(self):
         for address in ("unit@example.com", " UNIT@EXAMPLE.COM "):
@@ -85,6 +140,12 @@ class FingerprintTests(unittest.TestCase):
                         self.assertEqual(self.af.clean_account_reading(dirty)["account"], want)
         passive = reading("codex", "session", account=dict(state="unknown", fingerprint=CODEX_FP))
         self.assertEqual(self.af.clean_account_reading(passive, session=True)["account"], {"state": "unknown"})
+        for state in ("signed_in", "signed_out"):
+            with self.subTest(state=state), self.assertRaises(ValueError):
+                self.af.clean_account_reading(reading("codex", account=dict(state=state, fingerprint=CODEX_FP)))
+        for metadata in (dict(email_masked="u•••@e•••.com"), dict(plan="pro")):
+            with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                self.af.clean_account_reading(reading("codex", account=dict(state="unknown", fingerprint=CODEX_FP, **metadata)))
         for provider, state in (("codex", "unknown"), ("claude", "signed_in")):
             for value in ("a" * 15, "a" * 17, "A" * 16, "g" * 16, "a" * 16 + "\n",
                           "\n" + "a" * 16, " " + "a" * 16, 1, True, None, [], {}):

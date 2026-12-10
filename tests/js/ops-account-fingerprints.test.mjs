@@ -77,6 +77,50 @@ test('CX3 history can restore a fingerprint preceding the latest failed command'
   assert.deepEqual(providerCards(s, 'codex')[0].machines, ['Alpha', 'Beta']);
 });
 
+test('CX3b history restores only the account group when newer passive windows and failed attempt already exist', () => {
+  const failed = codex(undefined, 0, null, { meters: [], attempt_at: T, error: 'timeout' });
+  let s = snapshot({ codex: { session: codex(undefined, 55, T - 5, { source: 'session' }), command: failed } },
+    { codex: { command: codex(A, 37, T - 10) } });
+  assert.equal(providerCards(s, 'codex').length, 2);
+  s = reduce(s, { type: 'history', now: NOW, body: { events: [{ id: 1, kind: 'accounts.reading',
+    host_id: 'wire-a', ts: T - 20, data: codex(A, 99, T - 20) }] } });
+  const cs = providerCards(s, 'codex');
+  assert.equal(cs.length, 1);
+  assert.deepEqual(cs[0].machines, ['Alpha', 'Beta']);
+  assert.equal(cs[0].meters[0].percent, 55);
+  assert.equal(cs[0].asOf, (T - 5) * 1000);
+  assert.equal(cs[0].asOfText, 'from the last Codex turn on Alpha, under 1 min ago · last check failed');
+  assert.deepEqual(s.codexAccounts.alpha.command, failed);
+});
+
+test('CX3b equal Codex identity attempts prefer the newer read_at in either arrival order', () => {
+  const older = codex(A, 90, T - 30, { attempt_at: T });
+  const newer = codex(B, 41, T - 10, { attempt_at: T });
+  for (const first of [older, newer]) {
+    let s = snapshot({ codex: { command: first } }, { codex: { command: codex(B, 23, T - 20) } });
+    s = event(s, 1, newer);
+    s = event(s, 2, older);
+    const cs = providerCards(s, 'codex');
+    assert.equal(cs.length, 1);
+    assert.deepEqual(cs[0].machines, ['Alpha', 'Beta']);
+    assert.equal(cs[0].meters[0].percent, 41);
+  }
+});
+
+test('CX3b equal Codex group read_at prefers the newer command attempt for meters and failure note', () => {
+  const s = snapshot({ codex: { command: codex(A, 23, T - 10) } },
+    { codex: { session: codex(undefined, 55, T - 10, { source: 'session' }),
+      command: codex(A, 37, T - 20) } });
+  const failed = event(s, 1, codex(undefined, 0, null, { meters: [], attempt_at: T, error: 'timeout' }), 'wire-b');
+  for (const machines of [failed.machines, [...failed.machines].reverse()]) {
+    const cs = providerCards({ ...failed, machines }, 'codex');
+    assert.equal(cs.length, 1);
+    assert.equal(cs[0].meters[0].percent, 55);
+    assert.equal(cs[0].asOf, (T - 10) * 1000);
+    assert.equal(cs[0].asOfText, 'from the last Codex turn on Beta, under 1 min ago · last check failed');
+  }
+});
+
 test('CX3 Claude uses fingerprints before mask and plan, with legacy fallback', () => {
   let s = snapshot({ claude: { command: claude(A) } }, { claude: { command: claude(B, 81) } });
   assert.deepEqual(providerCards(s, 'claude').map(c => c.machines), [['Beta'], ['Alpha']]);
@@ -99,7 +143,26 @@ test('CX3 Claude statusline joins its machine command group without inventing st
   assert.deepEqual(cs[0].machines, ['Alpha', 'Beta']);
   assert.equal(cs[0].meters[0].percent, 61);
   assert.equal(cs[0].asOf, (T - 5) * 1000);
+  assert.deepEqual(cs[0].account, { email: 'u•••@e•••.com', plan: 'pro', org: null });
+  assert.equal(cs[0].identityText, '');
 });
+
+for (const fingerprint of [A, undefined]) {
+  test(`CX3b statusline-only Claude identity cannot join ${fingerprint ? 'fingerprinted' : 'legacy'} command groups`, () => {
+    for (const command of [undefined, claude(undefined, 0, T - 30, { meters: [], account: { state: 'unknown' } })]) {
+      const s = snapshot({ claude: { command, statusline: claude(fingerprint, 99, T, { source: 'statusline' }) } },
+        { claude: { command: claude(fingerprint, 37, T - 10) } });
+      const cs = providerCards(s, 'claude');
+      assert.equal(cs.length, 2);
+      assert.deepEqual(cs.map(c => c.machines), [['Alpha'], ['Beta']]);
+      assert.deepEqual(cs[0].account, { email: null, plan: null, org: null });
+      assert.equal(cs[0].identityText, 'account not identified');
+      assert.equal(cs[0].meters[0].percent, 99);
+      assert.deepEqual(cs[1].account, { email: 'u•••@e•••.com', plan: 'pro', org: null });
+      assert.equal(cs[1].meters[0].percent, 37);
+    }
+  });
+}
 
 test('CX3 Claude statusline joins the legacy mask and plan group for older collectors', () => {
   const s = snapshot({ claude: { command: claude(undefined, 0, T - 30, { meters: [] }),
@@ -120,6 +183,11 @@ test('CX3 page silently drops malformed or disallowed fingerprints', () => {
   for (const state of ['unknown', 'signed_out']) {
     const s = snapshot({ claude: { command: claude(A, 0, T, { account: { state, fingerprint: A }, meters: [] }) } });
     assert.equal(s.claudeAccounts.alpha.command.account.fingerprint, undefined);
+  }
+  for (const state of ['signed_in', 'signed_out']) {
+    const s = snapshot({ codex: { command: codex(A, 0, T, { account: { state, fingerprint: A }, meters: [] }) } });
+    assert.equal(s.codexAccounts.alpha.command.account.fingerprint, undefined);
+    assert.equal(s.codexAccounts.alpha.identity, undefined);
   }
 });
 

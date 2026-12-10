@@ -32,7 +32,7 @@ def parse_codex_limits(raw):
         result = json.loads(raw)["result"]
         ident = result.get("accountId")
         if isinstance(ident, str) and ident.strip():
-            fingerprint = af.account_fingerprint("codex", ident)
+            fingerprint = af.account_fingerprint("codex", ident.strip())
         limits = result["rateLimits"]
         for label in ("primary", "secondary"):
             window = limits.get(label)

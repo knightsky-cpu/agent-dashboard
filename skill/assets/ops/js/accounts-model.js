@@ -293,7 +293,8 @@ function machineReadings(state) {
     const r = useCommand ? command : statusline?.meters?.length ? statusline : command || statusline;
     if (!isObj(r)) return [];
     return [{ r, order, name: str(m.name) || m.id,
-      groupAccount: command?.account?.state === 'signed_in' ? command.account : r.account,
+      groupAccount: command?.account?.state === 'signed_in' ? command.account
+        : r.source === 'statusline' ? { state: 'unknown' } : r.account,
       account: r.source === 'statusline' ? { state: 'unknown' } : r.account }];
   });
 }
