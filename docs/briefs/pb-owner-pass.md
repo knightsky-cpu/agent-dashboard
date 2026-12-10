@@ -126,3 +126,39 @@ Never touch the live gateway or agents. Fixtures are invented; no real keys.
 - **Builder choices 1–12** (PB-go's report): confirmed as written.
   - One addition to choice 4: the hub never sends an empty `owners` frame to an agent that has no `owner.json`. It waits until at least one device exists, so a fresh agent never pins an empty set by accident.
   - The rest stand as written: the `owner` hello field `<n>:<8 hex>`; `repin [--state-dir DIR]`; proofs implemented once in `agentproto` and shared; `devices.json` version 2 with the strict decode kept.
+
+## PBb: review 231 fixes (lead, 2026-12-10)
+
+Review 231 failed PB on two code defects. One fix pass, two lanes with disjoint files, on branch `t5/pbb` (base `t5/pb`). TDD as always: each item starts with a test that fails against the current code.
+
+**PBb-go** (`terminal/gateway/` only, never `vendor/`)
+1. **F1, an agent refusal must reach the page.**
+   - Today, when `OpenStreamAs` in `agentSocket` (`internal/api/agents.go`) returns `agents.ErrUnauthorized`, the hub answers HTTP 403 before the WebSocket upgrade. Browsers cannot read that status, so the page retries forever.
+   - The fix: for `ErrUnauthorized` only, the hub completes the upgrade, then closes the socket with close code **4403** and reason **`owner_unverified`**. It uses the same accept options (origin check, limits) the bridge uses for any other `/ws`. Nothing else is sent, and nothing reaches the agent.
+   - Every other `/ws` error keeps today's HTTP status. `POST /api/shells/end` is unchanged.
+   - Test: a real agent plus the hub, with an unendorsed but unlocked device. The `/ws` upgrade succeeds, then the socket closes with 4403 `owner_unverified`.
+2. **F2, no `null` in `devices.json` version 2.**
+   - `decodeState` must refuse JSON `null` for every field that version 2 always writes: top-level `killed`, `usedIds` and `devices`, and every per-device field, including `root` and `endorsements`.
+   - Use a table-driven test, one case per field.
+   - Version 1 files: also refuse `null` for `killed` and `usedIds` if they are accepted today, with a test first.
+3. **F7, Approve status on a fresh hub.** A device enrolled into a registry that has no devices at all becomes a root. `labterm admin reset` followed by enrolment is covered by the same rule. No other device ever becomes a root by enrolment.
+4. **Test gaps, tests only, no production change:**
+   - **F3:** a passkey endorsement proof that carries a `publicKey` is refused by `Registry.Endorse`.
+   - **F4:** for `SignInWithPasskeyPassFrom`, `StepUpPass` and `DeviceKeyStepUpPass`, a refused pass still burns the issued challenge, as `TestPBSignInWithKeyAndPass` already shows for the key sign-in.
+   - **F5:** `owner.json` must be a regular file with mode exactly 0600. A 0600 FIFO, a directory, or a file with setuid or sticky bits is refused.
+   - Each of these tests must kill the reviewer's mutant: M25, M32c, M32h, M32i and M26 in review 231.
+- **Verify:** `gofmt -l`, `go vet ./...`, `go test -count=1 ./...`, `-race` on api, device and agent, and both builds. `TestStateDirSymlinkWithTrailingSlash` in `cmd/labterm` already fails on macOS on `main` (a temp-path check). Do not touch it; note it in the report.
+
+**PBb-web** (`terminal/web/` and `tests/js/terminal-*` only)
+1. **F1, page side.** In `Connection` (`terminal/web/socket.mjs`), a close event with code 4403 stops the connection with no retry and reports `{code: 'owner_unverified'}` through `onError`. The app then shows the not-approved words already used for the HTTP case. Any other close code keeps today's retry.
+   - Test with a fake socket that closes with `{code: 4403, reason: 'owner_unverified'}`: one ticket, no retry, and the not-approved message shown.
+   - Test that a close with code 1006 still retries.
+2. **F10, test gaps, tests only:** `field()` refuses `\r`, and `millis()` refuses a negative value. Each test must kill the reviewer's M46 and M47.
+- **Verify:** `node --test --test-timeout=120000 tests/js/`.
+
+Not in PBb; these go on `docs/hardening-followups.md`:
+- F6, the owners frame size cap;
+- F8, repin mid-connection;
+- F9, the fingerprint comparison;
+- F11, the Approve prompts and the panel guard;
+- F12, the accepted ceremony limit.
