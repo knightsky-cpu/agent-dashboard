@@ -5,6 +5,7 @@ import { counters, emptyText } from './derive.js';
 import { LIVE_MS } from './feed.js';
 import { AREAS } from './tiers.js';
 import { mountTokenMeter, tokenMeterHTML } from './accounts-panel.js';
+import { mount as mountInbox } from './inbox.js';
 
 export const PILLS = Object.freeze({
   live: Object.freeze({ id: 'live', label: 'Live', title: `Events stream from the collector; machines poll every ${LIVE_MS / 1000} s.` }),
@@ -59,6 +60,7 @@ const COUNTERS = [
 
 const pillHTML = (p, e) => '<span class="pill p-' + p.id + '" data-hk="pill" title="' + e(p.title) + '">' + e(p.label) + '</span>';
 const tokenSlot = () => '<span class="token-meter-slot">' + tokenMeterHTML() + '</span>';
+const inboxSlot = () => '<span class="inbox-slot"></span>';
 
 export function headerHTML(state, nowMs, opts) {
   const o = opts || {}, e = o.esc || escDefault;
@@ -73,7 +75,7 @@ export function headerHTML(state, nowMs, opts) {
     + '<span class="age" data-hk="age">' + e(v.age) + '</span><span class="stl" data-hk="stale">' + e(v.stale) + '</span></div></div>'
     + '<div class="tot" data-hk="tot">' + tot + '</div>'
     // The accounts chip shares the right-hand column with the page label, so it never pushes the view links to a new row.
-    + '<div class="opt"><span class="oh"><span class="acct-slot" id="hdr-acct"></span><span class="on">Ops · Option D</span></span>'
+    + '<div class="opt"><span class="oh">' + inboxSlot() + '<span class="acct-slot" id="hdr-acct"></span><span class="on">Ops · Option D</span></span>'
     + '<span class="lk">' + links + '</span></div>';
 }
 
@@ -81,12 +83,12 @@ export function headerHTML(state, nowMs, opts) {
 // opts.feed === false (/view/terminal loads no data): only the view name and the clock, no feed status.
 export function stripHTML(state, nowMs, opts) {
   const o = opts || {}, e = o.esc || escDefault;
-  if (o.feed === false) return tokenSlot() + '<span class="strip-t">' + e(o.view || '') + '</span><span class="clock" data-hk="clock">' + clock(nowMs) + '</span>';
+  if (o.feed === false) return tokenSlot() + '<span class="strip-t">' + e(o.view || '') + '</span><span class="clock" data-hk="clock">' + clock(nowMs) + '</span>' + inboxSlot();
   const v = parts(state, nowMs);
   return tokenSlot() + '<span class="strip-t">' + e(o.view || '') + '</span>' + pillHTML(v.pill, e)
     + '<span class="strip-n" data-hk="title">' + v.recorded + ' agents</span>'
     + '<span class="clock" data-hk="clock">' + v.clock + '</span><span class="age" data-hk="age">' + e(v.age) + '</span>'
-    + '<span class="stl" data-hk="stale">' + e(v.stale) + '</span>';
+    + '<span class="stl" data-hk="stale">' + e(v.stale) + '</span>' + inboxSlot();
 }
 
 // DOM: mount(el, ctx) -> {render, resize, destroy}. ctx adds {strip: boolean, search, onSlot(el), feed: boolean} to the contract ctx.
@@ -98,11 +100,14 @@ export function mount(el, ctx) {
   const q = k => el.querySelector('[data-hk="' + k + '"]');
   const slot = el.querySelector('.token-meter-slot');
   const meter = slot ? mountTokenMeter(slot, ctx) : null;
+  const inboxEl = el.querySelector('.inbox-slot');
+  const inbox = inboxEl ? mountInbox(inboxEl, ctx) : null;
   const set = (k, text) => { const n = q(k); if (n && n.textContent !== text) n.textContent = text; };
   if (!strip && typeof ctx.onSlot === 'function') ctx.onSlot(el.querySelector('#hdr-acct'));
   let lastPill = '';
   return {
     render(state) {
+      inbox?.render(state);
       const v = parts(state, ctx.now());
       set('title', v.recorded + ' agents');
       set('clock', v.clock);
@@ -125,6 +130,6 @@ export function mount(el, ctx) {
       }
     },
     resize() {},
-    destroy() { meter?.destroy(); el.innerHTML = ''; },
+    destroy() { inbox?.destroy(); meter?.destroy(); el.innerHTML = ''; },
   };
 }

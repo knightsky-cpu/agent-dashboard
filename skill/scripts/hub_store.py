@@ -39,6 +39,11 @@ ACTIVITY_KINDS = ("tool.start", "tool.end", "turn.start", "turn.end", "turn.stop
                   "task.create", "task.done", "session.start", "session.end", "handoff", "compaction")
 _INTEGER_TOO_LONG = object()
 MAX_CONTEXT_WINDOW = 10000000
+# Partial indexes exclude the high-volume telemetry before snapshot reads.
+ATTENTION_WHERE = """(kind IN ('approval.wait', 'task.done', 'session.end')
+    OR (kind = 'turn.stop' AND json_type(body, '$.data.ok') = 'false'))"""
+CLOSE_WAIT_WHERE = """kind IN ('tool.start', 'tool.end', 'subagent.start',
+    'subagent.stop', 'message.send', 'task.create', 'task.done', 'turn.stop', 'session.end')"""
 
 
 class BadHeader(ValueError):
@@ -507,6 +512,25 @@ class Store:
             # activity reads skip that history without scanning it first.
             self.db.execute("""CREATE INDEX IF NOT EXISTS rollups_activity
                 ON rollups(host_id, res, bucket) WHERE events IS NOT NULL""")
+            self.db.execute("CREATE INDEX IF NOT EXISTS events_attention "
+                            "ON events(ts_ingest DESC, id DESC) WHERE " + ATTENTION_WHERE)
+            self.db.execute("""CREATE INDEX IF NOT EXISTS events_wait_closers ON events(
+                host_id, json_extract(body, '$.data.harness'),
+                json_extract(body, '$.data.session_id'),
+                coalesce(json_extract(body, '$.data.agent_id'), ''), id DESC)
+                WHERE """ + CLOSE_WAIT_WHERE)
+            # Session-wide ends and parent lifecycle events need id-ordered scope
+            # lookups independent of the event's own agent_id. Additive indexes
+            # also upgrade databases that already have events_wait_closers.
+            self.db.execute("""CREATE INDEX IF NOT EXISTS events_wait_scopes ON events(
+                host_id, json_extract(body, '$.data.harness'),
+                json_extract(body, '$.data.session_id'), id DESC)
+                WHERE """ + CLOSE_WAIT_WHERE)
+            self.db.execute("""CREATE INDEX IF NOT EXISTS events_wait_parents ON events(
+                host_id, json_extract(body, '$.data.harness'),
+                coalesce(nullif(json_extract(body, '$.data.parent'), ''),
+                         json_extract(body, '$.data.session_id')), id DESC)
+                WHERE kind IN ('subagent.start', 'subagent.stop')""")
             self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('store_id', ?)",
                             (secrets.token_hex(8),))
 
@@ -804,8 +828,50 @@ class Store:
                     hosts[row["host_id"]].setdefault("accounts", {}).setdefault(row["provider"], {})[
                         row["source"]] = json.loads(row["body"])
             maximum = self.id_range()[1]
+            attention = [dict(json.loads(row["body"]), id=row["id"], ts_ingest=row["ts_ingest"])
+                         for row in self.db.execute(
+                             "SELECT id, ts_ingest, body FROM events WHERE " + ATTENTION_WHERE
+                             + " AND ts_ingest >= ? AND ts_ingest <= ? "
+                               "ORDER BY ts_ingest DESC, id DESC LIMIT 200", (now - 86400, now))]
+            closers = []
+            for wait in attention:
+                if wait["kind"] != "approval.wait":
+                    continue
+                data = wait["data"]
+                # Same scope as page hook replay: session.end closes every actor;
+                # other hooks close their actor (a child session root has no actor
+                # id). A child's lifecycle also closes its explicit/enclosing
+                # parent root. Both searches are indexed, id-ordered and LIMIT 1.
+                actor = "" if data.get("parent") and data.get("agent_id") == data.get("session_id") else data.get("agent_id", "")
+                row = self.db.execute("""SELECT id, ts_host FROM events WHERE """
+                    + CLOSE_WAIT_WHERE + """ AND host_id = ?
+                    AND json_extract(body, '$.data.harness') = ?
+                    AND json_extract(body, '$.data.session_id') = ?
+                    AND (kind = 'session.end' OR
+                        CASE WHEN coalesce(json_extract(body, '$.data.parent'), '') != ''
+                            AND json_extract(body, '$.data.agent_id') = json_extract(body, '$.data.session_id')
+                        THEN '' ELSE coalesce(json_extract(body, '$.data.agent_id'), '') END = ?)
+                    AND id > ? AND ts_host >= ? ORDER BY id DESC LIMIT 1""",
+                    (wait["host_id"], data.get("harness"), data.get("session_id"),
+                     actor, wait["id"], wait["ts"])).fetchone()
+                if not actor:
+                    parent = self.db.execute("""SELECT id, ts_host FROM events WHERE
+                        kind IN ('subagent.start', 'subagent.stop') AND host_id = ?
+                        AND json_extract(body, '$.data.harness') = ?
+                        AND coalesce(nullif(json_extract(body, '$.data.parent'), ''),
+                                     json_extract(body, '$.data.session_id')) = ?
+                        AND coalesce(json_extract(body, '$.data.agent_id'), '') != ''
+                        AND id > ? AND ts_host >= ? ORDER BY id DESC LIMIT 1""",
+                        (wait["host_id"], data.get("harness"), data.get("session_id"),
+                         wait["id"], wait["ts"])).fetchone()
+                    if parent is not None and (row is None or parent["id"] > row["id"]):
+                        row = parent
+                if row is not None:
+                    closers.append({"wait_id": wait["id"], "closer_id": row["id"],
+                                    "closer_ts": row["ts_host"]})
             return {"last_id": maximum, "store_id": self.store_id(), "hosts": hosts,
-                    "deploy": {"collector_code": self.collector_code}}
+                    "deploy": {"collector_code": self.collector_code},
+                    "attention": attention, "attention_closers": closers}
 
     def events_since(self, since, limit):
         with self.lock:
