@@ -206,3 +206,40 @@ SP4d's idle wave is one cosine across the whole 90 s width, scaled by the row fa
   - the amplitude cap and the 5× margin;
   - the wave shifts left by exactly the stream's distance as time advances;
   - all the SP4d stale and reduced-motion tests still pass.
+
+## SP4e: usage checks run by the dashboard server are not sessions either (lead, after the live check, 2026-12-10)
+
+**The live check after SP4.** In 11 minutes after the deploy, the Delta still produced two short Claude session pairs. The other four machines produced none.
+
+**Diagnosis** (process ids, groups and names only).
+- Each usage-check Claude process on the Delta is its own process-group and session leader (`start_new_session=True`) and a direct child of a Python parent.
+- There are two different parents:
+  - the collector (`collector.py run`), whose checks SP4a now excludes;
+  - the **dashboard server** (`live.py`), whose `accounts_feed.Feed` runs its own `CommandRunner`.
+- The collector's runner knows nothing about the server's checks, so `ClaudeRegister` reports them.
+- Only the hub machine runs `live.py`, which is why only it leaks.
+
+**Required behaviour: a shared check registry.**
+1. **Registering a check.** When any `CommandRunner` starts a tagged check (`LAB_ROLE=account-reader`, its own process group `G`), it creates `<registry>/<G>`, mode 0600, holding the group leader's start key. It removes that file once the group has ended (after reap or kill).
+   - `<registry>` is `~/.lab-collector/run/account-checks`, or `$LAB_COLLECTOR_HOME/run/account-checks` when that is set. It is created 0700, with folders made as the existing helpers make them, and never followed through a symlink (`O_NOFOLLOW`).
+   - Names are decimal only, contents at most 128 bytes, and anything else is ignored.
+2. **Consulting it.** `CommandRunner.ignored(pid)` is also true when the pid's process group has a registry entry whose recorded start key matches that group leader's current start key.
+   - When it answers true this way, SP4a's remembering applies exactly as for its own groups: same cap, expiry and start-key rule.
+3. **Stale entries.** An entry whose leader is gone, or whose start key does not match, is ignored and removed at most once a minute.
+4. **Cleanup.** A runner removes its own entries on shutdown.
+5. **Unchanged:** the event contract, `live.py`'s routes, ports, binds and checks (`live.py` itself should need no change), and everything SP4a does.
+6. **Security bar.** Never read another process's environment. Use only the runner's own pids and groups, and start keys from `proc_start_key`.
+
+Files: `skill/scripts/accounts_feed.py`, `skill/scripts/collector.py` (only if wiring is needed), and tests under `tests/`.
+
+**Tests** (invented pids, fake start keys, temporary homes):
+- a check registered by a second, independent runner (the server's) is ignored by the collector's runner and its `ClaudeRegister`, with no session events;
+- a reused pid with a different start key is reported;
+- the registry is created 0700 and its entries 0600;
+- a symlinked registry or entry is refused;
+- bad names and contents are ignored;
+- stale-entry cleanup;
+- shutdown cleanup;
+- every SP4a test still passes.
+
+Each named control must kill its mutants.
