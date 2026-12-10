@@ -462,3 +462,9 @@ Reviews 214 and 215 failed LC1 and LC1b on code defects (unbounded context windo
 - Review 216 F2: a machine with no colour gets a palette colour on /ops but no colour in the Accounts panel.
 - Review 215 F7: the observer's `or _address is None` guard is equivalent through `main()` (mutant N17); a truncated `lab_address` module edge case is untested.
 - Review 214 F8b: `state.sessions` and the Accounts session lists rely on the session lifetime rule for bounds; no explicit cap.
+
+## Accounts as a Machines tab, MA1 (`skill/assets/ops/{chrome.css,js/machines-view.js,js/main.js,js/header.js}`; page bar; review PASS, lead Claude reviewer)
+
+1. Nit, `main.js` chip on Machines: sets `location.hash = '#accounts'`, which pushes a history entry, while the view buttons use `replaceState`. Repro: on `/view/machines#overview` tap the chip, then Back: returns to Overview.
+2. Note, `chrome.css`: `/view/graph` is a scroll view, so it also gets the 4.5rem + safe-area bottom room (per the brief's "every scrolling focused page"). Include it in visual checks.
+3. Test gap, `machines-view.js`: swapping the order of `views` against `mounts` makes `node --test tests/js/` hang rather than fail (killed by timeout). Repro: `views = ['overview','accounts','network']`.
