@@ -525,3 +525,14 @@ PV1 replaced the mission board and Circuit with the stage-flow Board. The PV1 re
 3. Nit: the Board canvas's `data-anim` is untested (mutant M27); only the list and card are patched.
 4. Note: `skill/assets/ops/index.html` still lists `circuit` in `data-modules` (import map only, never fetched); SP2 removes it.
 5. Note: approval-role agents (stage `you`) appear only in cards and the keyboard list, never on a node, consistent with removing the needs-you rail.
+
+## Hub activity rollups, SP1 and SP1b (`skill/scripts/{hub_store,live}.py`; agy review 220 FAIL on invented busy zeros, re-review 222 PASS)
+
+SP1 added per-minute busy agents and agent-action events to the hub rollups and serves them at `/rollups`. Review 220 found samples without a process list counted as 0 busy; SP1b averages only valid lists (null when none) and makes the parameters strict. Remaining (review 222, all minor):
+
+1. F1: non-ASCII digits after the first `since` digit are not exercised (mutant `[0-9]` to `\d` survives).
+2. F2: `max_num_fields=3` is not pinned directly (defence in depth; the field set check already refuses extras).
+3. F3: an extra `limit` parameter is tested only with the key enabled.
+4. F4: `k=` (even blank) is accepted when key protection is disabled.
+5. F5: the lock in `Store.activity_rollups` is untested.
+6. F6 (nit): `group.get("act")` assumes every `procs` element is a dict (rows come from the cleaned ingest path).
