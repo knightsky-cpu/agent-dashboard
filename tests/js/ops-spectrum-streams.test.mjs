@@ -64,17 +64,17 @@ test('SP3 observed quiet slices have floor, unwatched slices and stale live edge
   const expired = reduce(s, { type: 'error', what: 'history', now: NOW + 91000 });
   assert.deepEqual(expired.streamActivity, {});
   for (let n = 0; n < 110; n++) s = reduce(s, event(10+n, 'host.sample', 3600+n, { procs: [] }, 'wire', (3600+n)*1000));
-  assert.ok(s.streamBusy.wire.length <= 99);
+  assert.ok(s.streamBusy.wire.length <= 109);
   const phone = reduce(s, { type: 'live', now: NOW, body: { machines: [{ id: 'alpha', presence: {} }] } });
   assert.deepEqual(phone.streamBusy, {}); assert.deepEqual(phone.streamActivity, {});
 });
-test('SP3b shared scale has a one-event floor and no synthetic peak or gap motion', () => {
-  assert.equal(sp.liveRidgeHeight(1, 1), 1, 'one event reaches full height in a quiet window');
+test('SP4B shared scale has an eight-event floor and no synthetic peak or gap motion', () => {
+  assert.equal(sp.liveRidgeHeight(1, 1), .190625, 'one event stays a small tick in a quiet window');
   assert.equal(sp.liveRidgeHeight(null, 20), null);
   assert.equal(sp.liveRidgeHeight(0, 20), .075);
   assert.ok(sp.liveRidgeHeight(1, 20) > sp.liveRidgeHeight(0, 20));
   assert.ok(sp.liveRidgeHeight(2, 20) > sp.liveRidgeHeight(1, 20));
-  assert.equal(sp.buildLiveSpectrum(measured(), NOW).maxEvents, 1);
+  assert.equal(sp.buildLiveSpectrum(measured(), NOW).maxEvents, 8);
   const m = sp.buildLiveSpectrum(measured(), NOW); m.maxEvents = 20;
   for (const [i, row] of m.rows.entries()) row.slices = row.slices.map(v => ({ ...v, events: i === 0 ? 20 : i === 1 ? 1 : null, busy: i === 0 ? 20 : null }));
   const scene = sp.layoutSpectrum(m, 669, 700, NOW, false);
@@ -136,7 +136,7 @@ test('SP3 defaults Live, switches to unchanged 60 min and persists the session; 
   const x = mounted({ patched: true });
   try {
     assert.equal(x.handle.model().mode, 'live');
-    assert.equal(x.el.querySelector('[data-spectrum-note]').textContent, 'Height: events/s · points: busy agents · live 90 s');
+    assert.equal(x.el.querySelector('[data-spectrum-note]').textContent, 'Height: events/s · glow: busy agents · live 90 s');
     assert.match(x.handle.model().summary, /live 90 s/);
     assert.match(x.handle.model().summary, /events\/s/);
     const live = x.el.querySelector('[data-spectrum-mode="live"]'), history = x.el.querySelector('[data-spectrum-mode="60"]');
@@ -225,7 +225,7 @@ test('SP3 the same busy point glides left by a subpixel and keeps its twinkle ph
   assert.equal(after.phase,before.phase); assert.ok(Math.abs(before.x-after.x)<1);
 });
 
-test('SP3b busy carry uses the latest valid ingest sample for ten seconds before each slice end, then expires', () => {
+test('SP4B busy carry uses the latest valid ingest sample for twenty seconds before each slice end, then expires', () => {
   let s = start();
   // Same-second arrivals deliberately disagree with ingestion order and source time.
   s = reduce(s, event(1, 'host.sample', 3598.2, { procs: [{ act: 'busy' }] }));
@@ -233,20 +233,20 @@ test('SP3b busy carry uses the latest valid ingest sample for ten seconds before
   s = reduce(s, event(3, 'host.sample', 3598.4, { procs: [] }));
   s = reduce(s, event(4, 'host.sample', 3599.2, { procs: null }));
   assert.equal(sp.buildLiveSpectrum(s, NOW).rows[0].slices.at(-1).busy, 2, 'carry the latest valid sample into a later slice');
-  const slices = sp.buildLiveSpectrum(s, 3610000).rows[0].slices;
+  const slices = sp.buildLiveSpectrum(s, 3620000).rows[0].slices;
   const busy = t => slices.find(v => v.bucket === t).busy;
   assert.equal(busy(3597), null, 'a future reading cannot fill an older slice');
-  for (let t = 3598; t <= 3607; t++) assert.equal(busy(t), 2, 'valid reading carries by ingest time');
-  assert.equal(busy(3608), null, 'sample older than ten seconds at slice end expires');
+  for (let t = 3598; t <= 3617; t++) assert.equal(busy(t), 2, 'valid reading carries by ingest time');
+  assert.equal(busy(3618), null, 'sample older than twenty seconds at slice end expires');
   s = reduce(s, event(5, 'host.sample', 3600.5, { procs: [] }));
   assert.equal(sp.buildLiveSpectrum(s, NOW).rows[0].slices.at(-1).busy, 0, 'a valid empty sample replaces the busy count');
   const boundary = reduce(start(), { type: 'history', now: NOW, body: { events: [
-    { ...event(1, 'host.sample', 3504, { procs: [{ act: 'busy' }] }).env, id: 1 },
+    { ...event(1, 'host.sample', 3494, { procs: [{ act: 'busy' }] }).env, id: 1 },
   ] } });
   const first = sp.buildLiveSpectrum(boundary, NOW).rows[0].slices;
   assert.equal(first[0].bucket, 3513);
-  assert.equal(first[0].busy, 1, 'retain a valid sample ten seconds before the oldest slice end');
-  assert.equal(first[1].busy, null, 'exact ten-second boundary expires in the next slice');
+  assert.equal(first[0].busy, 1, 'retain a valid sample twenty seconds before the oldest slice end');
+  assert.equal(first[1].busy, null, 'exact twenty-second boundary expires in the next slice');
   const expired = reduce(boundary, { type: 'error', what: 'history', now: NOW + 1000 });
   assert.deepEqual(expired.streamBusy, {}, 'quiet reductions release expired carry data');
 });

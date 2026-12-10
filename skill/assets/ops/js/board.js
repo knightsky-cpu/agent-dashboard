@@ -97,6 +97,7 @@ const C = { ink: '#e8ecff', dim: '#8d96bf', edge: '#1c2340', panel: '#0a0d1c', f
   red: '#ff3b5c', cyan: '#00e5ff', white: '#ffffff' };
 const stageName = stage => stage === 'you' ? 'approval' : stage;
 const allAgents = model => model.rows.flatMap(r => r.all);
+const activeFirst = agents => agents.filter(p => p.status !== 'off').concat(agents.filter(p => p.status === 'off'));
 export function boardCard(model, key) {
   if (!model || !key) return null;
   const row = model.rows.find(r => key === 'machine:' + r.id || STAGES.some(s => key === 'node:' + r.id + ':' + s));
@@ -104,26 +105,35 @@ export function boardCard(model, key) {
     const stage = STAGES.find(s => key === 'node:' + row.id + ':' + s);
     return { key, title: row.name + (stage ? ' · ' + stage : ''), color: row.color,
       sub: stage ? 'Agents at ' + stage : row.pods.length + ' active · ' + row.off + ' off' + (row.stale ? ' · stale' : ''),
-      agents: stage ? row.pods.filter(p => p.stage === stage) : row.all };
+      agents: stage ? row.pods.filter(p => p.stage === stage) : activeFirst(row.all) };
   }
   const agents = allAgents(model);
   if (key === 'reviews' || key === 'blocked' || key === 'flow') return {
     key, title: key === 'reviews' ? 'Reviews' : key === 'blocked' ? 'Blocked' : 'Flow', color: key === 'blocked' ? C.red : C.cyan,
     sub: key === 'reviews' ? 'Agents at review' : key === 'blocked' ? 'Waiting agents' : 'All agents',
-    agents: agents.filter(p => key === 'flow' || (key === 'reviews' ? p.stage === 'review' && p.status !== 'off' : p.status === 'wait')),
+    agents: activeFirst(agents.filter(p => key === 'flow' || (key === 'reviews' ? p.stage === 'review' && p.status !== 'off' : p.status === 'wait'))),
   };
   const agent = agents.find(p => p.key === key);
   return agent ? { key, title: agent.name, sub: agent.machineName, color: agent.color, agents: [agent] } : null;
 }
-export function boardCardHTML(card) {
-  return '<h2 id="pv-card-title">' + esc(card.title) + '</h2><p class="pv-sub">' + esc(card.sub) + '</p><ul>'
-    + (card.agents.length ? card.agents.map(p => '<li' + (p.status === 'wait' ? ' class="blocked"' : '') + '>'
+export function boardCardHTML(card, expanded = false) {
+  const active = card.agents.filter(p => p.status !== 'off'), off = card.agents.filter(p => p.status === 'off');
+  const rows = agents => agents.map(p => '<li' + (p.status === 'wait' ? ' class="blocked"' : '') + '>'
       + '<span class="pv-role">' + esc(stageName(p.stage)) + '</span><span class="pv-agent"><b>' + esc(p.name) + '</b> · '
       + esc(p.lane || 'no worktree link') + ' · ' + esc(p.harness) + (p.tool ? ' · ' + esc(p.tool) : '')
       + ' · ' + esc(p.status) + (p.stale ? ' · stale' : '') + (p.inferred ? ' · inferred, not in records' : '')
       + '<button type="button" data-board-inspect="' + esc(p.key) + '">Inspect agent</button></span>'
-      + '<span class="pv-age">' + esc(ageText(p.ageS)) + '</span></li>').join('')
-      : '<li class="pv-empty">No agents at this stage</li>') + '</ul>';
+      + '<span class="pv-age">' + esc(ageText(p.ageS)) + '</span></li>').join('');
+  return '<h2 id="pv-card-title">' + esc(card.title) + '</h2><p class="pv-sub">' + esc(card.sub) + '</p><ul>'
+    + (card.agents.length ? rows(active) : '<li class="pv-empty">No agents at this stage</li>') + '</ul>'
+    + (off.length ? '<button type="button" data-board-off-toggle data-anim="aria-expanded" aria-expanded="' + expanded + '">'
+      + (expanded ? 'Hide off' : 'Show ' + off.length + ' off') + '</button><ul data-board-off data-anim="hidden"'
+      + (expanded ? '' : ' hidden') + '>' + rows(off) + '</ul>' : '');
+}
+export function paintBoardCard(content, expanded) {
+  const toggle = content.querySelector('[data-board-off-toggle]'), off = content.querySelector('[data-board-off]');
+  if (toggle) toggle.setAttribute('aria-expanded', String(expanded));
+  if (off) off.hidden = !expanded;
 }
 const agentLabel = p => p.name + ' on ' + p.machineName + ', ' + stageName(p.stage) + ', ' + p.status
   + ', ' + (p.lane || 'no worktree link') + ', ' + p.harness + ', ' + ageText(p.ageS)
@@ -314,11 +324,12 @@ export function mount(el, ctx) {
   let w = el.clientWidth || 0, h = el.clientHeight || 0, state = null, model = null, geometry = null, destroyed = false;
   let selected = null, returnKey = null, cardHTML = '', mirrorHTML = '', reading = null;
   let builtAt = -Infinity, resized = true;
-  const history = [], tokens = new Map();
+  const history = [], tokens = new Map(), expandedCards = new Set();
   const token = key => { if (!tokens.has(key)) tokens.set(key, { key }); return tokens.get(key); };
   function resolve(e) {
-    const button = e.target?.closest?.('[data-board-key], [data-board-inspect], [data-board-close]');
-    if (button && root.contains(button)) return token(button.dataset.boardKey || (button.dataset.boardInspect ? 'inspect:' + button.dataset.boardInspect : 'close'));
+    const button = e.target?.closest?.('[data-board-key], [data-board-inspect], [data-board-close], [data-board-off-toggle]');
+    if (button && root.contains(button)) return token(button.dataset.boardKey || (button.dataset.boardInspect ? 'inspect:' + button.dataset.boardInspect
+      : button.dataset.boardOffToggle !== undefined ? 'off' : 'close'));
     if (e.target !== canvas || !geometry) return null;
     const rect = canvas.getBoundingClientRect(), x = (e.clientX - rect.left) * w / (rect.width || w), y = (e.clientY - rect.top) * h / (rect.height || h);
     const item = geometry.items.find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
@@ -333,15 +344,22 @@ export function mount(el, ctx) {
   function refreshCard() {
     const data = boardCard(model, selected);
     if (!data) { close(); return; }
-    const next = boardCardHTML(data); if (next !== cardHTML) {
+    const expanded = expandedCards.has(data.key), next = boardCardHTML(data, expanded); if (next !== cardHTML) {
       const active = content.contains(doc.activeElement) ? doc.activeElement.dataset.boardInspect : null;
+      const focusedToggle = content.contains(doc.activeElement) && doc.activeElement.dataset.boardOffToggle !== undefined;
       patchHTML(content, next); cardHTML = next;
       if (active) [...content.querySelectorAll('[data-board-inspect]')].find(b => b.dataset.boardInspect === active)?.focus({ preventScroll: true });
+      if (focusedToggle) content.querySelector('[data-board-off-toggle]')?.focus({ preventScroll: true });
     }
+    paintBoardCard(content, expanded);
     card.style.setProperty('--c', hex(data.color)); card.hidden = false; mirror.inert = true;
   }
   function open(target, keyboard) {
     const key = target?.key; if (!key) return;
+    if (key === 'off' && selected) {
+      if (expandedCards.has(selected)) expandedCards.delete(selected); else expandedCards.add(selected);
+      refreshCard(); ctx.invalidate?.('ui'); return;
+    }
     if (key === 'close') { close(); return; }
     if (key.startsWith('inspect:')) {
       const p = allAgents(model).find(p => p.key === key.slice(8)); if (!p) return;
@@ -355,7 +373,7 @@ export function mount(el, ctx) {
   const keydown = e => {
     if (!card.hidden && e.key === 'Escape') { e.preventDefault(); close(); return; }
     if (!card.hidden && e.key === 'Tab') {
-      const buttons = card.querySelectorAll('button'), index = buttons.indexOf ? buttons.indexOf(doc.activeElement) : [...buttons].indexOf(doc.activeElement);
+      const buttons = [...card.querySelectorAll('button')].filter(b => !b.closest('[data-board-off]')?.hidden), index = buttons.indexOf(doc.activeElement);
       e.preventDefault(); buttons[(index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus({ preventScroll: true }); return;
     }
     if (!['Enter', ' '].includes(e.key)) return;
@@ -379,7 +397,7 @@ export function mount(el, ctx) {
     if (nextMirror !== mirrorHTML) { patchHTML(mirror, nextMirror); mirrorHTML = nextMirror; }
     if (active) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === active)?.focus({ preventScroll: true });
     if (summary.textContent !== model.summary) summary.textContent = model.summary;
-    const keys = new Set(geometry.items.map(b => b.key).concat(allAgents(model).map(p => p.key), ['close']));
+    const keys = new Set(geometry.items.map(b => b.key).concat(allAgents(model).map(p => p.key), ['close', 'off']));
     for (const k of tokens.keys()) if (!keys.has(k) && !k.startsWith('inspect:')) tokens.delete(k);
     if (selected) refreshCard();
     const dpr = ctx.dpr ? ctx.dpr() : 1, cw = Math.round(w * dpr), ch = Math.round(h * dpr);

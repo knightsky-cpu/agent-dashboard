@@ -1,7 +1,7 @@
 // SP2: measured activity terrain. The projection, seven-thread ribbon, additive
 // bloom and perspective floor follow the approved Spectrum prototype.
 import { ACTIVITY_KINDS } from './store.js';
-import { buildBoard, boardCard, boardCardHTML } from './board.js';
+import { buildBoard, boardCard, boardCardHTML, paintBoardCard } from './board.js';
 import { hostOf } from './views.js';
 import { createRollupFeed } from './feed.js';
 import { esc, hex } from './fmt.js';
@@ -17,8 +17,10 @@ const clock = t => finite(t) ? new Date(t * 1000).toLocaleTimeString([], { hour:
 export const busyPoints = busy => finite(busy) ? Math.min(8, Math.max(0, Math.round(busy))) : 0;
 export const ridgeHeight = (events, max) => !finite(events) ? null : events < 3 ? .075
   : .075 + .925 * Math.min(1, events / Math.max(3, max));
-export const liveRidgeHeight = (events, max) => !finite(events) ? null : events < 1 ? .075
-  : .075 + .925 * Math.min(1, events / Math.max(1, max));
+export const LIVE_SCALE_FLOOR = 8, LIVE_BUSY_FLOOR = 0.16;
+export const liveRidgeHeight = (events, max, busy = 0) => !finite(events) ? null
+  : Math.max(busy > 0 ? LIVE_BUSY_FLOOR : .075,
+    .075 + .925 * Math.min(1, events / Math.max(LIVE_SCALE_FLOOR, max)));
 export const streamOffset = (now, reduced) => reduced ? 0 : (now % 1000) / 1000;
 
 export function buildLiveSpectrum(state, nowMs) {
@@ -30,7 +32,7 @@ export function buildLiveSpectrum(state, nowMs) {
       const bucket = first+i; let events = null, busy = null;
       for (const wire of wires) {
         const counts = array(own(state.streamActivity, wire)).find(r => r[0] === bucket);
-        const sample = array(own(state.streamBusy, wire)).findLast(r => r[2] >= bucket+1-10 && r[2] < bucket+1);
+        const sample = array(own(state.streamBusy, wire)).findLast(r => r[2] >= bucket+1-20 && r[2] < bucket+1);
         const since = own(state.activitySince, wire);
         // A partial first slice may carry real readings, but cannot invent a quiet zero.
         const watched = finite(since) && bucket >= Math.ceil(since);
@@ -52,7 +54,7 @@ export function buildLiveSpectrum(state, nowMs) {
     const row = ids.get(own(state.hostMap, p.hostId));
     return row && !row.stale ? [{ ...p, machine: row.id, color: row.color }] : [];
   }).slice(-24);
-  return { mode: 'live', rows, board, current, maxEvents: Math.max(1, ...rows.flatMap(r => r.slices.map(s => s.events ?? 0))),
+  return { mode: 'live', rows, board, current, maxEvents: Math.max(LIVE_SCALE_FLOOR, ...rows.flatMap(r => r.slices.map(s => s.events ?? 0))),
     events, sparks, agents: board.counts.agents,
     summary: board.counts.agents+' agents · '+rows.length+' channels · live 90 s · height: Run Log events/s · points: busy agents' };
 }
@@ -122,9 +124,10 @@ function readingAt(row, index, max) {
   // In Live, a new slice enters at the right boundary; do not stretch the last reading past it.
   if (row.slices && (index < 0 || index > values.length-1)) return null;
   const i = Math.max(0, Math.min(values.length-1, index)), a = values[Math.floor(i)], b = values[Math.ceil(i)];
-  if (a.events === null || b.events === null) return height(values[Math.round(i)].events, max);
+  const value = m => height(m.events, max, m.busy);
+  if (a.events === null || b.events === null) return value(values[Math.round(i)]);
   const f = i - Math.floor(i), u = f*f*(3 - 2*f);
-  return height(a.events, max) * (1-u) + height(b.events, max) * u;
+  return value(a) * (1-u) + value(b) * u;
 }
 export function layoutSpectrum(model, width, height, now, reduced, receiptNow = now) {
   const W = Math.max(1, width), H = Math.max(1, height - 62), tm = reduced ? 0 : now / 1000;
@@ -266,7 +269,7 @@ export function mount(el, ctx) {
   let solo = null, returnKey = null, destroyed = false, builtAt = -Infinity, resized = true, storeId;
   let legendHTML = '', mirrorHTML = '', cardHTML = '', historyVersion = 0, builtVersion = -1, historyFailed = false;
   let frame = null, stillTimer = null, paintedAt = -Infinity, paintedReduced = null;
-  const tokens = new Map(), token = key => { if (!tokens.has(key)) tokens.set(key, { key }); return tokens.get(key); };
+  const expandedCards = new Set(), tokens = new Map(), token = key => { if (!tokens.has(key)) tokens.set(key, { key }); return tokens.get(key); };
   const now = () => ctx.now ? ctx.now() : Date.now();
   const poller = ctx.fetchJSON ? createRollupFeed({ getJSON: ctx.fetchJSON, now,
     setTimeout: (fn, ms) => win.setTimeout(fn, ms), clearTimeout: id => win.clearTimeout(id),
@@ -303,18 +306,22 @@ export function mount(el, ctx) {
     if (!data) { close(); return; }
     const row = model.rows.find(r => r.id === solo);
     data.sub += row.staleText ? ' · ' + row.staleText : '';
-    const next = boardCardHTML(data);
+    const expanded = expandedCards.has(data.key), next = boardCardHTML(data, expanded);
     if (next !== cardHTML) {
       const focused = content.contains(doc.activeElement) ? doc.activeElement.dataset.boardInspect : null;
+      const focusedToggle = content.contains(doc.activeElement) && doc.activeElement.dataset.boardOffToggle !== undefined;
       patchHTML(content, next); cardHTML = next;
       if (focused) [...content.querySelectorAll('[data-board-inspect]')].find(n => n.dataset.boardInspect === focused)?.focus({ preventScroll: true });
+      if (focusedToggle) content.querySelector('[data-board-off-toggle]')?.focus({ preventScroll: true });
     }
+    paintBoardCard(content, expanded);
     card.style.setProperty('--c', hex(data.color)); card.hidden = false; legend.inert = true; mirror.inert = true; modesInert(true);
   }
   function modesInert(value) { root.querySelector('.sp-modes').inert = value; }
   function resolve(e) {
-    const n = e.target?.closest?.('[data-spectrum-key], [data-board-inspect], [data-spectrum-close], [data-spectrum-mode]');
-    if (n && root.contains(n)) return token(n.dataset.spectrumMode ? 'mode:'+n.dataset.spectrumMode : n.dataset.spectrumKey || (n.dataset.boardInspect ? 'inspect:' + n.dataset.boardInspect : 'close'));
+    const n = e.target?.closest?.('[data-spectrum-key], [data-board-inspect], [data-spectrum-close], [data-spectrum-mode], [data-board-off-toggle]');
+    if (n && root.contains(n)) return token(n.dataset.spectrumMode ? 'mode:'+n.dataset.spectrumMode : n.dataset.spectrumKey || (n.dataset.boardInspect ? 'inspect:' + n.dataset.boardInspect
+      : n.dataset.boardOffToggle !== undefined ? 'off' : 'close'));
     if (e.target !== canvas || !geometry) return null;
     const rect = canvas.getBoundingClientRect(), id = hitRidge(geometry,
       (e.clientX-rect.left)*w/(rect.width || w), (e.clientY-rect.top)*h/(rect.height || h));
@@ -324,6 +331,11 @@ export function mount(el, ctx) {
   function open(target, keyboard) {
     if (!model || !target) return;
     const key = target.key;
+    if (key === 'off' && solo !== null) {
+      const cardKey = 'machine:' + solo;
+      if (expandedCards.has(cardKey)) expandedCards.delete(cardKey); else expandedCards.add(cardKey);
+      refreshCard(); ctx.invalidate?.('ui'); return;
+    }
     if (key.startsWith('mode:')) {
       const next = key.slice(5);
       if (next === mode) return;
@@ -347,7 +359,7 @@ export function mount(el, ctx) {
   const keydown = e => {
     if (!card.hidden && e.key === 'Escape') { e.preventDefault(); close(); return; }
     if (!card.hidden && e.key === 'Tab') {
-      const buttons = [...card.querySelectorAll('button')], i = buttons.indexOf(doc.activeElement);
+      const buttons = [...card.querySelectorAll('button')].filter(b => !b.closest('[data-board-off]')?.hidden), i = buttons.indexOf(doc.activeElement);
       e.preventDefault(); buttons[(i + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus({ preventScroll: true }); return;
     }
     if (['Enter', ' '].includes(e.key)) { const t = resolve(e); if (t) { e.preventDefault(); open(t, true); } }
@@ -399,9 +411,9 @@ export function mount(el, ctx) {
       if (focused) [...(inList ? mirror : legend).querySelectorAll('[data-spectrum-key]')].find(n => n.dataset.spectrumKey === focused)?.focus({ preventScroll: true });
       count.textContent = model.agents + ' AGENTS · ' + model.rows.length + ' CHANNELS'; summary.textContent = model.summary;
       const keys = new Set(model.rows.map(r => r.id));
-      for (const k of tokens.keys()) if (!keys.has(k) && !k.startsWith('inspect:') && !k.startsWith('mode:') && k !== 'close') tokens.delete(k);
+      for (const k of tokens.keys()) if (!keys.has(k) && !k.startsWith('inspect:') && !k.startsWith('mode:') && !['close', 'off'].includes(k)) tokens.delete(k);
     }
-    note.textContent = mode === 'live' ? 'Height: events/s · points: busy agents · live 90 s'
+    note.textContent = mode === 'live' ? 'Height: events/s · glow: busy agents · live 90 s'
       : historyFailed ? 'History unavailable · live edge only · 60 min' : 'Height: events/min · points: busy agents · 60 min';
     if (solo !== null) refreshCard(); paintSelection();
     if (skipPaint) return;
