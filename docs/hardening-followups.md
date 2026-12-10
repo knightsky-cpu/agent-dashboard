@@ -675,3 +675,16 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 3. BC1-R3 (test gap): the presence-host filter on snapshot `handoffs` is untested (P16 survives).
 4. BC1-R4 (minor): an incomplete chain whose links are all older than 24 hours disappears on a fresh page load, because `/snapshot` serves 24 hours. An open page keeps it.
 5. BC1-R5 (nit): a link whose two ends are the same stage point draws a zero-length curve with a stray arrowhead.
+
+## Shared account-check registry, SP4e/SP4e2 (`skill/scripts/{accounts_feed,collector}.py`; Claude CLI review 242 on 3729ad2 found test gaps and minor items only, no code defect)
+
+1. 242-F1 (test gap): the 0700 re-chmod of an existing home, `run` or `account-checks` folder is untested; only new folders are covered (M23, M27 survive). Pre-create the folder as 0755 and assert 0700 after a check.
+2. 242-F2 (test gap): the `S_ISREG` refusal of non-regular entries survives (M7). Directory and FIFO tests pass by side effect. Add a FIFO kept open by a writer that supplies a valid key.
+3. 242-F3 (test gap): `O_EXCL` on registration is untested (M17). Register over an existing entry that is not replaced and assert it is left alone.
+4. 242-F4 (test gap): the absolute-path and `..` checks on the collector home are untested (M25).
+5. 242-F5 (minor): `contains()` does not check that the registry folder and entries belong to the current user with no group or other access; it relies on the 0700 creation. Add an `fstat` owner and mode check.
+6. 242-F6 (minor): a symlinked ancestor of the home (for example a symlinked `/home`) makes the registry silently unavailable, so server checks leak as sessions again with no log.
+7. 242-F7 (minor): the stale sweep runs `start_key` for every entry without a limit (one `ps` each on macOS), and a briefly unreadable live leader's entry is deleted.
+8. 242-F8 (minor): the test guard covers only the module copies passed to `guard_registry`; other loaders rely on the HOME patch alone.
+9. 242-F9 (nit): M5, M6, M18, M28, M29 and M34 survive but are equivalent or speed-only.
+10. 242-F10 (nit): the Codex path in `account_reader`'s runner does not register; only the collector runs Codex checks today and ignores its own groups.
