@@ -468,3 +468,10 @@ Reviews 214 and 215 failed LC1 and LC1b on code defects (unbounded context windo
 1. Nit, `main.js` chip on Machines: sets `location.hash = '#accounts'`, which pushes a history entry, while the view buttons use `replaceState`. Repro: on `/view/machines#overview` tap the chip, then Back: returns to Overview.
 2. Note, `chrome.css`: `/view/graph` is a scroll view, so it also gets the 4.5rem + safe-area bottom room (per the brief's "every scrolling focused page"). Include it in visual checks.
 3. Test gap, `machines-view.js`: swapping the order of `views` against `mounts` makes `node --test tests/js/` hang rather than fail (killed by timeout). Repro: `views = ['overview','accounts','network']`.
+
+## Terminal page timers, FT2e (`terminal/web/socket.mjs`; review 217 PASS)
+
+FT2e fixed the blank terminal: the page called the browser's `setTimeout`/`clearTimeout` with the `Connection` as `this`, which browsers reject, so every output frame threw. The owner confirmed a live prompt on the phone after deploy. Remaining:
+
+- F1, test gap: `terminal-ft2e-web.test.mjs` exercises the browser-strict `cancel` only through `stop()` cancelling the ack timer. It does not cover `stop()` cancelling a pending retry timer, `onclose` cancelling a pending ack timer, or the 64 KiB immediate-ack `cancelAck()`, all under browser timers. Each mutant (skip those calls in `socket.mjs`) survives that file alone and is killed by `terminal-socket.test.mjs` and `terminal-ft2b-web.test.mjs`.
+- F2, nit: the test's comment credits the receiver check to WebIDL `[LegacyUnforgeable]`; `setTimeout`/`clearTimeout` come from the `WindowOrWorkerGlobalScope` mixin on the `[Global]` Window. The modelled check itself is right.
