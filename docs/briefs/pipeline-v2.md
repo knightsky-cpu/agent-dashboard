@@ -73,3 +73,20 @@ The review FAILED 9eb04d8 on one defect a user sees. Files: as SP2. Report: `.tm
 5. **Tests that must kill the review's blocking survivors:** M5/M6 stale dimming reaches the drawing (`ridge.opacity` used, stale rows 0.3); M7 solo dims the other ridges to 0.15; M8 every row is scaled by the shared `model.maxEvents`, not its own maximum; M12 the poller is stopped on destroy and a reply that lands after destroy changes nothing. Also cover, as minor: M9 no strip slide under reduced motion; M10 gaps get no swell at any time; F3 a late rejection after teardown sets nothing; M15 negative or non-finite busy is rejected.
 
 Failing tests first: D1 (rollups up to −10 min plus store counts at −5…−1 give measured heights for −5…−1 and gaps only for unwatched minutes; a rollup bucket wins; a filled minute's busy from samples, null without a valid sample; two wires on one machine sum), the single fetch per open, `#abc` colours, and the mutants above. Run JS test files directly; the lead runs the full `node --test` before merge.
+
+## Pass SP3: the Spectrum streams (owner request 2026-12-10; page-only; page bar; lead Claude review)
+
+The owner, looking at the live Spectrum beside a busy Run Log: "its supposed to flow like a river though and lots of calls are showing up in the run log", "i wanted this to be a stream, even if its heavy like the holo graph while on the page and back to light when viewing the other metrics". Today it is 60 one-minute slices: the ridges step left once a minute and all activity sits in the newest slice, so it barely moves.
+
+Files: `skill/assets/ops/js/{spectrum,store}.js`, `skill/assets/ops/pipeline.css`, and their tests (`tests/js/ops-spectrum*.test.mjs`). No server change, no new route.
+
+1. **Live mode (the default).** The window is the last 10 minutes in 5-second slices (120 per machine), built only from what the page already receives: agent-action events (the same kinds SP1 counts) by ingest time per machine, and the mean busy agents per slice from `host.sample` with a valid `procs` list (the SP1b rule; no valid sample gives no points). Ridge height is events per slice, scaled across machines with a floor of 2 events; twinkling crest points are busy agents (cap 8), as now.
+2. **It flows.** The mesh scrolls continuously: each frame shifts by the fraction of a slice that has elapsed (sub-pixel), so the ridges glide left like a river rather than stepping. A new slice enters at the right edge as it begins.
+3. **Sparks.** Each new agent-action event (live, not backfilled) spawns a short spark (about 1.2 s) at its machine's right edge that rises into the crest, in the machine's colour; at most 24 sparks alive at once.
+4. **Live · 60 min.** A small two-option switch in the Spectrum header; "60 min" is today's SP2 view unchanged (rollups plus the page's own minutes). The choice is kept for the session.
+5. **Heavy only while watched.** Full animation (requestAnimationFrame) only while the Spectrum is mounted and the page is visible; it stops when the view changes or the page is hidden, and resumes from the current time. Reduced motion: no scrolling or sparks, one still redraw per second.
+6. **Gaps and stale machines** as SP2: no data is no ridge movement (never an invented zero beyond the floor), stale machines dimmed with their stamp. Painter-owned attributes keep `data-anim` (no flicker).
+
+Failing tests first: slice binning (5 s, 120 slices, ingest time, machine mapping, the event kinds), busy per slice (valid samples only), the floor and shared scaling, the sub-pixel scroll offset as a function of time, spark spawn only for live events and the cap, the switch and its default, animation start and stop on mount, view change and visibility, reduced motion, no flicker. Run JS test files directly; the lead runs the full `node --test`.
+
+Sizes: 786×669, 669×951, 382×562 and 1440×900; the lead checks them visually and on the Duo.
