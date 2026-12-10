@@ -548,3 +548,13 @@ CX2b lets the Codex check run from a group-writable folder whose group is owner-
 5. F5 (blocking test gap): `root` uid check `== 0` to `<= 0` survives; add negative root uids.
 6. F6 (minor): eight disallowed-member cases omit this user from `members`, so they stop at the membership check; also test `/` in the cross-group target check.
 7. F7 (minor): `sys.platform == "darwin"` is not pinned against `startswith("darwin")`.
+
+## Token Meter button, CX2p (`skill/assets/ops/js/{store,accounts-model,accounts-panel,header}.js`, `chrome.css`; page-only; lead Claude review PASS on 30cac79)
+
+The Token Meter button (left of every header) and the Accounts Refresh share one refresh request and stay pending ("Reading…" / "Requested") until a newer reading arrives or 20 seconds pass; the first snapshot asks once. Remaining:
+
+1. F1 (minor): after a reload that follows a failed Codex check, the snapshot's newest command row is the failure, so the older good reading replayed from `/history` is refused and the card says "No Codex reading yet" (live it says "· last check failed"). Keep the newest good command reading apart from the newest attempt.
+2. F2 (minor, mutants): M1 `>` to `>=` in `observe`; M2 requestAt ignoring the newest reading seen; M16 a snapshot not raising `accountReadingAt`; M18 `keepCodexReading` dropping the carried command; M23 "last check failed" without checking the error field; M24 the command reset text; M27 `.token-meter` `min-height:44px` not pinned.
+3. F3 (minor): `header.js` now imports `accounts-panel.js` statically; the `main.js` and `accounts-slot.js` comments still call it optional.
+4. F4 (minor, performance): the Token Meter controller recomputes `model.cards` on every dispatch and ignores it.
+5. F5/F6 (nit, visual): `.hdr-strip` is now 44 px everywhere (overriding the 28 px short-screen rule), and on fixed-height strips the 44 px button overflows the 39.8 px content box and is clipped 2 px at the top (`overflow:hidden`).
