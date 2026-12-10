@@ -18,7 +18,8 @@ export const busyPoints = busy => finite(busy) ? Math.min(8, Math.max(0, Math.ro
 export const ridgeHeight = (events, max) => !finite(events) ? null : events < 3 ? .075
   : .075 + .925 * Math.min(1, events / Math.max(3, max));
 export const LIVE_WAVE_FLOOR = 4;
-export const LIVE_IDLE_AMPLITUDE = .025;
+export const LIVE_IDLE_AMPLITUDE = .04;
+export const LIVE_IDLE_WAVELENGTH = 15;
 export const waveKernel = dt => Math.abs(dt) >= 3 ? 0 : (1 + Math.cos(Math.PI * dt / 3)) / 2;
 export const waveValue = (events, at) => events.reduce((sum, e) => sum + waveKernel(at-e[0]), 0);
 export const liveWaveHeight = (value, peak) => .075 + .925 * Math.min(1, value / Math.max(LIVE_WAVE_FLOOR, peak));
@@ -142,9 +143,9 @@ function readingAt(row, index, max) {
 function layoutLive(model, W, H, height, now, reduced, receiptNow) {
   const end = now/1000, first = end-90, count = 361, step = 90/(count-1);
   const amplitude = Math.min(.36*H,.5*W);
-  // One smooth crossing in 12 seconds, from TIME (t=1) toward older time.
+  // Anchor the 15-second swells to stream time so they travel with the data.
   // Freeze the screen-space phase for reduced motion; measured events still flow.
-  const flow = reduced ? 0 : (now/12000)%1;
+  const flow = reduced ? 0 : (first/LIVE_IDLE_WAVELENGTH)%1;
   const ridges = model.rows.map((row,i) => {
     const depth = model.rows.length < 2 ? 0 : 1-i/(model.rows.length-1);
     const fade = id => reduced || !row.arrivals.has(id) ? 1 : Math.max(0,Math.min(1,(receiptNow-row.arrivals.get(id))/300));
@@ -158,7 +159,7 @@ function layoutLive(model, W, H, height, now, reduced, receiptNow) {
     const vertex = (t,j,value) => {
       const f = j/(NL-1), d = depth+(f-.5)*2*BAND, base = project(W,H,t,d), at = first+90*t;
       const reading = at > row.stop ? null : liveWaveHeight(value,model.peak);
-      const idle = row.stale ? 0 : LIVE_IDLE_AMPLITUDE*(1+Math.cos(2*Math.PI*(t+flow)))/2;
+      const idle = row.stale ? 0 : LIVE_IDLE_AMPLITUDE*(1+Math.cos(2*Math.PI*(90*t/LIVE_IDLE_WAVELENGTH+flow)))/2;
       return { x:base.x, y:base.y-amplitude*(1-.5*d)*(1-.25*t)*(.6+.4*Math.sin(Math.PI*f))*((reading ?? 0)+idle),
         baseY:base.y, events:reading, idle, at };
     };

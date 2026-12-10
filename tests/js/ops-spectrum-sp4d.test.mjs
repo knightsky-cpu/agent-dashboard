@@ -38,31 +38,56 @@ test('SP4d connected machines with no calls sway at full opacity without inventi
   assert.ok(Math.max(...heights)-Math.min(...heights) > .02, 'the line gently undulates across the full width');
 });
 
-test('SP4d idle amplitude is capped at .025 and a single event exceeds it by at least eight times', () => {
-  assert.equal(sp.LIVE_IDLE_AMPLITUDE, .025);
+test('SP4d2 idle wave has five to seven visible crests across the live window', () => {
+  for (const now of [NOW, NOW+125, NOW+999, NOW+1000, NOW+14500]) {
+    const heights = idleHeights(state(), now);
+    const crests = heights.filter((h, k) => k > 0 && k < heights.length-1
+      && h > heights[k-1]+1e-10 && h >= heights[k+1]-1e-10);
+    assert.ok(crests.length >= 5 && crests.length <= 7, `expected 5–7 idle crests, got ${crests.length}`);
+  }
+  assert.equal(sp.LIVE_IDLE_WAVELENGTH, 15);
+});
+
+test('SP4d2 idle amplitude is capped at .04 and a single event exceeds it by at least five times', () => {
+  assert.equal(sp.LIVE_IDLE_AMPLITUDE, .04);
   const s = state();
   for (const now of [NOW, NOW+1, NOW+1750, NOW+6999, NOW+12000]) {
     const heights = idleHeights(s, now);
     assert.ok(heights.every(h => h >= -1e-10 && h <= sp.LIVE_IDLE_AMPLITUDE+1e-10));
-    assert.ok(Math.max(...heights) > .02499, 'sub-second samples resolve the gentle crest');
+    assert.ok(Math.max(...heights) > .0399, 'sub-second samples resolve the visible gentle crest');
   }
   s.streamActivity.wire = [[3590, 'tool.start', 1]];
   const crest = scene(s).ridges[0].crest.find(p => p.at === 3590);
   close(crest.events, .30625);
-  assert.ok(crest.events-.075 >= 8*sp.LIVE_IDLE_AMPLITUDE, 'compare activity rise above the same quiet floor');
+  assert.ok(crest.events-.075 >= 5*sp.LIVE_IDLE_AMPLITUDE, 'compare activity rise above the same quiet floor');
 });
 
 test('SP4d idle flow is deterministic, travels from TIME to the far edge, and never jumps at a second boundary', () => {
   const s = state(), a = idleHeights(s), b = idleHeights(s, NOW+1000);
   assert.deepEqual(scene(s), scene(s)); assert.notDeepEqual(a, b);
-  // A crest inside the window must move left, toward older time.
-  const peak = heights => heights.indexOf(Math.max(...heights));
-  const before = idleHeights(s, NOW+3000), after = idleHeights(s, NOW+4000);
-  assert.ok(peak(after) < peak(before));
-  const shift = peak(before)-peak(after);
-  for (let k = 0; k < after.length-shift; k++) close(after[k], before[k+shift]);
   const p = scene(s, NOW+999).ridges[0].crest, q = scene(s, NOW+1000).ridges[0].crest;
   assert.ok(Math.max(...p.map((v, i) => Math.abs(v.y-q[i].y))) < .01);
+});
+
+test('SP4d2 idle wave shifts toward the far edge by exactly the event stream distance', () => {
+  const s = state(); s.streamActivity.wire = [[3585, 'session.start', 1]];
+  const before = scene(s, NOW+3000).ridges[0];
+  const heights = idleHeights(state(), NOW+3000);
+  // At 3603 s the window starts at 3513 s, so the crest and event at 3585 s
+  // share vertex 288. Each second of stream travel moves four vertices left.
+  const start = 288;
+  assert.ok(heights[start] > heights[start-1] && heights[start] > heights[start+1]);
+  close(before.points[0].x, before.crest[start].x);
+  for (const [elapsed, shift] of [[250, 1], [1000, 4], [1750, 7], [15000, 60]]) {
+    const after = scene(s, NOW+3000+elapsed).ridges[0];
+    const moved = idleHeights(state(), NOW+3000+elapsed);
+    for (let k = 0; k < moved.length-shift; k++) close(moved[k], heights[k+shift]);
+    assert.ok(moved[start-shift] > moved[start-shift-1] && moved[start-shift] > moved[start-shift+1]);
+    close(after.points[0].x, after.crest[start-shift].x);
+    const distance = before.crest[start].x-after.crest[start-shift].x;
+    assert.ok(distance > 0, 'the idle crest travels left from TIME');
+    close(distance, before.points[0].x-after.points[0].x);
+  }
 });
 
 test('SP4d activity crests and start plots ride on the same idle wave without changing measured heights', () => {
