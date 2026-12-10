@@ -101,3 +101,15 @@ The lead watched SP3 with live events: bursts travel about 6% of the width in 35
 4. **Sparks, continuous scroll, the Live · 60 min switch, animation only while watched, reduced motion, no flicker:** unchanged.
 
 Update the SP3 tests to the new constants and add a test for the 10-second busy carry and its expiry. Run JS test files directly; the lead runs the full `node --test`.
+
+## Pass SP3c: review 228 polish (after SP3b, 1563a84; page bar)
+
+Review 228 (Claude Code on the Charlie) found no code defect; it left two blocking test gaps and one behaviour the owner will see on the phone. Files: as SP3. Report: `.tmp/rev228.md` in your clone.
+
+1. **Clock offset (F4).** The live window runs on the page clock while slices use the hub's `ts_ingest`, so a phone a few seconds off draws new events late. The store keeps an estimate of the hub-minus-page clock offset from live events as they arrive (`ts_ingest − local receive time`): the median of the last 32, never from backfilled or replayed events. The live window and scroll use page time plus that offset. With no estimate yet, the offset is 0.
+2. **Tests that kill the blocking survivors:** F1/M25 (a frame past a second boundary with no new events rebuilds to the new current slice: no jump back, tested through `mount`); F2/M4 (`liveRidgeHeight(1, 1) === 1`, the floor of 1).
+3. **F3:** under reduced motion, soloing or closing a machine repaints the canvas at once (`paintedAt = -Infinity` in `open()` and `close()`, as the mode switch does).
+4. **F5:** after the clock steps backwards, stored sparks newer than the new now are dropped, not shown late.
+5. **F6 M37:** a test where both wires on one machine have busy agents, proving the counts are summed.
+
+Failing tests first for items 1, 3 and 4 and the two survivors. Run JS test files directly; the lead runs the full `node --test`.
