@@ -17,26 +17,26 @@ const clock = t => finite(t) ? new Date(t * 1000).toLocaleTimeString([], { hour:
 export const busyPoints = busy => finite(busy) ? Math.min(8, Math.max(0, Math.round(busy))) : 0;
 export const ridgeHeight = (events, max) => !finite(events) ? null : events < 3 ? .075
   : .075 + .925 * Math.min(1, events / Math.max(3, max));
-export const liveRidgeHeight = (events, max) => !finite(events) ? null : events < 2 ? .075
-  : .075 + .925 * Math.min(1, events / Math.max(2, max));
-export const streamOffset = (now, reduced) => reduced ? 0 : (now % 5000) / 5000;
+export const liveRidgeHeight = (events, max) => !finite(events) ? null : events < 1 ? .075
+  : .075 + .925 * Math.min(1, events / Math.max(1, max));
+export const streamOffset = (now, reduced) => reduced ? 0 : (now % 1000) / 1000;
 
 export function buildLiveSpectrum(state, nowMs) {
-  const board = buildBoard(state, nowMs), current = Math.floor(nowMs / 5000)*5, first = current-119*5;
+  const board = buildBoard(state, nowMs), current = Math.floor(nowMs / 1000), first = current-89;
   const rows = board.rows.map(row => {
     const host = hostOf(state, row.id), stale = host?.stale === true;
     const wires = Object.entries(state.hostMap || {}).filter(([, m]) => m === row.id).map(([wire]) => wire);
-    const slices = Array.from({ length: 120 }, (_, i) => {
-      const bucket = first+i*5; let events = null, busy = null;
+    const slices = Array.from({ length: 90 }, (_, i) => {
+      const bucket = first+i; let events = null, busy = null;
       for (const wire of wires) {
         const counts = array(own(state.streamActivity, wire)).find(r => r[0] === bucket);
-        const samples = array(own(state.streamBusy, wire)).find(r => r[0] === bucket);
+        const sample = array(own(state.streamBusy, wire)).findLast(r => r[2] >= bucket+1-10 && r[2] < bucket+1);
         const since = own(state.activitySince, wire);
         // A partial first slice may carry real readings, but cannot invent a quiet zero.
-        const watched = finite(since) && bucket >= Math.ceil(since/5)*5;
-        if (stale && (!finite(host.staleSince) || bucket >= Math.floor(host.staleSince/5)*5)) continue;
-        if (counts || samples || watched) events = (events ?? 0)+(counts?.[1] ?? 0);
-        if (samples) busy = (busy ?? 0)+samples[1]/samples[2];
+        const watched = finite(since) && bucket >= Math.ceil(since);
+        if (stale && (!finite(host.staleSince) || bucket >= Math.floor(host.staleSince))) continue;
+        if (counts || sample?.[0] === bucket || watched) events = (events ?? 0)+(counts?.[1] ?? 0);
+        if (sample) busy = (busy ?? 0)+sample[1];
       }
       return { bucket, events, busy };
     });
@@ -52,9 +52,9 @@ export function buildLiveSpectrum(state, nowMs) {
     const row = ids.get(own(state.hostMap, p.hostId));
     return row && !row.stale ? [{ ...p, machine: row.id, color: row.color }] : [];
   }).slice(-24);
-  return { mode: 'live', rows, board, current, maxEvents: Math.max(2, ...rows.flatMap(r => r.slices.map(s => s.events ?? 0))),
+  return { mode: 'live', rows, board, current, maxEvents: Math.max(1, ...rows.flatMap(r => r.slices.map(s => s.events ?? 0))),
     events, sparks, agents: board.counts.agents,
-    summary: board.counts.agents+' agents · '+rows.length+' channels · last 10 minutes · height: Run Log events/5 s · points: busy agents' };
+    summary: board.counts.agents+' agents · '+rows.length+' channels · live 90 s · height: Run Log events/s · points: busy agents' };
 }
 
 export function buildSpectrum(state, history, nowMs) {
@@ -380,7 +380,7 @@ export function mount(el, ctx) {
     }
     storeId = s.storeId;
     if (s !== state || resized || builtVersion !== historyVersion || time-builtAt >= 1000 || time < builtAt
-      || (mode === 'live' && model?.current !== Math.floor(time/5000)*5)) {
+      || (mode === 'live' && model?.current !== Math.floor(time/1000))) {
       state = s; model = mode === 'live' ? buildLiveSpectrum(s, time) : buildSpectrum(s, history, time);
       builtAt = time; builtVersion = historyVersion; resized = false;
       const button = (r, label) => '<button type="button" data-act="sp:' + esc(r.id) + '" data-spectrum-key="' + esc(r.id)
@@ -399,7 +399,7 @@ export function mount(el, ctx) {
       const keys = new Set(model.rows.map(r => r.id));
       for (const k of tokens.keys()) if (!keys.has(k) && !k.startsWith('inspect:') && !k.startsWith('mode:') && k !== 'close') tokens.delete(k);
     }
-    note.textContent = mode === 'live' ? 'Height: events/5 s · points: busy agents · live 10 min'
+    note.textContent = mode === 'live' ? 'Height: events/s · points: busy agents · live 90 s'
       : historyFailed ? 'History unavailable · live edge only · 60 min' : 'Height: events/min · points: busy agents · 60 min';
     if (solo !== null) refreshCard(); paintSelection();
     if (skipPaint) return;
