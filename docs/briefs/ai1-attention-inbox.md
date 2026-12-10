@@ -25,3 +25,33 @@ Sizes: 786×669, 669×951, 382×562 and 1440×900; the lead checks them visually
 
 1. Add `inbox` to `data-modules` in `skill/assets/ops/index.html` (the boot list; `tests/test_ops_routes.py` checks every module is listed). That one line is in scope.
 2. The new `attention` and `attention_closers` snapshot fields change the exact shapes existing tests pin. Update those expectations in `tests/test_hub_store.py` (and any other test that pins the snapshot's exact keys) to include the new fields; change nothing else in them, and say which assertions changed.
+
+## Pass AI1b: review 226 fixes (after AI1, 3cb40d6; security bar for the Python, page bar for the page)
+
+Review 226 (agy) FAILED 3cb40d6 on four code defects and blocking test gaps. Files: as AI1 (with the first ruling). Report: `.tmp/rev226.md` in your clone (read-only copy).
+
+1. **D1 (F1): snapshot attention must not rebuild agents.** Snapshot `attention` feeds only two things: the inbox list, and **open** waits.
+   - An `approval.wait` with no valid closer (item 2) restores "Waiting for approval" on its agent. If no live or hook agent exists, it becomes the wait-only entry today's live path makes for an open wait.
+   - Closed waits, `task.done`, `turn.stop` and `session.end` from the snapshot never create hook agents, never change `lastTurnResult`, never count in the header's agents, and never go through `replayHooks` as log events.
+   - A new wait's `since` is its own time, never an older closed wait's.
+   - Each of the review's three reproductions must fail before and pass after.
+2. **D2 (F2): closers must be later in time, not just later by id.**
+   - The hub picks a closer only when `id > wait.id` and `ts_host >= wait.ts_host`.
+   - The page accepts a snapshot closer only when `closer_id > wait_id` and `closer_ts >= the wait's ts`, the same rule as live `later()`.
+   - Reproduction: a `tool.end` older in time but higher in id must not close the wait, live or after a snapshot.
+3. **D3 (F3): one closing rule, everywhere.** The hub's closer query and the page's `attentionCloses` follow exactly the scope `replayHooks` uses:
+   - `session.end` closes every wait of that host, harness and session, whatever its `agent_id`;
+   - a child's `subagent.start` or `subagent.stop` closes the parent's wait;
+   - every other `CLOSE_WAIT` kind closes waits with the same `agent_id` (or both empty).
+
+   Write the rule once on the page and use it in live replay, snapshot merge and the inbox. In the hub, document the matching rule beside the query.
+4. **D4 (F5): presence machines.** When a machine becomes presence-only, its attention items, seed ids and closers are dropped with the rest of its state, and none of them is re-applied.
+5. **Tests that must kill the blocking survivors:**
+   - F4: M24/M25 (closer kinds: a session-scoped non-closer kind such as `compaction` or `session.update` must not close); M28 (closers only for `approval.wait`); M29 (harness isolation, with matching `agent_id` so harness is the only difference); M10 (the window's upper bound).
+   - F6: JM06 (a closer from another host), JM01 (`turn.stop` with `ok: true` never listed), JM04 (an older or equal snapshot closer id refused), JM10 (24-hour expiry in the inbox), JM12 (the stored dismissal list is at most 500 when written).
+6. **Minor, also fix:**
+   - F7: the Inbox button is visible at 382 px on `/ops` even when the accounts slot is empty, and on wide strips the clock stays grouped at the right (one `margin-left:auto`).
+   - F8: tests for the `tool_name` and `error_type` cleaning and the live out-of-order closer; check `provenance === 'observed'` in `attentionCloses` as `replayHooks` does.
+   - F9: drop the unused `body` from the closer query.
+
+Failing tests first for D1 to D4 (each reproduction in the review must fail before and pass after), then the mutants above.
