@@ -195,6 +195,8 @@ html.is-scroll-view,html.is-scroll-view body{height:auto;overflow-x:clip;overflo
 html.is-scroll-view.dk-max.card-open,html.is-scroll-view.dk-max.card-open body{overflow:hidden;overscroll-behavior:none}
 @media (max-width:519.98px){.app.view,.app.view.scroll-view{gap:8px;padding:8px}}
 @media (min-width:1800px){.app.view,.app.view.scroll-view{gap:16px;padding:16px}}
+/* MA1: the final row of every scrolling focused page clears the app's floating tabs. */
+.app.view.scroll-view{padding-bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}
 /* the one-line status strip */
 .hdr-strip{display:flex;align-items:center;gap:.6rem;height:36px;white-space:nowrap;overflow:hidden;border-bottom:1px solid var(--edge);padding:0 0 .2rem}
 .hdr-strip .strip-t{font:700 .8125rem/1 var(--disp);letter-spacing:.1em;text-transform:uppercase;color:var(--ink)}

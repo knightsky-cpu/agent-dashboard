@@ -142,7 +142,8 @@ const shared = {
   openPanel() {
     const here = doc.querySelector('[data-acct-panel]');
     if (here && here.scrollIntoView) here.scrollIntoView({ block: 'nearest' });
-    else if (plan.view !== 'accounts') location.assign(withKey('/view/accounts', search));
+    else if (plan.view === 'machines') location.hash = '#accounts';
+    else if (plan.view !== 'accounts') location.assign(withKey('/view/machines#accounts', search));
   },
   accounts: { mountChip: (el, c) => mountChip(el, c || ctxFor(null)), mountPanel: (el, c) => mountPanel(el, c || ctxFor(null)) },
 };

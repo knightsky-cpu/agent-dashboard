@@ -8,6 +8,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mount as mountDockModule } from '../../skill/assets/ops/js/dock.js';
+import { mount as mountMachines } from '../../skill/assets/ops/js/machines-view.js';
+import { mountAccountsPanel } from '../../skill/assets/ops/js/accounts-panel.js';
+import { dom } from './ops-fix-dom.mjs';
 
 const sheet = name => readFileSync(new URL('../../skill/assets/ops/' + name + '.css', import.meta.url), 'utf8');
 const REM = 16;
@@ -65,7 +68,7 @@ function applies(media, size) {
     if (k === 'min-width') return size.w >= n;
     if (k === 'max-height') return size.h <= n;
     if (k === 'min-height') return size.h >= n;
-    if (k === 'pointer') return v === 'coarse' ? size.coarse : !size.coarse;
+    if (k === 'pointer') return v.trim() === 'coarse' ? size.coarse : !size.coarse;
     if (k === 'prefers-reduced-motion') return false;
     assert.fail('media feature understood: ' + f);
   }));
@@ -85,7 +88,7 @@ const SHORT = {
   'flex-basis': ['flex', v => v[2] ?? (v.length === 1 && /^[\d.]+$/.test(v[0]) ? '0%' : 'auto')],
   'flex-grow': ['flex', v => (/^[\d.]+$/.test(v[0]) ? v[0] : v[0] === 'none' ? '0' : '1')],
 };
-const RULES = parse(['theme', 'chrome', 'dock', 'panels', 'pipeline', 'holo'].map(sheet).join('\n'));
+const RULES = parse(['theme', 'chrome', 'dock', 'panels', 'pipeline', 'holo', 'network', 'machines', 'accounts'].map(sheet).join('\n'));
 // selectors: least specific first; the most specific one with a value wins, and within it the last in source.
 function value(selectors, prop, size, fallback) {
   const short = SHORT[prop];
@@ -125,6 +128,42 @@ function placed(selectors, size, flow, cb) {
   return { ...flow, top: t, bottom: t + h, left: l, right: l + w };
 }
 const viewport = size => ({ top: 0, left: 0, right: size.w, bottom: size.h });
+
+test('MA1 every scrolling focused page leaves tab-bar room, including a nonzero bottom safe area', () => {
+  for (const size of SIZES) {
+    const padding = value(['.app', '.app.view', '.app.view.scroll-view'], 'padding-bottom', size);
+    assert.match(padding, /env\(safe-area-inset-bottom\s*,\s*0px\)/);
+    assert.equal(px(padding), 4.5 * REM, size.w + 'x' + size.h + ': tab-bar space');
+    assert.equal(px(padding.replace(/env\(safe-area-inset-bottom\s*,\s*0px\)/, '34px')), 4.5 * REM + 34);
+  }
+});
+
+test('MA1 Machines Accounts Refresh clears the corner zone at all four sizes and keeps its touch target', async () => {
+  const { el, doc } = dom(); doc.defaultView.location = { hash: '#accounts' };
+  const h = mountMachines(el, { view: 'machines', importer: async () => ({
+    mountAccountsPanel: (node, ctx) => mountAccountsPanel(node, { ...ctx,
+      model: { cards: () => [], contexts: () => [] }, setInterval: () => 1, clearInterval() {},
+      setTimeout: () => 1, clearTimeout() {},
+    }),
+  }), fetchJSON: async () => ({}), getState: () => ({}), subscribe: () => () => {} });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(el.querySelector('[data-machines-panel="accounts"] .acc-refresh'), 'the existing panel supplies Refresh');
+    assert.ok(el.querySelector('.pg-view-switch'), 'the existing Machines switch precedes the panel');
+    for (const size of SIZES) {
+      const app = ['.app', '.app.view', '.app.view.scroll-view'];
+      const top = px(value(app, 'padding-top', size)) + px(value(['.hdr-strip'], 'height', size))
+        + px(value(app, 'row-gap', size)) + px(value(['.pg-switch button'], 'min-height', size))
+        + px(value(['.pg-view-switch'], 'margin-bottom', size));
+      const pad = px(value(app, 'padding-right', size));
+      const height = px(value(['.acc-refresh'], 'min-height', size));
+      const box = placed(['.acc-refresh'], size, { top, bottom: top + height, left: size.w - pad - 100, right: size.w - pad }, viewport(size));
+      assert.ok(!zoneHit(box, size.w), size.w + 'x' + size.h + ': Refresh ' + JSON.stringify(box));
+      assert.ok(box.top >= ZONE.top, 'Refresh is below the corner zone');
+      if (size.coarse) assert.ok(height >= 44, '44px touch target');
+    }
+  } finally { h.destroy(); }
+});
 
 // ---------- the Pipeline header (/view/pipeline) ----------
 const P = '.app.view[data-fit="pipeline"]';

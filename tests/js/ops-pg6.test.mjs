@@ -27,12 +27,12 @@ function sample(data = {}, age = 0) {
   const s = fixture(); s.vitals['wire-a'] = [envelope(200, NOW / 1000 - age, data)]; return s;
 }
 
-test('PG6 Machines offers exactly Overview | Network with Overview default and all Network panels', () => {
+test('PG6 Machines keeps Overview default and all Network panels beside Accounts (MA1)', () => {
   const p = page(), h = mount(p.el, ctx);
   try {
     h.render(fixture());
-    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network']);
-    assert.deepEqual(p.el.querySelectorAll('[data-machines-panel]').map(n => n.dataset.machinesPanel), ['overview', 'network']);
+    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network', 'Accounts']);
+    assert.deepEqual(p.el.querySelectorAll('[data-machines-panel]').map(n => n.dataset.machinesPanel), ['overview', 'network', 'accounts']);
     assert.equal(p.el.querySelector('[data-machines-panel="overview"]').hidden, false);
     fire(p.el.querySelector('[data-machines-view="network"]'), 'click');
     const network = p.el.querySelector('[data-machines-panel="network"]');

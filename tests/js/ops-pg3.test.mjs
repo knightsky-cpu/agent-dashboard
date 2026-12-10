@@ -44,11 +44,11 @@ function active(p, view) {
   }
 }
 
-test('PG3 Machines has Overview | Network, reuses the Network content and modes', () => {
+test('PG3 Machines keeps Overview and Network content and modes beside Accounts (MA1)', () => {
   const p = page(), h = mount(p.el, ctx), s = fixture();
   try {
     h.render(s);
-    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network']);
+    assert.deepEqual(p.el.querySelectorAll('[data-machines-view]').map(n => n.textContent), ['Overview', 'Network', 'Accounts']);
     active(p, 'overview');
     select(p, 'network'); active(p, 'network');
     const expected = p.doc.createElement('div'); expected.innerHTML = networkHTML(s, 'both', NOW);
