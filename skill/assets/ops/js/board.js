@@ -376,7 +376,7 @@ export function mount(el, ctx) {
   const canvas = root.querySelector('canvas'), mirror = root.querySelector('ol'), summary = root.querySelector('[data-board-summary]');
   const card = root.querySelector('.pv-card'), content = root.querySelector('[data-board-card]');
   let w = el.clientWidth || 0, h = el.clientHeight || 0, state = null, model = null, geometry = null, destroyed = false;
-  let selected = null, returnKey = null, cardHTML = '', mirrorHTML = '', reading = null;
+  let selected = null, returnKey = null, returnKeyboard = false, cardHTML = '', mirrorHTML = '', reading = null;
   let builtAt = -Infinity, resized = true;
   const history = [], tokens = new Map(), expandedCards = new Set();
   const token = key => { if (!tokens.has(key)) tokens.set(key, { key }); return tokens.get(key); };
@@ -392,7 +392,8 @@ export function mount(el, ctx) {
   const taps = bindTapGuard(root, resolve);
   function close(restore = true) {
     selected = null; card.hidden = true; mirror.inert = false;
-    if (restore && returnKey) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === returnKey)?.focus({ preventScroll: true });
+    if (restore && returnKeyboard && returnKey) [...mirror.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === returnKey)?.focus({ preventScroll: true });
+    else if (card.contains(doc.activeElement)) doc.activeElement.blur?.();
     ctx.invalidate?.('ui');
   }
   function refreshCard() {
@@ -421,7 +422,7 @@ export function mount(el, ctx) {
       if (ctx.openInspector) ctx.openInspector(ref); else ctx.select?.(ref); return;
     }
     if (!boardCard(model, key)) return;
-    selected = key; returnKey = key; refreshCard(); root.querySelector('[data-board-close]').focus({ preventScroll: true }); ctx.invalidate?.('ui');
+    selected = key; returnKey = key; returnKeyboard = keyboard; refreshCard(); root.querySelector('[data-board-close]').focus({ preventScroll: true }); ctx.invalidate?.('ui');
   }
   const click = e => { const target = resolve(e); if (target && taps.accept(e, target)) open(target, e.detail === 0); };
   const keydown = e => {

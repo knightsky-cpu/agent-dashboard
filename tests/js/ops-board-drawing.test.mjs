@@ -31,7 +31,7 @@ test('PW3 fixed frame rules exclude feed-dependent sizes, reserve tabs/safe area
   assert.match(rule('.app.view[data-fit="pipeline"] #pipeline'), /overflow:hidden/);
   assert.match(rule('.pw-board'), /position:relative/); assert.match(rule('.pw-board'), /height:100%/);
   assert.match(rule('.pw-a11y'), /position:absolute/);
-  assert.match(rule('.pw-a11y:focus-within'), /overflow:auto/);
+  assert.match(rule('.pw-a11y:has(:focus-visible)'), /overflow:auto/);
   assert.match(main, /const view = pipelineViewOf\(location\.hash\);\n\s*if \(location\.hash !== '#' \+ view\)/);
   assert.match(main, /history\.replaceState/);
 });

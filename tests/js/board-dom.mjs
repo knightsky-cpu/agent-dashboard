@@ -73,6 +73,7 @@ class Element {
   addEventListener(k, fn, capture = false) { ((capture ? this.captureHandlers : this.handlers)[k] ||= new Set()).add(fn); }
   removeEventListener(k, fn, capture = false) { (capture ? this.captureHandlers : this.handlers)[k]?.delete(fn); }
   focus(options) { this.ownerDocument.activeElement = this; this.focusOptions = options; }
+  blur() { if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body; }
 }
 function dom({ nodeLists = false } = {}) {
   const doc = new Element('document', null); doc.ownerDocument = doc;

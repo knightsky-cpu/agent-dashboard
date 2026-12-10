@@ -201,7 +201,7 @@
 .pw-board canvas{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:manipulation}
 .pw-summary{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
 .pw-a11y{position:absolute;left:0;top:0;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);list-style:none}
-.pw-a11y:focus-within{inset:8px;width:auto;height:auto;overflow:auto;clip-path:none;background:#0a0d1cf5;border:1px solid var(--n1);z-index:2;padding:8px;overscroll-behavior:contain}
+.pw-a11y:has(:focus-visible){inset:8px;width:auto;height:auto;overflow:auto;clip-path:none;background:#0a0d1cf5;border:1px solid var(--n1);z-index:2;padding:8px;overscroll-behavior:contain}
 .pw-a11y button{display:block;width:100%;min-height:44px;padding:8px;border:1px solid var(--edge);background:var(--panel);color:var(--ink);text-align:left;font:12px/1.5 var(--mono);overflow-wrap:anywhere;cursor:pointer}
 .pw-a11y button:focus-visible{outline:2px solid var(--n1);outline-offset:-3px}
 @media (max-width:700px){.app.view[data-fit="pipeline"] .hdr-strip .strip-n,.app.view[data-fit="pipeline"] .hdr-strip .age,.app.view[data-fit="pipeline"] .hdr-strip .clock,.app.view[data-fit="pipeline"] .hdr-strip .stl{display:none}}
@@ -236,7 +236,7 @@
 .sp-legend small{display:block;white-space:nowrap;font:10px/1.4 var(--mono);letter-spacing:0;color:#8d96bf}
 .sp-legend button:focus-visible{outline:2px solid #00e5ff;outline-offset:-2px}
 .sp-note{position:absolute;bottom:38px;left:10px;right:10px;margin:0;text-align:center;pointer-events:none;color:#8d96bf;font:10px/1.4 var(--mono)}
-.pw-spectrum .pw-a11y:focus-within{z-index:3}
+.pw-spectrum .pw-a11y:has(:focus-visible){z-index:3}
 @media (prefers-reduced-motion:reduce){.pw-spectrum *{animation:none!important;transition:none!important}}
 /* SP3: compact session window choice, reachable above the terrain. */
 .sp-modes{display:flex;align-items:center;gap:4px;pointer-events:auto;background:#0b0b0b;border-radius:8px}

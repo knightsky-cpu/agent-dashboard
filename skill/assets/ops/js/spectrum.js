@@ -311,7 +311,7 @@ export function mount(el, ctx) {
   const count = root.querySelector('[data-spectrum-count]'), summary = root.querySelector('[data-spectrum-summary]');
   const note = root.querySelector('[data-spectrum-note]'), card = root.querySelector('.pv-card'), content = root.querySelector('[data-spectrum-card]');
   let w = el.clientWidth || 0, h = el.clientHeight || 0, state = null, model = null, geometry = null, history = null;
-  let solo = null, returnKey = null, destroyed = false, builtAt = -Infinity, resized = true, storeId;
+  let solo = null, returnKey = null, returnKeyboard = false, destroyed = false, builtAt = -Infinity, resized = true, storeId;
   let legendHTML = '', mirrorHTML = '', cardHTML = '', historyVersion = 0, builtVersion = -1, historyFailed = false;
   let frame = null, stillTimer = null, paintedAt = -Infinity, paintedReduced = null;
   const expandedCards = new Set(), tokens = new Map(), token = key => { if (!tokens.has(key)) tokens.set(key, { key }); return tokens.get(key); };
@@ -334,7 +334,8 @@ export function mount(el, ctx) {
     paintedAt = -Infinity;
     solo = null; card.hidden = true; legend.inert = false; mirror.inert = false; modesInert(false);
     paintSelection();
-    if (restore && returnKey) [...root.querySelectorAll('[data-spectrum-key]')].find(n => n.dataset.spectrumKey === returnKey)?.focus({ preventScroll: true });
+    if (restore && returnKeyboard && returnKey) [...mirror.querySelectorAll('[data-spectrum-key]')].find(n => n.dataset.spectrumKey === returnKey)?.focus({ preventScroll: true });
+    else if (card.contains(doc.activeElement)) doc.activeElement.blur?.();
     ctx.invalidate?.('ui');
   }
   function paintSelection() {
@@ -397,7 +398,7 @@ export function mount(el, ctx) {
       return;
     }
     if (!model.rows.some(r => r.id === key)) return;
-    solo = key; returnKey = key; paintedAt = -Infinity; refreshCard(); paintSelection();
+    solo = key; returnKey = key; returnKeyboard = keyboard; paintedAt = -Infinity; refreshCard(); paintSelection();
     root.querySelector('[data-spectrum-close]').focus({ preventScroll: true }); ctx.invalidate?.('ui');
   }
   const click = e => { const t = resolve(e); if (t && taps.accept(e, t)) open(t, e.detail === 0); };
