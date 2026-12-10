@@ -65,7 +65,7 @@ Failing tests first for D1–D3 (each reproduction in the review must fail befor
 
 ## Pass CX2q: Token Meter polish from the CX2p review (page bar)
 
-Files: `skill/assets/ops/js/{store,accounts-model,header,main,accounts-slot}.js` and `skill/assets/ops/chrome.css` as needed, and their tests. Report: `.tmp/rev-cx2p.md` in your clone (read-only copy of the review).
+Files: `skill/assets/ops/js/{store,accounts-model,accounts-panel,header,main,accounts-slot}.js` and `skill/assets/ops/chrome.css` as needed, and their tests. Report: `.tmp/rev-cx2p.md` in your clone (read-only copy of the review).
 
 1. **The button is clipped (F6).** On every fixed-height header strip, the 44 px Token Meter button overflows the strip's 39.8 px content box (`box-sizing:border-box`, `padding-bottom:.2rem`, 1 px border) and `overflow:hidden` cuts about 2 px off its top. Make the strip's content box hold the 44 px button on every page and size (full header, focused strips, short landscape screens), keeping the 44 px touch target, without changing the Pipeline and Run Log strips that already use `height:auto`. Pin it with a test of the CSS rules, and pin `min-height:44px` (review M27).
 2. **The Codex card after a failed check and a reload (F1).** The snapshot's newest Codex command row is the failure, so the older good reading replayed from `/history` is refused and the card says "No Codex reading yet", while live it says "as of … · last check failed". The store keeps the newest good command reading and the newest attempt separately per machine, so both orders of arrival (snapshot then history, or live) show the good reading with " · last check failed". "· last check failed" shows only when the newer attempt has an `error` (review M23).
