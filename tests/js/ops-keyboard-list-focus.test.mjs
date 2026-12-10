@@ -36,6 +36,24 @@ function mounted(view) {
   return { ...x, handle, inspected, list, card, entry, tap, close: x.el.querySelector('.pv-close') };
 }
 
+// Restricting Spectrum's return lookup to the hidden list must fail this regression.
+test('KF1b Spectrum keyboard open from the legend then Escape returns to the legend and leaves the list unfocused', () => {
+  const x = mounted(spectrum);
+  try {
+    const legend = x.el.querySelector('.sp-legend [data-spectrum-key="alpha"]');
+    legend.focus();
+    fire(legend, 'keydown', { key: 'Enter' });
+    assert.equal(x.card.hidden, false);
+    assert.ok(x.doc.activeElement === x.close, 'card starts with close focused');
+    fire(x.close, 'keydown', { key: 'Escape' });
+    assert.equal(x.card.hidden, true);
+    assert.ok(x.doc.activeElement === legend, 'matching visible legend button receives focus');
+    assert.equal(legend.focusOptions.preventScroll, true);
+    assert.equal(x.list.inert, false);
+    assert.equal(x.list.contains(x.doc.activeElement), false, 'no list focus can expose its panel');
+  } finally { x.handle.destroy(); }
+});
+
 for (const [name, view] of [['Board', board], ['Spectrum', spectrum]]) {
   // Unconditional focus restoration or missing blur must fail this regression.
   test(`KF1 ${name} tap open and tap close leave neither the list nor hidden close button focused`, () => {
@@ -51,15 +69,16 @@ for (const [name, view] of [['Board', board], ['Spectrum', spectrum]]) {
   });
 
   for (const opener of ['Enter', ' ', 'click']) for (const closer of ['Escape', 'Enter', ' ', 'click']) {
-    test(`KF1 ${name} keyboard ${JSON.stringify(opener)} open and ${JSON.stringify(closer)} close return to its list entry`, () => {
+    test(`KF1 ${name} keyboard ${JSON.stringify(opener)} open and ${JSON.stringify(closer)} close return to its ${view === board ? 'list entry' : 'legend button'}`, () => {
       const x = mounted(view);
       try {
         x.entry.focus();
         fire(x.entry, opener === 'click' ? 'click' : 'keydown', { key: opener, detail: 0 });
         assert.equal(x.card.hidden, false); assert.ok(x.doc.activeElement === x.close, 'card starts with close focused');
         fire(x.close, closer === 'click' ? 'click' : 'keydown', { key: closer, detail: 0 });
-        assert.equal(x.card.hidden, true); assert.ok(x.doc.activeElement === x.entry, 'matching list entry receives focus');
-        assert.equal(x.entry.focusOptions.preventScroll, true);
+        const destination = view === board ? x.entry : x.el.querySelector('.sp-legend [data-spectrum-key="alpha"]');
+        assert.equal(x.card.hidden, true); assert.ok(x.doc.activeElement === destination, 'matching control receives focus');
+        assert.equal(destination.focusOptions.preventScroll, true);
       } finally { x.handle.destroy(); }
     });
   }
@@ -84,7 +103,9 @@ for (const [name, view] of [['Board', board], ['Spectrum', spectrum]]) {
         if (keyboard) fire(x.entry, 'keydown', { key: 'Enter' }); else x.tap();
         fire(x.close, 'keydown', { key: 'Escape' });
         assert.equal(x.card.hidden, true);
-        assert.equal(x.list.contains(x.doc.activeElement), keyboard);
+        const destination = keyboard ? view === board ? x.entry : x.el.querySelector('.sp-legend [data-spectrum-key="alpha"]') : x.doc.body;
+        assert.ok(x.doc.activeElement === destination, 'each selection restores its keyboard control or blurs');
+        assert.equal(x.list.contains(x.doc.activeElement), keyboard && view === board);
         assert.ok(x.doc.activeElement !== x.close, 'hidden close button loses focus');
       }
     } finally { x.handle.destroy(); }

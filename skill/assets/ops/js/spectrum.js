@@ -334,7 +334,7 @@ export function mount(el, ctx) {
     paintedAt = -Infinity;
     solo = null; card.hidden = true; legend.inert = false; mirror.inert = false; modesInert(false);
     paintSelection();
-    if (restore && returnKeyboard && returnKey) [...mirror.querySelectorAll('[data-spectrum-key]')].find(n => n.dataset.spectrumKey === returnKey)?.focus({ preventScroll: true });
+    if (restore && returnKeyboard && returnKey) [...root.querySelectorAll('[data-spectrum-key]')].find(n => n.dataset.spectrumKey === returnKey)?.focus({ preventScroll: true });
     else if (card.contains(doc.activeElement)) doc.activeElement.blur?.();
     ctx.invalidate?.('ui');
   }
