@@ -113,3 +113,16 @@ Hub first, then each agent. Each agent pins at its first Phase B connection. The
 - `node --test`.
 
 Never touch the live gateway or agents. Fixtures are invented; no real keys.
+
+## Lead rulings after PB-go's first stop (2026-12-10; both lanes build to these)
+
+- **Q1, finish requests with a pass:** option (a). `challenge` stays the issued challenge. The hub requires `pass` nonce == `challenge`, consumes it through today's single-use take, and verifies the proof over `SHA-256(pass)`. Only this form is accepted.
+- **Q2, endorsing:**
+  - `/api/devices` adds `"ownerKeys":[owner key…]` per live device, in canonical form.
+  - The request stays `{target, proof}`. The hub accepts the proof if one of the acting device's own keys verifies it for the Endorse statement of any one of the target's keys (at most 6 tries), and stores `{key, by, proof}`.
+  - The page endorses `ownerKeys[0]`.
+- **Q3, "endorsed":** the v1→v2 `devices.json` migration marks every device present at migration as a root. `endorsed` is true for a root, or for a device with an endorsement by a key of another live device that is itself endorsed. This drives the UI only.
+- **Q4, expired pass:** when the session's pass has expired on the hub clock, the hub drops it and answers 403 `{"error":"owner_unverified","expired":true}`; otherwise the reply is plain `{"error":"owner_unverified"}`. The page deletes its stored pass and key only on `expired:true`, plus lock, sign-out, `key_reset` and its own expiry check.
+- **Builder choices 1–12** (PB-go's report): confirmed as written.
+  - One addition to choice 4: the hub never sends an empty `owners` frame to an agent that has no `owner.json`. It waits until at least one device exists, so a fresh agent never pins an empty set by accident.
+  - The rest stand as written: the `owner` hello field `<n>:<8 hex>`; `repin [--state-dir DIR]`; proofs implemented once in `agentproto` and shared; `devices.json` version 2 with the strict decode kept.
