@@ -568,3 +568,11 @@ SP2 added the Spectrum view (ridge height = Run Log events per minute, crest poi
 3. Nit: equivalent survivors N2 (fill loop to `<= current`, overwritten by the live edge) and N16 (no cutoff filter on `busySamples` in `applyEvent`; pruned on every reduce).
 4. Minor (SP2 review): `busy` points under reduced motion and gap swell were tightened in SP2b; still open from SP2: browser clock vs hub `ts_ingest` skew can hide the newest strip events; nothing visual marks a gap (it reads as the quiet floor).
 5. Visual: the legend now has an opaque backing so the stale stamp stays readable; it hides the terrain behind it at 390 px.
+
+## Token Meter polish, CX2q (page-only; lead Claude review PASS on 95911de)
+
+CX2q fixed the 2 px clip of the Token Meter button (the strip's content box is now 44 px everywhere, overriding the 28 px short-screen rule) and kept the last good Codex reading after a failed check and a reload. Remaining (all minor):
+
+1. S7: setting `source: 'command'` unconditionally in the store survives; when a session reading is the newest good one and a newer failed command arrives, the card would read "as of … · last check failed" instead of "from the last Codex turn on …" (older gap, same code at base).
+2. A2: `attempt_at > read_at` to `>=` in `accounts-model.js` (same-second failure only).
+3. S5, S6: equivalent survivors (read_at tie, early return).
