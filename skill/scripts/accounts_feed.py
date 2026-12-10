@@ -445,7 +445,7 @@ def resolve_command(name):
     Every directory and link in the chain must be trusted. Return only the
     final executable's absolute path, for execution without another lookup.
     """
-    if name not in {argv[0] for argv in FIXED_COMMANDS} or "/" in name or name in (".", ".."):
+    if name not in {argv[0] for argv in FIXED_COMMANDS} | {"codex"} or "/" in name or name in (".", ".."):
         return None
     uid = os.getuid()
     folders = [Path(part) for part in os.get_exec_path()
@@ -701,9 +701,10 @@ class _Job:
 class Feed:
     """Cache, cadence and route for the three account commands."""
 
-    def __init__(self, runner, clock, enabled=False, cwd=None):
+    def __init__(self, runner, clock, enabled=False, cwd=None, on_refresh=None):
         self.runner, self.clock, self.enabled = runner, clock, bool(enabled)
         self.cwd = Path(cwd) if cwd is not None else None
+        self.on_refresh = on_refresh
         self.jobs = {
             "claude_account": _Job(CLAUDE_ACCOUNT_ARGV, ACCOUNT_EVERY, parse_claude_account),
             "claude_usage": _Job(CLAUDE_USAGE_ARGV, USAGE_EVERY, parse_claude_usage),
@@ -781,6 +782,8 @@ class Feed:
                 return False
             self.last_forced = now
             self.refresh_wanted = True
+        if self.on_refresh is not None:
+            self.on_refresh()
         self._wake.set()
         return True
 

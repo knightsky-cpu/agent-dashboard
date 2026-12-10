@@ -105,7 +105,8 @@ class EventRefused(ValueError):
 
 
 DEFAULT_CONFIG = {"sample_interval": 5, "adapter_interval": 2, "vitals_interval": 10,
-                  "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False}
+                  "max_segment_bytes": 20971520, "max_segments": 5, "accounts_enabled": False,
+                  "codex_limits_enabled": False}
 DATA_KEYS = {
     "context.reading": {"harness", "session_id", "used_percent", "window"},
     "handoff": {"from_pid", "from_tool", "to", "label"},
@@ -641,7 +642,7 @@ def _accounts_source_name(name):
     if not isinstance(name, str):
         return None
     source = re.sub(r"^\.draining-[0-9a-f]{16}-", "", name)
-    return source if source in ("accounts-claude.jsonl", "accounts-agy.jsonl") else None
+    return source if source in ("accounts-claude.jsonl", "accounts-agy.jsonl", "accounts-codex.jsonl") else None
 
 
 def _handoff_source_name(name):
@@ -736,7 +737,7 @@ class Spool:
             if not isinstance(config, dict):
                 raise ValueError("invalid config")
             self.config = dict(DEFAULT_CONFIG, **config)
-            if type(self.config["accounts_enabled"]) is not bool:
+            if any(type(self.config[key]) is not bool for key in ("accounts_enabled", "codex_limits_enabled")):
                 raise ValueError("invalid accounts flag")
             host_id = self.config.get("host_id")
             if not isinstance(host_id, str) or re.fullmatch(r"[a-z0-9-]{1,32}", host_id) is None:
@@ -873,13 +874,20 @@ class Spool:
 
 
 def read_command(text, home, out, err, now):
-    request = re.fullmatch(r"read (0|[1-9][0-9]{0,17})( [1-9][0-9]{0,4})?", text)
+    request = re.fullmatch(r"read (0|[1-9][0-9]{0,17})( [1-9][0-9]{0,4})?( refresh)?", text)
     if request is None or (request[2] is not None and int(request[2]) > 20000):
         err.write("refused\n")
         return 2
     since = int(request[1])
     maximum = int(request[2]) if request[2] is not None else 5000
     try:
+        if request[3] is not None and Path(home).is_dir():
+            fd = os.open(Path(home) / "refresh-request", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.utime(fd, None)
+            finally:
+                os.close(fd)
         return _read_reply(since, maximum, home, out, err, now)
     except Exception:
         err.write("read failed\n")
@@ -1666,7 +1674,8 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
         except Exception as exc:
             _report_error("collector", exc)
         accounts = ar.Reader(Path(home) / "accounts", clock=clock, mono=mono,
-                             enabled=spool.config["accounts_enabled"], start_key=start_key)
+                             enabled=spool.config["accounts_enabled"], start_key=start_key,
+                             codex_limits_enabled=spool.config["codex_limits_enabled"])
         spool.account_reader = accounts
         accounts.start(accounts_stop)
         claude = ClaudeRegister(claude_dir, mono=mono, ignored=accounts.ignored)
@@ -1684,6 +1693,12 @@ def run(home, probe_mod, darwin, claude_dir, codex_root, boot_id_value, start_ke
         loops = 0
         account_pending = {}
         while not stopped and (max_loops is None or loops < max_loops):
+            try:
+                (Path(home) / "refresh-request").unlink()
+            except FileNotFoundError:
+                pass
+            else:
+                accounts.request_refresh()
             current = mono()
             if current >= next_sample:
                 try:

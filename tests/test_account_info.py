@@ -1312,9 +1312,9 @@ class CollectorAccountTests(CollectorCase):
         good = dict(offset=0, dev=1, ino=1, size=0, mtime_ns=1, quiet_since=0)
         state = dict(writer.state, accounts_inbox={"accounts-claude.jsonl": good,
                      "accounts-agy.jsonl": dict(good, offset=-1), "accounts-codex.jsonl": good})
-        self.assertEqual(self.collector._validate_state(state)["accounts_inbox"], {"accounts-claude.jsonl": good})
+        self.assertEqual(self.collector._validate_state(state)["accounts_inbox"], {"accounts-claude.jsonl": good, "accounts-codex.jsonl": good})
 
-    def test_accounts_inbox_rejects_codex_filename_and_wrong_kind(self):
+    def test_accounts_inbox_accepts_codex_filename_and_rejects_wrong_kind(self):
         inbox = self.home / "inbox"
         inbox.mkdir()
         codex = inbox / "accounts-codex.jsonl"
@@ -1324,9 +1324,10 @@ class CollectorAccountTests(CollectorCase):
             data=reading(source="statusline"))) + "\n")
         writer = self.spool()
         self.collector.AccountsInbox(inbox).poll(writer, 100)
-        self.assertEqual([e["kind"] for e in self.events()], ["adapter.unsupported"])
+        self.assertEqual([e["kind"] for e in self.events()], ["adapter.unsupported", "accounts.reading"])
         self.assertEqual(self.events()[0]["data"]["reason"], "missing or mistyped field")
-        self.assertTrue(codex.exists())
+        self.assertEqual(self.events()[1]["data"], reading("codex", "statusline"))
+        self.assertFalse(codex.exists())
 
     def test_rollout_without_source_time_never_invents_fresh_account_limits(self):
         from tests.test_collector_codex import meta, usage, line

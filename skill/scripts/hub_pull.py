@@ -112,8 +112,14 @@ class Puller:
         self.last_housekeeping = self.clock()
         self.lock = threading.Lock()
         self.wake = threading.Event()
+        self.refresh_pending = set()
         self.states = {m["host_id"]: {"failures": 0, "next_due": 0.0, "in_flight": False}
                        for m in self.machines}
+
+    def request_refresh(self):
+        """Attach one refresh word to the next read of every configured host."""
+        with self.lock:
+            self.refresh_pending.update(self.states)
 
     def _read(self, machine, now):
         host_id = machine["host_id"]
@@ -121,6 +127,10 @@ class Puller:
         argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
                 "-o", "ControlMaster=no", "-o", "ControlPath=none",
                 "-o", "IdentitiesOnly=yes", "--", machine["ssh"], "read", str(since), "5000"]
+        with self.lock:
+            if host_id in self.refresh_pending:
+                self.refresh_pending.remove(host_id)
+                argv.append("refresh")
         try:
             code, data, capped = self.runner(argv, timeout=20)
         except TimeoutError:

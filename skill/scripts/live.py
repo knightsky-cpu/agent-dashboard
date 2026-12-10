@@ -89,6 +89,12 @@ def initialize_hub(folder):
         print("hub failed:", type(exc).__name__, flush=True)
 
 
+def refresh_collectors():
+    hub = STATE.get("hub")
+    if hub is not None:
+        hub[1].request_refresh()
+
+
 def _hub_json(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False,
                       allow_nan=False).encode("utf-8")
@@ -493,7 +499,7 @@ def main():
     threading.Thread(target=loop, args=(folder, args.every), daemon=True).start()
     server = QuietServer(("0.0.0.0" if args.lan else "127.0.0.1", port), Handler)
     ACCOUNTS = accounts_feed.Feed(accounts_feed.subprocess_runner, time.time, enabled=True,
-                                  cwd=folder / ".state" / "accounts")
+                                  cwd=folder / ".state" / "accounts", on_refresh=refresh_collectors)
     accounts_stop = threading.Event()
     if args.lan:
         print(f"live dashboard every {args.every:g}s on the local network{'' if ip else ' (no network address found)'}; "

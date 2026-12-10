@@ -1,7 +1,11 @@
 """Opt-in per-machine account worker. Only the collector writes the spool."""
 import importlib.util
+import json
+import os
 from pathlib import Path
 import random
+import selectors
+import signal
 import subprocess
 import threading
 import time
@@ -11,9 +15,128 @@ _spec = importlib.util.spec_from_file_location("account_parsers", Path(__file__)
 af = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(af)
 
+CODEX_ARGV = ("codex", "app-server")
+CODEX_TIMEOUT = 15
+CODEX_MESSAGES = (
+    {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "lab-collector", "version": "1"}}},
+    {"method": "initialized"},
+    {"id": 2, "method": "account/rateLimits/read", "params": None},
+)
+
+
+def parse_codex_limits(raw):
+    """Discard everything except the two validated limit windows."""
+    meters = []
+    try:
+        limits = json.loads(raw)["result"]["rateLimits"]
+        for label in ("primary", "secondary"):
+            window = limits.get(label)
+            if not isinstance(window, dict):
+                continue
+            minutes, used = window.get("windowDurationMins"), window.get("usedPercent")
+            if not (type(minutes) is int and 1 <= minutes <= 525600
+                    and type(used) is int and 0 <= used <= 100):
+                continue
+            meter = dict(group="codex", label=label, window=minutes, used_percent=used)
+            reset = window.get("resetsAt")
+            if type(reset) is int and 1 <= reset <= 100000000000:
+                meter["resets_at"] = reset
+            meters.append(meter)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        pass
+    return dict(status="ok" if meters else "unsupported", meters=meters)
+
 
 class CommandRunner(af.CommandRunner):
     """Collector-facing runner with shared bounded execution and identity tracking."""
+
+    def __call__(self, argv, timeout, cwd):
+        if not isinstance(argv, (tuple, list)) or tuple(argv) != CODEX_ARGV:
+            return super().__call__(argv, timeout, cwd)
+        if self.closed.is_set():
+            return None, b""
+        # Reserve the final five seconds of the whole-job budget for group
+        # termination. Do not reap the leader before the final group signal:
+        # its unreaped pid reserves the group id even if descendants outlive it.
+        deadline = time.monotonic() + min(timeout, CODEX_TIMEOUT)
+        read_deadline = deadline - min(5, min(timeout, CODEX_TIMEOUT) / 3)
+        executable = af.resolve_command("codex")
+        if executable is None:
+            return 127, b""
+        process = None
+        try:
+            cwd = Path(cwd)
+            cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+            cwd.chmod(0o700)
+            environment = dict(af.command_environment(), LAB_ROLE="account-reader")
+            execution = af._command_execution(executable, argv, environment)
+            if execution is None:
+                return 127, b""
+            executable, child_argv = execution
+            process = subprocess.Popen(child_argv, executable=executable, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=False, cwd=cwd,
+                env=environment, start_new_session=True)
+            with self.lock:
+                self.active[process.pid] = process
+                self.pids[process.pid] = self.start_key(process.pid)
+                if len(self.pids) > 4096:
+                    del self.pids[next(iter(self.pids))]
+            if self.closed.is_set():
+                return None, b""
+            # Fixed, small writes only: no response can request another method.
+            for message in CODEX_MESSAGES:
+                process.stdin.write(json.dumps(message).encode("ascii") + b"\n")
+            process.stdin.flush()
+            pending, count, total = bytearray(), 0, 0
+            with selectors.DefaultSelector() as ready:
+                ready.register(process.stdout, selectors.EVENT_READ)
+                while count < 64:
+                    remaining = read_deadline - time.monotonic()
+                    if remaining <= 0 or not ready.select(remaining):
+                        return None, b""
+                    chunk = os.read(process.stdout.fileno(), min(65536, af.OUTPUT_CAP - total))
+                    if not chunk:
+                        return 1, b""
+                    total += len(chunk)
+                    pending.extend(chunk)
+                    while b"\n" in pending and count < 64:
+                        line, _, tail = pending.partition(b"\n")
+                        pending = bytearray(tail)
+                        count += 1
+                        try:
+                            value = json.loads(line)
+                        except (ValueError, RecursionError):
+                            continue
+                        if not isinstance(value, dict) or type(value.get("id")) is not int or value["id"] != 2:
+                            continue
+                        if "error" in value:
+                            return 1, b""
+                        return 0, json.dumps(parse_codex_limits(line)).encode("ascii")
+                    if total >= af.OUTPUT_CAP:
+                        return 1, b""
+            return 1, b""
+        except FileNotFoundError:
+            return 127, b""
+        except OSError:
+            return 1, b""
+        finally:
+            if process is not None:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    self.closed.wait(max(0, min(5, deadline - time.monotonic())))
+                    self._kill_group(process)
+                    process.wait(timeout=1)
+                finally:
+                    process.stdout.close()
+                    with self.lock:
+                        self.active.pop(process.pid, None)
 
 
 class Reader:
@@ -25,7 +148,8 @@ class Reader:
     never establish identity. Nothing raw is cached or queued.
     """
     def __init__(self, cwd, runner=None, clock=time.time, mono=time.monotonic,
-                 enabled=False, jitter=random.random, start_key=lambda pid: None):
+                 enabled=False, jitter=random.random, start_key=lambda pid: None,
+                 codex_limits_enabled=False):
         self.cwd, self.clock, self.mono = Path(cwd), clock, mono
         self.enabled = enabled is True
         self.jitter = jitter
@@ -33,6 +157,8 @@ class Reader:
         self.jobs = (("claude_account", af.CLAUDE_ACCOUNT_ARGV, af.ACCOUNT_EVERY, af.parse_claude_account),
                      ("claude_usage", af.CLAUDE_USAGE_ARGV, af.USAGE_EVERY, af.parse_claude_usage),
                      ("agy_usage", af.AGY_USAGE_ARGV, af.USAGE_EVERY, af.parse_agy_reading))
+        if codex_limits_enabled is True:
+            self.jobs += (("codex_limits", CODEX_ARGV, af.USAGE_EVERY, None),)
         self.due = {name: mono() + self._jitter() for name, _, _, _ in self.jobs}
         self.cache = {}
         self.usage_blocked = False
@@ -53,7 +179,8 @@ class Reader:
     def _job(self, name, argv, parse):
         error, result = None, None
         try:
-            code, out = self.runner(list(argv), af.RUN_TIMEOUT, cwd=self.cwd / name)
+            code, out = self.runner(list(argv), CODEX_TIMEOUT if name == "codex_limits" else af.RUN_TIMEOUT,
+                                    cwd=self.cwd / name)
             if code is None:
                 error = "timeout"
             elif not isinstance(out, bytes) or len(out) > af.OUTPUT_CAP:
@@ -74,11 +201,11 @@ class Reader:
             elif code != 0:
                 error = "missing" if code == 127 else "exit"
             else:
-                parsed = parse(out)
+                parsed = json.loads(out) if name == "codex_limits" else parse(out)
                 if parsed.get("status") != "ok":
                     error = "unsupported"
                 else:
-                    result = af.account_command_meters(name.split("_")[0], parsed["meters"])
+                    result = parsed["meters"] if name == "codex_limits" else af.account_command_meters(name.split("_")[0], parsed["meters"])
         except (TimeoutError, subprocess.TimeoutExpired):
             error = "timeout"
         except ValueError:
@@ -97,6 +224,15 @@ class Reader:
             self.cache.pop("claude_usage", None)
 
     def _reading(self, provider):
+        if provider == "codex":
+            usage = self.cache.get("codex_limits", {})
+            result = dict(provider="codex", source="command", account={"state": "unknown"},
+                          meters=[] if usage.get("error") else usage.get("good") or [],
+                          read_at=None if usage.get("error") else usage.get("read_at"),
+                          attempt_at=usage.get("attempt_at", 0))
+            if usage.get("error"):
+                result["error"] = usage["error"]
+            return af.clean_account_reading(result)
         usage = self.cache.get(provider + "_usage", {})
         auth = self.cache.get("claude_account", {}) if provider == "claude" else {}
         account = auth.get("good") or {"state": "unknown"}
@@ -144,9 +280,14 @@ class Reader:
             self.seen_sessions[key] = None
             if len(self.seen_sessions) > 4096:
                 del self.seen_sessions[next(iter(self.seen_sessions))]
-            # Codex remains passive: there is no Codex command job.
+            # Session observations never trigger the opt-in Codex command.
             if harness != "codex":
                 self.trigger_pending.add(harness)
+
+    def request_refresh(self):
+        if self.enabled:
+            with self.lock:
+                self.trigger_pending.update(name.split("_")[0] for name, _, _, _ in self.jobs)
 
     def step(self, now):
         if not self.enabled:
