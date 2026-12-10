@@ -36,3 +36,14 @@ Files: `skill/assets/ops/js/{views,pipeline,feed,store}.js` as needed, a new `sp
 4. Tap a legend entry or a ridge: solo it and open the top-centre card with that machine's agents (as the Board's card). The event strip shows the newest events coloured by machine.
 
 Failing tests first: rollup merge with the live edge; height scaling and the floor; points from busy counts and the cap; stale dimming; solo and card; data-anim; reduced motion.
+
+## Pass SP1b: review 220 fixes (after SP1, e72ad44; security bar)
+
+Review 220 (agy) FAILED e72ad44 on one code defect and blocking test gaps. Files: as SP1. Report: `.tmp/rev220.md` in your clone (read-only).
+
+1. **D1 (F1), invented zeros.** `rollup()` counts a sample whose `procs` is `None`, missing or not a list as 0 busy agents. Busy is a mean over only the minute's samples that carry a valid `procs` list (each group's `act == "busy"`); samples without one are left out of the busy mean (they still count for the cpu/mem/load means as today). No valid sample in the minute: `busy` is null. Fix `tests/test_hub_rollups.py:249` (`data={}` must not mean 0) and add the review's reproduction.
+2. **Tests that must kill the review's surviving mutants:** F2 (M13: blank parameter values are refused, with the key check on and off); F3 (M30: a `since` at or after the newest closed bucket returns no buckets without querying); F4 (M52, M53: on a Host or key rejection, `activity_rollups` is never called, for valid and invalid queries); F5 (M49, M50: hub-generated kinds such as `gap` and `collector.reset`, and every other non-listed kind, are not counted); F6 (M18, M51: `res` other than exactly 60 or 900, e.g. 120, 300, 0, -60, is refused); F9 (M24: a wrong Host is refused before the key is looked at).
+3. **Tighten parsing (F10):** `since` must be canonical non-negative decimal digits (no sign, no leading zeros except "0"), `res` exactly "60" or "900".
+4. F7, F8 and F11 are recorded on the hardening list; change them only if a test shows a defect.
+
+Failing tests first for D1 and for item 3.
