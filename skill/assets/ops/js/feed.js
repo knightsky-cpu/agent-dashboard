@@ -12,6 +12,28 @@ export const SSE_KINDS = Object.freeze(['collector.start', 'heartbeat', 'host.sa
   'message.send', 'approval.wait', 'task.create', 'task.done', 'turn.stop', 'handoff', 'context.reading', 'accounts.reading']);
 
 export const LIVE_MS = 5000;
+// Spectrum owns this small history poller only while mounted. getJSON is the page's
+// keyed, no-store fetch helper; visibility and teardown invalidate in-flight replies.
+export function createRollupFeed({ getJSON, now, onData, onError, setTimeout, clearTimeout }) {
+  let running = false, paused = false, generation = 0, timer = null;
+  const halt = () => { generation++; clearTimeout(timer); timer = null; };
+  async function poll() {
+    const mine = generation;
+    try {
+      const since = Math.max(0, Math.floor(now() / 60000) * 60 - 3600);
+      const body = await getJSON('/rollups?since=' + since + '&res=60');
+      if (mine !== generation) return;
+      onData(body);
+    } catch (e) { if (mine !== generation) return; onError?.(); }
+    if (running && !paused && mine === generation) timer = setTimeout(poll, 60000);
+  }
+  return {
+    start() { if (running) return; running = true; paused = false; poll(); },
+    stop() { running = false; paused = false; halt(); },
+    pause() { if (!running || paused) return; paused = true; halt(); },
+    resume() { if (!running || !paused) return; paused = false; poll(); },
+  };
+}
 const OFF_RETRY_MS = 60000, PAGE = 1000;
 // A fresh load backfills only the newest BACKFILL ids; a reconnect further behind than FAR (the
 // hub's own SSE reset rule, P1 §7) starts over the same way, as a reset.

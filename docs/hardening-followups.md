@@ -558,3 +558,13 @@ The Token Meter button (left of every header) and the Accounts Refresh share one
 3. F3 (minor): `header.js` now imports `accounts-panel.js` statically; the `main.js` and `accounts-slot.js` comments still call it optional.
 4. F4 (minor, performance): the Token Meter controller recomputes `model.cards` on every dispatch and ignores it.
 5. F5/F6 (nit, visual): `.hdr-strip` is now 44 px everywhere (overriding the 28 px short-screen rule), and on fixed-height strips the 44 px button overflows the 39.8 px content box and is clipped 2 px at the top (`overflow:hidden`).
+
+## Activity Spectrum, SP2 and SP2b (`skill/assets/ops/js/{spectrum,store,feed,pipeline,views}.js`, `pipeline.css`; page-only; SP2 lead Claude review FAIL on recent minutes drawn as gaps, SP2b re-review PASS)
+
+SP2 added the Spectrum view (ridge height = Run Log events per minute, crest points = busy agents). Its review found that the minutes since the hub's last 600 s rollup were drawn as gaps; SP2b fills them from the page's own per-minute counts and busy means (only minutes watched in full; a rollup wins; wires on one machine sum). Remaining:
+
+1. Minor: after a wire goes quiet (its collector stopped), the page fills its closed minutes with 0 events, so a stale machine's dimmed ridge sits on the quiet floor instead of showing gaps. Fill a minute only when the wire had a `host.sample` or activity event in it (the hub's own bucket rule).
+2. Nit: `spectrum.js` ignores a row's own host id that the snapshot maps to null (unbriefed; mutant N9 survives; looks unreachable).
+3. Nit: equivalent survivors N2 (fill loop to `<= current`, overwritten by the live edge) and N16 (no cutoff filter on `busySamples` in `applyEvent`; pruned on every reduce).
+4. Minor (SP2 review): `busy` points under reduced motion and gap swell were tightened in SP2b; still open from SP2: browser clock vs hub `ts_ingest` skew can hide the newest strip events; nothing visual marks a gap (it reads as the quiet floor).
+5. Visual: the legend now has an opaque backing so the stale stamp stays readable; it hides the terrain behind it at 390 px.
