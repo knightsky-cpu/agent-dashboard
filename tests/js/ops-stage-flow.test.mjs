@@ -17,11 +17,11 @@ function traceState() {
   s.pulses = [{ id: 1, kind: 'handoff', host: 'alpha', at: NOW }];
   return s;
 }
-test('PV1 Board is the sole view and Circuit falls back; no Circuit module remains', () => {
-  assert.deepEqual(PIPELINE_VIEWS, ['board']);
+test('PV1 Board remains the default beside Spectrum and Circuit falls back; no Circuit module remains', () => {
+  assert.deepEqual(PIPELINE_VIEWS, ['board', 'spectrum']);
   assert.equal(pipelineViewOf('#circuit'), 'board');
   const html = viewLinkHTML('pipeline', p => p + '?k=demo', 'circuit');
-  assert.deepEqual([...html.matchAll(/>(Board|Circuit|Run Log)</g)].map(x => x[1]), ['Board', 'Run Log']);
+  assert.deepEqual([...html.matchAll(/>(Board|Spectrum|Circuit|Run Log)</g)].map(x => x[1]), ['Board', 'Spectrum', 'Run Log']);
   assert.match(html, /#board"[^>]*aria-current="page"/);
   assert.equal(existsSync(new URL('../../skill/assets/ops/js/circuit.js', import.meta.url)), false);
 });

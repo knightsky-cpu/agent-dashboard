@@ -6,6 +6,10 @@ import { LIVE_MS } from './feed.js';
 
 // Only an observed hand-off travels between identifiers.
 export const PACKET_KINDS = Object.freeze(['message.send']);
+// SP2 uses the same ingestion-minute activity metric as the hub's SP1 rollups.
+export const ACTIVITY_KINDS = Object.freeze(['tool.start', 'tool.end', 'turn.start', 'turn.end', 'turn.stop',
+  'subagent.start', 'subagent.stop', 'message.send', 'approval.wait', 'task.create', 'task.done',
+  'session.start', 'session.end', 'handoff', 'compaction']);
 
 const STATUS = { busy: 'busy', review: 'in review', wait: 'waiting', idle: 'idle', check: 'check', off: 'not running' };
 
@@ -26,6 +30,7 @@ export const initial = () => ({
   storeId: null,
   lastId: 0,
   log: [],
+  activity: {}, // wire host id -> bounded [minute, count] rows, independent of log truncation
   pulses: [],
   breaks: [],
   sessions: {},
@@ -93,6 +98,7 @@ function excludePresence(state, phones) {
     claudeAccounts: map(state.claudeAccounts, k => !ids.has(k)),
     codexAccounts: map(state.codexAccounts, k => !ids.has(k)),
     log, pulses: state.pulses.filter(e => !belongs(e)), breaks: state.breaks.filter(e => !belongs(e)),
+    activity: map(state.activity || {}, k => !wires.has(k) && !ids.has(k)),
     sessions: map(state.sessions, (k, v) => !belongs(v)),
     ...replayHooks(log, state.lastId),
   };
@@ -533,6 +539,16 @@ function applyEvent(state, { id, kind, env }, now, animate) {
   const host = machineOf(state, hostId);
   const d = isObj(env.data) ? env.data : {};
   const next = { ...state, lastId: id };
+  if (ACTIVITY_KINDS.includes(kind) && hostId && fin(env.ts_ingest) !== null) {
+    const bucket = Math.floor(env.ts_ingest / 60) * 60;
+    const cutoff = Math.floor((fin(now) ?? env.ts_ingest * 1000) / 60000) * 60 - 59 * 60;
+    if (bucket >= cutoff) {
+      const rows = new Map(own(state.activity, hostId) || []);
+      rows.set(bucket, (rows.get(bucket) || 0) + 1);
+      next.activity = { ...(state.activity || {}), [hostId]: [...rows].filter(([t]) => t >= cutoff)
+        .sort((a, b) => a[0] - b[0]).slice(-60) };
+    }
+  }
   if (kind === 'token.usage' && d.harness === 'codex') {
     next.codexAccounts = keepCodexReading(state.codexAccounts, host,
       [own(d.rate_limits, 'primary'), own(d.rate_limits, 'secondary')],
@@ -613,10 +629,20 @@ const SESSION_AGE_MS = 30 * 60 * 1000;
 export function reduce(state, action, deps) {
   const next = reduceAction(state, action, deps);
   const now = fin(action && action.now);
+  let activity = next.activity;
+  if (now !== null) {
+    const cutoff = Math.floor(now / 60000) * 60 - 59 * 60;
+    for (const [wire, rows] of Object.entries(activity || {})) if (rows.some(([t]) => t < cutoff)) {
+      if (activity === next.activity) activity = { ...activity };
+      const kept = rows.filter(([t]) => t >= cutoff);
+      if (kept.length) activity[wire] = kept; else delete activity[wire];
+    }
+  }
+  const bounded = activity === next.activity ? next : { ...next, activity };
   const entries = Object.entries(next.sessions || {});
   const kept = entries.filter(([, s]) => !s.ended && (now === null || !Number.isFinite(s.lastSeenMs)
     || now - s.lastSeenMs < SESSION_AGE_MS));
-  return kept.length === entries.length ? next : { ...next, sessions: Object.fromEntries(kept) };
+  return kept.length === entries.length ? bounded : { ...bounded, sessions: Object.fromEntries(kept) };
 }
 
 // Observed links only. Endpoints are fixed on first receipt, bounded by the log.

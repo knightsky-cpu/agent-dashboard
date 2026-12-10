@@ -6,6 +6,7 @@
 // (DOM, canvas) is covered by the headless checks.
 import { bindTapGuard } from './tap.js';
 import { mount as mountBoard } from './board.js';
+import { mount as mountSpectrum } from './spectrum.js';
 import { esc as escape, hex, MB } from './fmt.js';
 import { ROLES, viewLayout, widthTier } from './tiers.js';
 import { rate as rateOf, emptyText } from './derive.js';
@@ -241,7 +242,7 @@ const KEY_HTML = '<div><i class="k-trunk"></i>trunk: every agent port</div>'
 
 // PW4: /view/pipeline draws the Board in the same fixed region, chosen by the page's hash (ctx.pipelineView).
 // A switch destroys the old drawing and mounts the new one at the region's current size; nothing outside is resized.
-const DRAWN = { board: mountBoard };
+const DRAWN = { board: mountBoard, spectrum: mountSpectrum };
 function mountDrawn(el, ctx) {
   let current = null, handle = null, size = [el.clientWidth || 0, el.clientHeight || 0];
   const swap = () => {

@@ -44,9 +44,9 @@ export function planFor(view) {
     scroll: v !== 'ops' && v !== 'pipeline' && v !== 'terminal' && v !== 'runlog', feed: p.feed, events: p.events, regions: Object.freeze(p.regions.slice()) });
 }
 
-// PV1: Board is the Pipeline drawing; old view hashes fall back to it.
-export const PIPELINE_VIEWS = Object.freeze(['board']);
-const VIEW_NAMES = Object.freeze({ board: 'Board' });
+// SP2: Board and Spectrum share the focused Pipeline; old hashes fall back to Board.
+export const PIPELINE_VIEWS = Object.freeze(['board', 'spectrum']);
+const VIEW_NAMES = Object.freeze({ board: 'Board', spectrum: 'Spectrum' });
 export function pipelineViewOf(hash) {
   const v = typeof hash === 'string' && hash[0] === '#' ? hash.slice(1) : '';
   return PIPELINE_VIEWS.includes(v) ? v : 'board';
@@ -88,6 +88,7 @@ const SLICES = [
   ['notice', ['log', 'pulses']], ['edges', ['agents']], ['awaiting', ['agents']],
   ['unknown', ['hosts']], ['hostMap', ['hosts']],
   ['vitals', ['machines']], ['tailnetHistory', ['machines']],
+  ['activity', ['pulses']],
 ];
 export function dirtyOf(prev, next) {
   const out = new Set();
