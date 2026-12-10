@@ -511,6 +511,18 @@ class Store:
                 json_extract(body, '$.data.session_id'),
                 coalesce(json_extract(body, '$.data.agent_id'), ''), id DESC)
                 WHERE """ + CLOSE_WAIT_WHERE)
+            # Session-wide ends and parent lifecycle events need id-ordered scope
+            # lookups independent of the event's own agent_id. Additive indexes
+            # also upgrade databases that already have events_wait_closers.
+            self.db.execute("""CREATE INDEX IF NOT EXISTS events_wait_scopes ON events(
+                host_id, json_extract(body, '$.data.harness'),
+                json_extract(body, '$.data.session_id'), id DESC)
+                WHERE """ + CLOSE_WAIT_WHERE)
+            self.db.execute("""CREATE INDEX IF NOT EXISTS events_wait_parents ON events(
+                host_id, json_extract(body, '$.data.harness'),
+                coalesce(nullif(json_extract(body, '$.data.parent'), ''),
+                         json_extract(body, '$.data.session_id')), id DESC)
+                WHERE kind IN ('subagent.start', 'subagent.stop')""")
             self.db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('store_id', ?)",
                             (secrets.token_hex(8),))
 
@@ -788,14 +800,34 @@ class Store:
                 if wait["kind"] != "approval.wait":
                     continue
                 data = wait["data"]
-                row = self.db.execute("""SELECT id, ts_host, body FROM events WHERE """
+                # Same scope as page hook replay: session.end closes every actor;
+                # other hooks close their actor (a child session root has no actor
+                # id). A child's lifecycle also closes its explicit/enclosing
+                # parent root. Both searches are indexed, id-ordered and LIMIT 1.
+                actor = "" if data.get("parent") and data.get("agent_id") == data.get("session_id") else data.get("agent_id", "")
+                row = self.db.execute("""SELECT id, ts_host FROM events WHERE """
                     + CLOSE_WAIT_WHERE + """ AND host_id = ?
                     AND json_extract(body, '$.data.harness') = ?
                     AND json_extract(body, '$.data.session_id') = ?
-                    AND coalesce(json_extract(body, '$.data.agent_id'), '') = ?
-                    AND id > ? ORDER BY id DESC LIMIT 1""",
+                    AND (kind = 'session.end' OR
+                        CASE WHEN coalesce(json_extract(body, '$.data.parent'), '') != ''
+                            AND json_extract(body, '$.data.agent_id') = json_extract(body, '$.data.session_id')
+                        THEN '' ELSE coalesce(json_extract(body, '$.data.agent_id'), '') END = ?)
+                    AND id > ? AND ts_host >= ? ORDER BY id DESC LIMIT 1""",
                     (wait["host_id"], data.get("harness"), data.get("session_id"),
-                     data.get("agent_id", ""), wait["id"])).fetchone()
+                     actor, wait["id"], wait["ts"])).fetchone()
+                if not actor:
+                    parent = self.db.execute("""SELECT id, ts_host FROM events WHERE
+                        kind IN ('subagent.start', 'subagent.stop') AND host_id = ?
+                        AND json_extract(body, '$.data.harness') = ?
+                        AND coalesce(nullif(json_extract(body, '$.data.parent'), ''),
+                                     json_extract(body, '$.data.session_id')) = ?
+                        AND coalesce(json_extract(body, '$.data.agent_id'), '') != ''
+                        AND id > ? AND ts_host >= ? ORDER BY id DESC LIMIT 1""",
+                        (wait["host_id"], data.get("harness"), data.get("session_id"),
+                         wait["id"], wait["ts"])).fetchone()
+                    if parent is not None and (row is None or parent["id"] > row["id"]):
+                        row = parent
                 if row is not None:
                     closers.append({"wait_id": wait["id"], "closer_id": row["id"],
                                     "closer_ts": row["ts_host"]})

@@ -90,3 +90,40 @@ test('AI1 card CSS anchors top centre, constrains height and width and has no mo
   assert.match(css,/\.inbox-card\{[^}]*max-height:[^;]+;[^}]*overflow:auto/);
   assert.doesNotMatch(css.match(/\.inbox[^}]+\}/g)?.join('')||'',/animation:|transition:/);
 });
+
+test('AI1b inbox expires items only after the 24-hour ingest boundary', async () => {
+  const { items } = await import('../../skill/assets/ops/js/inbox.js');
+  const s = state();
+  s.attention = [event(1,'approval.wait',86400),event(2,'task.done',86401)];
+  assert.deepEqual(items(s,NOW).map(r=>r.id),[1]);
+  assert.deepEqual(items(s,NOW+1000),[]);
+});
+
+test('AI1b dismissal bound applies to memory and every storage write', async () => {
+  const { dismissals } = await import('../../skill/assets/ops/js/inbox.js');
+  const writes = [], d = dismissals({getItem:()=>null,setItem:(k,v)=>writes.push(JSON.parse(v))},'store-a');
+  for(let i=1;i<=502;i++) {
+    d.add([i]);
+    assert.ok(d.ids.size<=500); assert.ok(writes.at(-1).length<=500);
+  }
+  assert.deepEqual(writes.at(-1).slice(0,3),[3,4,5]);
+});
+
+test('AI1b empty accounts cannot hide the Inbox ancestor in the phone header', () => {
+  const {el} = dom();
+  el.innerHTML=headerHTML(null,NOW);
+  assert.ok(el.querySelector('.oh .inbox-slot'));
+  const css=readFileSync(new URL('../../skill/assets/ops/chrome.css',import.meta.url),'utf8');
+  // Source layout contract, following the responsive suite; lead verifies actual pixels.
+  const hidden = [...css.matchAll(/([^{}]+)\{([^{}]*display:none[^{}]*)\}/g)]
+    .filter(([,selector])=>selector.includes('.opt .oh') && !selector.includes('.inbox-slot'));
+  assert.deepEqual(hidden.map(([,selector])=>selector.trim()),[]);
+});
+
+test('AI1b wide strip has one auto spacer so its clock and Inbox stay grouped', () => {
+  const css=readFileSync(new URL('../../skill/assets/ops/chrome.css',import.meta.url),'utf8');
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g,'').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const clock = rules.find(([,sel])=>sel.trim()==='.hdr-strip .clock')[2];
+  const slot = rules.find(([,sel])=>sel.trim()==='.inbox-slot')[2];
+  assert.equal([clock,slot].filter(body=>/margin-left:auto/.test(body)).length,1);
+});
