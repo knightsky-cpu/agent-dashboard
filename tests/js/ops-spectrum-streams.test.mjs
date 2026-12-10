@@ -18,107 +18,8 @@ function measured() {
     { ...event(3, 'tool.end', 3601).env, id: 3 },
   ] } });
 }
-test('SP3b bins by ingest time in 90 one-second slices, counts only SP1 kinds, deduplicates beyond log truncation', () => {
-  let s = start(), id = 0;
-  for (const kind of ACTIVITY_KINDS) s = reduce(s, event(++id, kind, 3599.99));
-  for (const kind of ['host.sample', 'heartbeat', 'proc.start', 'token.usage', 'gap', 'collector.reset', 'other']) s = reduce(s, event(++id, kind));
-  for (let n = 0; n < 450; n++) s = reduce(s, event(++id, 'tool.start'));
-  assert.equal(reduce(s, event(id, 'tool.start')), s);
-  const m = sp.buildLiveSpectrum(s, NOW), a = m.rows[0];
-  assert.equal(m.mode, 'live'); assert.equal(m.current, 3602); assert.equal(m.maxEvents, 450);
-  assert.equal(a.slices.length, 90); assert.equal(a.slices[0].bucket, 3513);
-  assert.deepEqual(a.slices.at(-4), { bucket: 3599, events: 15, busy: null });
-  assert.deepEqual(a.slices.at(-2), { bucket: 3601, events: 450, busy: null });
-  assert.equal(a.slices.at(-1).events, 0);
-  assert.equal(a.slices.at(-5).events, null, 'unwatched slices stay gaps');
-  assert.ok(s.log.length <= 400); assert.deepEqual(s.streamActivity.wire, [[3599, 15], [3601, 450]]);
-  const next = reduce(s, event(++id, 'tool.end', 3605));
-  assert.deepEqual(next.streamActivity.wire.at(-1), [3605, 1]);
-});
-test('SP3b latest busy counts use only valid procs, combine mapped wires, and never borrow the latest snapshot', () => {
-  let s = start(), id = 0;
-  for (const procs of [null, undefined, {}, [{ act: 'busy' }, { act: 'busy' }], [], [{ act: 'idle' }]]) {
-    s = reduce(s, event(++id, 'host.sample', 3601, { procs }));
-  }
-  s = reduce(s, event(++id, 'host.sample', 3602, { procs: [{ act: 'busy' }] }, 'other'));
-  s = reduce(s, event(++id, 'tool.start', 3602, {}, 'other'));
-  s = reduce(s, event(++id, 'tool.start', 3602, {}, 'unknown'));
-  const m = sp.buildLiveSpectrum(s, NOW);
-  assert.deepEqual(m.rows[0].slices.at(-1), { bucket: 3602, events: 1, busy: 1 });
-  assert.equal(m.rows[2].slices.at(-1).busy, null);
-  assert.deepEqual(s.streamBusy.wire, [[3601, 0, 3601]]);
-  const moved = { ...s, hostMap: { ...s.hostMap, wire: 'charlie' } };
-  assert.equal(sp.buildLiveSpectrum(moved, NOW).rows[2].slices.at(-1).busy, 0);
-});
-test('SP3 observed quiet slices have floor, unwatched slices and stale live edge stay gaps; reset and expiry are bounded', () => {
-  let s = measured();
-  const a = sp.buildLiveSpectrum(s, NOW).rows[0];
-  assert.equal(a.slices[0].events, 0); assert.equal(a.slices.at(-1).busy, null);
-  assert.equal(sp.buildLiveSpectrum(start(), NOW).rows[0].slices.at(-1).events, null);
-  s.hosts.alpha.stale = true; s.hosts.alpha.staleSince = 3600;
-  const stale = sp.buildLiveSpectrum(s, NOW).rows[0];
-  assert.equal(stale.opacity, .3); assert.match(stale.staleText, /no data since/);
-  assert.equal(stale.slices.at(-1).events, null);
-  const reset = reduce(s, { type: 'reset', now: NOW });
-  assert.deepEqual(reset.streamActivity, {}); assert.deepEqual(reset.streamBusy, {}); assert.deepEqual(reset.streamSparks, []);
-  const expired = reduce(s, { type: 'error', what: 'history', now: NOW + 91000 });
-  assert.deepEqual(expired.streamActivity, {});
-  for (let n = 0; n < 110; n++) s = reduce(s, event(10+n, 'host.sample', 3600+n, { procs: [] }, 'wire', (3600+n)*1000));
-  assert.ok(s.streamBusy.wire.length <= 109);
-  const phone = reduce(s, { type: 'live', now: NOW, body: { machines: [{ id: 'alpha', presence: {} }] } });
-  assert.deepEqual(phone.streamBusy, {}); assert.deepEqual(phone.streamActivity, {});
-});
-test('SP4B shared scale has an eight-event floor and no synthetic peak or gap motion', () => {
-  assert.equal(sp.liveRidgeHeight(1, 1), .190625, 'one event stays a small tick in a quiet window');
-  assert.equal(sp.liveRidgeHeight(null, 20), null);
-  assert.equal(sp.liveRidgeHeight(0, 20), .075);
-  assert.ok(sp.liveRidgeHeight(1, 20) > sp.liveRidgeHeight(0, 20));
-  assert.ok(sp.liveRidgeHeight(2, 20) > sp.liveRidgeHeight(1, 20));
-  assert.equal(sp.buildLiveSpectrum(measured(), NOW).maxEvents, 8);
-  const m = sp.buildLiveSpectrum(measured(), NOW); m.maxEvents = 20;
-  for (const [i, row] of m.rows.entries()) row.slices = row.slices.map(v => ({ ...v, events: i === 0 ? 20 : i === 1 ? 1 : null, busy: i === 0 ? 20 : null }));
-  const scene = sp.layoutSpectrum(m, 669, 700, NOW, false);
-  const tall = scene.ridges[0].crest[90], low = scene.ridges[1].crest[90];
-  assert.ok(tall.baseY-tall.y > low.baseY-low.y);
-  assert.ok(low.baseY-low.y < 40); assert.equal(scene.ridges[0].points.length, 90*8);
-  for (const t of [NOW, NOW+100, NOW+2000]) assert.ok(sp.layoutSpectrum(m, 669, 700, t, false).ridges[2].crest.every(p => p.events === null && p.y === p.baseY));
-});
-test('SP3 scroll offset is fractional, glides left without a boundary jump, and freezes for reduced motion', () => {
-  const m = sp.buildLiveSpectrum(measured(), NOW);
-  assert.equal(sp.streamOffset(3600000, false), 0);
-  assert.equal(sp.streamOffset(3601250, false), .25);
-  assert.equal(sp.streamOffset(3602500, false), .5);
-  assert.equal(sp.streamOffset(3602999, false), .999);
-  assert.equal(sp.streamOffset(3603000, false), 0); assert.equal(sp.streamOffset(NOW, true), 0);
-  const a = sp.layoutSpectrum(m, 1440, 900, NOW, false), b = sp.layoutSpectrum(m, 1440, 900, NOW+1, false);
-  const point = a.ridges[0].crest.findIndex(p => p.events > .075);
-  assert.notDeepEqual(a.ridges[0].crest, b.ridges[0].crest);
-  assert.deepEqual(sp.layoutSpectrum(m, 669, 700, NOW, true), sp.layoutSpectrum(m, 669, 700, NOW+500, true));
-  // Compare the same measured hill across the slice rollover.
-  const before = sp.layoutSpectrum(sp.buildLiveSpectrum(measured(), 3604999), 1440, 900, 3604999, false);
-  const after = sp.layoutSpectrum(sp.buildLiveSpectrum(measured(), 3605000), 1440, 900, 3605000, false);
-  assert.ok(Math.max(...before.ridges[0].crest.map((p,i) => Math.abs(p.y-after.ridges[0].crest[i].y))) < 1);
-  assert.ok(point >= 0);
-});
-test('SP3 live action sparks only, capped at 24, expire at 1.2s, map to machine and rise in its colour', () => {
-  let s = start();
-  s = reduce(s, { type: 'history', now: NOW, body: { events: [{ ...event(1, 'tool.start').env, id: 1 }] } });
-  assert.deepEqual(s.streamSparks, []);
-  for (let id = 2; id < 32; id++) s = reduce(s, event(id, 'tool.start'));
-  assert.equal(s.streamSparks.length, 24);
-  s = reduce(s, event(32, 'heartbeat')); assert.equal(s.streamSparks.length, 24);
-  const m = sp.buildLiveSpectrum(s, NOW);
-  const a = sp.layoutSpectrum(m, 669, 700, NOW, false), b = sp.layoutSpectrum(m, 669, 700, NOW+600, false);
-  assert.equal(a.sparks.length, 24); assert.ok(b.sparks[0].y < a.sparks[0].y);
-  assert.equal(a.sparks[0].color, m.rows[0].color);
-  assert.equal(sp.layoutSpectrum(m, 669, 700, NOW+1200, false).sparks.length, 0);
-  assert.equal(sp.layoutSpectrum(m, 669, 700, NOW, true).sparks.length, 0);
-  const rec = recording(); sp.drawSpectrum(rec.g, m, b, NOW+600, false, null);
-  assert.ok(rec.calls.some(c => c.op === 'arc' && Math.abs(c.path.at(-1).args[0] - b.sparks[0].x) < .001));
-  const later = reduce(s, { type: 'error', what: 'live', now: NOW+1200 });
-  const expired = sp.buildLiveSpectrum(later,NOW+1200);
-  assert.equal(sp.layoutSpectrum(expired,669,700,NOW+1200,false).sparks.length,0);
-});
+// SP4c replaces slice counts, carried busy readings, busy points and arrival
+// sparks. Their event/wave/plot contracts live in ops-spectrum-sp4c.test.mjs.
 function mounted({ reduced = false, patched = false, storage = new Map(), asPipeline = false, state = measured() } = {}) {
   const x = patched ? patchDOM() : dom({ nodeLists: true }), raf = new Map(), timers = new Map();
   let time = NOW, next = 0, view = 'spectrum';
@@ -136,9 +37,9 @@ test('SP3 defaults Live, switches to unchanged 60 min and persists the session; 
   const x = mounted({ patched: true });
   try {
     assert.equal(x.handle.model().mode, 'live');
-    assert.equal(x.el.querySelector('[data-spectrum-note]').textContent, 'Height: events/s · glow: busy agents · live 90 s');
+    assert.equal(x.el.querySelector('[data-spectrum-note]').textContent, 'Height: Run Log activity, live · points: agents starting · live 90 s');
     assert.match(x.handle.model().summary, /live 90 s/);
-    assert.match(x.handle.model().summary, /events\/s/);
+    assert.match(x.handle.model().summary, /Run Log activity, live · points: agents starting/);
     const live = x.el.querySelector('[data-spectrum-mode="live"]'), history = x.el.querySelector('[data-spectrum-mode="60"]');
     assert.equal(live.getAttribute('aria-pressed'), 'true');
     assert.match(live.getAttribute('data-anim'), /aria-pressed/);
@@ -171,14 +72,14 @@ test('SP3 owns one animation loop only while mounted and visible, resumes curren
   try { assert.equal(y.raf.size, 1); y.switchView('board'); assert.equal(y.raf.size, 0); y.switchView('spectrum'); assert.equal(y.raf.size, 1); }
   finally { y.handle.destroy(); }
 });
-test('SP3 reduced motion schedules one still redraw each second, never RAF, scroll or sparks', () => {
+test('SP3 reduced motion schedules one still redraw each second, never RAF or twinkle', () => {
   const x = mounted({ reduced: true });
   try {
     assert.equal(x.raf.size, 0); assert.equal(x.timers.size, 1);
     const first = x.handle.geometry(), timer = [...x.timers.values()][0]; assert.equal(timer.ms, 1000);
     x.setTime(NOW+100); x.handle.render(measured()); assert.equal(x.handle.geometry(), first);
     x.timers.clear(); x.setTime(NOW+1000); timer.fn(); assert.equal(x.timers.size, 1);
-    assert.equal(x.handle.geometry().sparks.length, 0);
+    assert.ok(x.handle.geometry().ridges.flatMap(r => r.points).every(p => p.strength === 1));
     x.doc.hidden = true; fire(x.doc, 'visibilitychange'); assert.equal(x.timers.size, 0);
     x.doc.hidden = false; fire(x.doc, 'visibilitychange'); assert.equal(x.timers.size, 1);
     x.setReduced(false); x.handle.render(measured()); assert.equal(x.timers.size, 0); assert.equal(x.raf.size, 1);
@@ -216,49 +117,6 @@ test('SP3 session choice survives remount even when browser storage is unavailab
   try { h.render(measured()); assert.equal(h.model().rows[0].minutes.length,60); }
   finally { h.destroy(); }
 });
-test('SP3 the same busy point glides left by a subpixel and keeps its twinkle phase through rollover', () => {
-  const s = reduce(measured(), event(4,'host.sample',3596,{ procs:[{ act:'busy' }] }));
-  const scene = t => sp.layoutSpectrum(sp.buildLiveSpectrum(s,t),1440,900,t,false);
-  const a = scene(3602000).ridges[0].points[0], b = scene(3602001).ridges[0].points[0];
-  assert.ok(b.x < a.x && a.x-b.x < 1);
-  const before = scene(3604999).ridges[0].points[0], after = scene(3605000).ridges[0].points[0];
-  assert.equal(after.phase,before.phase); assert.ok(Math.abs(before.x-after.x)<1);
-});
-
-test('SP4B busy carry uses the latest valid ingest sample for twenty seconds before each slice end, then expires', () => {
-  let s = start();
-  // Same-second arrivals deliberately disagree with ingestion order and source time.
-  s = reduce(s, event(1, 'host.sample', 3598.2, { procs: [{ act: 'busy' }] }));
-  s = reduce(s, event(2, 'host.sample', 3598.8, { procs: [{ act: 'busy' }, { act: 'busy' }] }));
-  s = reduce(s, event(3, 'host.sample', 3598.4, { procs: [] }));
-  s = reduce(s, event(4, 'host.sample', 3599.2, { procs: null }));
-  assert.equal(sp.buildLiveSpectrum(s, NOW).rows[0].slices.at(-1).busy, 2, 'carry the latest valid sample into a later slice');
-  const slices = sp.buildLiveSpectrum(s, 3620000).rows[0].slices;
-  const busy = t => slices.find(v => v.bucket === t).busy;
-  assert.equal(busy(3597), null, 'a future reading cannot fill an older slice');
-  for (let t = 3598; t <= 3617; t++) assert.equal(busy(t), 2, 'valid reading carries by ingest time');
-  assert.equal(busy(3618), null, 'sample older than twenty seconds at slice end expires');
-  s = reduce(s, event(5, 'host.sample', 3600.5, { procs: [] }));
-  assert.equal(sp.buildLiveSpectrum(s, NOW).rows[0].slices.at(-1).busy, 0, 'a valid empty sample replaces the busy count');
-  const boundary = reduce(start(), { type: 'history', now: NOW, body: { events: [
-    { ...event(1, 'host.sample', 3494, { procs: [{ act: 'busy' }] }).env, id: 1 },
-  ] } });
-  const first = sp.buildLiveSpectrum(boundary, NOW).rows[0].slices;
-  assert.equal(first[0].bucket, 3513);
-  assert.equal(first[0].busy, 1, 'retain a valid sample twenty seconds before the oldest slice end');
-  assert.equal(first[1].busy, null, 'exact twenty-second boundary expires in the next slice');
-  const expired = reduce(boundary, { type: 'error', what: 'history', now: NOW + 1000 });
-  assert.deepEqual(expired.streamBusy, {}, 'quiet reductions release expired carry data');
-});
-
-test('SP3b one-second action history is bounded to the 90-second live window', () => {
-  let s = start();
-  for (let n = 0; n < 100; n++) s = reduce(s, event(n+1, 'tool.start', 3503+n));
-  assert.equal(s.streamActivity.wire.length, 90);
-  assert.deepEqual(s.streamActivity.wire[0], [3513, 1]);
-  assert.deepEqual(s.streamActivity.wire.at(-1), [3602, 1]);
-});
-
 // Catches review M25 through the mounted frame path, with no new state/event.
 test('SP3c mounted stream rebuilds on a second boundary before the one-second rebuild interval', () => {
   const x = mounted();
@@ -272,7 +130,7 @@ test('SP3c mounted stream rebuilds on a second boundary before the one-second re
     const after = x.handle.geometry().ridges[0].crest;
     assert.ok(Math.max(...before.map((p,i) => Math.abs(p.y-after[i].y))) < 1, 'no backwards crest jump');
     x.setTime(3603100); x.frame();
-    assert.equal(x.handle.model().rows[0].slices.at(-1).bucket, 3603);
+    assert.equal(x.handle.model().rows[0].events.length, 2);
   } finally { x.handle.destroy(); }
 });
 
@@ -299,36 +157,37 @@ for (const close of ['Escape', 'button', 'toggle']) test(`SP3c reduced motion re
   } finally { x.handle.destroy(); }
 });
 
-// Catches using page time for either the model/window or the fractional scroll/strip,
-// and using corrected hub time to age receipt-time sparks.
-for (const skew of [-3250, 3250]) test(`SP3c mounted live uses hub time with a ${skew}ms offset and keeps receipt-time sparks`, () => {
-  const received = 3602500, ingest = (received+skew)/1000;
-  const s = reduce(start(), event(1, 'tool.start', ingest, {}, 'wire', received));
-  const x = mounted({ state: s });
+// Catches using page time for the live window, scroll or arrival fade.
+for (const skew of [-3250, 3250]) test(`SP4c mounted live uses hub time with a ${skew}ms offset and local receipt fade`, () => {
+  const received = NOW, ingest = (received+skew)/1000;
+  const base = start(); base.hosts.alpha.offset = 0;
+  const action = event(1, 'session.start', ingest, {}, 'wire', received); action.env.ts = ingest-1;
+  const s = reduce(base, action), x = mounted({ state: s });
   try {
     assert.equal(x.handle.model().current, Math.floor(ingest));
-    assert.equal(x.handle.model().rows[0].slices.at(-1).events, 1);
-    assert.equal(x.handle.model().events.length, 1, 'new event enters the strip at once');
-    assert.equal(x.handle.geometry().sparks.length, 1, 'receipt-time spark stays visible despite offset');
+    assert.equal(x.handle.model().rows[0].events.length, 1);
+    assert.equal(x.handle.model().events.length, 1);
+    assert.equal(x.handle.geometry().ridges[0].points.length, 1);
+    assert.equal(x.handle.geometry().ridges[0].points[0].fade, 0);
     assert.deepEqual(x.handle.geometry().ridges,
-      sp.layoutSpectrum(x.handle.model(), 669, 700, received+skew, false).ridges);
-    x.setTime(received+250); x.frame();
-    const spark = x.handle.geometry().sparks[0];
-    assert.ok(Math.abs(spark.alpha-19/24) < 1e-10, 'spark age is 250ms, independent of clock estimate');
+      sp.layoutSpectrum(x.handle.model(), 669, 700, received+skew, false, received).ridges);
+    x.setTime(received+150); x.frame();
+    assert.equal(x.handle.geometry().ridges[0].points[0].fade, .5);
     assert.deepEqual(x.handle.geometry().ridges,
-      sp.layoutSpectrum(x.handle.model(), 669, 700, received+250+skew, false).ridges);
+      sp.layoutSpectrum(x.handle.model(), 669, 700, received+150+skew, false, received+150).ridges);
     fire(x.el.querySelector('[data-spectrum-mode="60"]'), 'click');
     assert.equal(x.handle.model().current, 3600, '60-minute mode retains the SP2 page clock');
   } finally { x.handle.destroy(); }
 });
 
-// Catches review M37: replacing rather than summing two nonzero wire counts.
-test('SP3c busy crest points sum two busy wires mapped to one machine', () => {
-  let s = reduce(start(), event(1, 'host.sample', 3601, { procs: [{ act: 'busy' }, { act: 'busy' }] }));
-  s = reduce(s, event(2, 'host.sample', 3602, { procs: [{ act: 'busy' }] }, 'other'));
+// Both wires contribute activity once; host.sample creates neither hills nor plots.
+test('SP4c sums two wires of activity mapped to one machine without plotting busy samples', () => {
+  let s = reduce(start(), event(1, 'session.start', 3601));
+  s = reduce(s, event(2, 'subagent.start', 3602, {}, 'other'));
+  s = reduce(s, event(3, 'host.sample', 3602, { procs: [{ act:'busy' }] }, 'other'));
   const m = sp.buildLiveSpectrum(s, NOW);
-  assert.equal(m.rows[0].slices.at(-1).busy, 3);
-  assert.equal(sp.layoutSpectrum(m, 669, 700, NOW, false).ridges[0].points.filter(p => p.minute === 89).length, 3);
+  assert.equal(m.rows[0].events.length, 2);
+  assert.equal(sp.layoutSpectrum(m, 669, 700, NOW, false).ridges[0].points.length, 2);
 });
 
 // Clock estimation adjusts terrain time, not the local reduced-motion redraw rate.

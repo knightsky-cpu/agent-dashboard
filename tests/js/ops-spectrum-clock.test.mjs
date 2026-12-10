@@ -50,22 +50,13 @@ test('SP3c backfill, replayed ids and non-finite clocks never contribute offset 
 });
 
 // Catches pruning ingest-time stream rows against an ahead-of-hub page clock.
-test('SP3c stream retention uses the corrected hub clock on arrivals and quiet reductions', () => {
-  let s = reduce(initial(), event(1, 3600, 3700000, 'tool.start'));
-  assert.deepEqual(s.streamActivity.wire, [[3600, 1]]);
-  s = reduce(s, { type: 'error', what: 'history', now: 3789000 });
-  assert.deepEqual(s.streamActivity.wire, [[3600, 1]], 'oldest visible slice retained');
-  s = reduce(s, { type: 'error', what: 'history', now: 3790000 });
-  assert.deepEqual(s.streamActivity, {}, 'expired slice released');
-});
-
-// Catches retaining future receipt-time sparks after a backward page-clock step.
-test('SP3c a quiet reduction drops future sparks permanently after the clock steps backwards', () => {
-  const s = reduce(initial(), event(1, 3600, 3600000, 'tool.start'));
-  assert.equal(s.streamSparks.length, 1);
-  const back = reduce(s, { type: 'error', what: 'history', now: 3540000 });
-  assert.deepEqual(back.streamSparks, []);
-  assert.equal(s.streamSparks.length, 1, 'earlier state remains immutable');
-  const forward = reduce(back, { type: 'error', what: 'history', now: 3600000 });
-  assert.deepEqual(forward.streamSparks, []);
+test('SP4c event retention uses the corrected hub clock on arrivals and quiet reductions', () => {
+  const action = event(1, 3600, 3700000, 'tool.start'); action.env.ts = null;
+  let s = reduce({ ...initial(), hostMap: { wire:'alpha' } }, action);
+  assert.deepEqual(s.streamActivity.wire, [[3600, 'tool.start', 1]]);
+  s = reduce(s, { type: 'error', what: 'history', now: 3800000 });
+  assert.deepEqual(s.streamActivity.wire, [[3600, 'tool.start', 1]], '100-second boundary retained');
+  s = reduce(s, { type: 'error', what: 'history', now: 3800001 });
+  assert.deepEqual(s.streamActivity, {}, 'expired event released');
+  assert.deepEqual(s.streamArrivals, {}, 'receipt fade metadata expires with the event');
 });

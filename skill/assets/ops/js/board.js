@@ -117,7 +117,9 @@ export function boardCard(model, key) {
   return agent ? { key, title: agent.name, sub: agent.machineName, color: agent.color, agents: [agent] } : null;
 }
 export function boardCardHTML(card, expanded = false) {
-  const active = card.agents.filter(p => p.status !== 'off'), off = card.agents.filter(p => p.status === 'off');
+  const split = card.agents.length > 1;
+  const active = split ? card.agents.filter(p => p.status !== 'off') : card.agents;
+  const off = split ? card.agents.filter(p => p.status === 'off') : [];
   const rows = agents => agents.map(p => '<li' + (p.status === 'wait' ? ' class="blocked"' : '') + '>'
       + '<span class="pv-role">' + esc(stageName(p.stage)) + '</span><span class="pv-agent"><b>' + esc(p.name) + '</b> · '
       + esc(p.lane || 'no worktree link') + ' · ' + esc(p.harness) + (p.tool ? ' · ' + esc(p.tool) : '')

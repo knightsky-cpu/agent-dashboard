@@ -108,12 +108,20 @@ for (const [name, view] of [['Board', board], ['Spectrum', spectrum]]) {
     const x = mounted(view, state(statuses));
     try {
       const toggle = x.content.querySelector('[data-board-off-toggle]');
+      assert.ok(toggle === null, 'single or empty cards have no toggle'); assert.deepEqual(shown(x.content), statuses.length ? ['lane-0'] : []);
       if (statuses[0] === 'off') {
-        assert.ok(toggle); assert.equal(toggle.textContent, 'Show 1 off'); assert.deepEqual(shown(x.content), []);
-        fire(toggle, 'click'); assert.deepEqual(shown(x.content), ['lane-0']);
-      } else {
-        assert.equal(toggle, null); assert.deepEqual(shown(x.content), statuses.length ? ['lane-0'] : []);
+        const inspect = x.content.querySelector('[data-board-inspect]');
+        assert.ok(inspect && visible(inspect)); fire(inspect, 'click');
+        assert.equal(x.inspected[0].name, 'lane-0');
       }
     } finally { x.handle.destroy(); }
   });
 }
+
+test('SP4c B1 an off agent own card shows its agent and Inspect without a toggle', () => {
+  const s = state(['off']), model = board.buildBoard(s, 3600000), key = model.rows[0].all[0].key;
+  const x = dom(); x.el.innerHTML = board.boardCardHTML(board.boardCard(model,key));
+  assert.deepEqual(shown(x.el),['lane-0']);
+  assert.ok(x.el.querySelector('[data-board-off-toggle]') === null, 'single-agent card has no toggle');
+  assert.equal(x.el.querySelector('[data-board-inspect]').dataset.boardInspect,key);
+});

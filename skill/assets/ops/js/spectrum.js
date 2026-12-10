@@ -17,46 +17,57 @@ const clock = t => finite(t) ? new Date(t * 1000).toLocaleTimeString([], { hour:
 export const busyPoints = busy => finite(busy) ? Math.min(8, Math.max(0, Math.round(busy))) : 0;
 export const ridgeHeight = (events, max) => !finite(events) ? null : events < 3 ? .075
   : .075 + .925 * Math.min(1, events / Math.max(3, max));
-export const LIVE_SCALE_FLOOR = 8, LIVE_BUSY_FLOOR = 0.16;
-export const liveRidgeHeight = (events, max, busy = 0) => !finite(events) ? null
-  : Math.max(busy > 0 ? LIVE_BUSY_FLOOR : .075,
-    .075 + .925 * Math.min(1, events / Math.max(LIVE_SCALE_FLOOR, max)));
-export const streamOffset = (now, reduced) => reduced ? 0 : (now % 1000) / 1000;
+export const LIVE_WAVE_FLOOR = 4;
+export const waveKernel = dt => Math.abs(dt) >= 3 ? 0 : (1 + Math.cos(Math.PI * dt / 3)) / 2;
+export const waveValue = (events, at) => events.reduce((sum, e) => sum + waveKernel(at-e[0]), 0);
+export const liveWaveHeight = (value, peak) => .075 + .925 * Math.min(1, value / Math.max(LIVE_WAVE_FLOOR, peak));
+
+// Between support boundaries a sum of raised cosines is one sinusoid plus a
+// constant. Check its maximum and both ends, rather than quantizing the peak.
+function wavePeak(events, first, last) {
+  if (last < first) return 0;
+  const w = Math.PI/3, edges = [];
+  let n = 0, a = 0, b = 0, peak = 0;
+  const change = (x, sign) => { n += sign; a += sign*Math.cos(w*x); b += sign*Math.sin(w*x); };
+  for (const [at] of events) {
+    const x = at-first;
+    if (x-3 <= 0 && x+3 > 0) change(x,1);
+    if (x-3 > 0 && x-3 < last-first) edges.push([x-3,x,1]);
+    if (x+3 > 0 && x+3 < last-first) edges.push([x+3,x,-1]);
+  }
+  edges.sort((a,b) => a[0]-b[0]); edges.push([last-first,0,0]);
+  let left = 0;
+  for (const [right, x, sign] of edges) {
+    const value = t => (n + a*Math.cos(w*t) + b*Math.sin(w*t))/2;
+    peak = Math.max(peak, value(left), value(right));
+    const phase = Math.atan2(b,a)/w, top = phase + 6*Math.ceil((left-phase)/6);
+    if (top <= right) peak = Math.max(peak,(n+Math.hypot(a,b))/2);
+    change(x,sign); left = right;
+  }
+  return peak;
+}
 
 export function buildLiveSpectrum(state, nowMs) {
-  const board = buildBoard(state, nowMs), current = Math.floor(nowMs / 1000), first = current-89;
+  const board = buildBoard(state, nowMs), current = Math.floor(nowMs/1000), now = nowMs/1000, first = now-90;
   const rows = board.rows.map(row => {
     const host = hostOf(state, row.id), stale = host?.stale === true;
+    const stop = stale ? finite(host.staleSince) ? host.staleSince : -Infinity : Infinity;
     const wires = Object.entries(state.hostMap || {}).filter(([, m]) => m === row.id).map(([wire]) => wire);
-    const slices = Array.from({ length: 90 }, (_, i) => {
-      const bucket = first+i; let events = null, busy = null;
-      for (const wire of wires) {
-        const counts = array(own(state.streamActivity, wire)).find(r => r[0] === bucket);
-        const sample = array(own(state.streamBusy, wire)).findLast(r => r[2] >= bucket+1-20 && r[2] < bucket+1);
-        const since = own(state.activitySince, wire);
-        // A partial first slice may carry real readings, but cannot invent a quiet zero.
-        const watched = finite(since) && bucket >= Math.ceil(since);
-        if (stale && (!finite(host.staleSince) || bucket >= Math.floor(host.staleSince))) continue;
-        if (counts || sample?.[0] === bucket || watched) events = (events ?? 0)+(counts?.[1] ?? 0);
-        if (sample) busy = (busy ?? 0)+sample[1];
-      }
-      return { bucket, events, busy };
-    });
-    return { ...row, slices, stale, opacity: stale ? .3 : 1,
+    const seen = new Set(), arrivals = new Map();
+    const events = wires.flatMap(wire => {
+      for (const [, id, receipt] of array(own(state.streamArrivals, wire))) arrivals.set(id,receipt);
+      return array(own(state.streamActivity, wire));
+    }).filter(e => ACTIVITY_KINDS.includes(e[1]) && finite(e[0]) && e[0] >= first-3 && e[0] <= now
+      && e[0] <= stop && !seen.has(e[2]) && seen.add(e[2])).sort((a,b) => a[0]-b[0] || a[2]-b[2]);
+    return { ...row, events, arrivals, stop, stale, opacity: stale ? .3 : 1,
       staleText: stale ? 'no data since '+clock(host?.staleSince) : '' };
   });
-  const ids = new Map(rows.map(r => [r.id, r]));
-  const events = array(state.log).filter(e => ACTIVITY_KINDS.includes(e.kind) && ids.has(e.host)
-    && finite(e.ts_ingest) && e.ts_ingest >= first && e.ts_ingest <= nowMs/1000)
-    .sort((a,b) => a.ts_ingest-b.ts_ingest || a.id-b.id).slice(-220)
-    .map(e => ({ id: e.id, machine: e.host, kind: e.kind, at: e.ts_ingest, color: ids.get(e.host).color }));
-  const sparks = array(state.streamSparks).flatMap(p => {
-    const row = ids.get(own(state.hostMap, p.hostId));
-    return row && !row.stale ? [{ ...p, machine: row.id, color: row.color }] : [];
-  }).slice(-24);
-  return { mode: 'live', rows, board, current, maxEvents: Math.max(LIVE_SCALE_FLOOR, ...rows.flatMap(r => r.slices.map(s => s.events ?? 0))),
-    events, sparks, agents: board.counts.agents,
-    summary: board.counts.agents+' agents · '+rows.length+' channels · live 90 s · height: Run Log events/s · points: busy agents' };
+  const events = rows.flatMap(row => row.events.filter(e => e[0] >= first)
+    .map(([at,kind,id]) => ({ at,kind,id,machine:row.id,color:row.color })))
+    .sort((a,b) => a.at-b.at || a.id-b.id).slice(-220);
+  return { mode: 'live', rows, board, current, peak: Math.max(0,...rows.map(r => wavePeak(r.events,first,Math.min(now,r.stop)))),
+    events, agents: board.counts.agents,
+    summary: board.counts.agents+' agents · '+rows.length+' channels · Run Log activity, live · points: agents starting · live 90 s' };
 }
 
 export function buildSpectrum(state, history, nowMs) {
@@ -120,24 +131,54 @@ function project(W, H, t, d) {
 }
 // Interpolate measured neighbours only. No spline bridges a missing minute.
 function readingAt(row, index, max) {
-  const values = row.slices || row.minutes, height = row.slices ? liveRidgeHeight : ridgeHeight;
-  // In Live, a new slice enters at the right boundary; do not stretch the last reading past it.
-  if (row.slices && (index < 0 || index > values.length-1)) return null;
+  const values = row.minutes;
   const i = Math.max(0, Math.min(values.length-1, index)), a = values[Math.floor(i)], b = values[Math.ceil(i)];
-  const value = m => height(m.events, max, m.busy);
+  const value = m => ridgeHeight(m.events, max);
   if (a.events === null || b.events === null) return value(values[Math.round(i)]);
   const f = i - Math.floor(i), u = f*f*(3 - 2*f);
   return value(a) * (1-u) + value(b) * u;
 }
+function layoutLive(model, W, H, height, now, reduced, receiptNow) {
+  const end = now/1000, first = end-90, count = 361, step = 90/(count-1);
+  const amplitude = Math.min(.36*H,.5*W);
+  const ridges = model.rows.map((row,i) => {
+    const depth = model.rows.length < 2 ? 0 : 1-i/(model.rows.length-1);
+    const fade = id => reduced || !row.arrivals.has(id) ? 1 : Math.max(0,Math.min(1,(receiptNow-row.arrivals.get(id))/300));
+    const values = new Float64Array(count);
+    // Each event touches at most 25 quarter-second samples. No all-events scan
+    // for each vertex/thread, and no one-second activity bins.
+    for (const [at,,id] of row.events) {
+      const f = fade(id), start = Math.max(0,Math.ceil((at-3-first)/step)), stop = Math.min(count-1,Math.floor((at+3-first)/step));
+      for (let k = start; k <= stop; k++) values[k] += f*waveKernel(first+k*step-at);
+    }
+    const vertex = (t,j,value) => {
+      const f = j/(NL-1), d = depth+(f-.5)*2*BAND, base = project(W,H,t,d), at = first+90*t;
+      const reading = at > row.stop ? null : liveWaveHeight(value,model.peak);
+      return { x:base.x, y:base.y-amplitude*(1-.5*d)*(1-.25*t)*(.6+.4*Math.sin(Math.PI*f))*(reading ?? 0),
+        baseY:base.y, events:reading, at };
+    };
+    const mesh = Array.from({length:NL},(_,j) => Array.from(values,(v,k) => vertex(k/(count-1),j,v)));
+    const points = row.events.filter(e => e[0] >= first && e[0] <= end && ['session.start','subagent.start'].includes(e[1]))
+      .slice(-40).reverse().map(([at,kind,id]) => {
+        const phase = id*2.399+i*1.37, t = (at-first)/90;
+        const value = row.events.reduce((sum,e) => sum+fade(e[2])*waveKernel(at-e[0]),0);
+        return { ...vertex(t,MID,value), id,kind,phase,fade:fade(id),
+          strength:reduced ? 1 : .55+.45*(1+Math.sin((now/1000)*2*Math.PI/1.6+phase))/2 };
+      });
+    return { id:row.id,color:row.color,depth,opacity:row.opacity,mesh,crest:mesh[MID],points };
+  });
+  return { width:W,height:Math.max(1,height),terrainHeight:H,ridges };
+}
 export function layoutSpectrum(model, width, height, now, reduced, receiptNow = now) {
   const W = Math.max(1, width), H = Math.max(1, height - 62), tm = reduced ? 0 : now / 1000;
-  // A slow sub-minute drift keeps measured hills flowing without changing their values.
-  const live = model.mode === 'live', drift = live ? streamOffset(now, reduced) : reduced ? 0 : (now / 60000) % 1;
+  if (model.mode === 'live') return layoutLive(model,W,H,height,now,reduced,receiptNow);
+  // The 60-minute terrain keeps its original sub-minute drift.
+  const drift = reduced ? 0 : (now / 60000) % 1;
   const amplitude = Math.min(.36*H, .5*W);
   const ridges = model.rows.map((row, i) => {
-    const values = row.slices || row.minutes, span = live ? values.length : values.length-1;
+    const values = row.minutes, span = values.length-1;
     const depth = model.rows.length < 2 ? 0 : 1 - i / (model.rows.length - 1);
-    const vertex = (t, j, at = live ? t*span - 1 + drift : t*span + drift) => {
+    const vertex = (t, j, at = t*span + drift) => {
       const f = j / (NL-1), d = depth + (f-.5)*2*BAND, base = project(W, H, t, d);
       const reading = readingAt(row, at + (f-.5)*.32, model.maxEvents);
       // Quiet motion is a small baseline swell, never a synthetic activity peak.
@@ -147,20 +188,13 @@ export function layoutSpectrum(model, width, height, now, reduced, receiptNow = 
     };
     const mesh = Array.from({ length: NL }, (_, j) => Array.from({ length: N }, (_, s) => vertex(s/(N-1), j)));
     const points = values.flatMap((m, minute) => Array.from({ length: busyPoints(m.busy) }, (_, k) => {
-      const t = Math.max(.005, Math.min(.995, (minute + (live ? 1 : 0) - drift + (k+.5)/Math.max(1, busyPoints(m.busy)) - .5) / span));
+      const t = Math.max(.005, Math.min(.995, (minute - drift + (k+.5)/Math.max(1, busyPoints(m.busy)) - .5) / span));
       const p = vertex(t, MID, minute);
-      return { ...p, phase: (live ? m.bucket/5 : minute)*7.13 + k*2.399 + i*1.37, minute, k };
+      return { ...p, phase: minute*7.13 + k*2.399 + i*1.37, minute, k };
     }));
     return { id: row.id, color: row.color, depth, opacity: row.opacity, mesh, crest: mesh[MID], points };
   });
-  const sparks = reduced || !live ? [] : array(model.sparks).flatMap(p => {
-    const age = receiptNow-p.at, ridge = ridges.find(r => r.id === p.machine);
-    if (!ridge || age < 0 || age >= 1200) return [];
-    const k = age/1200, t = .985 - k*.025, base = project(W,H,t,ridge.depth);
-    const crest = ridge.crest[Math.round(t*(N-1))];
-    return [{ ...p, x: base.x, y: base.y+(crest.y-base.y)*k-18*Math.sin(k*Math.PI/2), alpha: (1-k)*ridge.opacity }];
-  });
-  return { width: W, height: Math.max(1, height), terrainHeight: H, ridges, ...(live ? { sparks } : {}) };
+  return { width: W, height: Math.max(1, height), terrainHeight: H, ridges };
 }
 export function hitRidge(scene, x, y) {
   for (const r of scene.ridges.slice().reverse()) {
@@ -205,7 +239,7 @@ export function drawSpectrum(g, model, scene, now, reduced, solo) {
     g.globalCompositeOperation = 'lighter'; g.fillStyle = grad || rgba(c,.15); g.fill();
     for (const thread of ridge.mesh) { path(g,thread); g.strokeStyle = rgba(c,.3); g.lineWidth = .7; g.stroke(); }
     g.beginPath();
-    for (let s = 1; s < N; s += 2) {
+    for (let s = 1; s < line.length; s += 2) {
       g.moveTo(ridge.mesh[0][s].x,ridge.mesh[0][s].y);
       for (let j = 1; j < NL; j++) g.lineTo(ridge.mesh[j][s].x,ridge.mesh[j][s].y);
       g.moveTo(line[s].x,line[s].y); g.lineTo(line[s].x,line[s].baseY);
@@ -214,19 +248,12 @@ export function drawSpectrum(g, model, scene, now, reduced, solo) {
     path(g,line);
     for (const [width, opacity] of [[9,.09],[3.2,.3],[1.3,.9]]) { g.strokeStyle = rgba(c,opacity); g.lineWidth = width; g.stroke(); }
     for (const p of ridge.points) {
-      const strength = .55 + .45*Math.sin(tm*1.7 + p.phase)**2;
-      g.globalAlpha = alpha*strength;
+      const strength = model.mode === 'live' ? p.strength : .55 + .45*Math.sin(tm*1.7 + p.phase)**2;
+      g.globalAlpha = alpha*strength*(p.fade ?? 1);
       const radius = 9 + strength*9, glow = g.createRadialGradient?.(p.x,p.y,0,p.x,p.y,radius);
       if (glow?.addColorStop) { glow.addColorStop(0,'#ffffff'); glow.addColorStop(.12,rgba(c,.9)); glow.addColorStop(.5,rgba(c,.2)); glow.addColorStop(1,rgba(c,0));
         g.fillStyle = glow; g.fillRect(p.x-radius,p.y-radius,radius*2,radius*2); }
       g.fillStyle = '#ffffff'; g.beginPath(); g.arc(p.x,p.y,1.1+strength*.6,0,Math.PI*2); g.fill();
-    }
-  }
-  for (const p of scene.sparks || []) {
-    g.globalCompositeOperation = 'lighter';
-    g.globalAlpha = p.alpha*(solo === null || solo === p.machine ? 1 : .15);
-    for (const [r,a] of [[8,.1],[4,.35],[1.5,1]]) {
-      g.fillStyle = rgba(p.color,a); g.beginPath(); g.arc(p.x,p.y,r,0,Math.PI*2); g.fill();
     }
   }
   // Only real action events appear in the strip, newest at the right.
@@ -413,7 +440,7 @@ export function mount(el, ctx) {
       const keys = new Set(model.rows.map(r => r.id));
       for (const k of tokens.keys()) if (!keys.has(k) && !k.startsWith('inspect:') && !k.startsWith('mode:') && !['close', 'off'].includes(k)) tokens.delete(k);
     }
-    note.textContent = mode === 'live' ? 'Height: events/s · glow: busy agents · live 90 s'
+    note.textContent = mode === 'live' ? 'Height: Run Log activity, live · points: agents starting · live 90 s'
       : historyFailed ? 'History unavailable · live edge only · 60 min' : 'Height: events/min · points: busy agents · 60 min';
     if (solo !== null) refreshCard(); paintSelection();
     if (skipPaint) return;

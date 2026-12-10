@@ -34,9 +34,9 @@ export const initial = () => ({
   activity: {}, // wire host id -> bounded [minute, count] rows, independent of log truncation
   activitySince: {}, // wire -> first received event's ingestion time, including history
   busySamples: {}, // wire -> bounded [minute, sum of busy groups, valid sample count] rows
-  streamActivity: {}, // wire -> last 90 [one-second bucket, action count] rows
-  streamBusy: {}, // wire -> last 109 [one-second bucket, latest busy count, ingest time] rows (includes carry)
-  streamSparks: [], // live receipt times only; history never animates
+  streamOffsets: {}, // wire -> snapshot clock offset for live event placement
+  streamActivity: {}, // wire -> newest 600 [hub event time, kind, id] rows within 100 seconds
+  streamArrivals: {}, // wire -> [hub event time, id, local receipt ms], bounded with the events
   hubOffsets: [], // last 32 live hub-minus-page clock readings, in receipt order (ms)
   hubOffset: 0, // median of hubOffsets; backfill and replay never estimate the clock
   pulses: [],
@@ -121,9 +121,9 @@ function excludePresence(state, phones) {
     activity: map(state.activity || {}, k => !wires.has(k) && !ids.has(k)),
     activitySince: map(state.activitySince || {}, k => !wires.has(k) && !ids.has(k)),
     busySamples: map(state.busySamples || {}, k => !wires.has(k) && !ids.has(k)),
+    streamOffsets: map(state.streamOffsets || {}, k => !wires.has(k) && !ids.has(k)),
     streamActivity: map(state.streamActivity || {}, k => !wires.has(k) && !ids.has(k)),
-    streamBusy: map(state.streamBusy || {}, k => !wires.has(k) && !ids.has(k)),
-    streamSparks: (state.streamSparks || []).filter(e => !wires.has(e.hostId) && !ids.has(e.hostId)),
+    streamArrivals: map(state.streamArrivals || {}, k => !wires.has(k) && !ids.has(k)),
     sessions: map(state.sessions, (k, v) => !belongs(v)),
     ...replayHooks(log, state.lastId, retainedAttention(attentionState), attentionState.attentionClosers),
   };
@@ -280,7 +280,7 @@ function onSnapshot(state, { body, seen }) {
   const restarted = (state.storeId !== null && storeId !== null && storeId !== state.storeId)
     || (Number.isInteger(body.last_id) && body.last_id < mark);
   const base = restarted ? onReset(state) : state;
-  let hostMap = {}, hosts = {}, unknown = {}, vitals = { ...base.vitals };
+  let hostMap = {}, hosts = {}, unknown = {}, streamOffsets = {}, vitals = { ...base.vitals };
   const presenceHostIds = new Set(base.presenceHostIds || []);
   for (const [id, h] of Object.entries(body.hosts)) {
     if (!isObj(h)) continue;
@@ -302,6 +302,7 @@ function onSnapshot(state, { body, seen }) {
       harness: isObj(h.harness) ? h.harness : {},
     };
     hostMap = { ...hostMap, [id]: machine };
+    streamOffsets = { ...streamOffsets, [id]: fin(h.offset_s) };
     if (Array.isArray(h.vitals)) vitals = { ...vitals, [id]: vitalsSeries(own(vitals, id) || [], h.vitals) };
     if (machine !== null) hosts = { ...hosts, [machine]: entry };
     else unknown = { ...unknown, [id]: entry };
@@ -309,7 +310,7 @@ function onSnapshot(state, { body, seen }) {
   const { snapshot, ...errors } = base.errors;
   const same = Object.keys(hostMap).length === Object.keys(base.hostMap).length
     && Object.entries(hostMap).every(([k, v]) => own(base.hostMap, k) === v);
-  const next = { ...base, hostMap, hosts, unknown, vitals, deploy: isObj(body.deploy) ? body.deploy : null,
+  const next = { ...base, hostMap, hosts, unknown, vitals, streamOffsets, deploy: isObj(body.deploy) ? body.deploy : null,
     presenceHostIds: [...presenceHostIds],
     storeId: storeId ?? base.storeId, errors, snapshotLoaded: true };
   let accounts = Object.fromEntries(Object.entries(base.claudeAccounts).filter(([id]) => Object.values(hostMap).includes(id)));
@@ -686,26 +687,20 @@ function applyEvent(state, { id, kind, env }, now, animate) {
       next.hubOffset = sorted.length % 2 ? sorted[mid] : sorted[mid-1]/2 + sorted[mid]/2;
     }
   }
-  if (hostId && fin(env.ts_ingest) !== null) {
-    const bucket = Math.floor(env.ts_ingest);
-    const action = ACTIVITY_KINDS.includes(kind);
-    const sample = kind === 'host.sample' && Array.isArray(d.procs);
-    // Nineteen extra seconds retain a reading twenty seconds before the oldest slice's end.
-    const streamNow = fin(now) === null ? env.ts_ingest * 1000 : now + (next.hubOffset || 0);
-    const cutoff = Math.floor(streamNow / 1000) - (sample ? 108 : 89);
-    if (bucket >= cutoff) {
-      if (action || sample) {
-        const field = action ? 'streamActivity' : 'streamBusy';
-        const rows = new Map((own(state[field], hostId) || []).map(([t, value, at]) => [t, sample ? [value, at] : value]));
-        if (action) rows.set(bucket, (rows.get(bucket) || 0) + 1);
-        else if (!rows.has(bucket) || env.ts_ingest >= rows.get(bucket)[1]) {
-          rows.set(bucket, [d.procs.filter(p => p?.act === 'busy').length, env.ts_ingest]);
-        }
-        next[field] = { ...(state[field] || {}), [hostId]: [...rows].filter(([t]) => t >= cutoff)
-          .sort((a,b) => a[0]-b[0]).slice(sample ? -109 : -90).map(([t,v]) => sample ? [t, ...v] : [t,v]) };
-      }
-      if (animate && action && fin(now) !== null) next.streamSparks = (state.streamSparks || [])
-        .filter(p => now-p.at >= 0 && now-p.at < 1200).concat({ id, hostId, at: now }).slice(-24);
+  if (host !== null && hostId && ACTIVITY_KINDS.includes(kind) && fin(env.ts_ingest) !== null) {
+    const offset = fin(Object.hasOwn(state.streamOffsets || {}, hostId)
+      ? state.streamOffsets[hostId] : own(own(state.hosts, host), 'offset')), source = fin(env.ts);
+    const t = offset === null || source === null ? env.ts_ingest
+      : Math.max(env.ts_ingest - 10, Math.min(env.ts_ingest, source + offset));
+    const streamNow = fin(now) === null ? env.ts_ingest : (now + (next.hubOffset || 0)) / 1000;
+    if (t >= streamNow - 100) {
+      const rows = [...(own(state.streamActivity, hostId) || []).filter(r => r[2] !== id), [t, kind, id]]
+        .filter(r => r[0] >= streamNow - 100).sort((a,b) => a[0]-b[0] || a[2]-b[2]).slice(-600);
+      next.streamActivity = { ...(state.streamActivity || {}), [hostId]: rows };
+      const ids = new Set(rows.map(r => r[2]));
+      const arrivals = (own(state.streamArrivals, hostId) || []).filter(r => ids.has(r[1]));
+      if (animate && fin(now) !== null && ids.has(id)) arrivals.push([t, id, now]);
+      next.streamArrivals = { ...(state.streamArrivals || {}), [hostId]: arrivals };
     }
   }
   if (hostId && fin(env.ts_ingest) !== null) {
@@ -809,12 +804,9 @@ export function reduce(state, action, deps) {
   const now = fin(action && action.now);
   let bounded = next;
   if (now !== null) {
-    const sparks = (next.streamSparks || []).filter(p => p.at <= now);
-    if (sparks.length !== (next.streamSparks || []).length) bounded = { ...bounded, streamSparks: sparks };
-    for (const field of ['activity', 'busySamples', 'streamActivity', 'streamBusy']) {
-      const stream = field.startsWith('stream'), step = stream ? 1 : 60;
-      const seriesNow = stream ? now + (next.hubOffset || 0) : now;
-      const cutoff = Math.floor(seriesNow / (step*1000)) * step - (stream ? field === 'streamBusy' ? 108 : 89 : 59)*step;
+    for (const field of ['activity', 'busySamples', 'streamActivity', 'streamArrivals']) {
+      const stream = field.startsWith('stream');
+      const cutoff = stream ? (now + (next.hubOffset || 0)) / 1000 - 100 : Math.floor(now / 60000) * 60 - 59 * 60;
       let series = next[field];
       for (const [wire, rows] of Object.entries(series || {})) if (rows.some(([t]) => t < cutoff)) {
         if (series === next[field]) series = { ...series };
