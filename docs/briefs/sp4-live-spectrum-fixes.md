@@ -73,3 +73,13 @@ The lead checks the page visually before merging.
 ## Not in SP4
 
 The 60-minute view, the hub, and the Board's stage layout. Do not touch `live.py`, any route, any port or any host check.
+
+## Lead ruling after SP4a's stop (2026-12-10)
+
+`tests/test_fix_fc_commands.py::test_active_pid_with_initially_missing_start_key_stays_ignored` asserts that after the group ends, the pid whose start key was missing at spawn is no longer ignored. That assertion predates remembrance; its purpose is pid-reuse safety.
+
+- Remembrance stores the start key read while the group was active. If that read returns `None`, nothing is remembered.
+- Update that one assertion:
+  - after the group ends, the same pid with the same key read while active stays ignored;
+  - add the companion case: the same pid with a different key afterward is not ignored (reuse).
+- Leave every other existing assertion as it is.
