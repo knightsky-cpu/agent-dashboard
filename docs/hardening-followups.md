@@ -515,3 +515,13 @@ Review 218 confirmed the three-message app-server exchange (no credit-consuming 
 4. F4 (blocking test gap): `af._command_execution` (trusted interpreter, no kernel shebang) is bypassable without a test failing; assert the resolved executable and a refused shebang returns (127, b"").
 5. F5 (minor): the JSON-RPC error-reply branch never asserts the transcript equals the three messages.
 6. F6 (minor): the pre-spawn `closed` check and the `Path(home).is_dir()` guard on `read … refresh` are untested.
+
+## Stage-flow Board, PV1 and PV1b (`skill/assets/ops/js/board.js`; page-only; PV1 review FAIL on the NodeList defect, PV1b re-review PASS, lead Claude reviewers)
+
+PV1 replaced the mission board and Circuit with the stage-flow Board. The PV1 review found that three focus-restoring lines called `.find` on `querySelectorAll` NodeLists, which throws in browsers; PV1b spreads them and adds an opt-in NodeList fake. Remaining:
+
+1. Nit: `tests/js/board-dom.mjs` returns NodeList-like results only when asked (`dom({ nodeLists: true })`); make it the default for Board mount tests so a new `.find` on a NodeList fails everywhere.
+2. Nit: `flowEffects` repeats the trace lifetime check that `buildBoard` already applies (mutant M8 survives); harmless.
+3. Nit: the Board canvas's `data-anim` is untested (mutant M27); only the list and card are patched.
+4. Note: `skill/assets/ops/index.html` still lists `circuit` in `data-modules` (import map only, never fetched); SP2 removes it.
+5. Note: approval-role agents (stage `you`) appear only in cards and the keyboard list, never on a node, consistent with removing the needs-you rail.
