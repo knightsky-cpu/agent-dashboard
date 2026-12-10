@@ -504,3 +504,14 @@ An external read-only audit was checked claim by claim. Low findings recorded he
 4. Fallback probe, `snapshot.py` probe path: still used for stale or unselected machines; its label check is an exact username match (`probe.py` `_label`), while the collector filter matches normalized words case-insensitively (a compound label such as "<user> lane" differs). Apply the same rule.
 5. Fallback probe, `snapshot.py` `subprocess.run(... capture_output=True)`: no byte cap on stdout (time-bounded only); the hub pull caps replies. Add a cap.
 6. Network page, `tailnet.py` / `network.js`: a failed or unrecognised Serve reading leaves `funnel_off` false, and the page says "Funnel is on" and "Not tailnet only" (warning style). Fails safe, but claims a measurement; show "unknown" instead.
+
+## Token Meter collector and hub, CX2 (`skill/scripts/{account_reader,collector,accounts_feed,hub_pull,live}.py`; agy review 218 FAIL on test gaps only, no code defect; merged under "use first, harden later")
+
+Review 218 confirmed the three-message app-server exchange (no credit-consuming call in any path), the refresh path's bounds (no command, path or unbounded work reachable from HTTP or SSH), and the end-to-end Codex reading. 35 of 45 mutants killed. Surviving mutants of named controls (fix first in the next collector pass; F1 before any other Codex change):
+
+1. F1 (blocking test gap): `collector.run()` passes `codex_limits_enabled` from config, but no test pins the false/default path (mutants `=True` or `=accounts_enabled` survive). Off by default is what keeps Codex reads off the Echo.
+2. F2 (blocking test gap): the 1 MiB read cap in `account_reader.CommandRunner`: neither the `min(65536, OUTPUT_CAP - total)` clamp nor the post-read cap check is pinned (tests write one aligned 1048577-byte chunk).
+3. F3 (blocking test gap): the refresh marker in `collector.read_command`: `O_NOFOLLOW` (no symlink test) and the 0600 creation mode before `fchmod` are not pinned.
+4. F4 (blocking test gap): `af._command_execution` (trusted interpreter, no kernel shebang) is bypassable without a test failing; assert the resolved executable and a refused shebang returns (127, b"").
+5. F5 (minor): the JSON-RPC error-reply branch never asserts the transcript equals the three messages.
+6. F6 (minor): the pre-spawn `closed` check and the `Path(home).is_dir()` guard on `read … refresh` are untested.
