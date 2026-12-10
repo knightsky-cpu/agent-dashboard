@@ -692,3 +692,14 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 ## Keyboard list after a tap, KF1/KF1b (`skill/assets/ops/js/{board,spectrum}.js`, `pipeline.css`; page only; lead review and visual check)
 
 1. KF1-m1: the panel rule depends on `:focus-visible` heuristics. A programmatic focus after a keyboard interaction can still open it, which is intended for keyboard users. Re-check on the iPhone Duo with a hardware keyboard attached.
+
+## Board chains inferred from git, BC2/BC2b (`skill/scripts/{probe,collector,hub_store}.py`, `skill/assets/ops/js/{store,board}.js`; Claude CLI review 243 FAIL on fae3561, fixed in BC2b; review 244 PASS on 8ca83ac)
+
+1. 244-TG1 (test gap, M14): no test proves that unchanged re-sends refresh a reported lane's `seen`. Without the refresh, a lane still being reported is dropped after 24 h and its build can replay. Add the hourly-re-send test from review 244.
+2. 244-TG2 (test gap, M8/M10): the 64-lane cap in `_expire_inferred_chains`, and its least-recently-seen direction, are only tested indirectly. Seed 70 legacy lanes, send one heartbeat, and assert the newest 64 remain.
+3. 244-N1 (minor): when a merged chain is dropped 24 h after its merge, an agent session still open in the old lane clone infers a fresh `build-<lane>`. Keep a small tombstone of merged lane heads, or require a changed head for a new chain after an expiry.
+4. 244-N2 (minor): the R8 ambiguity set is keyed by lane name, so two branches that reduce to one lane name (`mn/lane-1`, `zz/lane-1`) at one head each emit build and review. Key by branch.
+5. 244-N3 (nit): a detached clone worked in at `main`'s commit gets a review inferred for a just-built lane whose head still equals `main`.
+6. 244-N4 (nit): `_expire_inferred_chains` runs on every ingest and rewrites `meta` each time. Run it only when something changes, or on a timer.
+7. 243-F5 (minor): a builder clone left on its branch after a merge starts a new chain when it goes from idle to worked.
+8. 243-P7 (nit): the Board's own `data.inferred === true` check is redundant with `store.js`.
