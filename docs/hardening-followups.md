@@ -475,3 +475,12 @@ FT2e fixed the blank terminal: the page called the browser's `setTimeout`/`clear
 
 - F1, test gap: `terminal-ft2e-web.test.mjs` exercises the browser-strict `cancel` only through `stop()` cancelling the ack timer. It does not cover `stop()` cancelling a pending retry timer, `onclose` cancelling a pending ack timer, or the 64 KiB immediate-ack `cancelAck()`, all under browser timers. Each mutant (skip those calls in `socket.mjs`) survives that file alone and is killed by `terminal-socket.test.mjs` and `terminal-ft2b-web.test.mjs`.
 - F2, nit: the test's comment credits the receiver check to WebIDL `[LegacyUnforgeable]`; `setTimeout`/`clearTimeout` come from the `WindowOrWorkerGlobalScope` mixin on the `[Global]` Window. The modelled check itself is right.
+
+## Claude account cards, AC1 and AC1b (`skill/assets/ops/js/{store,accounts-model,accounts-panel,feed}.js`; page-only; AC1 review FAIL on D1, AC1b re-review PASS, lead Claude reviewer)
+
+The AC1 review failed on D1: a reading with a null `read_at` sorted as older, so a sign-out never replaced an old reading on an open page. AC1b fixed it: the store compares `attempt_at` first, then `read_at`, with null as older. The owner checked the cards on the phone before the merge. Remaining:
+
+- A3, test gap, `store.js`: when two readings have equal `attempt_at` and equal `read_at`, nothing tests which one is kept (mutant `>=` to `>` survives). Repro: a snapshot reading at attempt T, read T-5, 40%, then an SSE reading with the same times at 70%: the code keeps 40%, the mutant shows 70%. Not user-visible; the collector re-sends identical readings.
+- A10, test gap, `accounts-model.js`: no test covers a failed command reading whose `attempt_at` equals the statusline reading's (mutant `>` to `>=` survives).
+- A12, test gap, `accounts-model.js`: the newer-failure check uses `failedReading(command)`; replacing it with "any error" (`!!command.error`) survives, so no test covers a newer command reading with an error that is not a failure (for example `identity_unverified` with meters).
+- AC1 review notes M5, M10, M11: surviving mutants judged equivalent; no change needed.
