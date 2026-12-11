@@ -82,3 +82,8 @@
 }
 @media(max-width:420px){.deploy-row{grid-template-columns:minmax(0,1fr)}.deploy-harness{display:grid;grid-template-columns:3.5rem minmax(0,1fr)}
   .deploy-harness small{grid-column:2}}
+
+/* TR1c: the layer switches wrap as whole controls before the island band. */
+@media (min-width:560px){
+  .tn-content>.pg-toolbar{padding-inline-end:var(--island-clear,240px);flex-wrap:wrap}
+}

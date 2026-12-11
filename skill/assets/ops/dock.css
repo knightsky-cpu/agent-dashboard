@@ -239,3 +239,14 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live{transition:none}
 .dock[data-state="max"] .dk-last{order:3;flex:0 1 auto;max-width:18rem}
 .dock[data-state="max"] .dk-sw{order:6}
 .dock[data-state="max"] .dk-bts{order:7;margin-left:0}
+
+/* TR1c: one clear zone covers Max/Restore, Hide and the maximised counts.
+   Let whole controls/counts wrap. The maximised header fills the band's height
+   so the Ring roster and its Legend cannot rise into it beside a short scene. */
+@media (min-width:560px){
+  .dk-hd,.dock[data-state="collapsed"] .dk-hd{padding-inline-end:var(--island-clear,240px);flex-wrap:wrap}
+  .dk-bts{flex-shrink:0}
+  .dk-cts{flex-wrap:wrap}
+  .dock[data-state="max"] .dk-hd{min-height:calc(env(safe-area-inset-top,0px) + 120px)}
+  .dock[data-state="max"] .rg-side h4{justify-content:flex-start}
+}

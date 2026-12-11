@@ -462,3 +462,43 @@ test('SA1: tap targets stay at least 44px and the focused graph keeps its header
     assert.equal(sum(fill), sum(base), size.w + 'x' + size.h + ': header padding total unchanged');
   }
 });
+
+// TR1c: the full-width rows reserve the same physical corner as the header.
+for (const w of [560, 669, 786, 951, 1440]) for (const coarse of [false, true])
+  test(`TR1c Network row clears the 240px band at ${w}px, coarse ${coarse}`, () => {
+    const size = { w, h: 669, coarse };
+    const network = ['.pg-toolbar', '.tn-content>.pg-toolbar'];
+    assert.equal(value(network, 'padding-inline-end', size), 'var(--island-clear,240px)');
+    assert.equal(value(network, 'flex-wrap', size), 'wrap', 'Network buttons can use another line');
+  });
+for (const w of [560, 669, 786, 951, 1440]) for (const coarse of [false, true])
+  test(`TR1c dock rows clear the 240px band at ${w}px, coarse ${coarse}`, () => {
+    const size = { w, h: 669, coarse };
+    for (const state of ['collapsed', 'expanded', 'max']) for (const fill of [false, true]) {
+      const dock = `.dock[data-state="${state}"]`;
+      const head = ['.dk-hd', ...(fill ? ['.dock.fill:not([data-state="max"]) .dk-hd'] : []), dock + ' .dk-hd'];
+      assert.equal(value(head, 'padding-inline-end', size), 'var(--island-clear,240px)', `${state}, fill ${fill}: Hide and Max/Restore stay inside the row`);
+      assert.equal(value(head, 'flex-wrap', size), 'wrap', `${state}: controls stay whole on another line`);
+      assert.equal(value(['.dk-cts', dock + ' .dk-cts'], 'flex-wrap', size), 'wrap', 'each busy/waiting/hand-off count stays whole');
+    }
+    assert.equal(value(['.dk-bts'], 'flex-shrink', size), '0', 'button group cannot be crushed');
+  });
+for (const w of [560, 669, 786, 951, 1440])
+  test(`TR1c maximised Ring roster clears band at ${w}px`, () => {
+    const size = { w, h: 669, coarse: true }, max = '.dock[data-state="max"]';
+    assert.equal(value(['.dk-hd', max + ' .dk-hd'], 'min-height', size), 'calc(env(safe-area-inset-top,0px) + 120px)', 'Ring roster starts below the band even beside a short Ring');
+    assert.equal(value(['.rg-side h4', max + ' .rg-side h4'], 'justify-content', size), 'flex-start', 'roster counts and Hide legend stay beside their labels');
+  });
+for (const w of [382, 519, 540, 559.99])
+  test(`TR1c folded rows keep their existing layout at ${w}px`, () => {
+    const size = { w, h: 562, coarse: true };
+    assert.equal(value(['.pg-toolbar', '.tn-content>.pg-toolbar'], 'padding-inline-end', size), undefined);
+    for (const state of ['collapsed', 'expanded', 'max']) {
+      const head = ['.dk-hd', `.dock[data-state="${state}"] .dk-hd`];
+      assert.equal(value(head, 'padding-inline-end', size), undefined);
+      assert.equal(value(head, 'min-height', size, '0'), '0');
+    }
+    assert.equal(value(['.dk-cts'], 'flex-wrap', size), undefined);
+    assert.equal(value(['.dk-bts'], 'flex-shrink', size), undefined);
+    assert.equal(value(['.rg-side h4', '.dock[data-state="max"] .rg-side h4'], 'justify-content', size), 'space-between');
+  });

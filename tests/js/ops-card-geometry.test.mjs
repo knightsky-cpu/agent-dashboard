@@ -82,15 +82,17 @@ function shorthand(text) {
 }
 
 const cardCSS = ['chrome', 'dock', 'pipeline', 'holo'].map(sheet).join('\n');
-function overlayBox(kind, width, height, safe, maximised = false) {
+function overlayBox(kind, width, height, safe, maximised = false, header = 44) {
   const env = { width, height, '--card-vw': width + 'px', '--card-vh': height + 'px', '--card-vx': '0px', '--card-vy': '0px',
-    '--card-header-height': '44px', '--dock-h': '0px', 'safe-area-inset-top': safe + 'px', 'safe-area-inset-bottom': safe + 'px',
+    '--card-header-height': header + 'px', '--dock-h': '0px', 'safe-area-inset-top': safe + 'px', 'safe-area-inset-bottom': safe + 'px',
     'safe-area-inset-left': safe + 'px', 'safe-area-inset-right': safe + 'px' };
   const n = (s, property, percent, fallback = 0) => !s[property] || s[property] === 'auto' ? fallback : value(s[property], env, percent);
   const html = 'html.is-scroll-view.card-open' + (maximised ? '.dk-max' : '');
   const app = [html, 'body', 'main.app.view.scroll-view'];
   const chain = kind === 'Pipeline' ? [...app, 'section.region', 'div.pl.fit', 'div.pl-popover', 'section.insp.pl-pop-card']
-    : kind === 'Holo' ? [html, 'body', 'div.hv-pop', 'section.hv-dialog'] : [...app, 'aside#insp.insp'];
+    : kind === 'Holo' ? [html, 'body', 'div.hv-pop', 'section.hv-dialog']
+    : kind === 'Board/Spectrum' ? [...app, 'section.pv-card']
+    : kind === 'Inbox' ? [html, 'body', 'section.inbox-card'] : [...app, 'aside#insp.insp'];
   const card = rules(cardCSS, width, chain);
   let x = 0, y = 0, contentWidth = width, contentHeight = height;
   if (kind === 'Pipeline' || kind === 'Holo') {
@@ -153,7 +155,7 @@ for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]]) for (c
       assert.notEqual(insp.top, 'auto', 'phone cards start below the header, not at the bottom');
       const cardWidth = n(insp, 'width', width), cardTop = n(insp, 'top', height), centre = n(insp, 'left', width);
       assert.equal(insp.transform, 'translateX(-50%)'); assert.equal(insp.bottom, 'auto');
-      assert.equal(centre, width / 2); assert.equal(cardTop, 52, 'below the measured header and top safe area');
+      assert.equal(centre, width / 2); assert.equal(cardTop, width >= 560 ? 120 + safe : 52, 'below the header and unfolded band');
       assert.ok(cardWidth <= width - 2 * Math.max(8, safe));
       assert.ok(cardTop + n(insp, 'max-height', height) <= height - 72 - safe, 'internal scroll ends above tabs and safe area');
       assert.equal(insp.overflow, 'auto');
@@ -187,7 +189,7 @@ for (const [width, height] of [[382,562],[669,951],[786,669]]) test(`PW1 Holo to
   const pop = rules(sheet('holo'), width, '.hv-pop');
   const env = { width, height, '--card-header-height': '44px' };
   const top = value(pop['padding-top'] || shorthand(pop.padding)[0], env, height);
-  assert.equal(top, 52);
+  assert.equal(top, width >= 560 ? 120 : 52);
 });
 
 for (const width of [382,669,786]) test(`PW1 maximised dock cannot move inspector to the bottom at ${width}`, () => {
@@ -250,4 +252,32 @@ for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]])
     assert.equal(os.display, 'block', 'OS remains visible at all tiers');
     assert.equal(card.height, undefined, 'content grows in the scrolling grid');
     assert.equal(card.position, 'relative', 'no overlay can leave the viewport');
+  });
+
+// TR1c: check every top-anchored card, the breakpoint boundary, safe areas,
+// maximised inspector callers, and a header taller than the reserved band.
+for (const [width, height] of [[382,562],[559.99,669],[560,669],[669,786],[786,669],[899.98,669],[900,669],[951,669],[1440,900]])
+  for (const kind of ['Board/Spectrum', 'Inspector', 'Holo', 'Pipeline', 'Inbox'])
+    test(`TR1c ${kind} clears band and preserves bottom ${width}x${height}`, () => {
+      for (const safe of [0, 24]) for (const maximised of [false, true]) {
+        const box = overlayBox(kind, width, height, safe, maximised);
+        const foldedTop = kind === 'Board/Spectrum' ? safe + 10 : Math.max(44, safe) + 8;
+        if (width < 560) assert.equal(box.top, foldedTop, 'folded top unchanged');
+        else assert.ok(box.top >= 120 + safe, `top ${box.top} clears safe area plus 120px`);
+        let bottom;
+        if (kind === 'Board/Spectrum') bottom = height - 86 - safe;
+        else if (kind === 'Inbox') bottom = height - 88 - safe;
+        else if (kind === 'Inspector' && width >= 900) {
+          bottom = maximised ? width <= 1180 ? 86.4 + Math.min(.72 * height, height - 88 - 2 * safe) : height - 41.6 : height - 57.6;
+        } else bottom = height - 72 - safe;
+        assert.ok(Math.abs(box.bottom - bottom) < 1e-8, `bottom ${box.bottom} stays at ${bottom}`);
+        assert.ok(box.height > 0, 'long content retains a scrollable height');
+        assert.ok(box.left >= 0 && box.right <= width, 'card remains horizontally on screen');
+      }
+    });
+for (const kind of ['Inspector', 'Pipeline', 'Holo', 'Inbox'])
+  test(`TR1c ${kind} still clears a tall measured header`, () => {
+    const box = overlayBox(kind, 669, 786, 24, false, 180);
+    assert.ok(box.top >= 188, 'card still starts below the measured header');
+    assert.equal(box.bottom, 786 - (kind === 'Inbox' ? 88 : 72) - 24, 'bottom edge unchanged');
   });

@@ -244,3 +244,11 @@
 .sp-modes button[aria-pressed="true"]{color:#e8ecff;border-color:#454d70;background:#181b2a}
 .sp-modes button:focus-visible{outline:2px solid #00e5ff;outline-offset:-2px}
 @media(max-width:519px){.sp-title{justify-content:flex-start}.sp-title>[data-spectrum-count]{flex-basis:100%}.sp-legend{top:70px}}
+
+/* TR1c: Board/Spectrum and Ops role/port cards start below the unfolded band.
+   The viewport overlay stays full size so outside-card dismissal still works. */
+@media (min-width:560px){
+  .pv-card{top:calc(env(safe-area-inset-top,0px) + 120px);max-height:calc(100dvh - 6rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 110px)}
+  .pl .pl-popover{padding-top:max(calc(env(safe-area-inset-top,0px) + 120px),calc(max(var(--card-header-height,3rem),env(safe-area-inset-top,0px)) + .5rem))}
+  .pl .pl-popover .pl-pop-card{max-height:calc(var(--card-vh,100dvh) - max(calc(env(safe-area-inset-top,0px) + 120px),calc(max(var(--card-header-height,3rem),env(safe-area-inset-top,0px)) + .5rem)) - 4.5rem - env(safe-area-inset-bottom,0px))}
+}
