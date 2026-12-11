@@ -1,6 +1,7 @@
 """BC4: where work entered each trunk, from real throwaway repositories."""
 import shutil
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 from tests.test_git_facts import Repo, FactsCase
@@ -238,8 +239,8 @@ class CostTests(BC4Case):
         with patch.object(self.probe, "GIT_EXTRA_COMMANDS", 5):
             self.extra(repo)
             self.assertLessEqual(calls.count("merge-base") + calls.count("record"), 5)
-            for _ in range(6):
-                self.now += self.probe.GIT_RETRY + 1
+            for _ in range(8):
+                self.now = max(self.now, self.facts.repos[repo.common]["extra_retry"] or self.now)
                 entered = self.extra(repo)[0]
         self.assertEqual(len(entered), 20)
 
@@ -268,6 +269,81 @@ class CommandTests(BC4Case):
             self.assertNotIn("shell", kwargs)
             self.assertEqual(kwargs["env"]["GIT_DIR"], repo.common)
             self.assertEqual(kwargs["env"]["HOME"], "/nonexistent")
+
+
+class ReviewFixTests(BC4Case):
+    def test_a_reset_away_and_back_keeps_the_earliest_records(self):
+        other = Repo(self.temp / "other")
+        other.commit("x.txt")
+        repo = Repo(self.temp / "lab")
+        first = repo.commit("a.txt")
+        second = repo.commit("b.txt")
+        made = {line[1]: line[2] for line in self.probe._reflog_lines(repo.common, "refs/heads/main", Repo.tick + 60)}
+        repo.git("fetch", "-q", str(other.path), "main:side")
+        repo.git("reset", "-q", "--hard", "side")
+        repo.git("reset", "-q", "--hard", second)
+        entered = self.extra(repo)[0]
+        for commit in (first, second):
+            self.assertEqual(self.entry(entered, self.code_of(repo, commit))[1:3], [made[commit], True])
+
+    def test_a_partial_answer_does_not_fix_a_wrong_base(self):
+        repo, start, head = BaseTests.cut(self)
+        self.extra(repo, [head])
+        common, trunk = repo.common, [repo.head("main")]
+        wanted = dict(self.facts.repos[common]["codes"])
+        wanted = {commit: code for commit, code in wanted.items() if commit != head}
+        partial = {commit: code for commit, code in wanted.items() if commit != start}
+        self.facts.bases.clear()
+        self.assertIsNone(self.facts._extra(common, [head], trunk, partial)[1][head])
+        self.assertEqual(self.facts._extra(common, [head], trunk, wanted)[1][head], wanted[start])
+
+    def test_the_caches_change_only_under_the_lock(self):
+        lock, unguarded = self.facts.lock, []
+        class Guarded(dict):
+            def __setitem__(self, key, value):
+                if not lock.locked():
+                    unguarded.append("written")
+                dict.__setitem__(self, key, value)
+            def clear(self):
+                if not lock.locked():
+                    unguarded.append("cleared")
+                dict.clear(self)
+        self.facts.lines, self.facts.bases = Guarded(), Guarded()
+        repo, start, head = BaseTests.cut(self)
+        with unittest.mock.patch.object(self.probe, "GIT_EXTRA_IDS", 1):
+            self.extra(repo, [head])
+        self.assertEqual(unguarded, [])
+        self.assertGreater(len(self.facts.bases), 0)
+
+    def test_unreadable_records_settle_instead_of_retrying(self):
+        repo = Repo(self.temp / "lab")
+        head = repo.commit("a.txt")
+        logs = repo.path / ".git" / "logs"
+        logs.rename(self.temp / "elsewhere")
+        logs.symlink_to(self.temp / "elsewhere")
+        self.assertIsNone(self.extra(repo, [head])[0])
+        self.assertIsNone(self.facts.repos[repo.common]["extra_retry"])
+
+    def test_running_out_backs_off_like_bc3(self):
+        repo = Repo(self.temp / "lab")
+        for n in range(3):
+            repo.commit("a%d.txt" % n)
+        waits = []
+        with unittest.mock.patch.object(self.probe, "GIT_EXTRA_COMMANDS", 0):
+            for _ in range(4):
+                self.extra(repo)
+                retry = self.facts.repos[repo.common]["extra_retry"]
+                waits.append(retry - self.now)
+                self.now = retry
+        self.assertEqual(waits, [60, 120, 240, 480])
+
+    def test_the_cache_is_bounded_by_the_commits_it_holds(self):
+        repo = Repo(self.temp / "lab")
+        for n in range(5):
+            repo.commit("a%d.txt" % n)
+        with unittest.mock.patch.object(self.probe, "GIT_EXTRA_IDS", 3):
+            self.extra(repo)
+        self.assertEqual(self.facts.lines, {})
 
 
 if __name__ == "__main__":

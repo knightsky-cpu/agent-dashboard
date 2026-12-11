@@ -734,3 +734,5 @@ Limits the owner accepted with the design (2026-12-11):
 5. BC4-5: a restored copy of a repository carries its old records; times are clamped to 90 days but a recent copy could mislead.
 6. BC4-6: a stacked job is recognised only when the hub saw it cut from the other job's tip (`borrowed`); otherwise its line starts where the trunk under both was made.
 7. BC4-7 (test gap): the reporter's check that a reflog file is not in the `reftable` format is redundant with finding no record files, so its mutant survives.
+8. BC4-8 (review, kept): the 20-second limit is checked before each git command, which may itself take 5 seconds, so a question can run about 25 seconds.
+9. BC4-9 (review, kept): jobs saved before BC4 measure the 7-day age of their starting point from the day BC4 went live.

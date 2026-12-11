@@ -545,7 +545,7 @@ GIT_BATCH = 16
 # BC4: where work entered the trunk, after BC3's answer and never at its cost.
 GIT_EXTRA_SECONDS = 20
 GIT_EXTRA_COMMANDS = 300
-GIT_EXTRA_CACHE = 50000
+GIT_EXTRA_IDS = 200000  # commits held in the record cache before it starts again
 GIT_OWN = 5000
 GIT_RECENT = 3 * 86400
 
@@ -624,6 +624,7 @@ class GitFacts:
         self.pending = []
         # BC4's memory: each record line's answer, and each head's base, by their ids.
         self.lines = {}
+        self.line_ids = 0
         self.bases = {}
         self.running = []
         # Sampling-loop memory only, never written anywhere: where agents worked.
@@ -660,6 +661,7 @@ class GitFacts:
         with self.lock:
             self.repos = {common: known for common, known in self.repos.items() if common in commons}
             self.lines = {key: value for key, value in self.lines.items() if key[0] in commons}
+            self.line_ids = sum(len(value) for value in self.lines.values())
             self.bases = {key: value for key, value in self.bases.items() if key[0] in commons}
             self.pending = [item for item in self.pending if item[0] in self.repos]
 
@@ -672,7 +674,8 @@ class GitFacts:
         with self.lock:
             known = self.repos.setdefault(common, {"project": None, "trunk": None, "main": None, "codes": {},
                                                    "own": {}, "retry": None, "wait": GIT_RETRY,
-                                                   "entered": None, "bases": {}, "extra_retry": None})
+                                                   "entered": None, "bases": {}, "extra_retry": None,
+                                                   "extra_wait": GIT_RETRY})
             trunk = known["trunk"] if trunk is None else trunk
             answers = {head: (known["codes"][head], self._standing(known, head))
                        for head in heads if head in known["own"] and head in known["codes"]}
@@ -740,19 +743,22 @@ class GitFacts:
             entered, bases, complete = self._extra(common, [h for h in heads if h], trunk, wanted)
         except Exception:
             entered, bases, complete = None, {}, False
-        if len(self.lines) > GIT_EXTRA_CACHE:
-            self.lines.clear()
-        if len(self.bases) > GIT_EXTRA_CACHE:
-            self.bases.clear()
         with self.lock:
+            if self.line_ids > GIT_EXTRA_IDS:
+                self.lines.clear()
+                self.line_ids = 0
+            if len(self.bases) > GIT_EXTRA_IDS:
+                self.bases.clear()
             known = self.repos.get(common)
             if known is None:
                 return
             if complete:
-                known.update(entered=entered, bases=bases, extra_retry=None)
+                known.update(entered=entered, bases=bases, extra_retry=None, extra_wait=GIT_RETRY)
             else:
+                # Like BC3: wait longer each time, up to an hour.
                 known["bases"] = dict(known["bases"], **bases)
-                known["extra_retry"] = self.clock() + GIT_RETRY
+                known["extra_retry"] = self.clock() + known["extra_wait"]
+                known["extra_wait"] = min(GIT_RETRY_MOST, known["extra_wait"] * 2)
 
     def _extra(self, common, heads, trunk, wanted):
         """(entered, {head: base}, complete) from the trunk's records."""
@@ -767,18 +773,27 @@ class GitFacts:
         records, sent, seen, bases = {}, set(), False, {}
         try:
             for ref in sorted(_wt_refs(common, WT_TRUNKS)):
-                remote, left = ref.startswith("refs/remotes/"), set(wanted)
-                for old, new, at, message in _reflog_lines(common, ref, self.wall()):
+                remote = ref.startswith("refs/remotes/")
+                try:
+                    lines = _reflog_lines(common, ref, self.wall())
+                except ValueError:
+                    return None, {}, True  # records that are not safe to read: none, and no retry
+                # Every line in the window, oldest records included: a reset away and back
+                # must not hide where the work was first made. Each is asked about once.
+                for old, new, at, message in lines:
                     seen = True
                     if old == new:
                         continue
-                    taken = self.lines.get((common, old, new))
+                    with self.lock:
+                        taken = self.lines.get((common, old, new))
                     if taken is None:
                         try:
                             taken = self._taken(run, old, new)
                         except ValueError:
                             taken = frozenset()  # an object git no longer has
-                        self.lines[(common, old, new)] = taken
+                        with self.lock:
+                            self.lines[(common, old, new)] = taken
+                            self.line_ids += len(taken)
                     made = _reflog_made(remote, message)
                     for commit in taken.intersection(wanted):
                         before = records.get(commit)
@@ -786,28 +801,37 @@ class GitFacts:
                             records[commit] = (at, made)
                         if _reflog_sent(remote, message):
                             sent.add(commit)
-                    left -= taken
-                    if not left:
-                        break
             for head in sorted(set(heads)):
                 if head in wanted:
                     bases[head] = wanted[head]
                     continue
+                # Git's own answers are kept, not what this question wanted of them,
+                # so a partial answer never fixes a wrong base.
                 key = (common, head, tuple(trunk))
-                if key not in self.bases:
+                with self.lock:
+                    found = self.bases.get(key)
+                if found is None:
                     found = set()
                     for tip in trunk:
                         try:
                             found.add(run(["merge-base", head, tip]).strip())
                         except ValueError:
                             continue
-                    found = sorted(found.intersection(wanted))
-                    if len(found) > 1:
-                        # Git says which is newest: none of the others comes after it.
+                    found = frozenset(found)
+                    with self.lock:
+                        self.bases[key] = found
+                found = sorted(found.intersection(wanted))
+                if len(found) > 1:
+                    # Git says which is newest: none of the others comes after it.
+                    order = (common,) + tuple(found)
+                    with self.lock:
+                        newest = self.bases.get(order)
+                    if newest is None:
                         newest = run(["rev-list", "-n", "1", "--topo-order"] + found + ["--"]).strip()
-                        found = [newest] if newest in found else []
-                    self.bases[key] = found[0] if found else None
-                bases[head] = wanted.get(self.bases[key])
+                        with self.lock:
+                            self.bases[order] = newest
+                    found = [newest] if newest in found else []
+                bases[head] = wanted[found[0]] if found else None
         except GitStopped:
             return None, bases, False
         if not seen:
