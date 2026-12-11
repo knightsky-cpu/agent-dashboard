@@ -114,5 +114,51 @@ class RefusalTests(RecordCase):
                 self.read()
 
 
+
+SHA = "208911cf60c229f24a913c9ed77465aad6bb3aa3"
+MADE = ["commit: x", "commit (initial): x", "commit (amend): x", "commit (merge): x", "cherry-pick: x",
+        'revert: Revert "x"', "am: x", "rebase (finish): refs/heads/main onto " + SHA,
+        "merge mn/lane: Fast-forward", "merge %s: Fast-forward" % SHA,
+        "merge origin/job-x: Merge made by the 'ort' strategy.", "fetch -q . mn/tr1d:main: fast-forward",
+        "fetch . lane:main: fast-forward", "fetch upstream job:main: fast-forward",
+        "fetch -q ../job.bundle +lane:main: forced-update", "pull origin job-x: Fast-forward"]
+ARRIVED = ["clone: from /somewhere/x.bundle", "pull -q --ff-only: Fast-forward", "pull: Fast-forward",
+           "pull origin main: Fast-forward", "pull -q --rebase (finish): refs/heads/main onto " + SHA,
+           "fetch -q origin: fast-forward", "fetch: fast-forward", "fetch --multiple --all: fast-forward",
+           "fetch -q . origin/main:main: fast-forward", "fetch upstream master:main: fast-forward",
+           "merge origin/main: Fast-forward", "merge lab/master: Fast-forward",
+           "merge origin/develop: Merge made by the 'ort' strategy.", "push",
+           "branch: Created from origin/main", "branch: Reset to " + SHA, "reset: moving to HEAD~2",
+           "checkout: moving from a to main", "", "Branch: renamed refs/heads/a to refs/heads/main",
+           "update by push", "amend: x", "commitment", "merge"]
+
+
+class KindTests(unittest.TestCase):
+    def setUp(self):
+        self.probe = load_probe()
+
+    def test_every_kind_of_record_on_a_local_trunk(self):
+        for message in MADE:
+            with self.subTest(message=message):
+                self.assertIs(self.probe._reflog_made(False, message), True)
+                self.assertIs(self.probe._reflog_sent(False, message), False)
+        for message in ARRIVED:
+            with self.subTest(message=message):
+                self.assertIs(self.probe._reflog_made(False, message), False)
+                self.assertIs(self.probe._reflog_sent(False, message), False)
+
+    def test_on_the_remotes_copy_only_sending_counts(self):
+        self.assertIs(self.probe._reflog_made(True, "update by push"), True)
+        self.assertIs(self.probe._reflog_sent(True, "update by push"), True)
+        for message in MADE + ARRIVED:
+            if message != "update by push":
+                with self.subTest(message=message):
+                    self.assertIs(self.probe._reflog_made(True, message), False)
+                    self.assertIs(self.probe._reflog_sent(True, message), False)
+
+    def test_the_trunk_names(self):
+        self.assertEqual(self.probe.TRUNK_NAMES, ("main", "master", "trunk", "develop"))
+
+
 if __name__ == "__main__":
     unittest.main()

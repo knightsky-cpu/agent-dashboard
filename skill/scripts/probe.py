@@ -404,6 +404,45 @@ def _reflog_lines(common, ref, now):
     return found
 
 
+def _reflog_copy(source):
+    """A trunk on another repository: the work in it was put together there."""
+    source = source.lstrip("+")
+    return "/" in source and source.rsplit("/", 1)[1] in TRUNK_NAMES
+
+
+def _reflog_made(remote_ref, message):
+    """Does this record say the work was put together on this machine?
+
+    An allow-list: a record not recognised says no. On the copy of the
+    remote's trunk, only sending counts.
+    """
+    if remote_ref:
+        return message == "update by push"
+    command = message.split(": ", 1)[0]
+    words = command.split(" ")
+    verb = words[0]
+    if verb in ("commit", "cherry-pick", "revert", "am") and (message.startswith(verb + ":")
+                                                               or message.startswith(verb + " (")):
+        return True
+    if command == "rebase (finish)":
+        return True
+    args = [word for word in words[1:] if word and not word.startswith("-") and not word.startswith("(")]
+    if verb == "merge":
+        return len(args) == 1 and not _reflog_copy(args[0])
+    if verb == "fetch":
+        specs = [word for word in args if ":" in word]
+        return bool(specs) and not _reflog_copy(specs[-1].split(":", 1)[0]) and (
+            specs[-1].split(":", 1)[0].lstrip("+") not in TRUNK_NAMES or args[0] == ".")
+    if verb == "pull":
+        return len(args) >= 2 and args[-1].lstrip("+") not in TRUNK_NAMES and not _reflog_copy(args[-1])
+    return False
+
+
+def _reflog_sent(remote_ref, message):
+    """Did this machine send the work to the remote's trunk?"""
+    return remote_ref and message == "update by push"
+
+
 def _wt_name(value):
     return (isinstance(value, str) and value not in (".", "..") and ".." not in value
             and re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", value) is not None)
@@ -479,8 +518,8 @@ def _wt_ref(common, branch):
     return commit and commit[:7]
 
 
-WT_TRUNKS = [place + name for place in ("refs/heads/", "refs/remotes/origin/")
-             for name in ("main", "master", "trunk", "develop")]
+TRUNK_NAMES = ("main", "master", "trunk", "develop")
+WT_TRUNKS = [place + name for place in ("refs/heads/", "refs/remotes/origin/") for name in TRUNK_NAMES]
 
 
 def _wt_trunk(common):
