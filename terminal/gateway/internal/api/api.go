@@ -172,7 +172,7 @@ func registryError(w http.ResponseWriter, err error) {
 		refuse(w, 503, "killed")
 	case "device: stale step-up":
 		refuse(w, 403, "stepup_required")
-	case "device: passkey limit", "device: key limit", "device: pairing limit", "device: challenge limit", "device: endorsement limit":
+	case "device: passkey limit", "device: key limit", "device: pairing limit", "device: challenge limit", "device: endorsement limit", "device: owners limit":
 		refuse(w, 409, "limit")
 	default:
 		refuse(w, 403, "forbidden")

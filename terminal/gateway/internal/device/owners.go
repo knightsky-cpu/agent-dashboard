@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"agentdashboard/terminal/gateway/internal/agentproto"
+	"agentdashboard/terminal/gateway/internal/audit"
 )
 
 // ErrApproveInApp refuses a passkey's endorsement proof: Approve is the Lab
@@ -21,6 +22,33 @@ const maxEndorsements = 16
 
 // endorseFresh is the step-up an endorsement needs, as the shell routes'.
 const endorseFresh = 5 * time.Minute
+
+// ErrOwnersLimit refuses a change that would make the owners frame the hub
+// sends its agents too big for them to read (TH1-4).
+var ErrOwnersLimit = errors.New("device: owners limit")
+
+// ownersMargin is what the frame's wrapper and type field need beyond the
+// owners themselves, so the registry stops this far below MaxFrame.
+const ownersMargin = 4096
+
+// ownersFit measures the whole encoded owners frame with d in place of the
+// device at key replace (d alone, added, when replace is empty) and says
+// whether it stays within MaxFrame-ownersMargin. Nothing is changed.
+func (s *registryState) ownersFit(replace string, d *Device) bool {
+	key := replace
+	if key == "" {
+		key = "\x00tentative"
+	}
+	old, had := s.devices[key]
+	s.devices[key] = d
+	o := s.owners()
+	if had {
+		s.devices[key] = old
+	} else {
+		delete(s.devices, key)
+	}
+	return len(agentproto.Encode(agentproto.Frame{Type: "owners", Owners: &o})) <= agentproto.MaxFrame-ownersMargin
+}
 
 // ownerKeys are a device's owner keys: its device keys, then its passkeys,
 // each in the order added (at most 2 + 4 = 6).
@@ -52,6 +80,7 @@ func holds(keys []agentproto.OwnerKey, k agentproto.OwnerKey) bool {
 // current label. A repeat by the same key for the same key replaces the old
 // one.
 func (r *Registry) Endorse(sessionID, target string, proof agentproto.OwnerProof) (err error) {
+	defer func() { r.recordSaved(audit.DeviceEndorsed, sessionID, target, err) }()
 	r.with(func(s *registryState) {
 		defer s.report(r, &err)
 		if err = s.prepare(r); err != nil {
@@ -92,7 +121,16 @@ func (r *Registry) Endorse(sessionID, target string, proof agentproto.OwnerProof
 			if e != nil || !agentproto.VerifyOwnerProof(agentproto.PurposeApprove, origin, by, proof, st) {
 				continue
 			}
-			err = d.endorse(agentproto.Endorsement{Key: key, By: by, Label: d.Label, Proof: proof})
+			en := agentproto.Endorsement{Key: key, By: by, Label: d.Label, Proof: proof}
+			tentative := cloneDevice(d)
+			if err = tentative.endorse(en); err != nil {
+				return
+			}
+			if !s.ownersFit(d.ID, &tentative) {
+				err = ErrOwnersLimit
+				return
+			}
+			err = d.endorse(en)
 			return
 		}
 		err = errors.New("device: signature")

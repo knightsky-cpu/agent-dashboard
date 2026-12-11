@@ -357,6 +357,10 @@ func (r *Registry) FinishEnrollment(g, label string, ch, cd, ao []byte) (device 
 			err = errors.New("device: duplicate credential")
 			return
 		}
+		if !s.ownersFit("", &Device{Passkeys: []webauthn.Credential{cred}}) {
+			err = ErrOwnersLimit
+			return
+		}
 		did, e := s.token(r, 16, func(id string) bool { return s.usedIDs[id] })
 		if e != nil {
 			err = e
@@ -497,6 +501,12 @@ func (r *Registry) AddPasskey(id string, ch, cd, ao []byte) (err error) {
 		}
 		if s.hasCredential(cred.ID) {
 			err = errors.New("device: duplicate credential")
+			return
+		}
+		tentative := cloneDevice(d)
+		tentative.Passkeys = append(tentative.Passkeys, cred)
+		if !s.ownersFit(d.ID, &tentative) {
+			err = ErrOwnersLimit
 			return
 		}
 		d.Passkeys = append(d.Passkeys, cred)
@@ -686,6 +696,12 @@ func (r *Registry) AddDeviceKey(id string, ch, pub, sig []byte) (err error) {
 					return
 				}
 			}
+		}
+		tentative := cloneDevice(d)
+		tentative.DeviceKeys = append(tentative.DeviceKeys, k)
+		if !s.ownersFit(d.ID, &tentative) {
+			err = ErrOwnersLimit
+			return
 		}
 		d.DeviceKeys = append(d.DeviceKeys, k)
 		did = d.ID

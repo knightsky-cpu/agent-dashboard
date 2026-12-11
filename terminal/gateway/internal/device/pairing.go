@@ -285,6 +285,10 @@ func (r *Registry) finishPairing(g, label string, c Ceremony, ch, a, b []byte) (
 			}
 			d.DeviceKeys = []*ecdsa.PublicKey{pub}
 		}
+		if !s.ownersFit("", d) {
+			err = ErrOwnersLimit
+			return
+		}
 		d.ID, e = s.token(r, 16, func(id string) bool { return s.usedIDs[id] })
 		if e != nil {
 			err = e

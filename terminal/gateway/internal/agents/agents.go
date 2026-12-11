@@ -604,7 +604,7 @@ func (l *Link) StartOwners() {
 		return
 	}
 	go func() {
-		var last []byte
+		var last, refused []byte
 		tick := time.NewTicker(l.registry.config.OwnersEvery)
 		defer tick.Stop()
 		for {
@@ -616,6 +616,23 @@ func (l *Link) StartOwners() {
 				o.Endorsements = []agentproto.Endorsement{}
 			}
 			b := agentproto.Encode(agentproto.Frame{Type: "owners", Owners: &o})
+			// TH1-4: an agent refuses a frame over MaxFrame and the link would
+			// close. Over it, send the keys alone if they fit (removals keep
+			// flowing, additions wait), else nothing. The choice is made once
+			// per change of the full frame.
+			if len(b) > agentproto.MaxFrame {
+				if bytes.Equal(b, refused) {
+					b = last
+				} else {
+					refused = b
+					b = agentproto.Encode(agentproto.Frame{Type: "owners", Owners: &agentproto.Owners{Keys: o.Keys, Endorsements: []agentproto.Endorsement{}}})
+					if len(b) > agentproto.MaxFrame {
+						b = last
+					}
+				}
+			} else {
+				refused = nil
+			}
 			if !bytes.Equal(b, last) && (pinned || len(o.Keys) > 0) {
 				ctx, cancel := context.WithTimeout(context.Background(), l.registry.config.RequestTimeout)
 				err := l.send(ctx, b)
