@@ -298,6 +298,7 @@ function machineReadings(state) {
       account: r.source === 'statusline' ? { state: 'unknown' } : r.account }];
   });
 }
+const APP_FRESH_MS = 15 * 60 * 1000;
 const failedReading = r => !!r.error && r.error !== 'identity_unverified';
 const weeklyUse = c => Math.max(-1, ...c.meters.filter(m => m.window === 'wk' && num(m.percent) !== null).map(m => m.percent));
 function claudeCards(state, now) {
@@ -330,6 +331,9 @@ function claudeCards(state, now) {
   for (const app of sources) {
     const statusline = app.readings?.statusline;
     if (statusline?.source !== 'statusline' || !Array.isArray(statusline.meters)) continue;
+    // AC5 (owner, 2026-12-11): an app signed out since its last usage line must not show,
+    // so only a line from the last 15 minutes links the app to an account.
+    if (num(statusline.read_at) === null || now - statusline.read_at * 1000 > APP_FRESH_MS) continue;
     const matches = new Set();
     for (const meter of statusline.meters) {
       if (!isObj(meter) || !['7d', '5h'].includes(meter.window)

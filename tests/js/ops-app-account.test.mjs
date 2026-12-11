@@ -16,8 +16,8 @@ const command = (fingerprint = B, meters = [meter()], patch = {}) => ({
   meters, read_at: T - 60, attempt_at: T - 60, ...patch,
 });
 const statusline = (meters = [meter()], patch = {}) => command(undefined, meters, {
-  source: 'statusline', account: { state: 'unknown' }, read_at: T - 15 * 3600,
-  attempt_at: T - 15 * 3600, ...patch,
+  source: 'statusline', account: { state: 'unknown' }, read_at: T - 5 * 60,
+  attempt_at: T - 5 * 60, ...patch,
 });
 const snapshot = (sources = {}) => reduce({ ...initial(), machines: [
   { id: 'alpha', name: 'Alpha' }, { id: 'bravo', name: 'Bravo' },
@@ -33,6 +33,17 @@ const fixture = () => snapshot({
 const claudeCards = (s, now = NOW) => cards(null, s, now).filter(c => c.provider === 'claude');
 const withoutApp = s => ({ ...s, claudeAccounts: { ...s.claudeAccounts,
   alpha: { ...s.claudeAccounts.alpha, statusline: undefined } } });
+
+test('AC5 an app usage line older than 15 minutes never links: a signed-out app must not show (owner, 2026-12-11)', () => {
+  for (const age of [15 * 60 + 1, 7.5 * 3600, 36 * 3600]) {
+    const s = snapshot({ alpha: { statusline: statusline([meter()], { read_at: T - age, attempt_at: T - age }) },
+      bravo: { command: command() } });
+    assert.ok(claudeCards(s).every(c => !c.machines.some(n => n.endsWith(' (app)'))), age + ' s old');
+  }
+  const fresh = snapshot({ alpha: { statusline: statusline([meter()], { read_at: T - 15 * 60, attempt_at: T - 15 * 60 }) },
+    bravo: { command: command() } });
+  assert.deepEqual(claudeCards(fresh).find(c => c.machines[0] === 'Bravo').machines, ['Bravo', 'Alpha (app)']);
+});
 
 test('AB1 weekly reset adds the old desktop app after all command members and keeps the own card', () => {
   const s = fixture(), before = claudeCards(withoutApp(s));
@@ -110,7 +121,7 @@ test('AB1 a machine without a command links while retaining its unidentified car
 });
 
 test('AB1 app labels never change any card reading, failure, chip or other provider', () => {
-  for (const offset of [-15 * 3600, 120]) {
+  for (const offset of [-5 * 60, 120]) {
     const s = fixture();
     s.claudeAccounts.alpha.statusline = statusline([meter('7d', T + 86400, 99)], {
       read_at: T + offset, attempt_at: T + offset, error: 'timeout',

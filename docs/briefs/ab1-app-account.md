@@ -50,3 +50,7 @@ Page only. A lead Claude reviewer reviews it, and the lead checks the live Accou
 ## AB1b (lead review)
 
 The card joins machine names with ` · `, so the label `<name> · app` reads as a separate machine called "app". Use `<name> (app)` instead, everywhere the brief says `<name> · app`, and update the tests to match. Nothing else changes.
+
+## AC5: an old app line no longer links (owner decision 2026-12-11)
+
+The owner: "i am not signed in on the top claude account on any of those machines in any of the cli's or desktop apps. if im signed out it should not show in this tab". Three machines showed "(app)" on a card from status-line readings 7 to 36 hours old: a weekly reset time stays fixed until it passes, so a line drawn before a sign-out kept linking. Only a status-line reading from the last 15 minutes now links an app to an account; an older one links nothing. The trade-off, told to the owner: an app that is signed in but unused for 15 minutes also leaves the card. Everything else in AB1 is unchanged.
