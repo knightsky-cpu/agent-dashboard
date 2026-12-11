@@ -37,6 +37,8 @@ export class Connection {
       if (!validShellId(reply?.id) || reply.id !== this.id) { this.stop(); this.onError({ code: 'not_found' }); return; }
       const { ticket } = reply;
       const query = new URLSearchParams({ ticket, shell: this.shell, ...(this.machine ? { machine: this.machine } : {}) });
+      // A timer pending for the socket being replaced must not stand in for the new socket's own.
+      this.cancelAck();
       const socket = this.socket = new this.Socket(`wss://${this.host}/ws?${query}`);
       socket.binaryType = 'arraybuffer';
       // Output bytes received and processed on this socket, and the count last acked (FT2b, TH1-8).
