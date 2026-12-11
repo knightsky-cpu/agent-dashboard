@@ -188,19 +188,33 @@ def _worktree_data(data):
         raise ValueError("invalid worktrees")
     if len(data["repos"]) > 40:
         raise ValueError("repo limit")
-    result, ids, count = [], set(), 0
+    result, ids, count, codes = [], set(), 0, 0
+    # BC3's fields come all together, on every repo and worktree, or not at all.
+    facts = any(isinstance(repo, dict) and "project" in repo for repo in data["repos"])
     for repo in data["repos"]:
-        if (not isinstance(repo, dict) or set(repo) != {"repo", "worktrees", "main_head"}
+        fields = {"repo", "worktrees", "main_head"} | ({"project", "main_codes"} if facts else set())
+        if (not isinstance(repo, dict) or set(repo) != fields
                 or not name(repo["repo"]) or not isinstance(repo["worktrees"], list)):
             raise ValueError("invalid repo")
         if repo["main_head"] is not None and not hex_string(repo["main_head"], 7):
             raise ValueError("invalid main head")
+        if facts:
+            if repo["project"] is not None and not hex_string(repo["project"], 12):
+                raise ValueError("invalid project")
+            trunk = [] if repo["main_codes"] is None else repo["main_codes"]
+            if (not isinstance(trunk, list) or not all(hex_string(code, 10) for code in trunk)
+                    or len(trunk) > 64 or len(set(trunk)) != len(trunk)):
+                raise ValueError("invalid trunk codes")
+            codes += len(trunk)
+            if codes > 400:
+                raise ValueError("trunk code limit")
         worktrees = []
         count += len(repo["worktrees"])
         if count > 200:
             raise ValueError("worktree limit")
         for item in repo["worktrees"]:
-            fields = {"id", "name", "kind", "branch", "detached", "missing", "head_mtime", "head"}
+            fields = ({"id", "name", "kind", "branch", "detached", "missing", "head_mtime", "head"}
+                      | ({"code", "work", "active"} if facts else set()))
             if (not isinstance(item, dict) or set(item) != fields
                     or not hex_string(item["id"], 12) or item["id"] in ids
                     or not name(item["name"]) or item["kind"] not in ("main", "linked", "clone")
@@ -208,6 +222,10 @@ def _worktree_data(data):
                 raise ValueError("invalid worktree")
             if item["head"] is not None and not hex_string(item["head"], 7):
                 raise ValueError("invalid head")
+            if facts and ((item["code"] is not None and not hex_string(item["code"], 10))
+                          or item["work"] not in (None, "new", "in", "ahead", "old")
+                          or type(item["active"]) is not bool):
+                raise ValueError("invalid git facts")
             branch, detached, mtime = item["branch"], item["detached"], item["head_mtime"]
             if branch is not None:
                 if (not isinstance(branch, str) or re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", branch) is None
@@ -223,7 +241,7 @@ def _worktree_data(data):
                 raise ValueError("invalid head time")
             ids.add(item["id"])
             worktrees.append(dict(item))
-        result.append({"repo": repo["repo"], "main_head": repo["main_head"], "worktrees": worktrees})
+        result.append(dict(repo, worktrees=worktrees))
     return {"repos": result}
 
 

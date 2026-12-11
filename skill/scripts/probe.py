@@ -31,9 +31,11 @@ import shutil
 import subprocess
 import sys
 import stat
+import threading
 import time
 
 AGENT_TOOLS = {"claude", "codex", "agy"}
+HELPERS = 400
 HOME = os.path.expanduser("~")
 HOMES = {HOME, os.path.realpath(HOME)}
 USER_NAMES = {os.path.basename(h) for h in HOMES}
@@ -287,7 +289,8 @@ def cwd_names(pids, darwin):
     return out
 
 
-# Worktree discovery reads only Git's location files and HEAD, never Git commands.
+# Worktree discovery reads only Git's location files, HEAD and branch files.
+# Questions those cannot answer go to GitFacts, which runs git read-only (BC3).
 # Directory descriptors plus NOFOLLOW keep symlinks (including racing parents)
 # out of metadata reads. Paths remain local; only hashes and vetted names leave.
 def _wt_dir(path):
@@ -376,25 +379,265 @@ def _wt_metadata(root):
     return common, admin
 
 
-def _wt_ref(common, branch):
-    """Read only this local branch ref; never resolve symbolic refs or objects."""
-    ref = 'refs/heads/' + branch
-    try:
-        text, _ = _wt_read(os.path.join(common, ref))
-    except FileNotFoundError:
+def _wt_refs(common, refs):
+    """{ref: commit} for these refs only; never resolve symbolic refs or objects."""
+    found, packed = {}, None
+    for ref in refs:
         try:
-            packed, _ = _wt_read(os.path.join(common, 'packed-refs'), limit=256 * 1024)
-            matches = [line[:40] for line in packed.split('\n')
-                       if re.fullmatch(r'[0-9a-f]{40} ' + re.escape(ref), line)]
-            return matches[0][:7] if len(matches) == 1 else None
+            text, _ = _wt_read(os.path.join(common, ref))
+            if re.fullmatch(r'[0-9a-f]{40}', text):
+                found[ref] = text
+        except FileNotFoundError:
+            if packed is None:
+                try:
+                    packed = _wt_read(os.path.join(common, 'packed-refs'), limit=256 * 1024)[0].split('\n')
+                except (OSError, ValueError, UnicodeError):
+                    packed = []
+            matches = [line[:40] for line in packed if re.fullmatch(r'[0-9a-f]{40} ' + re.escape(ref), line)]
+            if len(matches) == 1:
+                found[ref] = matches[0]
         except (OSError, ValueError, UnicodeError):
+            pass
+    return found
+
+
+def _wt_ref(common, branch):
+    ref = 'refs/heads/' + branch
+    commit = _wt_refs(common, [ref]).get(ref)
+    return commit and commit[:7]
+
+
+WT_TRUNKS = [place + name for place in ("refs/heads/", "refs/remotes/origin/")
+             for name in ("main", "master", "trunk", "develop")]
+
+
+def _wt_trunk(common):
+    return list(dict.fromkeys(_wt_refs(common, WT_TRUNKS).values()))
+
+
+# BC3 (owner, 2026-12-11): read-only git, on a worker thread. Configuration that
+# could start a program, take a lock or reach a network is switched off, and
+# only the short codes below ever leave the machine.
+GIT = "/usr/bin/git"
+GIT_SECONDS = 10
+GIT_BYTES = 256 * 1024
+GIT_TRUNK = 64
+GIT_RETRY = 60
+GIT_RETRY_MOST = 3600
+GIT_BATCH = 16
+GIT_OWN = 5000
+GIT_RECENT = 3 * 86400
+
+
+def _git_command(common, args):
+    return ([GIT, "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+             "-c", "protocol.allow=never", "-c", "core.bare=true"] + args,
+            {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_DIR": common, "GIT_CONFIG_NOSYSTEM": "1",
+             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1",
+             "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "none"})
+
+
+def _git(common, *stages, **options):
+    """Run one read-only git command, or a pipe of them. Any doubt is an error."""
+    feed = options.get("feed", "").encode("ascii")
+    running = []
+    def stop():
+        for process in running:
+            try:
+                process.kill()
+            except OSError:
+                pass
+    timer = threading.Timer(GIT_SECONDS, stop)
+    timer.daemon = True
+    try:
+        source = subprocess.PIPE
+        for args in stages:
+            command, env = _git_command(common, args)
+            running.append(subprocess.Popen(command, env=env, cwd=common, stdin=source,
+                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+            if source is not subprocess.PIPE:
+                source.close()
+            source = running[-1].stdout
+        timer.start()
+        with running[0].stdin as writer:
+            try:
+                writer.write(feed)
+            except BrokenPipeError:
+                pass
+        output = source.read(GIT_BYTES + 1)
+        if len(output) > GIT_BYTES:
+            raise ValueError("git result too large")
+        if any([process.wait() for process in running]):
+            raise ValueError("git failed")
+        return output.decode("ascii")
+    finally:
+        timer.cancel()
+        stop()
+        for process in running:
+            for stream in (process.stdin, process.stdout):
+                try:
+                    stream.close()
+                except (OSError, AttributeError):
+                    pass
+            process.wait()
+
+
+class GitFacts:
+    """Cached answers from git. lookup() never blocks; step() does the work."""
+
+    def __init__(self, clock=time.monotonic, wall=time.time, thread=True):
+        self.clock, self.wall = clock, wall
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.closed = False
+        self.repos = {}
+        self.pending = []
+        # Sampling-loop memory only, never written anywhere: where agents worked.
+        self.places = {}
+        self.times = {}
+        if thread:
+            threading.Thread(target=self._work, name="git-facts", daemon=True).start()
+
+    def remember(self, path):
+        self.places[path] = self.clock()
+
+    def remembered(self):
+        now = self.clock()
+        self.places = {path: at for path, at in self.places.items() if now - at <= 86400}
+        return list(self.places)
+
+    def touch(self, identities):
+        now = self.clock()
+        self.times = {name: pair for name, pair in self.times.items() if now - pair[1] <= 600}
+        for name in identities:
+            self.times[name] = (self.times.get(name, (now, now))[0], now)
+
+    def active(self, identity):
+        first, last = self.times.get(identity, (0, 0))
+        return last - first >= 30
+
+    def keep(self, commons):
+        with self.lock:
+            self.repos = {common: known for common, known in self.repos.items() if common in commons}
+            self.pending = [item for item in self.pending if item[0] in self.repos]
+
+    def lookup(self, common, heads, trunk):
+        """(project, main_codes, {head: (code, work)}) as far as it is known now."""
+        heads, trunk = [h for h in heads if h], [t for t in trunk if t]
+        with self.lock:
+            known = self.repos.setdefault(common, {"project": None, "trunk": None, "main": None, "codes": {},
+                                                   "own": {}, "retry": None, "wait": GIT_RETRY})
+            answers = {head: (known["codes"][head], self._standing(known, head))
+                       for head in heads if head in known["own"]}
+            stale = known["trunk"] != trunk or len(answers) < len(set(heads))
+            if stale and (known["retry"] is None or self.clock() >= known["retry"]):
+                self.pending = [item for item in self.pending if item[0] != common]
+                self.pending.append((common, heads, trunk))
+                self.wake.set()
+            return known["project"], known["main"], answers
+
+    def _standing(self, known, head):
+        """Where a head stands against the trunk: new, in, ahead or old; None without a trunk."""
+        own = known["own"][head]
+        if not known["trunk"]:
             return None
-    except (OSError, ValueError, UnicodeError):
-        return None
-    return text[:7] if re.fullmatch(r'[0-9a-f]{40}', text) else None
+        if head in known["trunk"]:
+            return "new"
+        if own is None or known["codes"][head] in known["main"]:
+            return "in"
+        return "ahead" if self.wall() - own < GIT_RECENT else "old"
+
+    def step(self):
+        """Answer one queued question. False when there is nothing to do."""
+        with self.lock:
+            if not self.pending:
+                return False
+            common, heads, trunk = self.pending.pop(0)
+            known = dict(self.repos[common])
+        try:
+            found = dict(self._ask(common, heads, trunk, known["codes"], known["project"]),
+                         trunk=trunk, retry=None, wait=GIT_RETRY)
+        except Exception:
+            found = {"retry": self.clock() + known["wait"], "wait": min(GIT_RETRY_MOST, known["wait"] * 2)}
+        with self.lock:
+            if common in self.repos:
+                self.repos[common].update(found)
+        return True
+
+    def _work(self):
+        while not self.closed:
+            self.wake.wait()
+            self.wake.clear()
+            while not self.closed and self.step():
+                pass
+
+    def close(self):
+        self.closed = True
+        self.wake.set()
+
+    def _ask(self, common, heads, trunk, codes, project):
+        if os.stat(common).st_uid != os.geteuid():
+            raise ValueError("another user's repository")
+        parents, times = {}, {}
+        def commits(args, feed=()):
+            order = []
+            for line in _git(common, ["rev-list", "--timestamp", "--parents"] + args).splitlines():
+                when, ids = line.split(" ")[0], line.split(" ")[1:]
+                if not ids or any(re.fullmatch(r"[0-9a-f]{40}", name) is None for name in ids):
+                    raise ValueError("invalid commit")
+                times[ids[0]], parents[ids[0]] = int(when), ids[1:]
+                order.append(ids[0])
+            return order
+        lines = [commits(["--first-parent", "-n", str(GIT_TRUNK), start, "--"]) for start in trunk]
+        rows = [[name for commit in line for name in [commit] + parents[commit][1:]] for line in lines]
+        wanted = set(heads).union(*rows)
+        unread = sorted(wanted - set(parents))
+        if unread:
+            commits(["--no-walk=unsorted"] + unread + ["--"])
+        codes = {commit: code for commit, code in codes.items() if commit in wanted}
+        codes.update(self._codes(common, sorted(wanted - set(codes)), parents))
+        own = dict.fromkeys(heads)
+        main = None
+        if trunk:
+            if heads:
+                unmerged = commits(["-n", str(GIT_OWN)] + sorted(set(heads)) + ["--not"] + trunk + ["--"])
+                own.update({head: times[head] for head in set(heads).intersection(unmerged)})
+            main = []
+            for index in range(max(map(len, rows))):
+                for row in rows:
+                    if index < len(row) and codes[row[index]] not in main:
+                        main.append(codes[row[index]])
+            main = main[:GIT_TRUNK]
+            if project is None and _git(common, ["rev-parse", "--is-shallow-repository"]).strip() == "false":
+                roots = _git(common, ["rev-list", "--first-parent", "--max-parents=0", trunk[0], "--"]).split()
+                project = min(roots)[:12]
+        return {"project": project, "main": main, "codes": codes, "own": own}
+
+    @staticmethod
+    def _codes(common, commits, parents):
+        """A change's own id survives a rebase; a merge or an empty change keeps its commit id."""
+        codes = {commit: commit[:10] for commit in commits}
+        plain = [commit for commit in commits if len(parents[commit]) < 2]
+        batches = [plain[at:at + GIT_BATCH] for at in range(0, len(plain), GIT_BATCH)]
+        while batches:
+            batch = batches.pop()
+            try:
+                # No context lines, so that a neighbouring change does not alter the id.
+                answer = _git(common, ["diff-tree", "--stdin", "-p", "-U0", "--root", "--full-index",
+                                       "--no-ext-diff", "--no-textconv"], ["patch-id", "--stable"],
+                              feed="".join(commit + "\n" for commit in batch))
+            except ValueError:
+                # One unreadable or enormous change must not hide the others.
+                if len(batch) > 1:
+                    batches += [[commit] for commit in batch]
+                continue
+            for line in answer.splitlines():
+                patch, commit = line.split(" ")
+                codes[commit] = patch[:10]
+        return codes
 
 
-def _wt_record(root, admin, kind, missing=False, common=None):
+def _wt_record(root, admin, kind, missing=False, common=None, heads=None):
     name = os.path.basename(root)
     if root in HOMES or not _wt_name(name):
         raise ValueError("invalid folder name")
@@ -409,9 +652,14 @@ def _wt_record(root, admin, kind, missing=False, common=None):
         detached = text[:7].lower()
     else:
         raise ValueError("invalid HEAD")
-    return {"id": hashlib.sha1(os.fsencode(root)).hexdigest()[:12], "name": _label(name, "git"),
+    identity = hashlib.sha1(os.fsencode(root)).hexdigest()[:12]
+    ref = "refs/heads/%s" % branch
+    commit = text.lower() if branch is None else _wt_refs(common or admin, [ref]).get(ref)
+    if heads is not None:
+        heads[identity] = commit
+    return {"id": identity, "name": _label(name, "git"),
             "kind": kind, "branch": branch, "detached": detached, "missing": missing,
-            "head_mtime": mtime, "head": detached if branch is None else _wt_ref(common or admin, branch)}
+            "head_mtime": mtime, "head": commit and commit[:7]}
 
 
 def _wt_children(path):
@@ -422,12 +670,60 @@ def _wt_children(path):
         os.close(descriptor)
 
 
-def discover_worktrees(cwds, home=None):
+WT_REPORT_BYTES = 60000
+WT_REPORT_CODES = 400
+
+
+def _wt_facts(data, commons, heads, facts):
+    """Add BC3's fields: short codes and plain answers only."""
+    budget = WT_REPORT_CODES
+    for common, repo in commons.items():
+        trees = repo["worktrees"]
+        project, main, answers = facts.lookup(common, [heads.get(tree["id"]) for tree in trees], _wt_trunk(common))
+        if main is not None and len(main) > budget:
+            main = None
+        budget -= len(main or ())
+        repo.update(project=project, main_codes=main)
+        for tree in trees:
+            code, work = answers.get(heads.get(tree["id"]), (None, None))
+            tree.update(code=code, work=work, active=facts.active(tree["id"]))
+    size = lambda: len(json.dumps(data, separators=(",", ":")))
+    for repo in reversed(data["repos"]):
+        if size() > WT_REPORT_BYTES:
+            repo["main_codes"] = None
+    if size() > WT_REPORT_BYTES:
+        for repo in data["repos"]:
+            for item, keys in [(repo, ("project", "main_codes"))] + [
+                    (tree, ("code", "work", "active")) for tree in repo["worktrees"]]:
+                for key in keys:
+                    del item[key]
+
+
+def _wt_root(path, levels=13):
+    """The nearest folder holding .git, looking at most twelve parents up."""
+    root = _wt_path(path, "/")
+    for level in range(levels):
+        try:
+            os.lstat(os.path.join(root, ".git"))
+            return root
+        except FileNotFoundError:
+            parent = os.path.dirname(root)
+            if parent == root:
+                break
+            root = parent
+    raise ValueError("no repo")
+
+
+def discover_worktrees(cwds, home=None, facts=None, helpers=None):
     """Return ({repos: [...]}, {pid: id}); no path is returned or persisted.
 
     Check the starting directory and at most twelve ancestors. Optional roots
     enumerate direct standalone clones, never recursively. Invalid entries are
     skipped whole. A clone is its own repo: no remote/config identity is read.
+
+    With facts (BC3) the report also carries git's answers, and repos agents
+    worked in within the last day. A helper's folder can only mark a worktree
+    active; it never brings one in.
     """
     candidates, clones = [], set()
     if home is not None:
@@ -455,24 +751,14 @@ def discover_worktrees(cwds, home=None):
                     candidates.append((None, path, False))
         except (OSError, ValueError, UnicodeError):
             pass
-    candidates = [(pid, path, True) for pid, path in cwds.items()] + candidates
-    repos, links, included, count = {}, {}, set(), 0
+    remembered = [(None, path, False) for path in (facts.remembered() if facts else ()) if path not in clones]
+    candidates = [(pid, path, True) for pid, path in cwds.items()] + remembered + candidates
+    repos, links, included, count, heads = {}, {}, set(), 0, {}
     for pid, path, walk in candidates:
         if not isinstance(path, str) or not os.path.isabs(path):
             continue
         try:
-            root = _wt_path(path, "/")
-            for level in range(13 if walk else 1):
-                try:
-                    os.lstat(os.path.join(root, ".git"))
-                    break
-                except FileNotFoundError:
-                    parent = os.path.dirname(root)
-                    if parent == root:
-                        raise ValueError("no repo")
-                    root = parent
-            else:
-                continue
+            root = _wt_root(path, 13 if walk else 1)
             known = hashlib.sha1(os.fsencode(root)).hexdigest()[:12]
             if known in included:
                 if pid is not None:
@@ -482,12 +768,12 @@ def discover_worktrees(cwds, home=None):
                 continue
             common, admin = _wt_metadata(root)
             current = _wt_record(root, admin, "linked" if admin != common else
-                                 "clone" if root in clones else "main", common=common)
+                                 "clone" if root in clones else "main", common=common, heads=heads)
             if common not in repos:
                 if len(repos) >= 40 or count >= 200:
                     continue
                 main = os.path.dirname(common)
-                first = _wt_record(main, common, "clone" if main in clones else "main")
+                first = _wt_record(main, common, "clone" if main in clones else "main", heads=heads)
                 repo = {"repo": first["name"], "worktrees": [first],
                         "main_head": _wt_ref(common, 'main') or _wt_ref(common, 'master')}
                 repos[common] = repo
@@ -521,7 +807,8 @@ def discover_worktrees(cwds, home=None):
                             missing = False
                             if _wt_pointer(linked_root) != linked_admin:
                                 continue
-                        record = _wt_record(linked_root, linked_admin, "linked", missing, common=common)
+                        record = _wt_record(linked_root, linked_admin, "linked", missing, common=common,
+                                            heads=heads)
                         if record["id"] not in included:
                             repo["worktrees"].append(record)
                             included.add(record["id"])
@@ -530,9 +817,24 @@ def discover_worktrees(cwds, home=None):
                         continue
             if pid is not None and current["id"] in included:
                 links[pid] = current["id"]
+                if facts:
+                    facts.remember(os.path.dirname(common))
         except (OSError, ValueError, UnicodeError):
             continue
-    return {"repos": list(repos.values())}, links
+    data = {"repos": list(repos.values())}
+    if facts:
+        seen = set(links.values())
+        for path in set((helpers or {}).values()):
+            try:
+                identity = hashlib.sha1(os.fsencode(_wt_root(path))).hexdigest()[:12]
+            except (OSError, ValueError, UnicodeError):
+                continue
+            if identity in included:
+                seen.add(identity)
+        facts.touch(seen)
+        facts.keep(repos)
+        _wt_facts(data, repos, heads, facts)
+    return data, links
 
 
 # Activity: is a running agent working right now? Each tool is read its own way.
@@ -677,12 +979,11 @@ def short_folder(path):
     return os.path.basename(path.rstrip("/")) or "home"
 
 
-def processes(darwin, worktrees=None):
+def processes(darwin, worktrees=None, helpers=None):
+    """helpers, when given, is filled with the folders of processes agents started."""
     table = process_table(darwin)
     agents = [p for p, r in table.items() if r["tool"] in AGENT_TOOLS]
     cwds = cwd_names(agents, darwin)
-    links = worktrees(cwds) if worktrees is not None else discover_worktrees(cwds)[1]
-    panes = tmux_panes()
     reg = claude_register()
 
     def ancestors(pid):
@@ -699,6 +1000,12 @@ def processes(darwin, worktrees=None):
                 root = a
         return root
 
+    if helpers is not None:
+        started = [pid for pid, row in table.items()
+                   if row["tool"] not in AGENT_TOOLS and top_agent(pid) is not None][:HELPERS]
+        helpers.update(cwd_names(started, darwin) if started else {})
+    links = worktrees(cwds) if worktrees is not None else discover_worktrees(cwds)[1]
+    panes = tmux_panes()
     groups, group_of = {}, {}
     for pid in agents:
         root = top_agent(pid)
