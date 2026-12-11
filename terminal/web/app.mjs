@@ -477,7 +477,7 @@ export class TerminalApp {
       const row = this.element('div', undefined, 'list-row');
       row.append(this.button(shell.name, () => this.open(key, { id: shell.id }), 'row-main'),
         this.element('span', shell.attached ? 'Attached' : 'Available', 'muted'),
-        this.button('End', () => this.endShell(key), 'danger'));
+        this.button('End', () => this.endShell(key, shell.id), 'danger'));
       section.append(row);
     }
     const label = `+ new on ${m.name}`;
@@ -509,7 +509,7 @@ export class TerminalApp {
     create.disabled = result.shells.length >= result.max || this.tabs.names.length >= 6;
     section.append(create);
   }
-  async endShell(key) {
+  async endShell(key, id) {
     if (!parseTab(key)) key = tabKey(this.machine, key);
     if (!parseTab(key)) return; // an invalid key ends nothing (review 146 F4)
     const { machine, shell } = parseTab(key);
@@ -517,7 +517,12 @@ export class TerminalApp {
     // An End that answers after a lock or a left page belongs to the old session:
     // it must not detach (which would rewrite the saved tabs) or lock the new one (review 156 R1, R2).
     const epoch = this.epoch;
-    try { await this.api.endShell(shell, this.remote(machine)); } catch (error) { if (!this.stale(epoch, error)) throw error; return; }
+    try { await this.api.endShell(shell, this.remote(machine), id); } catch (error) {
+      if (this.stale(epoch, error)) return;
+      // TH1-7: the name now belongs to another shell. Keep the tab, say so, and show the real list.
+      if (error?.code === 'not_found') { this.message('Shell changed'); await this.picker(); return; }
+      throw error;
+    }
     if (epoch !== this.epoch) return;
     this.detach(key);
     await this.picker();

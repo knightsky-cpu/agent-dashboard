@@ -630,7 +630,12 @@ func (a *API) shellRoute(w http.ResponseWriter, r *http.Request, p payload, item
 		}
 		reply(w, 201, map[string]any{"name": s.Name, "id": s.ID})
 	case "/api/shells/end":
-		if e := a.config.Shells.End(r.Context(), p.Name); e != nil {
+		// TH1-7: the page names the shell's id too; a stale one is 404.
+		if p.ID != "" && !shells.ValidID(p.ID) {
+			refuse(w, 400, "bad_request")
+			return
+		}
+		if e := a.config.Shells.End(r.Context(), p.Name, p.ID); e != nil {
 			shellError(w, e)
 			return
 		}

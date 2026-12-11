@@ -205,7 +205,7 @@ func TestFT2dOnlyListAndNewSessionAreTriedAgain(t *testing.T) {
 		made    bool
 		call    func(*Manager) bool // reports whether the call failed
 	}{
-		{"kill-session", true, func(m *Manager) bool { return m.End(ctx, "lab-term-1") != nil }},
+		{"kill-session", true, func(m *Manager) bool { return m.End(ctx, "lab-term-1", "") != nil }},
 		{"display-message", true, func(m *Manager) bool { return !m.Verify(ctx, bound) }},
 		{"set-option", false, func(m *Manager) bool { _, err := m.CreateShell(ctx, ""); return err != nil }},
 		{"show-options", true, func(m *Manager) bool { list, err := m.List(ctx); return err != nil || len(list) == 0 }},

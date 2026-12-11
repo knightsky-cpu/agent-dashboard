@@ -90,7 +90,7 @@ func TestFT2cIDsAndEndBySessionID(t *testing.T) {
 	if want := []string{"/fake/tmux", "show-options", "-t", s.Session, "-qv", "@lab-term-id"}; !reflect.DeepEqual(f.calls[1], want) {
 		t.Fatalf("id argv %q", f.calls[1])
 	}
-	if err := m.End(context.Background(), "lab-term-4"); err != nil {
+	if err := m.End(context.Background(), "lab-term-4", ""); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"/fake/tmux", "kill-session", "-t", s.Session}; !reflect.DeepEqual(f.calls[len(f.calls)-1], want) {

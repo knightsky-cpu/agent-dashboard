@@ -386,14 +386,17 @@ func (a *Agent) handle(conn context.Context, f agentproto.Frame) agentproto.Fram
 		res.Name, res.ShellID = s.Name, s.ID
 		return res
 	case "end":
-		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, Pass: f.Pass, Proof: f.Proof, Tab: f.Tab}) || !shells.Valid(f.Name) {
+		// TH1-7: shellId is optional; when given it must be a valid id and
+		// it must match the named shell, or nothing is ended.
+		if !same(f, agentproto.Frame{Type: f.Type, ID: f.ID, Name: f.Name, ShellID: f.ShellID, Pass: f.Pass, Proof: f.Proof, Tab: f.Tab}) || !shells.Valid(f.Name) ||
+			f.ShellID != "" && !shells.ValidID(f.ShellID) {
 			return fail("bad_request")
 		}
 		// PB: only the owner, through a pinned key's pass and its tab.
 		if !a.authorize(f, "end", f.Name) {
 			return fail("unauthorized")
 		}
-		if err := m.End(conn, f.Name); err != nil {
+		if err := m.End(conn, f.Name, f.ShellID); err != nil {
 			return fail(code(err))
 		}
 		return res

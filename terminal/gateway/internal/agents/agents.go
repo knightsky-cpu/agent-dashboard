@@ -834,15 +834,17 @@ func (r *Registry) CreateShell(ctx context.Context, machine, name string) (agent
 }
 
 func (r *Registry) End(ctx context.Context, machine, name string) error {
-	return r.EndAs(ctx, machine, name, nil)
+	return r.EndAs(ctx, machine, name, "", nil)
 }
 
 // EndAs ends the shell with the owner's pass, proof and tab (PB item 2).
-func (r *Registry) EndAs(ctx context.Context, machine, name string, owner *OwnerAuth) error {
-	if !shells.Valid(name) {
+func (r *Registry) EndAs(ctx context.Context, machine, name, id string, owner *OwnerAuth) error {
+	// TH1-7: a given id must be a valid shell id; it goes in the frame so the
+	// agent ends only that shell. An empty id is the name-only end.
+	if !shells.Valid(name) || id != "" && !shells.ValidID(id) {
 		return ErrBadRequest
 	}
-	f := agentproto.Frame{Type: "end", Name: name}
+	f := agentproto.Frame{Type: "end", Name: name, ShellID: id}
 	owner.apply(&f)
 	_, err := r.request(ctx, machine, f)
 	return err

@@ -302,7 +302,9 @@ func (m *Manager) Lookup(ctx context.Context, name string) (Shell, bool) {
 	}
 	return Shell{}, false
 }
-func (m *Manager) End(ctx context.Context, name string) error {
+
+// End kills the named shell. A non-empty id must also match the shell (TH1-7).
+func (m *Manager) End(ctx context.Context, name, id string) error {
 	if !Valid(name) {
 		return ErrName
 	}
@@ -314,6 +316,11 @@ func (m *Manager) End(ctx context.Context, name string) error {
 	}
 	for _, s := range list {
 		if s.Name == name {
+			// TH1-7: a non-empty id must be this shell's, checked under the
+			// lock that kills it. An empty id is the name-only end.
+			if id != "" && s.ID != id {
+				return ErrNotFound
+			}
 			_, err = m.command(ctx, "kill-session", "-t", s.Session)
 			return err
 		}

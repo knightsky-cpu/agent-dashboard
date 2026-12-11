@@ -56,7 +56,7 @@ func TestLifecycle(t *testing.T) {
 	if !reflect.DeepEqual(calls[len(calls)-1], status) {
 		t.Fatalf("status argv=%q", calls[len(calls)-1])
 	}
-	if err := m.End(context.Background(), "lab-term-1"); err != nil {
+	if err := m.End(context.Background(), "lab-term-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(calls[len(calls)-1], []string{"/fake/tmux", "kill-session", "-t", "$1"}) { // FT2c: by session id
@@ -67,7 +67,7 @@ func TestLifecycle(t *testing.T) {
 		if _, err := m.Create(context.Background(), bad); !errors.Is(err, ErrName) {
 			t.Fatal("bad name accepted", bad, err)
 		}
-		if err := m.End(context.Background(), bad); !errors.Is(err, ErrName) {
+		if err := m.End(context.Background(), bad, ""); !errors.Is(err, ErrName) {
 			t.Fatal("unsafe end", bad, err)
 		}
 		if len(calls) != n {

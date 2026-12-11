@@ -189,9 +189,11 @@ export class Api {
   machines() { return this.request('/api/machines'); }
   shells(machine) { return this.request(machine ? `/api/shells?machine=${encodeURIComponent(machine)}` : '/api/shells'); }
   createShell(machine) { return this.request('/api/shells', machine ? { machine } : {}); }
-  async endShell(name, machine) {
-    if (!machine) return this.request('/api/shells/end', { name });
-    return this.verified('/api/shells/end', { machine, name, tab: await this.tab('end', machine, name) });
+  // TH1-7: the shell's id goes with its name, when the page has one; the gateway ends only that shell.
+  async endShell(name, machine, id) {
+    const named = id === undefined ? { name } : { name, id };
+    if (!machine) return this.request('/api/shells/end', named);
+    return this.verified('/api/shells/end', { machine, ...named, tab: await this.tab('end', machine, name) });
   }
   // FT2: the ticket names the shell's id too; the gateway refuses a shell whose id differs.
   async ticket(shell, machine, id) {

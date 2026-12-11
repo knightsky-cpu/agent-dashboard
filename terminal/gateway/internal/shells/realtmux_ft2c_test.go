@@ -145,7 +145,7 @@ func TestFT2cRealRestartIsNotTheSameShell(t *testing.T) {
 	if !ok || !r.m.Verify(context.Background(), bound) || bound.ID != first.ID || !ValidServer(bound.Server) {
 		t.Fatalf("binding %+v", bound)
 	}
-	if err := r.m.End(context.Background(), "lab-term-1"); err != nil {
+	if err := r.m.End(context.Background(), "lab-term-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	r.serverGone(t) // the race itself is TestFT2dRealCreateRightAfterTheLastShellEnds
@@ -165,7 +165,7 @@ func TestFT2cRealRestartIsNotTheSameShell(t *testing.T) {
 	if !r.m.Verify(context.Background(), second) {
 		t.Fatal("the replacement does not verify")
 	}
-	if err := r.m.End(context.Background(), "lab-term-1"); err != nil {
+	if err := r.m.End(context.Background(), "lab-term-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	r.serverGone(t)
@@ -202,7 +202,7 @@ func TestFT2dRealCreateRightAfterTheLastShellEnds(t *testing.T) {
 		if _, err := r.m.CreateShell(context.Background(), "lab-term-1"); err != nil {
 			t.Fatalf("round %d: %v", i, err)
 		}
-		if err := r.m.End(context.Background(), "lab-term-1"); err != nil {
+		if err := r.m.End(context.Background(), "lab-term-1", ""); err != nil {
 			t.Fatalf("round %d: %v", i, err)
 		}
 	}

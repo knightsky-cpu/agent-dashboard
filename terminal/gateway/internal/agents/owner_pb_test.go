@@ -21,7 +21,7 @@ var pbAuth = &OwnerAuth{Pass: "pass-statement", Proof: agentproto.OwnerProof{Kin
 func TestPBEndCarriesTheOwner(t *testing.T) {
 	r, l, f := connected(t, 5*time.Second)
 	done := make(chan error, 1)
-	go func() { done <- r.EndAs(context.Background(), "alpha", "lab-term-1", pbAuth) }()
+	go func() { done <- r.EndAs(context.Background(), "alpha", "lab-term-1", "", pbAuth) }()
 	req := f.next(t)
 	want := agentproto.Frame{Type: "end", ID: req.ID, Name: "lab-term-1", Pass: pbAuth.Pass, Proof: &pbAuth.Proof, Tab: &pbAuth.Tab}
 	if !reflect.DeepEqual(req, want) {
@@ -32,7 +32,7 @@ func TestPBEndCarriesTheOwner(t *testing.T) {
 		t.Fatalf("unauthorized: %v", err)
 	}
 	// With no owner, the end goes unsigned (the agent will refuse it).
-	go func() { done <- r.EndAs(context.Background(), "alpha", "lab-term-1", nil) }()
+	go func() { done <- r.EndAs(context.Background(), "alpha", "lab-term-1", "", nil) }()
 	req = f.next(t)
 	if req.Pass != "" || req.Proof != nil || req.Tab != nil {
 		t.Fatalf("unsigned end %+v", req)

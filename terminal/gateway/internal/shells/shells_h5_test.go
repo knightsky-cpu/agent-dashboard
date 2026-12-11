@@ -169,18 +169,18 @@ func TestH5Attach(t *testing.T) {
 func TestH5EndMissingShell(t *testing.T) {
 	f := &h5tTmux{list: "0 $1 id-lab-term-1-0001 $1 lab-term-1\n0 $2 id-lab-term-2-0001 $2 lab-term-2"}
 	m := h5tManager(t, f)
-	if err := m.End(context.Background(), "lab-term-3"); !errors.Is(err, ErrNotFound) {
+	if err := m.End(context.Background(), "lab-term-3", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatal("end of a missing shell", err)
 	}
 	f.fail = map[string]bool{"list-sessions": true}
-	if err := m.End(context.Background(), "lab-term-1"); err == nil || errors.Is(err, ErrNotFound) {
+	if err := m.End(context.Background(), "lab-term-1", ""); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatal("end with a failed list", err)
 	}
 	if f.ran("kill-session") != 0 {
 		t.Fatal("a session was killed", f.calls)
 	}
 	f.fail = nil
-	if err := m.End(context.Background(), "lab-term-2"); err != nil || f.ran("kill-session") != 1 {
+	if err := m.End(context.Background(), "lab-term-2", ""); err != nil || f.ran("kill-session") != 1 {
 		t.Fatal("end of a listed shell", err)
 	}
 }

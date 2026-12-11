@@ -140,11 +140,16 @@ func (a *API) agentShellRoute(w http.ResponseWriter, r *http.Request, p payload,
 		}
 		reply(w, 201, map[string]any{"name": s.Name, "id": s.ID})
 	case "/api/shells/end":
+		// TH1-7: a malformed id is refused before the owner check, as on the ticket route.
+		if p.ID != "" && !shells.ValidID(p.ID) {
+			refuse(w, 400, "bad_request")
+			return
+		}
 		owner, ok := a.ownerAuth(w, sessionID, p.Tab)
 		if !ok {
 			return
 		}
-		if err := a.config.Agents.EndAs(r.Context(), machine, p.Name, owner); err != nil {
+		if err := a.config.Agents.EndAs(r.Context(), machine, p.Name, p.ID, owner); err != nil {
 			agentError(w, err)
 			return
 		}

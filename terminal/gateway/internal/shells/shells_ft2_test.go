@@ -200,7 +200,7 @@ func TestFT2IDsAreNeverReused(t *testing.T) {
 	}
 	note(m.CreateShell(context.Background(), ""))
 	note(m.CreateShell(context.Background(), ""))
-	if err := m.End(context.Background(), "lab-term-1"); err != nil {
+	if err := m.End(context.Background(), "lab-term-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	note(m.CreateShell(context.Background(), "lab-term-1"))
