@@ -191,3 +191,23 @@ test('AB1 panel adds and removes the app label without replacing painted meter n
     assert.equal(el.querySelector('.acc-claude [data-w]'), bar);
   } finally { panel.destroy(); }
 });
+
+test('AC6 the Claude account signed in on the most machines comes first, then weekly use (owner, 2026-12-11)', () => {
+  const s = snapshot({
+    alpha: { command: command(A, [meter('7d', T + 86400, 14)]) }, bravo: { command: command(A, [meter('7d', T + 86400, 14)]) },
+    charlie: { command: command(A, [meter('7d', T + 86400, 14)]) }, delta: { command: command(A, [meter('7d', T + 86400, 14)]) },
+    echo: { command: command(B, [meter('7d', T + 7200, 92)]) },
+  });
+  assert.deepEqual(claudeCards(s).map(c => c.machines), [['Alpha', 'Bravo', 'Charlie', 'Delta'], ['Echo']]);
+  // An app link does not count as a machine signed in.
+  const apps = snapshot({
+    alpha: { command: command(A, [meter('7d', T + 86400, 14)]) }, bravo: { command: command(A, [meter('7d', T + 86400, 14)]) },
+    charlie: { command: command(B, [meter('7d', T + 7200, 92)]), statusline: statusline([meter('7d', T + 7200)]) },
+    delta: { statusline: statusline([meter('7d', T + 7200)]) }, echo: { statusline: statusline([meter('7d', T + 7200)]) },
+  });
+  assert.deepEqual(claudeCards(apps).filter(c => c.account.email).map(c => c.machines[0]), ['Alpha', 'Charlie']);
+  // With as many machines each, weekly use still decides.
+  const even = snapshot({ alpha: { command: command(A, [meter('7d', T + 86400, 14)]) },
+    bravo: { command: command(B, [meter('7d', T + 7200, 92)]) } });
+  assert.deepEqual(claudeCards(even).map(c => c.machines[0]), ['Bravo', 'Alpha']);
+});

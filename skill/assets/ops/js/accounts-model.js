@@ -298,6 +298,7 @@ function machineReadings(state) {
       account: r.source === 'statusline' ? { state: 'unknown' } : r.account }];
   });
 }
+const signedIn = c => c.machines.filter(name => !name.endsWith(' (app)')).length;
 const APP_FRESH_MS = 15 * 60 * 1000;
 const APP_AHEAD_MS = 5 * 60 * 1000;  // a line stamped further ahead than this comes from a wrong clock
 const failedReading = r => !!r.error && r.error !== 'identity_unverified';
@@ -369,7 +370,9 @@ function claudeCards(state, now) {
       stale: asOf !== null && now - asOf > 15 * 60 * 1000,
       note: failed ? (r.meters.length ? ['Last reading failed', asOfText].filter(Boolean).join(' · ') : 'Reading failed') : '',
     };
-  }).sort((a, b) => weeklyUse(b) - weeklyUse(a) || a.order - b.order);
+  // AC6 (owner, 2026-12-11): the main account first, read as the one signed in on the most
+  // machines (app links do not count), then the highest weekly use.
+  }).sort((a, b) => signedIn(b) - signedIn(a) || weeklyUse(b) - weeklyUse(a) || a.order - b.order);
 }
 
 /** Quiet signed-out summary, shared by every mounted account panel. */
