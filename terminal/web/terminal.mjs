@@ -90,10 +90,11 @@ export class TerminalPane {
     const buffer = this.term.buffer.active;
     return buffer.viewportY >= buffer.baseY;
   }
-  output(data) {
+  output(data, done) {
     const decision = scrollDecision(this.atBottom(), 'output');
     const version = this.scrollVersion;
     this.term.write(data, () => {
+      done?.();
       if (this.disposed) return;
       if (decision.scroll && version === this.scrollVersion) this.term.scrollToBottom();
       this.onLatest(!this.atBottom());

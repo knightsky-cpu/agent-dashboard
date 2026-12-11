@@ -344,7 +344,10 @@ export class TerminalApp {
         if (state === 'Connected' && ready) { const run = ready; ready = null; run(connection); }
       };
       const connection = this.makeConnection({ api: this.api, shell, id, machine: this.remote(machine), host: this.window.location.host,
-        onData: data => this.panes.get(name)?.pane.output(data),
+        onData: (data, done) => {
+          const entry = this.panes.get(name);
+          if (entry) entry.pane.output(data, done); else done();
+        },
         onState: setState,
         // A refusal that does not lock the page ends this tab's connection: say so, so typing is not lost unseen.
         // PB item 10: a machine that does not accept this device's owner proof says so; the shell has not ended.

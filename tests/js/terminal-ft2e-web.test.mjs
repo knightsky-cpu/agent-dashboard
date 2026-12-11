@@ -40,7 +40,7 @@ function connection() {
   // No later and no cancel: the page builds its connections this way (app.mjs makeConnection).
   const c = new Connection({ api: { ticket: async () => ({ ticket: `fake-${++tickets}`, id: ID }) },
     shell: 'lab-term-1', id: ID, host: 'terminal.example', Socket,
-    onData: data => outputs.push(data.length), onState: state => states.push(state) });
+    onData: (data, done) => { outputs.push(data.length); done(); }, onState: state => states.push(state) });
   return { c, sockets, outputs, states, tickets: () => tickets };
 }
 

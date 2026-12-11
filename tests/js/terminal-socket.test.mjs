@@ -19,7 +19,7 @@ function fixture(ticket, machine) {
   const connection = new Connection({ api: { ticket }, shell: 'lab-term-1', id: ID, machine, host: 'terminal.example',
     Socket, later: (fn, delay) => { const job = { fn, delay }; pending.push(job); return job; },
     cancel: job => { job.cancelled = true; }, onState: value => states.push(value),
-    onData: value => outputs.push(value), onError: error => errors.push(error),
+    onData: (value, done) => { outputs.push(value); done(); }, onError: error => errors.push(error),
   });
   return { connection, sockets, pending, states, outputs, errors, count: () => tickets };
 }

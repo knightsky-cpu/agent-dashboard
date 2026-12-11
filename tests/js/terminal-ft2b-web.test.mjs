@@ -28,7 +28,7 @@ function connection(options = {}) {
     shell: 'lab-term-1', id, host: 'terminal.example', Socket,
     later: (fn, delay) => { const job = { fn, delay }; timers.push(job); return job; },
     cancel: job => { job.cancelled = true; },
-    onData: data => outputs.push(data.length), onError: error => errors.push(error) });
+    onData: (data, done) => { outputs.push(data.length); done(); }, onError: error => errors.push(error) });
   // The ack timers still pending (retry timers are 500 ms and more).
   const ackTimers = () => timers.filter(job => !job.cancelled && !job.ran && job.delay <= 100);
   const runAckTimers = () => { for (const job of ackTimers()) { job.ran = true; job.fn(); } };

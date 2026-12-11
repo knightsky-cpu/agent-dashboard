@@ -1,9 +1,13 @@
 import { validShellId } from './model.mjs';
-// FT2b flow control: the hub keeps at most 256 KiB of output beyond the page's last ack.
-// The page acks at once each time 64 KiB more has arrived, so the window never fills
-// even when timers are held back (a background tab); a timer acks smaller output within 100 ms.
+// Flow control (FT2b, bounded by TH1-8): the hub keeps at most 256 KiB of output beyond the page's
+// last ack. The page acks min(received, processed + ACK_LEAD), where processed counts the bytes the
+// terminal has finished drawing (the pane's write callback). The lead keeps the terminal's own queue
+// far below its discard limit, yet a background tab, whose timers are throttled, still receives up to
+// ACK_LEAD ahead. The page acks at once each time 64 KiB more is ackable, and a timer acks smaller
+// output within 100 ms. The ack is cumulative and never decreases.
 export const ACK_BYTES = 64 * 1024;
 export const ACK_DELAY = 100;
+export const ACK_LEAD = 4 * 1024 * 1024;
 // PBb F1: the WebSocket close code the hub uses, with reason owner_unverified, when an agent refuses.
 export const CLOSE_OWNER_UNVERIFIED = 4403;
 // A connection owns one attachment, never the tmux shell itself.
@@ -12,7 +16,7 @@ export const CLOSE_OWNER_UNVERIFIED = 4403;
 export class Connection {
   constructor({ api, shell, id, machine, host, Socket = globalThis.WebSocket,
     later = (fn, delay) => setTimeout(fn, delay), cancel = timer => clearTimeout(timer),
-    onData = () => {}, onState = () => {}, onError = () => {} }) {
+    onData = (data, done) => done(), onState = () => {}, onError = () => {} }) {
     Object.assign(this, { api, shell, id, machine, host, Socket, later, cancel, onData, onState, onError });
     this.stopped = false;
     this.attempt = 0;
@@ -35,13 +39,21 @@ export class Connection {
       const query = new URLSearchParams({ ticket, shell: this.shell, ...(this.machine ? { machine: this.machine } : {}) });
       const socket = this.socket = new this.Socket(`wss://${this.host}/ws?${query}`);
       socket.binaryType = 'arraybuffer';
-      // Output bytes received on this socket, and the count last acked (FT2b item 1).
-      let received = 0, acked = 0;
+      // Output bytes received and processed on this socket, and the count last acked (FT2b, TH1-8).
+      let received = 0, processed = 0, acked = 0;
+      const ackable = () => Math.min(received, processed + ACK_LEAD);
+      const live = () => !this.stopped && this.socket === socket;
       const ack = () => {
-        if (this.stopped || this.socket !== socket || socket.readyState !== 1 || received === acked) return;
-        acked = received;
+        const bytes = ackable();
+        if (!live() || socket.readyState !== 1 || bytes <= acked) return;
+        acked = bytes;
         // A control message, sent as resize is: a JSON text frame.
-        socket.send(JSON.stringify({ type: 'ack', bytes: received }));
+        socket.send(JSON.stringify({ type: 'ack', bytes }));
+      };
+      const settle = () => {
+        if (!live()) return;
+        if (ackable() - acked >= ACK_BYTES) { this.cancelAck(); ack(); }
+        else if (ackable() > acked && this.ackTimer === null) this.ackTimer = this.later(() => { this.ackTimer = null; ack(); }, ACK_DELAY);
       };
       socket.onopen = () => {
         if (this.stopped || this.socket !== socket) return;
@@ -51,11 +63,20 @@ export class Connection {
       };
       socket.onmessage = event => {
         if (this.stopped || this.socket !== socket || !(event.data instanceof ArrayBuffer)) return;
-        // Counted and acked before the pane sees it, so a pane error can never stall the window.
-        received += event.data.byteLength;
-        if (received - acked >= ACK_BYTES) { this.cancelAck(); ack(); }
-        else if (this.ackTimer === null) this.ackTimer = this.later(() => { this.ackTimer = null; ack(); }, ACK_DELAY);
-        this.onData(new Uint8Array(event.data));
+        // Counted before the pane sees it. The frame counts as processed when the pane calls done
+        // (once at most); a pane error completes it at once, so the window never stalls.
+        const length = event.data.byteLength;
+        received += length;
+        let finished = false;
+        const done = () => {
+          if (finished) return;
+          finished = true;
+          processed += length;
+          settle();
+        };
+        settle();
+        try { this.onData(new Uint8Array(event.data), done); }
+        catch { done(); this.onState('Output lost'); }
       };
       socket.onclose = event => {
         if (this.socket !== socket) return;
