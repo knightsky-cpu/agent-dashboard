@@ -249,15 +249,25 @@ function controller(el, ctx, render, onAct, headerOnly = false) {
   };
 }
 
-export function tokenMeterHTML(pending = false) {
-  return '<button type="button" class="token-meter" data-act="token-meter" title="Token Meter"'
-    + (pending ? ' disabled aria-busy="true"' : '') + '>' + (pending ? 'Reading…' : 'Token Meter') + '</button>';
-}
-
-export function mountTokenMeter(el, ctx) {
-  return controller(el, ctx, s => tokenMeterHTML(s.pending != null), (act, { request }) => {
-    if (act === 'token-meter') request();
-  }, true);
+// TM1 (owner, 2026-12-11): the Token Meter button lives in Accounts & usage only.
+// Opening the app still checks once, after the first snapshot, with nothing shown.
+export function watchAccounts(ctx) {
+  const source = sourceFor(ctx, true), quiet = () => {};
+  source.listeners.add(quiet);
+  const look = () => source.observe(safe(() => ctx.getState?.(), undefined), ctx.feed !== false);
+  const unsub = ctx.subscribe ? ctx.subscribe(look) : null;
+  look();
+  let dead = false;
+  return {
+    update: look,
+    destroy() {
+      if (dead) return;
+      dead = true;
+      if (typeof unsub === 'function') unsub();
+      source.listeners.delete(quiet);
+      source.release();
+    },
+  };
 }
 
 export function mountAccountsChip(el, ctx) {
@@ -282,8 +292,8 @@ export function mountAccountsPanel(el, ctx) {
     const otherCards = v.cards.filter(c => c.provider !== 'claude');
     return '<section class="acc-panel" aria-label="Accounts and usage">'
       + '<header class="acc-head"><h2 class="acc-ttl">Accounts &amp; usage</h2>'
-      + `<button type="button" class="acc-refresh" data-act="refresh"${cooling ? ' disabled aria-disabled="true" aria-busy="true"' : ''}>`
-      + (cooling ? 'Requested' : 'Refresh') + '</button></header>'
+      + `<button type="button" class="acc-refresh" data-act="refresh" title="Token Meter"${cooling ? ' disabled aria-disabled="true" aria-busy="true"' : ''}>`
+      + (cooling ? 'Reading…' : 'Token Meter') + '</button></header>'
       + (msg ? `<p class="acc-msg" role="status">${esc(msg)}</p>` : '')
       + '<div class="acc-cards">'
       + (v.cards.length || signedOut ? claudeCards.map(cardHtml).join('')

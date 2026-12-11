@@ -73,3 +73,11 @@ Files: `skill/assets/ops/js/{store,accounts-model,accounts-panel,header,main,acc
 4. **Wasted work (F4).** The Token Meter controller does not compute `model.cards` when its render does not use them.
 
 Failing tests first: the strip content height holds 44 px (and the short-screen rule); the reload-after-failure order shows the good reading with "· last check failed"; a newer successful attempt with no window does not say "last check failed"; the controller does not build cards. Run JS test files directly; the lead runs the full `node --test` before merge and checks the header visually at 390 px and on the Duo.
+
+## Pass TM1: the Token Meter lives in Accounts & usage only (owner decision 2026-12-11)
+
+The owner: the Token Meter "should be inside the Usage tab in the Machine page only and not anywhere else. it was supposed to replace the Refresh button ... it just supposed to do the usage check on my accounts ... it should not be outside the Accounts and Usage tab on the machines page at all."
+
+1. No header or strip shows a Token Meter; the Inbox leads the header on the left.
+2. In Machines → Accounts & usage, the button where Refresh was reads "Token Meter" (title "Token Meter") and "Reading…" while a check is in progress, with the same request, busy state and 20-second end as CX2p.
+3. Opening the app still checks once after the first snapshot (CX2p's load check), with nothing shown; a feed-less page never checks.

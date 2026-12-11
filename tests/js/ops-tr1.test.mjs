@@ -42,14 +42,13 @@ for (const [variant, html] of [
   ['Ops', headerHTML(null, NOW)],
   ['strip', stripHTML(null, NOW, { view: 'graph' })],
   ['feed-less', stripHTML(null, NOW, { view: 'terminal', feed: false })],
-]) test(`TR1 ${variant}: Inbox is the immediate sibling after Token Meter at the left`, () => {
+]) test(`TR1 ${variant}: Inbox is first at the left, with no Token Meter before it (TM1)`, () => {
   const { el } = dom(); el.innerHTML = html;
-  const token = el.querySelector('.token-meter-slot'), inbox = el.querySelector('.inbox-slot');
+  const inbox = el.querySelector('.inbox-slot');
   assert.equal(el.querySelectorAll('.inbox-slot').length, 1);
-  assert.ok(inbox.parentNode === token.parentNode, 'slots share the same parent');
-  const siblings = token.parentNode.children.filter(n => n.nodeType === 1);
-  assert.equal(siblings.indexOf(token), 0);
-  assert.ok(siblings[siblings.indexOf(token) + 1] === inbox, 'Inbox immediately follows Token Meter');
+  assert.equal(el.querySelector('.token-meter-slot'), null);
+  const siblings = inbox.parentNode.children.filter(n => n.nodeType === 1);
+  assert.equal(siblings.indexOf(inbox), 0);
 });
 
 for (const [width, height] of [[560, 700], [669, 786], [786, 669], [951, 669], [1440, 900]]) {
@@ -94,5 +93,5 @@ for (const width of [382, 519, 540, 559, 559.99]) test(`TR1 ${width}px: folded l
   assert.equal(strip.height, 'calc(44px + .2rem + 1px)');
   assert.equal(strip.overflow, 'hidden');
   assert.equal(style(['.clock', '.hdr-strip .clock'], width, 562)['margin-left'], 'auto');
-  assert.notEqual(style(['.inbox-slot', '.hdr-strip .inbox-slot'], width, 562)['margin-left'], 'auto', 'Inbox stays beside Token Meter on folded phones too');
+  assert.notEqual(style(['.inbox-slot', '.hdr-strip .inbox-slot'], width, 562)['margin-left'], 'auto', 'Inbox stays at the left on folded phones too');
 });

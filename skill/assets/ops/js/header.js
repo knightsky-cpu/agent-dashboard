@@ -4,7 +4,7 @@ import { esc as escDefault, ago, withKey } from './fmt.js';
 import { counters, emptyText } from './derive.js';
 import { LIVE_MS } from './feed.js';
 import { AREAS } from './tiers.js';
-import { mountTokenMeter, tokenMeterHTML } from './accounts-panel.js';
+import { watchAccounts } from './accounts-panel.js';
 import { mount as mountInbox } from './inbox.js';
 
 export const PILLS = Object.freeze({
@@ -59,7 +59,6 @@ const COUNTERS = [
 ];
 
 const pillHTML = (p, e) => '<span class="pill p-' + p.id + '" data-hk="pill" title="' + e(p.title) + '">' + e(p.label) + '</span>';
-const tokenSlot = () => '<span class="token-meter-slot">' + tokenMeterHTML() + '</span>';
 const inboxSlot = () => '<span class="inbox-slot"></span>';
 
 export function headerHTML(state, nowMs, opts) {
@@ -69,7 +68,7 @@ export function headerHTML(state, nowMs, opts) {
     '<div class="' + cls + (v.c[k] ? '' : ' z') + '"' + (title ? ' title="' + e(title) + '"' : '') + '><b data-t="' + k + '">' + v.c[k]
     + '</b><span>' + e(label) + '</span></div>').join('');
   const links = AREAS.map(a => '<a href="' + e(a === 'network' || a === 'accounts' ? withKey('/view/machines#' + a, o.search) : withKey('/view/' + a, o.search)) + '">' + e(a) + '</a>').join('');
-  return '<div class="ttlblk">' + tokenSlot() + inboxSlot() + '<h1><span class="h-a" data-hk="title">' + v.recorded + ' agents</span><span class="h-l" data-hk="phrase">'
+  return '<div class="ttlblk">' + inboxSlot() + '<h1><span class="h-a" data-hk="title">' + v.recorded + ' agents</span><span class="h-l" data-hk="phrase">'
     + (v.phrase ? ' on ' + e(v.phrase) : '') + '</span></h1>'
     + '<div class="sub1">' + pillHTML(v.pill, e) + '<span class="clock" data-hk="clock">' + v.clock + '</span>'
     + '<span class="age" data-hk="age">' + e(v.age) + '</span><span class="stl" data-hk="stale">' + e(v.stale) + '</span></div></div>'
@@ -83,9 +82,9 @@ export function headerHTML(state, nowMs, opts) {
 // opts.feed === false (/view/terminal loads no data): only the view name and the clock, no feed status.
 export function stripHTML(state, nowMs, opts) {
   const o = opts || {}, e = o.esc || escDefault;
-  if (o.feed === false) return tokenSlot() + inboxSlot() + '<span class="strip-t">' + e(o.view || '') + '</span><span class="clock" data-hk="clock">' + clock(nowMs) + '</span>';
+  if (o.feed === false) return inboxSlot() + '<span class="strip-t">' + e(o.view || '') + '</span><span class="clock" data-hk="clock">' + clock(nowMs) + '</span>';
   const v = parts(state, nowMs);
-  return tokenSlot() + inboxSlot() + '<span class="strip-t">' + e(o.view || '') + '</span>' + pillHTML(v.pill, e)
+  return inboxSlot() + '<span class="strip-t">' + e(o.view || '') + '</span>' + pillHTML(v.pill, e)
     + '<span class="strip-n" data-hk="title">' + v.recorded + ' agents</span>'
     + '<span class="clock" data-hk="clock">' + v.clock + '</span><span class="age" data-hk="age">' + e(v.age) + '</span>'
     + '<span class="stl" data-hk="stale">' + e(v.stale) + '</span>';
@@ -98,8 +97,7 @@ export function mount(el, ctx) {
   el.classList.toggle('hdr-strip', strip);
   el.innerHTML = strip ? stripHTML(null, ctx.now(), { esc: e, view: ctx.view, feed: ctx.feed }) : headerHTML(null, ctx.now(), { esc: e, search: ctx.search });
   const q = k => el.querySelector('[data-hk="' + k + '"]');
-  const slot = el.querySelector('.token-meter-slot');
-  const meter = slot ? mountTokenMeter(slot, ctx) : null;
+  const meter = watchAccounts(ctx);
   const inboxEl = el.querySelector('.inbox-slot');
   const inbox = inboxEl ? mountInbox(inboxEl, ctx) : null;
   const set = (k, text) => { const n = q(k); if (n && n.textContent !== text) n.textContent = text; };

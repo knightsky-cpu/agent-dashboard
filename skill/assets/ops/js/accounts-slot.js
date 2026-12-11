@@ -1,5 +1,5 @@
 // The accounts slot (contract §5): mounts the P4b panel and chip through a shared dynamic import.
-// accounts-panel.js ships with the page and is also a static dependency of header.js for Token Meter.
+// accounts-panel.js ships with the page and is also a static dependency of header.js for the load check.
 // Slot load/mount failures still show the fallback panel or empty chip; accounts.css loads after import.
 export const MISSING = 'Accounts panel not installed';
 

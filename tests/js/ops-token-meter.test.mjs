@@ -94,7 +94,7 @@ function harness() {
 }
 const click = (el, sel) => { const target = el.querySelector(sel); assert.ok(target, sel); fire(target.closest('.token-meter-slot') || el, 'click', { target }); };
 
-test('CX2q Token Meter paints never build cards, while the Accounts panel still does', async () => {
+test('CX2q the load check never builds cards, while the Accounts panel still does', async () => {
   const h = harness(); let builds = 0;
   h.ctx.model = { cards: () => { builds++; return [{ provider: 'codex', name: 'Synthetic card' }]; } };
   const header = mountHeader(h.el, h.ctx);
@@ -105,7 +105,6 @@ test('CX2q Token Meter paints never build cards, while the Accounts panel still 
     h.update(snap(h.state, reading(T - 60))); await flush();
     assert.equal(builds, 0, 'snapshot and automatic request paints');
     h.update(event(h.state, 1, reading(T + 1))); await flush();
-    click(h.el, '[data-act="token-meter"]'); await flush();
     for (const t of [...h.timeouts.values()]) t.fn();
     assert.equal(builds, 0, 'store, request, reply and deadline paints');
     panel = mountAccountsPanel(h.panelEl, h.ctx); await flush();
@@ -150,8 +149,8 @@ test('CX2q strips leave 44 px of content height, including short landscape scree
   };
   for (const [width, height] of [[1440, 900], [786, 669], [669, 951], [382, 562], [390, 844], [540, 720], [720, 540], [1180, 700]]) {
     const strip = headerRule(css, '.hdr-strip', width, height);
-    const button = headerRule(css, '.token-meter', width, height);
-    assert.equal(button['min-height'], '44px', 'the touch target must not shrink');
+    const button = headerRule(css, '.inbox-button', width, height);
+    assert.equal(button['min-height'], '44px', 'the Inbox touch target must not shrink (TM1: it now leads the strip)');
     for (const rem of [16, 20]) {
       const padding = strip.padding.split(/\s+/).map(v => px(v, rem));
       const verticalPadding = padding.length === 1 ? 2 * padding[0] : padding[0] + (padding[2] ?? padding[0]);
@@ -165,30 +164,40 @@ test('CX2q strips leave 44 px of content height, including short landscape scree
   }
 });
 
-test('CX2p Token Meter exists on full, focused and data-free headers', () => {
+test('TM1 no header has a Token Meter: it lives in Accounts & usage only (owner, 2026-12-11)', () => {
   for (const html of [headerHTML(base(), NOW), stripHTML(base(), NOW), stripHTML(base(), NOW, { feed: false })]) {
-    assert.match(html, /<button[^>]*title="Token Meter"[^>]*>Token Meter<\/button>/);
+    assert.doesNotMatch(html, /Token Meter|token-meter|Reading…/);
   }
 });
 
-test('CX2p header tap shares request/busy state with panel until a newer reading, preserving nodes on rerender', async () => {
+test('TM1 Accounts & usage has the Token Meter button where Refresh was', async () => {
+  const h = harness(), panel = mountAccountsPanel(h.panelEl, h.ctx);
+  try {
+    await flush();
+    const button = h.panelEl.querySelector('.acc-head [data-act="refresh"]');
+    assert.equal(button.textContent, 'Token Meter');
+    assert.equal(button.getAttribute('title'), 'Token Meter');
+    assert.doesNotMatch(h.panelEl.textContent, /Refresh|Requested/);
+  } finally { panel.destroy(); }
+});
+
+test('TM1 the panel Token Meter reads until a newer reading, once, and the load check shares it', async () => {
   const h = harness(), header = mountHeader(h.el, h.ctx), panel = mountAccountsPanel(h.panelEl, h.ctx);
   try {
     await flush();
-    click(h.el, '[data-act="token-meter"]'); await flush();
+    click(h.panelEl, '[data-act="refresh"]'); await flush();
     assert.equal(h.requests.filter(p => p === '/accounts.json?refresh=1').length, 1);
-    const button = h.el.querySelector('[data-act="token-meter"]');
+    const button = h.panelEl.querySelector('[data-act="refresh"]');
     assert.equal(button.textContent, 'Reading…'); assert.ok(button.hasAttribute('disabled'));
     assert.equal(button.getAttribute('aria-busy'), 'true');
-    assert.match(h.panelEl.textContent, /Requested/); assert.doesNotMatch(h.panelEl.textContent, /Refreshed/);
-    header.render(h.state); click(h.panelEl, '[data-act="refresh"]'); await flush();
-    assert.equal(h.requests.filter(p => p.includes('refresh=1')).length, 1);
-    assert.equal(h.el.querySelector('[data-act="token-meter"]'), button);
-    h.update(snap(h.state, reading(T - 1))); // old cached reading does not finish the request
-    assert.equal(button.textContent, 'Reading…');
-    h.update(event(h.state, 1, reading(T + 1)));
-    assert.equal(button.textContent, 'Token Meter'); assert.equal(button.hasAttribute('disabled'), false);
     assert.doesNotMatch(h.panelEl.textContent, /Requested|Refreshed/);
+    header.render(h.state); h.update(snap(h.state, reading(T - 60))); await flush();
+    assert.equal(h.requests.filter(p => p.includes('refresh=1')).length, 1, 'the load check waits for the reading in progress');
+    h.update(snap(h.state, reading(T - 1))); // old cached reading does not finish the request
+    assert.equal(h.panelEl.querySelector('[data-act="refresh"]').textContent, 'Reading…');
+    h.update(event(h.state, 1, reading(T + 1)));
+    const done = h.panelEl.querySelector('[data-act="refresh"]');
+    assert.equal(done.textContent, 'Token Meter'); assert.equal(done.hasAttribute('disabled'), false);
   } finally { header.destroy(); panel.destroy(); }
   assert.equal(h.timeouts.size, 0); assert.equal(h.subs.size, 0);
 });
@@ -203,27 +212,33 @@ test('CX2p initial snapshot triggers once, no timer refresh, panel request ends 
     assert.equal(h.requests.filter(p => p.includes('refresh=1')).length, 1);
     assert.deepEqual([...h.timeouts.values()].map(t => t.ms), [20000]);
     for (const t of [...h.timeouts.values()]) t.fn();
-    assert.equal(h.el.querySelector('[data-act="token-meter"]').textContent, 'Token Meter');
+    assert.equal(h.panelEl.querySelector('[data-act="refresh"]').textContent, 'Token Meter');
     for (const t of h.intervals.values()) t.fn(); await flush();
     assert.equal(h.requests.filter(p => p.includes('refresh=1')).length, 1);
     click(h.panelEl, '[data-act="refresh"]'); await flush();
-    assert.match(h.panelEl.textContent, /Requested/);
+    assert.match(h.panelEl.textContent, /Reading…/);
     for (const t of [...h.timeouts.values()]) t.fn();
-    assert.doesNotMatch(h.panelEl.textContent, /Requested|Refreshed/);
+    assert.doesNotMatch(h.panelEl.textContent, /Reading…|Requested|Refreshed/);
   } finally { header.destroy(); panel.destroy(); }
 });
 
-test('CX2p header-only mount does not poll; failed requests wait for the deadline and destruction clears it', async () => {
-  const h = harness(); h.ctx.feed = false;
+test('TM1 a header alone never polls, a feed-less one never checks, and destruction clears the check', async () => {
+  const quiet = harness(); quiet.ctx.feed = false;
+  const off = mountHeader(quiet.el, quiet.ctx);
+  try {
+    await flush(); quiet.update(snap(quiet.state, reading(T - 60))); await flush();
+    assert.deepEqual(quiet.requests, []); assert.equal(quiet.intervals.size, 0);
+  } finally { off.destroy(); }
+  const h = harness();
   h.ctx.fetchJSON = async path => { h.requests.push(path); throw new Error('synthetic failure'); };
   const header = mountHeader(h.el, h.ctx);
   try {
-    await flush(); assert.deepEqual(h.requests, []); assert.equal(h.intervals.size, 0);
-    click(h.el, '[data-act="token-meter"]'); await flush();
-    assert.equal(h.el.querySelector('[data-act="token-meter"]').textContent, 'Reading…');
+    await flush(); assert.equal(h.intervals.size, 0);
+    h.update(snap(h.state, reading(T - 60))); await flush();
+    assert.deepEqual(h.requests, ['/accounts.json?refresh=1']);
     assert.equal(h.timeouts.size, 1);
   } finally { header.destroy(); }
-  assert.equal(h.timeouts.size, 0);
+  assert.equal(h.timeouts.size, 0); assert.equal(h.subs.size, 0);
 });
 
 test('CX2p live readings from each provider complete a panel request; unrelated and old events do not', async () => {
@@ -233,21 +248,21 @@ test('CX2p live readings from each provider complete a panel request; unrelated 
     try {
       await flush(); click(h.panelEl, '[data-act="refresh"]'); await flush();
       h.update(event(h.state, 1, reading(T - 1, { provider })));
-      assert.match(h.panelEl.textContent, /Requested/);
+      assert.match(h.panelEl.textContent, /Reading…/);
       h.update(reduce(h.state, { type: 'event', id: 2, now: NOW,
         env: { kind: 'heartbeat', host_id: 'wire-a', ts: T + 1, data: {} } }));
-      assert.match(h.panelEl.textContent, /Requested/);
+      assert.match(h.panelEl.textContent, /Reading…/);
       h.update(event(h.state, 3, reading(T + 1, { provider, meters: [], read_at: null, error: 'timeout' })));
-      assert.doesNotMatch(h.panelEl.textContent, /Requested|Refreshed/);
+      assert.doesNotMatch(h.panelEl.textContent, /Reading…|Requested|Refreshed/);
     } finally { panel.destroy(); }
   }
 });
 
-test('CX2p header reserves stable button width and makes space on narrow focused headers', async () => {
+test('TM1 the header styles no Token Meter, and narrow focused headers still make space', async () => {
   const { readFileSync } = await import('node:fs');
   const css = readFileSync(new URL('../../skill/assets/ops/chrome.css', import.meta.url), 'utf8');
-  assert.match(css, /\.token-meter\{[^}]*width:7rem/);
-  assert.match(css, /\.token-meter-slot\{[^}]*flex:none/);
+  assert.doesNotMatch(css, /token-meter/);
+  assert.match(css, /\.hdr \.inbox-slot\{grid-column:1;/);
   assert.match(css, /@media \(max-width:519\.98px\)\{[^}]*\.hdr-strip \.strip-n,[^}]*\.hdr-strip \.clock[^}]*display:none/);
 });
 
