@@ -659,11 +659,17 @@ function eventJoinKey(hostId, kind, d) {
 }
 
 function handoffData(d, provenance = 'observed') {
-  if (provenance === 'inferred') return isObj(d) && Object.keys(d).length === 3
+  if (provenance === 'inferred') {
+    // BC3: chain and repo arrive together or not at all.
+    const tagged = isObj(d) && Object.keys(d).length === 5 && Object.hasOwn(d, 'chain') && Object.hasOwn(d, 'repo');
+    return isObj(d) && (Object.keys(d).length === 3 || tagged)
     && d.inferred === true && typeof d.to_host === 'string'
     && /^[a-z0-9-]{1,32}$/.exec(d.to_host)?.[0] === d.to_host
     && typeof d.label === 'string' && /^[A-Za-z0-9 ._:-]{1,64}$/.exec(d.label)?.[0] === d.label
-    ? { to_host: d.to_host, label: d.label, inferred: true } : null;
+    && (!tagged || (typeof d.chain === 'string' && /^[0-9a-f]{12}$/.exec(d.chain)?.[0] === d.chain
+      && typeof d.repo === 'string' && /^[A-Za-z0-9._ -]{1,64}$/.exec(d.repo)?.[0] === d.repo))
+    ? { to_host: d.to_host, label: d.label, inferred: true, ...(tagged ? { chain: d.chain, repo: d.repo } : {}) } : null;
+  }
   return isObj(d) && ['from_pid', 'from_tool', 'to', 'label'].every(k => Object.hasOwn(d, k))
     && Object.keys(d).every(k => ['from_pid', 'from_tool', 'to', 'label', 'from', 'declared'].includes(k))
     && (!Object.hasOwn(d, 'from') || (typeof d.from === 'string' && /^[a-z0-9-]{1,32}$/.test(d.from)))

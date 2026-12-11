@@ -50,10 +50,9 @@ State moves to a new `meta` key, `inferred_chains_2`, keyed by project and branc
 - **Project key:** `project`; when it is `null`, the host id and the id of the repo's first worktree, so it matches only itself.
 - **Lane:** as BC2 (last segment of the branch; default branches, now also `trunk`, ignored).
 - **Holder:** a worktree on the lane's branch, not missing.
-- **Home:** until the lane's first link, chosen again at each pass: a `linked` holder, then `main`, then `clone`, then the machine where the lane was seen first. From the first link on it is fixed.
+- **Home:** until the lane's first link, chosen again at each pass: a `linked` holder, then `main`, then `clone`, then the machine where the lane was seen first, then the one that reported longest ago. From the first link on it is fixed.
 - **Trunk codes:** every `main_codes` of the project, from every machine.
-- **Tip:** the code of the home's holder. If that code is `null`, nothing is inferred for the lane in this pass. If the home holds none any more, the newest other holder's; if nobody does, the last one known. A lane with no holder is still checked for its merge.
-- **Ahead:** the tip's holder says `ahead`, and the tip is not among the trunk codes. State keeps the last tip that was ahead.
+- **Ahead:** the home's holder says `ahead`, and its code (the lane's *tip*) is not among the trunk codes, which are known. State keeps the last tip that was ahead. If the holder's code is `null`, nothing is inferred for the lane in this pass. If the home holds none any more, the last tip stands, and the lane is still checked for its merge. A builder's copy never sets the tip: its work stays uncommitted, so it reports the old base.
 
 Steps, at most once per chain:
 1. **build:** a holder is active, and the lane is ahead or the home's holder says `new`. Link: home to that machine; if several, one other than the home, then the one that reported last. If the chain's build was on the home and another machine's holder becomes active before any review or merge, a second build link, home to that machine, is emitted; nothing else repeats a build.
@@ -61,7 +60,7 @@ Steps, at most once per chain:
 3. **merge:** after a build, the last ahead tip is among the trunk codes. No review is needed. Link: from the reviewer, or the builder when there was no review, to the home if its `main_codes` has it, else to the machine with the oldest report that has it.
 4. A merged lane starts a new chain only when it is ahead again with a different tip and rule 1 holds.
 
-Bounds: at most 200 lanes, least recently seen dropped first; a lane not in any report for 24 hours is dropped. A merged lane still being reported is kept, so that it cannot start again by itself (replaces R9's 24-hour drop; fixes 244-N1). Reports older than 24 hours are ignored. Inference runs only when its inputs change.
+Bounds: at most 200 lanes, least recently seen dropped first; a lane not in any report for 24 hours is dropped. A merged lane still being reported is kept, so that it cannot start again by itself (replaces R9's 24-hour drop; fixes 244-N1). Reports older than 24 hours are ignored. Inference runs only when a machine's inventory changes. A fault in it is logged by its type, undone, and never stops a machine's reports.
 
 The event is BC2's R1 shape, with two more fields in `data`: `chain` (12 hex: the start of the SHA-1 of the project key, a newline and the branch) and `repo` (the home repo's folder name, already filtered by the collector).
 

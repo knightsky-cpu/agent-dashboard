@@ -37,8 +37,13 @@ function boardChains(state, rows, nowMs) {
     const inferred = e.provenance === 'inferred' && d?.inferred === true;
     const fromMachine = d?.declared === true ? d.from : state.hostMap?.[e.host_id], machine = d?.to ?? state.hostMap?.[d?.to_host];
     if (!parsed || !machines.has(fromMachine) || !machines.has(machine)) continue;
-    const previous = chains.get(parsed.lane);
-    const chain = (previous?.complete && parsed.stage === 'build' ? null : previous) || { lane: parsed.lane, links: [], complete: false, mergeAt: null };
+    // BC3: a chain key (inferred, from git) wins; an event without one joins the one open chain
+    // of its lane name, else keeps its own chain by lane name.
+    const open = d?.chain ? [] : [...chains.values()].filter(c => c.lane === parsed.lane && !c.complete);
+    const key = d?.chain ? 'chain:' + d.chain : open.length === 1 ? open[0].key : 'lane:' + parsed.lane;
+    const previous = chains.get(key);
+    const chain = (previous?.complete && parsed.stage === 'build' ? null : previous)
+      || { key, lane: parsed.lane, repo: d?.chain ? d.repo : undefined, links: [], complete: false, mergeAt: null };
     const duplicate = chain.links.find(l => l.stage === parsed.stage && l.fromMachine === fromMachine
       && l.machine === machine && (l.inferred || inferred));
     if (duplicate) { duplicate.inferred ||= inferred; continue; }
@@ -46,7 +51,14 @@ function boardChains(state, rows, nowMs) {
       stage: parsed.stage, declared: d.declared === true, inferred, ts: e.ts_ingest,
       fromName: machines.get(fromMachine).name, machineName: machines.get(machine).name });
     if (parsed.stage === 'merge') { chain.complete = true; chain.mergeAt = e.ts_ingest * 1000; }
-    chains.set(parsed.lane, chain);
+    chains.set(key, chain);
+  }
+  for (const c of chains.values()) {
+    // A build that stays on one machine is hidden once the chain built on another machine.
+    if (c.links.some(l => l.stage === 'build' && l.fromMachine !== l.machine))
+      c.links = c.links.filter(l => !(l.stage === 'build' && l.fromMachine === l.machine));
+    // A build always leaves the plan; later links follow the link before them in time.
+    c.links.forEach((l, i) => { l.fromStage = i && !(l.stage === 'build' && c.links[i - 1].stage === 'build') ? c.links[i - 1].stage : 'plan'; });
   }
   return [...chains.values()].filter(c => !c.complete || nowMs < c.mergeAt + 120000);
 }
@@ -173,6 +185,7 @@ const agentLabel = p => p.name + ' on ' + p.machineName + ', ' + stageName(p.sta
   + (p.stale ? ', stale' : '') + (p.inferred ? ', inferred, not in records' : '');
 export function accessibleHTML(model) {
   const button = (key, label) => '<li><button type="button" data-board-key="' + esc(key) + '" aria-haspopup="dialog">' + esc(label) + '</button></li>';
+  const shared = new Set(array(model.chains).map(c => c.lane).filter((lane, i, all) => all.indexOf(lane) !== all.lastIndexOf(lane)));
   return model.rows.map(r => {
     const { active, idleOff } = splitAgents(r.all);
     return button('machine:' + r.id, r.name + ', ' + active.length + ' active, ' + idleOff.length + ' idle/off')
@@ -189,7 +202,7 @@ export function accessibleHTML(model) {
         route += ' → ' + l.machineName + ' ' + l.stage; previous = l;
       }
       return '<li tabindex="0" data-board-chain="' + esc(c.lane) + '">'
-        + esc('Chain ' + c.lane + ': ' + route + (c.complete ? ' (complete)' : ' (incomplete)')) + '</li>';
+        + esc('Chain ' + c.lane + (c.repo && shared.has(c.lane) ? ' (' + c.repo + ')' : '') + ': ' + route + (c.complete ? ' (complete)' : ' (incomplete)')) + '</li>';
     }).join('');
 }
 
@@ -214,14 +227,34 @@ export function layoutBoard(model, width, height) {
     items.push({ kind: 'machine', key: 'machine:' + row.id, x: pad, y: r.y + 3, w: Math.max(0, left - pad - 4), h: rowH - 6 });
     return r;
   });
-  const chainLinks = array(model.chains).flatMap(c => c.links.map(l => ({ ...l, lane: c.lane }))).flatMap(l => {
+  const singles = array(model.chains).flatMap(c => c.links.map(l => ({ ...l, lane: c.lane }))).flatMap(l => {
     const fromRow = rows.find(r => r.row.id === l.fromMachine), toRow = rows.find(r => r.row.id === l.machine);
     if (!fromRow || !toRow) return [];
     return [{ ...l, from: fromRow.nodes[STAGES.indexOf(l.fromStage)], to: toRow.nodes[STAGES.indexOf(l.stage)],
       color: fromRow.row.color, stale: fromRow.row.stale || toRow.row.stale }];
   });
+  // BC3: links with the same two end points are drawn once.
+  const chainLinks = [];
+  for (const l of singles) {
+    const same = chainLinks.find(d => d.from === l.from && d.to === l.to);
+    if (!same) { chainLinks.push({ ...l, ids: [l.id], lanes: [l.lane] }); continue; }
+    same.ids.push(l.id); if (!same.lanes.includes(l.lane)) same.lanes.push(l.lane);
+    same.declared ||= l.declared; same.inferred ||= l.inferred; same.stale &&= l.stale;
+  }
+  const placed = [];
+  for (const l of chainLinks) {
+    l.text = l.stage + ' ' + l.lanes.slice(0, 2).join(', ') + (l.lanes.length > 2 ? ' +' + (l.lanes.length - 2) : '');
+    l.labelAt = null;
+    const half = l.text.length * 6.2 / 2;
+    search: for (const t of [.5, .35, .65, .25, .75]) for (const dy of [-10, 10]) {
+      const p = curveAt(l.from, l.to, t), box = { x0: p.x - half, x1: p.x + half, y0: p.y + dy - 6, y1: p.y + dy + 6 };
+      if (box.x0 < left || box.x1 > w - 8 || box.y0 < top - 12 || box.y1 > bottom) continue;
+      if (placed.some(o => box.x0 < o.x1 && o.x0 < box.x1 && box.y0 < o.y1 && o.y0 < box.y1)) continue;
+      placed.push(box); l.labelAt = { x: p.x, y: p.y + dy }; break search;
+    }
+  }
   const handoffs = array(model.handoffs).flatMap(t => {
-    const link = chainLinks.find(l => l.id === t.id);
+    const link = chainLinks.find(l => l.ids.includes(t.id));
     if (link) return [{ ...t, from: link.from, to: link.to, color: link.color }];
     const fromRow = rows.find(r => r.row.id === t.fromMachine), toRow = rows.find(r => r.row.id === t.machine);
     const from = fromRow?.points.at(-1);
@@ -343,8 +376,7 @@ export function drawBoard(g, model, G, now, reduced, history = [], selected = nu
     g.fillStyle = l.color; g.beginPath(); g.moveTo(l.to.x, l.to.y);
     g.lineTo(l.to.x - 7 * Math.cos(angle - .45), l.to.y - 7 * Math.sin(angle - .45));
     g.lineTo(l.to.x - 7 * Math.cos(angle + .45), l.to.y - 7 * Math.sin(angle + .45)); g.closePath(); g.fill();
-    const middle = curveAt(l.from, l.to, .5);
-    label(g, l.stage + ' ' + l.lane, middle.x, middle.y - 10, Math.max(60, Math.abs(l.to.x - l.from.x)), l.color, 'center', 10);
+    if (l.labelAt) label(g, l.text, l.labelAt.x, l.labelAt.y, l.text.length * 6.2, l.color, 'center', 10);
   }
   const effects = flowEffects(model, G, now, reduced);
   for (const t of effects.handoffs) {
