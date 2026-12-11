@@ -88,3 +88,19 @@ func TestDecodeIsStrict(t *testing.T) {
 		}
 	}
 }
+
+// TH1-1: a stray closing bracket after the object is trailing data.
+func TestTH1ADecodeRefusesTrailingData(t *testing.T) {
+	for _, bad := range []string{`{"type":"list"}}`, `{"type":"list"}]`, `{"type":"list"} ]`, `{"type":"list"}x`} {
+		if _, err := Decode([]byte(bad)); err == nil {
+			t.Fatalf("accepted %.40q", bad)
+		}
+	}
+}
+
+// Coverage: whitespace after the object is still one frame.
+func TestTH1ADecodeAllowsTrailingWhitespace(t *testing.T) {
+	if f, err := Decode([]byte("{\"type\":\"list\"}\n  \t")); err != nil || f.Type != "list" {
+		t.Fatal(f, err)
+	}
+}

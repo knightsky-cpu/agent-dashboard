@@ -225,6 +225,11 @@ func (a *API) dispatch(w http.ResponseWriter, r *http.Request) {
 			refuse(w, 400, "bad_request")
 			return
 		}
+		// Anything after the one object (even a stray closing bracket) is refused.
+		if _, err := d.Token(); err != io.EOF {
+			refuse(w, 400, "bad_request")
+			return
+		}
 	}
 	path := r.URL.Path
 	public := path == "/" || strings.HasPrefix(path, "/assets/")

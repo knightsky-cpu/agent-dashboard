@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"regexp"
 	"strings"
 )
@@ -148,7 +149,13 @@ func Decode(b []byte) (Frame, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&f); err != nil || d.More() || !frameTypes[f.Type] {
+	if err := d.Decode(&f); err != nil || !frameTypes[f.Type] {
+		return Frame{}, errors.New("agentproto: frame")
+	}
+	// More reports only on the current array or object, so it misses a stray
+	// closing bracket. Anything but the end of input after the object is
+	// trailing data.
+	if _, err := d.Token(); err != io.EOF {
 		return Frame{}, errors.New("agentproto: frame")
 	}
 	return f, nil

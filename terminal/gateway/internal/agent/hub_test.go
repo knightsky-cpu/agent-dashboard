@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -164,7 +165,10 @@ func (h *fakeHub) checkHeaders(w http.ResponseWriter, r *http.Request) bool {
 func decodeStrict(r *http.Request, v any) error {
 	d := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4096))
 	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil || d.More() {
+	if err := d.Decode(v); err != nil {
+		return errors.New("bad body")
+	}
+	if _, err := d.Token(); err != io.EOF {
 		return errors.New("bad body")
 	}
 	return nil
