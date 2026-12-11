@@ -337,6 +337,73 @@ def _wt_read(path, private=False, limit=4096):
         os.close(directory)
 
 
+# BC4 (owner, 2026-12-11): git's own records of each move of a trunk. Read
+# here, by this program, with no link followed; nothing of a line is kept or sent
+# but its two ids, its time and, for deciding, the start of its message.
+REFLOG_BYTES = 256 * 1024
+REFLOG_LINE = 4096
+REFLOG_LINES = 150
+REFLOG_AGE = 90 * 86400
+REFLOG_AHEAD = 60
+_REFLOG_HEAD = re.compile(r"([0-9a-f]{40}) ([0-9a-f]{40}) .*? ([0-9]{1,12}) [+-][0-9]{4}")
+
+
+def _reflog_lines(common, ref, now):
+    """[(old, new, at, message)], newest first; [] when there is no record.
+
+    Only the newest REFLOG_LINES good lines of the last REFLOG_BYTES. A file
+    that is not a regular one of this user's, or is reached through a link,
+    is an error.
+    """
+    path = os.path.join(common, "logs", ref)
+    try:
+        directory = _wt_dir(os.path.dirname(path))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ValueError("unsafe records folder") from exc
+    try:
+        try:
+            descriptor = os.open(os.path.basename(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                 dir_fd=directory)
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            raise ValueError("unsafe records file") from exc
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise ValueError("invalid records file")
+            start = max(0, info.st_size - REFLOG_BYTES)
+            content = os.pread(descriptor, REFLOG_BYTES, start)
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(directory)
+    raw = content.split(b"\n")
+    if start:
+        raw = raw[1:]
+    found = []
+    for item in reversed(raw):
+        if len(found) == REFLOG_LINES:
+            break
+        if not item or len(item) > REFLOG_LINE:
+            continue
+        try:
+            text = item.decode("utf-8")
+        except UnicodeError:
+            continue
+        head, tab, message = text.partition("\t")
+        match = _REFLOG_HEAD.fullmatch(head)
+        if not tab or match is None:
+            continue
+        at = int(match.group(3))
+        if not now - REFLOG_AGE <= at <= now + REFLOG_AHEAD:
+            continue
+        found.append((match.group(1), match.group(2), at, message))
+    return found
+
+
 def _wt_name(value):
     return (isinstance(value, str) and value not in (".", "..") and ".." not in value
             and re.fullmatch(r"[A-Za-z0-9._ -]{1,64}", value) is not None)
