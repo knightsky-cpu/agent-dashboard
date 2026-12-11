@@ -157,6 +157,38 @@ class WaitTests(BC4Case):
         self.assertEqual(len(self.links(NOW + 700)), 2)
 
 
+class ReviewTests(BC4Case):
+    def test_every_machine_s_records_count_however_many_report(self):
+        for n in range(8):
+            self.bc4("h%d" % n, self.main(), entered=[(BASE, NOW - 90, False, False)], now=NOW - 500 + n)
+        self.bc4("alpha", self.main(), entered=[(BASE, NOW - 100, True, True)], now=NOW - 400)
+        self.bc4("bravo", self.lane(), entered=[(BASE, NOW - 85, False, False)])
+        self.assertEqual(self.links(), [("alpha", "bravo", "build-lane-1")])
+
+    def test_a_wait_whose_merge_went_away_is_dropped(self):
+        self.bc4("alpha", self.main(), entered=[(BASE, NOW - 100, True, True)])
+        self.bc4("bravo", self.lane(), entered=[(BASE, NOW - 85, False, False)])
+        self.bc4("bravo", self.lane(work="in", active=False), trunk=(WORK, BASE),
+                 entered=[(WORK, NOW + 15, False, False), (BASE, NOW - 85, False, False)], now=NOW + 20)
+        self.assertTrue(any("wait" in state for state in self.states().values()))
+        self.bc4("bravo", self.lane(active=False), entered=[(BASE, NOW - 85, False, False)], now=NOW + 30)
+        self.assertFalse(any("wait" in state for state in self.states().values()))
+        self.assertEqual(self.hub._next_wait, float("inf"))
+
+    def test_a_machine_that_reported_since_without_the_job_is_not_waited_for(self):
+        self.bc4("alpha", self.main(), entered=[(BASE, NOW - 100, True, True)])
+        self.bc4("charlie", self.main(), entered=[(BASE, NOW - 90, False, False)])
+        self.bc4("bravo", self.lane(), entered=[(BASE, NOW - 85, False, False)])
+        self.bc4("bravo", self.lane(work="in", active=False), trunk=(WORK, BASE),
+                 entered=[(WORK, NOW + 15, False, False), (BASE, NOW - 85, False, False)], now=NOW + 20)
+        self.bc4("alpha", self.main(WORK), trunk=(WORK, BASE),
+                 entered=[(WORK, NOW + 25, False, False), (BASE, NOW - 100, True, True)], now=NOW + 30)
+        self.assertEqual(len(self.links(NOW + 30)), 1)
+        self.bc4("charlie", self.main(), dict(self.main(), id="c" * 12, name="spare"),
+                 entered=[(BASE, NOW - 90, False, False)], now=NOW + 40)
+        self.assertEqual(self.links(NOW + 40)[1:], [("bravo", "bravo", "merge-lane-1")])
+
+
 class OlderCollectorTests(ChainCase):
     def setUp(self):
         base.StoreTests.setUp(self)

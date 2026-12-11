@@ -733,10 +733,13 @@ class Store:
                 continue
             for key, lane, repo, tree in self._lanes(row["host_id"], json.loads(row["latest_worktrees"])):
                 project = key.split("\n")[0]
-                if repo.get("entered") is not None and repo["main_codes"] is not None and id(repo) not in read:
-                    # Only a machine with a trunk and readable records is worth waiting for.
-                    read.add(id(repo))
-                    trunk, entered = bc4.setdefault(project, {}).setdefault(row["host_id"], (set(), set()))
+                if (repo.get("entered") is not None and repo["main_codes"] is not None
+                        and (row["host_id"], id(repo)) not in read):
+                    # Only a machine with a trunk and readable records is worth waiting for. The
+                    # repo is named with its machine: another machine's may reuse its address.
+                    read.add((row["host_id"], id(repo)))
+                    trunk, entered, _ = bc4.setdefault(project, {}).setdefault(
+                        row["host_id"], (set(), set(), row["latest_worktrees_ts"]))
                     trunk.update(repo["main_codes"])
                     for code, at, made, sent in repo["entered"]:
                         entered.add(code)
@@ -850,6 +853,7 @@ class Store:
         open_lanes = {key for key, state in states.items() if state.get("built") and not state.get("merged")}
         building = {key: found for key, found in codes.items() if key in open_lanes}
         unsure = {key: found for key, found in unsure.items() if key in open_lanes}
+        waiting = set()
         for key, found in building.items():
             state, project = states[key], key.split("\n")[0]
             shared = set().union(*(theirs for other, theirs in list(building.items()) + list(unsure.items())
@@ -867,15 +871,21 @@ class Store:
                 # BC4: the merge ends where the trunk first took the job in. Until a
                 # machine's records say so, wait a while for one that has not reported it.
                 origin = self._origin(records.get(project, {}).get(state["ahead"], []))
+                since = state.setdefault("wait_from", now) if origin is None else now
                 if origin is None and any(
-                        state["ahead"] not in trunk or state["ahead"] not in entered
-                        for trunk, entered in bc4.get(project, {}).values()):
+                        reported < since for trunk, entered, reported in bc4.get(project, {}).values()
+                        if state["ahead"] not in trunk or state["ahead"] not in entered):
+                    waiting.add(key)
                     if now < state.setdefault("wait", now + BC4_WAIT):
                         continue
                 draw(key, state.get("reviewer") or state["built"], origin or (
                     state["home"] if state["home"] in having else having[0]), "merge")
                 state["merged"] = state["ahead"]
+        for key, state in states.items():
+            # A wait ends with its merge, or when the merge it waited for is no longer there.
+            if key not in waiting:
                 state.pop("wait", None)
+                state.pop("wait_from", None)
         self._next_wait = min([state["wait"] for state in states.values() if "wait" in state] or [math.inf])
         self._save_chains(states, before)
 
