@@ -346,5 +346,64 @@ class ReviewFixTests(BC4Case):
         self.assertEqual(self.facts.lines, {})
 
 
+class SecondReviewTests(BC4Case):
+    def test_one_unsafe_record_file_keeps_the_bases(self):
+        lead, builder, job = self.lead_and_builder()
+        builder.git("checkout", "-q", "-b", "next", "origin/main")
+        head = builder.commit("next.txt")
+        log = builder.path / ".git" / "logs" / "refs" / "remotes" / "origin" / "main"
+        log.rename(self.temp / "moved")
+        log.symlink_to(self.temp / "moved")
+        entered, bases = self.extra(builder, [head])
+        self.assertIsNone(entered)
+        self.assertEqual(bases[head], self.code_of(lead, job))
+
+    def test_a_moved_trunk_tip_asks_only_for_itself(self):
+        lead, builder, job = self.lead_and_builder()
+        builder.git("checkout", "-q", "-b", "next", "origin/main")
+        heads = [builder.commit("n%d.txt" % n) for n in range(3)]
+        self.extra(builder, heads)
+        calls = CostTests.counted(self)
+        lead.commit("more.txt")
+        lead.git("push", "-q", "origin", "main")
+        builder.git("fetch", "-q", "origin")
+        self.extra(builder, heads)
+        self.assertEqual(calls.count("merge-base"), 3)
+
+    def test_a_line_git_cannot_answer_still_counts_toward_the_bound(self):
+        repo = Repo(self.temp / "lab")
+        repo.commit("a.txt")
+        log = repo.path / ".git" / "logs" / "refs" / "heads" / "main"
+        with open(log, "a") as handle:
+            handle.write("%s %s L <l@x> %d +0000\tcommit: gone\n" % ("1" * 40, "2" * 40, Repo.tick + 30))
+        self.extra(repo)
+        self.assertEqual(self.facts.line_ids, (1 + 1) + (1 + 0))
+
+    def test_bases_come_before_the_long_record_walk(self):
+        repo, start, head = BaseTests.cut(self)
+        with unittest.mock.patch.object(self.probe, "GIT_EXTRA_COMMANDS", 1):
+            bases = self.extra(repo, [head])[1]
+        self.assertEqual(bases[head], self.code_of(repo, start))
+
+    def test_no_longer_wait_while_each_round_makes_progress(self):
+        repo = Repo(self.temp / "lab")
+        for n in range(10):
+            repo.commit("a%d.txt" % n)
+        waits = []
+        with unittest.mock.patch.object(self.probe, "GIT_EXTRA_COMMANDS", 2):
+            for _ in range(3):
+                self.extra(repo)
+                retry = self.facts.repos[repo.common]["extra_retry"]
+                waits.append(retry - self.now)
+                self.now = retry
+        self.assertEqual(waits, [60, 60, 60])
+        with unittest.mock.patch.object(self.probe, "GIT_EXTRA_COMMANDS", 0):
+            self.extra(repo)
+            self.now = self.facts.repos[repo.common]["extra_retry"]
+        with unittest.mock.patch.object(self.probe, "GIT_EXTRA_COMMANDS", 2):
+            self.extra(repo)
+        self.assertEqual(self.facts.repos[repo.common]["extra_retry"] - self.now, 60, "progress resets the wait")
+
+
 if __name__ == "__main__":
     unittest.main()

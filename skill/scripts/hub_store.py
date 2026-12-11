@@ -881,12 +881,16 @@ class Store:
                 draw(key, state.get("reviewer") or state["built"], origin or (
                     state["home"] if state["home"] in having else having[0]), "merge")
                 state["merged"] = state["ahead"]
-        for key, state in states.items():
-            # A wait ends with its merge, or when the merge it waited for is no longer there.
-            if key not in waiting:
+                waiting.discard(key)
                 state.pop("wait", None)
                 state.pop("wait_from", None)
-        self._next_wait = min([state["wait"] for state in states.values() if "wait" in state] or [math.inf])
+        for key, state in states.items():
+            # A wait ends with its merge, or when the merge it waited for is gone; a job
+            # unsure for a moment keeps its wait, so the ten minutes never start again.
+            if key not in waiting and (key in building or state.get("merged") or not state.get("built")):
+                state.pop("wait", None)
+                state.pop("wait_from", None)
+        self._next_wait = min([states[key]["wait"] for key in waiting] or [math.inf])
         self._save_chains(states, before)
 
     def _deploy_latest(self, event, now):

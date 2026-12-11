@@ -661,7 +661,7 @@ class GitFacts:
         with self.lock:
             self.repos = {common: known for common, known in self.repos.items() if common in commons}
             self.lines = {key: value for key, value in self.lines.items() if key[0] in commons}
-            self.line_ids = sum(len(value) for value in self.lines.values())
+            self.line_ids = sum(1 + len(value) for value in self.lines.values())
             self.bases = {key: value for key, value in self.bases.items() if key[0] in commons}
             self.pending = [item for item in self.pending if item[0] in self.repos]
 
@@ -740,9 +740,9 @@ class GitFacts:
         wanted = {commit: found["codes"][commit] for commit in newest
                   if commit in found["codes"] and found["codes"][commit] in main}
         try:
-            entered, bases, complete = self._extra(common, [h for h in heads if h], trunk, wanted)
+            entered, bases, complete, moved = self._extra(common, [h for h in heads if h], trunk, wanted)
         except Exception:
-            entered, bases, complete = None, {}, False
+            entered, bases, complete, moved = None, {}, False, False
         with self.lock:
             if self.line_ids > GIT_EXTRA_IDS:
                 self.lines.clear()
@@ -755,29 +755,67 @@ class GitFacts:
             if complete:
                 known.update(entered=entered, bases=bases, extra_retry=None, extra_wait=GIT_RETRY)
             else:
-                # Like BC3: wait longer each time, up to an hour.
+                # A round that got further comes back in a minute; one that did not
+                # waits longer each time, up to an hour, like BC3.
                 known["bases"] = dict(known["bases"], **bases)
+                if moved:
+                    known["extra_wait"] = GIT_RETRY
                 known["extra_retry"] = self.clock() + known["extra_wait"]
-                known["extra_wait"] = min(GIT_RETRY_MOST, known["extra_wait"] * 2)
+                if not moved:
+                    known["extra_wait"] = min(GIT_RETRY_MOST, known["extra_wait"] * 2)
 
     def _extra(self, common, heads, trunk, wanted):
-        """(entered, {head: base}, complete) from the trunk's records."""
+        """(entered, {head: base}, complete, moved): moved when this round learned something new."""
         if os.path.lexists(os.path.join(common, "reftable")):
-            return None, {}, True
-        deadline, spent = self.clock() + GIT_EXTRA_SECONDS, [0]
+            return None, {}, True, False
+        deadline, spent, moved = self.clock() + GIT_EXTRA_SECONDS, [0], [False]
         def run(args):
             if spent[0] >= GIT_EXTRA_COMMANDS or self.clock() >= deadline:
                 raise GitStopped()
             spent[0] += 1
+            moved[0] = True
             return self._run(common, args)
-        records, sent, seen, bases = {}, set(), False, {}
+        records, sent, seen, bases, unsafe = {}, set(), False, {}, False
         try:
+            # Bases first: a few questions, and the ones a new job needs.
+            for head in sorted(set(heads)):
+                if head in wanted:
+                    bases[head] = wanted[head]
+                    continue
+                found = set()
+                for tip in trunk:
+                    # Git's own answer per head and tip, never what one question wanted of it.
+                    key = (common, head, tip)
+                    with self.lock:
+                        answer = self.bases.get(key)
+                    if answer is None:
+                        try:
+                            answer = run(["merge-base", head, tip]).strip()
+                        except ValueError:
+                            answer = ""
+                        with self.lock:
+                            self.bases[key] = answer
+                    if answer:
+                        found.add(answer)
+                found = sorted(found.intersection(wanted))
+                if len(found) > 1:
+                    # Git says which is newest: none of the others comes after it.
+                    order = (common,) + tuple(found)
+                    with self.lock:
+                        newest = self.bases.get(order)
+                    if newest is None:
+                        newest = run(["rev-list", "-n", "1", "--topo-order"] + found + ["--"]).strip()
+                        with self.lock:
+                            self.bases[order] = newest
+                    found = [newest] if newest in found else []
+                bases[head] = wanted[found[0]] if found else None
             for ref in sorted(_wt_refs(common, WT_TRUNKS)):
                 remote = ref.startswith("refs/remotes/")
                 try:
                     lines = _reflog_lines(common, ref, self.wall())
                 except ValueError:
-                    return None, {}, True  # records that are not safe to read: none, and no retry
+                    unsafe = True  # records that are not safe to read: none, and no retry
+                    break
                 # Every line in the window, oldest records included: a reset away and back
                 # must not hide where the work was first made. Each is asked about once.
                 for old, new, at, message in lines:
@@ -793,7 +831,7 @@ class GitFacts:
                             taken = frozenset()  # an object git no longer has
                         with self.lock:
                             self.lines[(common, old, new)] = taken
-                            self.line_ids += len(taken)
+                            self.line_ids += 1 + len(taken)
                     made = _reflog_made(remote, message)
                     for commit in taken.intersection(wanted):
                         before = records.get(commit)
@@ -801,41 +839,10 @@ class GitFacts:
                             records[commit] = (at, made)
                         if _reflog_sent(remote, message):
                             sent.add(commit)
-            for head in sorted(set(heads)):
-                if head in wanted:
-                    bases[head] = wanted[head]
-                    continue
-                # Git's own answers are kept, not what this question wanted of them,
-                # so a partial answer never fixes a wrong base.
-                key = (common, head, tuple(trunk))
-                with self.lock:
-                    found = self.bases.get(key)
-                if found is None:
-                    found = set()
-                    for tip in trunk:
-                        try:
-                            found.add(run(["merge-base", head, tip]).strip())
-                        except ValueError:
-                            continue
-                    found = frozenset(found)
-                    with self.lock:
-                        self.bases[key] = found
-                found = sorted(found.intersection(wanted))
-                if len(found) > 1:
-                    # Git says which is newest: none of the others comes after it.
-                    order = (common,) + tuple(found)
-                    with self.lock:
-                        newest = self.bases.get(order)
-                    if newest is None:
-                        newest = run(["rev-list", "-n", "1", "--topo-order"] + found + ["--"]).strip()
-                        with self.lock:
-                            self.bases[order] = newest
-                    found = [newest] if newest in found else []
-                bases[head] = wanted[found[0]] if found else None
         except GitStopped:
-            return None, bases, False
-        if not seen:
-            return None, bases, True
+            return None, bases, False, moved[0]
+        if unsafe or not seen:
+            return None, bases, True, moved[0]
         chosen = {}
         for commit, (at, made) in records.items():
             code, before = wanted[commit], chosen.get(wanted[commit])
@@ -843,7 +850,7 @@ class GitFacts:
                 chosen[code] = [code, at, made, False]
         for commit in sent.intersection(records):
             chosen[wanted[commit]][3] = True
-        return [chosen[code] for code in sorted(chosen)], bases, True
+        return [chosen[code] for code in sorted(chosen)], bases, True, moved[0]
 
     def _taken(self, run, old, new):
         """The commits one record took into the trunk: its first-parent line and merged tips."""

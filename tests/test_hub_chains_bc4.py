@@ -189,6 +189,32 @@ class ReviewTests(BC4Case):
         self.assertEqual(self.links(NOW + 40)[1:], [("bravo", "bravo", "merge-lane-1")])
 
 
+class SecondReviewHubTests(BC4Case):
+    def waiting(self):
+        self.bc4("alpha", self.main(), entered=[(BASE, NOW - 100, True, True)])
+        self.bc4("bravo", self.lane(), entered=[(BASE, NOW - 85, False, False)])
+        self.bc4("bravo", self.lane(work="in", active=False), trunk=(WORK, BASE),
+                 entered=[(WORK, NOW + 15, False, False), (BASE, NOW - 85, False, False)], now=NOW + 20)
+
+    def test_a_merge_drawn_after_the_wait_leaves_no_wait(self):
+        self.waiting()
+        quiet = self.tree("main", BASE, "new", kind="main", name="other")
+        self.bc4("charlie", quiet, entered=[], project="q", now=NOW + 621)
+        self.assertEqual(len(self.links(NOW + 621)), 2)
+        self.assertFalse(any("wait" in state or "wait_from" in state for state in self.states().values()))
+        self.assertEqual(self.hub._next_wait, float("inf"))
+
+    def test_a_job_unsure_for_a_moment_keeps_its_wait(self):
+        self.waiting()
+        before = [state["wait"] for state in self.states().values() if "wait" in state]
+        self.bc4("bravo", self.lane(code=None, work=None, active=False), trunk=(WORK, BASE),
+                 entered=[(WORK, NOW + 15, False, False), (BASE, NOW - 85, False, False)], now=NOW + 30)
+        self.assertEqual(self.hub._next_wait, float("inf"), "an unsure job does not re-run every report")
+        self.bc4("bravo", self.lane(work="in", active=False), trunk=(WORK, BASE),
+                 entered=[(WORK, NOW + 15, False, False), (BASE, NOW - 85, False, False)], now=NOW + 40)
+        self.assertEqual([state["wait"] for state in self.states().values() if "wait" in state], before)
+
+
 class OlderCollectorTests(ChainCase):
     def setUp(self):
         base.StoreTests.setUp(self)
