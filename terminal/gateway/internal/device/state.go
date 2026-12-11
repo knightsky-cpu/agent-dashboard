@@ -93,9 +93,12 @@ func absent(raw json.RawMessage) bool { return raw == nil || isNull(raw) }
 // Fields the writer always writes, per object. Fields its omitempty tags may
 // leave out (a credential id, a proof's optional parts) are not listed.
 var (
-	deviceFieldsV1   = []string{"id", "label", "issuerId", "created", "revoked", "passkeys", "deviceKeys"}
-	passkeyFields    = []string{"id", "publicKey", "signCount", "backupEligible", "backedUp"}
-	endorseFields    = []string{"key", "by", "label", "proof"}
+	deviceFieldsV1 = []string{"id", "label", "issuerId", "created", "revoked", "passkeys", "deviceKeys"}
+	passkeyFields  = []string{"id", "publicKey", "signCount", "backupEligible", "backedUp"}
+	// No label: builds 484a868 and 4bef9fb wrote endorsements as {key, by,
+	// proof}. Such an endorsement is dropped and counted (PBc), never fatal;
+	// an explicit null label is still damage (shapeOK).
+	endorseFields    = []string{"key", "by", "proof"}
 	ownerKeyFields   = []string{"kind", "publicKey"}
 	ownerProofFields = []string{"kind"}
 )
@@ -155,7 +158,7 @@ func shapeOK(data []byte, version int) bool {
 		}
 		return listOf(d["endorsements"], func(raw json.RawMessage) bool {
 			e, ok := objectWith(raw, endorseFields)
-			if !ok {
+			if !ok || isNull(e["label"]) {
 				return false
 			}
 			_, k := objectWith(e["key"], ownerKeyFields)

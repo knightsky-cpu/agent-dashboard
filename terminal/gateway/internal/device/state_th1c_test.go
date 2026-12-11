@@ -97,6 +97,9 @@ func TestTH1CStateRefusesNullInside(t *testing.T) {
 		// Endorsement fields.
 		for _, f := range []string{"key", "by", "label", "proof"} {
 			f := f
+			if remove && f == "label" {
+				continue // a missing label is the PB-era shape, dropped not refused (TH1H)
+			}
 			th1cRefuses(t, "v2 endorsement "+how+" "+f, th1cEdit(t, v2, func(m map[string]any) {
 				th1cEach(t, m, "endorsements", func(o map[string]any) { th1cBreak(o, f, remove) })
 			}))
