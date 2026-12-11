@@ -311,12 +311,13 @@ class SafetyTests(FactsCase):
                        "--no-textconv"], [command[10:] for command, _ in seen])
         for command, kwargs in seen:
             self.assertEqual(command[:10], ["/usr/bin/git", "--no-pager", "-c", "core.fsmonitor=false", "-c",
-                             "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.bare=true"])
+                             "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
+                             "-c", "core.bigFileThreshold=1m"])
             self.assertNotIn("shell", kwargs)
             self.assertEqual(kwargs["cwd"], repo.common)
             self.assertEqual(kwargs["env"], {
-                "PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_DIR": repo.common, "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1",
+                "PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent", "GIT_DIR": repo.common,
+                "GIT_INDEX_FILE": "/nonexistent/index", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1",
                 "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "none"})
 
     def test_another_users_repository_is_never_read(self):
@@ -326,6 +327,45 @@ class SafetyTests(FactsCase):
                 patch.object(self.probe.subprocess, "Popen", side_effect=AssertionError("ran git")) as popen:
             self.assertEqual(self.ask(repo, [head], [head]), (None, None, {}))
         popen.assert_not_called()
+
+
+    def test_a_folder_that_points_git_elsewhere_is_never_read(self):
+        repo, other = Repo(self.temp / "lab"), Repo(self.temp / "other")
+        head, theirs = repo.commit("a.txt"), other.commit("z.txt")
+        (repo.path / ".git/commondir").write_text(other.common + "\n")
+        self.assertEqual(self.ask(repo, [theirs], [theirs]), (None, None, {}))
+
+    def test_an_index_is_never_read_or_touched(self):
+        repo = Repo(self.temp / "lab")
+        head = repo.commit("a.txt")
+        (repo.path / ".git/index").write_bytes(b"junk")
+        self.assertNotEqual(self.ask(repo, [head])[2][head], head[:10])
+
+    def test_home_relative_settings_do_not_stop_git(self):
+        repo = Repo(self.temp / "lab")
+        head = repo.commit("a.txt")
+        repo.git("config", "core.excludesFile", "~/ignored")
+        repo.git("config", "include.path", "~/more")
+        self.assertIsNotNone(self.ask(repo, [head])[0])
+
+    def test_closing_stops_a_running_command(self):
+        repo = Repo(self.temp / "lab")
+        head = repo.commit("a.txt")
+        slow = self.temp / "slow"
+        slow.write_text("#!/bin/sh\nexec /bin/sleep 30\n")
+        slow.chmod(0o755)
+        started, real = threading.Event(), subprocess.Popen
+        made = []
+        def popen(*args, **kwargs):
+            made.append(real(*args, **kwargs))
+            started.set()
+            return made[-1]
+        with patch.object(self.probe, "GIT", str(slow)), patch.object(self.probe.subprocess, "Popen", popen):
+            facts = self.probe.GitFacts()
+            facts.lookup(repo.common, [head], [head])
+            self.assertTrue(started.wait(10))
+            facts.close()
+            self.assertNotEqual(made[0].wait(5), 0)
 
 
 class FailureTests(FactsCase):
@@ -400,6 +440,86 @@ class FailureTests(FactsCase):
         (repo.path / ".git/objects" / blob[:2] / blob[2:]).unlink()
         codes = self.ask(repo, heads)[2]
         self.assertEqual([i for i, head in enumerate(heads) if codes[head] == head[:10]], [7, 8])
+
+
+    def test_a_stopped_command_is_unknown_and_asked_again_but_hides_nothing_else(self):
+        repo = Repo(self.temp / "lab")
+        first = repo.commit("a.txt")
+        self.ask(repo, [first])
+        head = repo.commit("b.txt")
+        other = repo.git("commit-tree", first + "^{tree}", "-p", first, "-m", "invented")
+        real = self.probe._git
+        def stopped(common, *stages, **options):
+            if len(stages) > 1 and head in options["feed"]:
+                raise self.probe.GitStopped()
+            return real(common, *stages, **options)
+        with patch.object(self.probe, "_git", stopped):
+            project, main_codes, codes = self.ask(repo, [first, head, other])
+        self.assertEqual((project, len(main_codes), set(codes)), (first[:12], 1, {first, other}))
+        self.facts.lookup(repo.common, [first, head], [head])
+        self.assertFalse(self.facts.step(), "not again at once")
+        self.now += 60
+        self.assertNotEqual(self.ask(repo, [first, head])[2][head], head[:10])
+
+    def test_a_real_time_limit_counts_as_stopped(self):
+        repo = Repo(self.temp / "lab")
+        repo.commit("a.txt")
+        slow = self.temp / "slow"
+        slow.write_text("#!/bin/sh\nexec /bin/sleep 30\n")
+        slow.chmod(0o755)
+        with patch.object(self.probe, "GIT", str(slow)), patch.object(self.probe, "GIT_SECONDS", 0.2):
+            with self.assertRaises(self.probe.GitStopped):
+                self.probe._git(repo.common, ["rev-list"])
+
+    def test_one_question_has_a_time_budget(self):
+        repo = Repo(self.temp / "lab")
+        heads = [repo.commit("f.txt", "%d\n" % i) for i in range(20)]
+        real, calls = self.probe._git, []
+        def slow(common, *stages, **options):
+            if len(stages) > 1:
+                calls.append(1)
+                self.now += 25
+                raise ValueError("invented")
+            return real(common, *stages, **options)
+        with patch.object(self.probe, "_git", slow):
+            self.ask(repo, heads)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.facts.repos[repo.common]["retry"], self.now + 60)
+
+    def test_a_merge_of_very_many_lines_costs_no_more_than_128_codes(self):
+        repo = Repo(self.temp / "lab")
+        base = repo.commit("a.txt")
+        tips = []
+        for n in range(140):
+            tips.append(repo.git("commit-tree", base + "^{tree}", "-p", base, "-m", "invented %d" % n))
+        merge = repo.git("commit-tree", base + "^{tree}", "-m", "invented",
+                         *[part for tip in [base] + tips for part in ("-p", tip)])
+        asked, real = [], self.probe.GitFacts._codes
+        def codes(facts, common, commits, *args):
+            asked.append(len(commits))
+            return real(facts, common, commits, *args)
+        with patch.object(self.probe.GitFacts, "_codes", codes):
+            self.assertEqual(len(self.ask(repo, [], [merge])[1]), 64)
+        self.assertLessEqual(asked[0], 128)
+
+    def test_a_very_long_side_line_does_not_blind_the_repository(self):
+        repo = Repo(self.temp / "lab")
+        head = repo.commit("a.txt")
+        lines = []
+        for n in range(6000):
+            lines.append("commit refs/heads/pages\ncommitter lane <lane@example.test> %d +0000\ndata 1\nx\n" % (1000 + n))
+        repo.git("fast-import", "--quiet", input="".join(lines).encode())
+        pages = repo.head("pages")
+        project, main_codes, codes = self.ask(repo, [head, pages])
+        self.assertEqual((project, set(codes)), (head[:12], {head, pages}))
+        self.assertEqual(self.standing[head], "new")
+
+    def test_the_project_code_follows_a_rewritten_history(self):
+        repo = Repo(self.temp / "lab")
+        repo.commit("a.txt")
+        self.ask(repo)
+        repo.git("commit", "-q", "--amend", "-m", "invented again")
+        self.assertEqual(self.ask(repo)[0], repo.head()[:12])
 
 
 class StandingTests(FactsCase):
@@ -483,6 +603,23 @@ class WorkerTests(FactsCase):
         for _ in range(5):
             self.facts.lookup(repo.common, [head], [head])
         self.assertTrue(self.facts.step())
+        self.assertFalse(self.facts.step())
+
+    def test_a_queued_question_keeps_its_place(self):
+        repos = [Repo(self.temp / name) for name in ("one", "two")]
+        heads = [repo.commit("a.txt") for repo in repos]
+        for _ in range(3):
+            for repo, head in zip(repos, heads):
+                self.facts.lookup(repo.common, [head], [head])
+        self.facts.lookup(repos[0].common, [heads[0]], [heads[0]])
+        self.assertEqual([item[0] for item in self.facts.pending], [repo.common for repo in repos])
+
+    def test_an_unreadable_trunk_keeps_the_last_answer(self):
+        repo = Repo(self.temp / "lab")
+        head = repo.commit("a.txt")
+        self.ask(repo, [head])
+        before = self.facts.lookup(repo.common, [head], [head])
+        self.assertEqual(self.facts.lookup(repo.common, [head], None), before)
         self.assertFalse(self.facts.step())
 
     def test_an_answered_question_is_not_asked_again_until_something_moves(self):

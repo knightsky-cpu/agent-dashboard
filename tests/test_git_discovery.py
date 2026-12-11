@@ -65,6 +65,28 @@ class FieldTests(DiscoveryFactsCase):
         self.assertEqual(trees["check"]["code"], trees["lane-x"]["code"])
         self.assertIsNotNone(trees["check"]["code"])
 
+    def test_a_worktree_in_the_middle_of_a_rebase_is_not_a_copy_of_anything(self):
+        lane = self.linked()
+        head = lane.commit("x.txt")
+        lane.git("switch", "-q", "--detach", head)
+        for name in ("rebase-merge", "rebase-apply"):
+            folder = self.repo.path / ".git/worktrees/lane-x" / name
+            folder.mkdir()
+            self.discover([lane.path])
+            self.assertIsNone(self.trees(self.discover([lane.path]))["lane-x"]["code"], name)
+            folder.rmdir()
+        self.discover([lane.path])
+        self.assertIsNotNone(self.trees(self.discover([lane.path]))["lane-x"]["code"])
+
+    def test_unreadable_packed_branches_keep_the_last_answer(self):
+        self.discover([self.repo.path])
+        before = self.discover([self.repo.path])["repos"][0]["main_codes"]
+        self.repo.git("pack-refs", "--all")
+        packed = self.repo.path / ".git/packed-refs"
+        packed.write_text(packed.read_text() + "#" * (256 * 1024))
+        self.assertEqual(self.discover([self.repo.path])["repos"][0]["main_codes"], before)
+        self.assertEqual(self.discover([self.repo.path])["repos"][0]["main_codes"], before)
+
     def test_packed_branches_and_a_remote_trunk_are_read(self):
         lane = self.linked()
         lane.commit("x.txt")
@@ -130,6 +152,14 @@ class ActiveTests(DiscoveryFactsCase):
         self.assertEqual(self.active([lane.path]), set(), "a return starts the thirty seconds again")
         self.now += 30
         self.assertEqual(self.active([lane.path]), {"lane-x"})
+
+    def test_two_glances_far_apart_are_not_thirty_seconds(self):
+        lane = self.linked()
+        self.active([lane.path])
+        self.now += 60.1
+        self.assertEqual(self.active([lane.path]), set())
+        self.now += 60
+        self.assertEqual(self.active([lane.path]), {"lane-x"}, "a gap of a minute still counts as staying")
 
     def test_a_helper_marks_a_known_worktree_active_and_is_not_a_link(self):
         lane = self.linked()

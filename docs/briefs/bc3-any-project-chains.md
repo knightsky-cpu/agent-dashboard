@@ -25,9 +25,9 @@ The owner also asked the lead to build this one directly (2026-12-11). Review st
 |---|---|---|
 | repo | `project` | first 12 hex of the smallest first-parent root of the trunk; `null` when unknown or the repository is shallow |
 | repo | `main_codes` | up to 64 codes, newest first; `null` when unknown |
-| worktree | `code` | the code of its head; `null` when unknown |
+| worktree | `code` | the code of its head; `null` when unknown, and while the worktree is stopped in a rebase |
 | worktree | `work` | where its head stands against the trunk: `new` (exactly at a trunk's head), `in` (already in the trunk), `ahead` (its own work, newest commit under 3 days old), `old` (its own work, older); `null` when unknown |
-| worktree | `active` | an agent, or a process an agent started, has had its working folder in it, for at least 30 seconds and within the last 10 minutes |
+| worktree | `active` | an agent, or a process an agent started, has had its working folder in it for at least 30 seconds (with no gap over a minute), within the last 10 minutes |
 
 - *Trunk refs:* those that exist among `main`, `master`, `trunk` and `develop`, local (`refs/heads/`) and then `refs/remotes/origin/`, read from git's files as today. `main_codes` walks each one's **first parents**, newest first. Each commit adds its own code; a merge commit also adds the code of each other parent (the tip it merged). The lists are interleaved and cut to 64 unique codes.
 - `main_codes` totals at most 400 per report; later repos get `null`. If a report would pass 60,000 bytes, `main_codes` of the last repos become `null` until it fits; if it still does not, the report goes without the new fields.
@@ -36,9 +36,9 @@ The owner also asked the lead to build this one directly (2026-12-11). Review st
 
 **Running git safely.**
 - Only `/usr/bin/git`, argument lists, never a shell, in the repository's common folder. Only these commands: `rev-parse --is-shallow-repository`, `rev-list`, `diff-tree --stdin -p -U0 --root --full-index --no-ext-diff --no-textconv`, `patch-id --stable`. None writes, and none takes a lock.
-- The environment is built from nothing: `PATH=/usr/bin:/bin`, `LC_ALL=C`, `GIT_DIR=<common folder>`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=none`. Every command carries `--no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.allow=never -c core.bare=true`.
-- Git runs only in a common folder that PW2's checks accepted and that the collector's own user owns.
-- Each command has a 10-second limit and a bounded result (256 KiB); patches go straight from `diff-tree` to `patch-id` and are never kept. Any failure keeps what was known, and that repo is retried after 60 seconds, doubling to an hour.
+- The environment is built from nothing: `PATH=/usr/bin:/bin`, `LC_ALL=C`, `HOME=/nonexistent`, `GIT_DIR=<common folder>`, `GIT_INDEX_FILE=/nonexistent/index`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=none`. Every command carries `--no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.allow=never -c core.bigFileThreshold=1m`.
+- Git runs only in a common folder that PW2's checks accepted that the collector's own user owns, and that does not point elsewhere (no `commondir` in it).
+- Each command has a 5-second limit, each question about a repo 60 seconds, and each result 256 KiB; patches go straight from `diff-tree` to `patch-id` and are never kept. A failure keeps what was known, and that repo is retried after 60 seconds, doubling to an hour. Memory is not capped: a repository built to exhaust it could, for 5 seconds. That is accepted, because an agent is already running code from that repository.
 - Nothing but the fields above leaves the machine: no path, message, author, date, file name, remote or diff text.
 
 **Validation.** The collector and the hub check the new fields exactly. Both also accept a report with none of the new fields (an older collector), so the five machines can be updated one at a time. A report with some but not all of them is refused.
@@ -50,27 +50,28 @@ State moves to a new `meta` key, `inferred_chains_2`, keyed by project and branc
 - **Project key:** `project`; when it is `null`, the host id and the id of the repo's first worktree, so it matches only itself.
 - **Lane:** as BC2 (last segment of the branch; default branches, now also `trunk`, ignored).
 - **Holder:** a worktree on the lane's branch, not missing.
-- **Home:** until the lane's first link, chosen again at each pass: a `linked` holder, then `main`, then `clone`, then the machine where the lane was seen first, then the one that reported longest ago. From the first link on it is fixed.
+- **Home:** until the lane's first link, chosen again at each pass: a `linked` holder, then `main`, then `clone`, then the machine where the lane was seen first, then the one that reported longest ago. From the first link on it is fixed. A home whose machine does not report the project just now is waited for.
 - **Trunk codes:** every `main_codes` of the project, from every machine.
+- **Cut from another lane:** a tip that another lane of the project already had is not this lane's own work, until it moves on.
 - **Ahead:** the home's holder says `ahead`, and its code (the lane's *tip*) is not among the trunk codes, which are known. State keeps the last tip that was ahead. If the holder's code is `null`, nothing is inferred for the lane in this pass. If the home holds none any more, the last tip stands, and the lane is still checked for its merge. A builder's copy never sets the tip: its work stays uncommitted, so it reports the old base.
 
 Steps, at most once per chain:
-1. **build:** a holder is active, and the lane is ahead or the home's holder says `new`. Link: home to that machine; if several, one other than the home, then the one that reported last. If the chain's build was on the home and another machine's holder becomes active before any review or merge, a second build link, home to that machine, is emitted; nothing else repeats a build.
-2. **review:** after a build and while ahead, an active worktree that is detached, in the same project, whose code equals the tip, or the code of an active holder that says `ahead`, where no other built, unmerged lane of the project has that code. Link: last builder to that machine.
-3. **merge:** after a build, the last ahead tip is among the trunk codes. No review is needed. Link: from the reviewer, or the builder when there was no review, to the home if its `main_codes` has it, else to the machine with the oldest report that has it.
+1. **build:** a holder is active, and the lane is ahead, or the home's holder says `new` and the lane's last ahead tip is not in the trunk. Link: home to that machine; if several, one other than the home, then the one that reported last. If the chain's build was on the home and another machine's holder becomes active before any review or merge (and the tip is not in the trunk), a second build link, home to that machine, is emitted; nothing else repeats a build.
+2. **review:** after a build and while ahead, an active worktree that is detached, in the same project, whose code equals the tip, or the code of an active holder that says `ahead`, where no other built, unmerged lane of the project has that code, or had it before its home became unsure. Link: last builder to that machine.
+3. **merge:** after a build, the last ahead tip is among the trunk codes, or the home's holder is at it and says `in` or `new`. No review is needed. Link: from the reviewer, or the builder when there was no review, to the home if its `main_codes` has it, else to the machine with the oldest report that has it.
 4. A merged lane starts a new chain only when it is ahead again with a different tip and rule 1 holds.
 
-Bounds: at most 200 lanes, least recently seen dropped first; a lane not in any report for 24 hours is dropped. A merged lane still being reported is kept, so that it cannot start again by itself (replaces R9's 24-hour drop; fixes 244-N1). Reports older than 24 hours are ignored. Inference runs only when a machine's inventory changes. A fault in it is logged by its type, undone, and never stops a machine's reports.
+Bounds: at most 200 lanes, the least recently active, then least recently seen, dropped first; a lane not in any report for 24 hours is dropped, or for 7 days once merged, so that a session left open in it cannot start it again (replaces R9's 24-hour drop; fixes 244-N1). Reports older than 24 hours are ignored. Inference runs only when a machine's inventory changes. A fault in it is logged by its type, undone, and never stops a machine's reports.
 
 The event is BC2's R1 shape, with two more fields in `data`: `chain` (12 hex: the start of the SHA-1 of the project key, a newline and the branch) and `repo` (the home repo's folder name, already filtered by the collector).
 
 ## 3. Page (`skill/assets/ops/js/store.js`, `board.js`)
 
 - **Event.** `handoffData` accepts an inferred hand-off with exactly `to_host`, `label`, `inferred`, or those and `chain` (`[0-9a-f]{12}`) and `repo` (`[A-Za-z0-9._ -]{1,64}`), both or neither, and keeps them.
-- **Chains.** An event with `chain` belongs to the chain of that key. One without it (lead-recorded, or from before BC3) joins the open chain with its lane name when there is exactly one; otherwise it keeps its own chain by lane name, as today.
+- **Chains.** An event with `chain` belongs to the chain of that key. One without it (lead-recorded, or from before BC3) joins the open chain with its lane name when there is exactly one; if none is open and it is not a build, the one just finished; otherwise it keeps its own chain by lane name, as today. The first event with `chain` takes over an open chain without one of its lane name.
 - **Build on the home.** A build link whose two ends are the same machine is not drawn, and not listed, once the chain has a build link to another machine.
 - **One line per pair of points.** Links with the same two end points are drawn once. Its label is `<stage> <lane>`, or with several lanes `<stage> <lane>, <lane> +N`: the first two in chain order, then how many more. It is solid if any of them is inferred, dimmed only if all are stale.
-- **Labels never overlap** one another. Each is tried at 0.5, 0.35, 0.65, 0.25 and 0.75 along its curve, above the line and then below it, and is left off if none is free. Order: chain order. A label left off is still in the keyboard list.
+- **Labels never overlap** one another. Each is tried at 0.5, 0.35, 0.65, 0.25 and 0.75 along its curve, above the line and then below it, and then the same with only the first lane named, and then with that name cut to ten characters; it is left off if none is free. Order: chain order. A label left off is still in the keyboard list.
 - The keyboard list names the repo when two listed chains share a lane name: `Chain x1 (lab): …`.
 - All else as BC1/BC2: colours, arrowheads, two minutes after merge, stale dimming, no flicker, nothing in the top-right corner.
 

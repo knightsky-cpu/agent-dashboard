@@ -154,6 +154,57 @@ class StoryTests(ChainCase):
                          ["build-a0", "build-a1", "build-a2", "merge-a0", "merge-a1", "merge-a2"])
 
 
+    def test_a_job_stacked_on_another_waits_for_work_of_its_own(self):
+        a = self.tree("mn/a", WORK, active=True)
+        self.report("alpha", a)
+        self.report("alpha", a, self.tree("mn/b", WORK, active=True))
+        self.assertEqual([x[2] for x in self.links()], ["build-a"])
+        # The one beneath moves on: the one above still has nothing of its own.
+        self.report("alpha", self.tree("mn/a", "a000000009", active=True), self.tree("mn/b", WORK, active=True))
+        self.report("alpha", self.tree("mn/a", "a000000009", work="in"), self.tree("mn/b", WORK, active=True, work="in"),
+                    trunk=("a000000009", WORK, BASE))
+        self.assertEqual([x[2] for x in self.links()], ["build-a", "merge-a"])
+        self.report("alpha", self.tree("mn/b", MORE, active=True), trunk=("a000000009", WORK, BASE))
+        self.report("alpha", self.tree("mn/b", MORE, work="in"), trunk=(MORE, "a000000009", WORK, BASE))
+        self.assertEqual([x[2] for x in self.links()], ["build-a", "merge-a", "build-b", "merge-b"])
+
+    def test_a_job_under_another_is_still_reviewed(self):
+        self.report("alpha", self.tree("mn/a", WORK, active=True))
+        self.report("alpha", self.tree("mn/a", WORK, active=True), self.tree("mn/b", WORK, active=True))
+        self.report("gamma", self.copy(WORK))
+        self.assertEqual([x[2] for x in self.links()], ["build-a", "review-a"])
+
+    def test_a_merge_the_trunk_list_does_not_show_is_believed_from_home(self):
+        for work in ("in", "new"):
+            with self.subTest(work):
+                self.hub = self.open_store(self.temp / work / "hub.sqlite")
+                self.report("alpha", self.tree(active=True))
+                self.report("alpha", self.tree(code=MORE, work=work), trunk=(DOCS,))
+                self.assertEqual(len(self.links()), 1, "another change is not the job")
+                self.report("alpha", self.tree(work=work), trunk=None)
+                self.assertEqual(self.links()[1:], [("alpha", "alpha", "merge-lane-1")])
+
+    def test_merging_from_a_checkout_of_the_job_is_not_building_it(self):
+        self.report("alpha", self.tree(active=True))
+        self.report("beta", self.tree(active=True, work="new"), trunk=(WORK, BASE))
+        self.assertEqual(self.links(), [("alpha", "alpha", "build-lane-1"), ("alpha", "beta", "merge-lane-1")])
+
+    def test_a_merged_job_opened_for_the_first_time_is_not_a_new_one(self):
+        self.report("alpha", self.tree())
+        self.report("alpha", self.tree(work="new"), trunk=(WORK, BASE))
+        self.report("alpha", self.tree(work="new", active=True), trunk=(WORK, BASE))
+        self.assertEqual(self.links(), [])
+
+    def test_a_merged_job_is_remembered_while_its_machine_is_off_for_days(self):
+        self.report("alpha", self.tree(active=True))
+        self.report("alpha", self.tree(active=True, work="new"), trunk=(WORK, BASE))
+        later = 100 + 6 * DAY
+        self.hub.prune(later - 1)
+        self.report("alpha", self.tree(active=False, work="new"), trunk=(WORK, BASE), now=later)
+        self.report("alpha", self.tree(active=True, work="new"), trunk=(WORK, BASE), now=later + 1)
+        self.assertEqual(self.links(now=later + 1), [])
+
+
 class BuildTests(ChainCase):
     def setUp(self):
         base.StoreTests.setUp(self)
@@ -224,6 +275,28 @@ class BuildTests(ChainCase):
         self.assertEqual(self.links(), [("alpha", "alpha", "build-lane-1"), ("alpha", "gamma", "review-lane-1"),
                                         ("gamma", "beta", "merge-lane-1")])
 
+    def test_a_home_with_no_report_just_now_stays_the_home(self):
+        self.report("alpha", self.tree())
+        for silence in ("nothing", "epoch", "older"):
+            with self.subTest(silence):
+                self.hub = self.open_store(self.temp / silence / "hub.sqlite")
+                self.report("alpha", self.tree())
+                if silence == "nothing":
+                    self.report("alpha")
+                else:
+                    header = dict(self.header(epoch="b" * 32, last=1), host_id="alpha")
+                    self.hub.ingest("alpha", header, [], 1, 100)
+                self.report("beta", self.tree(kind="clone", active=True, code=MORE))
+                self.assertEqual(self.links(), [])
+                self.report("alpha", self.tree(), epoch="a" * 32 if silence == "nothing" else "b" * 32)
+                self.assertEqual(self.links(), [("alpha", "beta", "build-lane-1")])
+
+    def test_a_home_that_reports_but_gave_the_job_up_is_chosen_again(self):
+        self.report("alpha", self.tree())
+        self.report("alpha", self.tree("main", BASE, "new", kind="main"))
+        self.report("beta", self.tree(active=True))
+        self.assertEqual(self.links(), [("beta", "beta", "build-lane-1")])
+
     def test_unknown_at_home_waits_instead_of_believing_a_builder(self):
         self.report("alpha", self.tree(code=None, work=None))
         self.report("beta", self.tree(kind="clone", active=True, code=BASE, work="new"))
@@ -284,8 +357,15 @@ class ReviewTests(ChainCase):
     def test_a_change_two_jobs_share_is_not_guessed(self):
         home = [self.tree("mn/one", active=True), self.tree("mn/two", active=True)]
         self.report("alpha", *home)
+        self.report("alpha", *home[::-1])
         self.report("gamma", self.copy())
         self.assertEqual(sorted(x[2] for x in self.links()), ["build-one", "build-two"])
+
+    def test_a_job_unknown_just_now_still_counts_as_sharing_its_change(self):
+        self.report("alpha", self.tree("mn/one", active=True), self.tree("mn/two", active=True))
+        self.report("alpha", self.tree("mn/one", active=True), self.tree("mn/two", None, None, active=True))
+        self.report("gamma", self.copy())
+        self.assertEqual([x[2] for x in self.links()], ["build-one", "build-two"])
 
     def test_an_unbuilt_or_merged_job_at_the_same_change_does_not_block_it(self):
         self.report("alpha", self.tree("mn/one", active=True), self.tree("mn/two"))
@@ -405,12 +485,27 @@ class BoundTests(ChainCase):
         self.hub = self.open_store()
         self.assertEqual(self.lanes(), lanes)
 
+    def test_old_jobs_left_lying_do_not_keep_out_a_new_one(self):
+        trees = [self.tree("mn/l%03d" % n, "%010x" % n, active=True) for n in range(200)]
+        self.report("alpha", *trees)
+        self.report("alpha", *[dict(tree, active=False) for tree in trees], now=101)
+        self.report("beta", self.tree("mn/new", active=True), now=102)
+        self.assertEqual(self.links(now=102)[-1], ("beta", "beta", "build-new"))
+
+    def test_jobs_in_progress_are_kept_before_idle_ones(self):
+        self.report("alpha", self.tree("mn/busy", active=True))
+        self.report("beta", *[self.tree("mn/l%03d" % n) for n in range(200)], now=101)
+        self.report("gamma", self.tree("mn/new"), now=102)
+        self.assertIn("mn/busy", self.lanes())
+        self.report("alpha", self.tree("mn/busy", work="in"), trunk=(WORK,), now=103)
+        self.report("gamma", self.tree("mn/new2"), now=104)
+        self.assertEqual([x[2] for x in self.links(now=104)], ["build-busy", "merge-busy"])
+
     def test_an_evicted_lane_is_not_drawn_again_and_again(self):
         self.report("alpha", *[self.tree("mn/l%03d" % n, active=True) for n in range(200)])
-        self.report("beta", self.tree("mn/new", active=True), now=101)
-        before = len(self.hub.events_since(0, 1000))
+        self.report("beta", self.tree("mn/new", MORE, active=True), now=101)
         for now in range(102, 106):
-            self.report("beta", self.tree("mn/new", active=bool(now % 2)), now=now)
+            self.report("beta", self.tree("mn/new", MORE, active=bool(now % 2)), now=now)
         self.assertEqual(sum(e["kind"] == "handoff" for e in self.hub.events_since(0, 1000)), 201)
 
     def test_a_lane_in_no_report_for_a_day_is_dropped_and_not_before(self):
@@ -426,7 +521,10 @@ class BoundTests(ChainCase):
         for day in range(1, 4):
             self.report("alpha", self.tree(work="in"), trunk=(WORK,), now=100 + day * DAY - day)
         self.assertEqual(self.lanes(), {"mn/lane-1"})
-        self.report("alpha", self.tree("main", WORK, "new", kind="main"), trunk=(WORK,), now=100 + 4 * DAY)
+        gone = 100 + 3 * DAY - 3
+        self.report("alpha", self.tree("main", WORK, "new", kind="main"), trunk=(WORK,), now=gone + 7 * DAY - 1)
+        self.assertEqual(self.lanes(), {"mn/lane-1"})
+        self.report("alpha", self.tree("main", MORE, "new", kind="main"), trunk=(WORK,), now=gone + 7 * DAY)
         self.assertEqual(self.lanes(), set())
 
     def test_a_repeated_report_counts_as_seen(self):

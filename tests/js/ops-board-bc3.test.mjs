@@ -68,8 +68,48 @@ test('chains: an event without a key keeps its own chain when zero or several ch
   const none = chainOf([inf(1, 'build', 'wire', 'wire2')]);
   assert.equal(none.length, 1);
   assert.equal(none[0].repo, undefined);
-  const done = chainOf([chained(1, 'build', 'wire', 'wire2'), chained(2, 'merge', 'wire2', 'wire'), inf(3, 'review', 'wire2', 'wire3')]);
-  assert.equal(done.length, 2, 'a completed chain is not joined');
+  const again = chainOf([chained(1, 'build', 'wire', 'wire2'), chained(2, 'merge', 'wire2', 'wire'), inf(3, 'build', 'wire2', 'wire3')]);
+  assert.equal(again.length, 2, 'a new build does not join a completed chain');
+});
+
+const rec = (id, stage, from, to, lane = 'lane-1') => ({ id, kind: 'handoff', host_id: 'wire', provenance: 'observed',
+  ts: NOW / 1000 + id, ts_ingest: NOW / 1000 + id,
+  data: { from_pid: 42, from_tool: 'claude', from, declared: true, to, label: stage + '-' + lane } });
+
+test('chains: a step recorded before the hub infers it is one solid link in one chain, gone after the merge', () => {
+  const events = [rec(1, 'build', 'alpha', 'beta'), chained(2, 'build', 'wire', 'wire2'), chained(3, 'review', 'wire2', 'wire3')];
+  const [c, ...more] = chainOf(events);
+  assert.equal(more.length, 0);
+  assert.deepEqual([stagesOf(c).length, c.links[0].inferred, c.repo], [2, true, 'lab']);
+  const s = [...events, chained(4, 'merge', 'wire3', 'wire')].reduce(send, source());
+  assert.equal(board.buildBoard(s, NOW + 4000 + 120000).chains.length, 0);
+  const apart = chainOf([rec(1, 'build', 'alpha', 'beta'), chained(2, 'build', 'wire', 'wire2'),
+    inf(3, 'build', 'wire3', 'wire', { chain: CH2, repo: 'other' })]);
+  assert.deepEqual(apart.map(c => c.repo), ['lab', 'other'], 'only the first keyed chain adopts it');
+});
+
+test('chains: an open keyed chain is not replaced by an unkeyed one of its name', () => {
+  const two = chainOf([chained(1, 'build', 'wire', 'wire2'), inf(2, 'build', 'wire3', 'wire', { chain: CH2, repo: 'other' }),
+    rec(3, 'review', 'beta', 'gamma'), chained(4, 'review', 'wire2', 'wire3')]);
+  assert.deepEqual(two.map(c => [c.repo, c.links.length]), [['lab', 2], ['other', 1], [undefined, 1]]);
+});
+
+test('chains: a step recorded after the merge joins the finished chain instead of opening another', () => {
+  const merged = [chained(1, 'build', 'wire', 'wire2'), chained(2, 'review', 'wire2', 'wire3'), chained(3, 'merge', 'wire3', 'wire')];
+  for (const [stage, from, to] of [['merge', 'gamma', 'alpha'], ['review', 'beta', 'gamma']]) {
+    const s = [...merged, rec(4, stage, from, to)].reduce(send, source());
+    const chains = board.buildBoard(s, NOW + 10000).chains;
+    assert.deepEqual(chains.map(c => c.links.length), [3], stage);
+    assert.equal(board.buildBoard(s, NOW + 3000 + 120000).chains.length, 0, stage);
+  }
+});
+
+test('labels: a long one is shortened before it is left off, at the phone size too', () => {
+  const one = geo([inf(1, 'build', 'wire', 'wire2', { chain: CH, repo: 'lab' }, 'continuity-board-chain')], 382, 562).G.chainLinks[0];
+  assert.ok(one.labelAt); assert.match(one.text, /^build continu.*…$/);
+  const many = geo(['lane-bc3', 'lane-bc4', 'lane-bc5'].map((l, i) =>
+    inf(i + 1, 'build', 'wire', 'wire2', { chain: String(i).repeat(12), repo: 'lab' }, l)), 382, 562).G.chainLinks[0];
+  assert.ok(many.labelAt); assert.equal(many.text, 'build lane-bc3 +2');
 });
 
 test('chains: a new build after a merge restarts under the same chain key and the merge still clears after two minutes', () => {
@@ -179,7 +219,7 @@ test('labels: a clash moves the later label to the other side of the same point,
 });
 
 test('labels: one that fits nowhere is left off but stays in the keyboard list; a straight same-row link is labelled', () => {
-  const long = 'a'.repeat(40), { m, G } = geo([inf(1, 'build', 'wire', 'wire2', { chain: CH, repo: 'lab' }, long)], 500, 500);
+  const long = 'a'.repeat(40), { m, G } = geo([inf(1, 'build', 'wire', 'wire2', { chain: CH, repo: 'lab' }, long)], 200, 500);
   assert.equal(G.chainLinks[0].labelAt, null);
   assert.match(board.accessibleHTML(m), new RegExp('Chain ' + long));
   const calls = []; board.drawBoard(proxy(calls), m, G, NOW + 100000, true);

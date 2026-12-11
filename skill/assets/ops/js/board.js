@@ -38,9 +38,15 @@ function boardChains(state, rows, nowMs) {
     const fromMachine = d?.declared === true ? d.from : state.hostMap?.[e.host_id], machine = d?.to ?? state.hostMap?.[d?.to_host];
     if (!parsed || !machines.has(fromMachine) || !machines.has(machine)) continue;
     // BC3: a chain key (inferred, from git) wins; an event without one joins the one open chain
-    // of its lane name, else keeps its own chain by lane name.
-    const open = d?.chain ? [] : [...chains.values()].filter(c => c.lane === parsed.lane && !c.complete);
-    const key = d?.chain ? 'chain:' + d.chain : open.length === 1 ? open[0].key : 'lane:' + parsed.lane;
+    // of its lane name, or the one just finished unless it starts a build, else keeps its own.
+    const named = [...chains.values()].filter(c => c.lane === parsed.lane), open = named.filter(c => !c.complete);
+    const only = open.length ? open : parsed.stage === 'build' ? [] : named;
+    const own = 'lane:' + parsed.lane;
+    const key = d?.chain ? 'chain:' + d.chain : only.length === 1 ? only[0].key : own;
+    // A step recorded before git showed it: the first keyed event takes that chain over.
+    if (d?.chain && !open.some(c => c.key === key) && chains.get(own)?.complete === false) {
+      chains.set(key, Object.assign(chains.get(own), { key, repo: d.repo })); chains.delete(own);
+    }
     const previous = chains.get(key);
     const chain = (previous?.complete && parsed.stage === 'build' ? null : previous)
       || { key, lane: parsed.lane, repo: d?.chain ? d.repo : undefined, links: [], complete: false, mergeAt: null };
@@ -243,14 +249,16 @@ export function layoutBoard(model, width, height) {
   }
   const placed = [];
   for (const l of chainLinks) {
-    l.text = l.stage + ' ' + l.lanes.slice(0, 2).join(', ') + (l.lanes.length > 2 ? ' +' + (l.lanes.length - 2) : '');
-    l.labelAt = null;
-    const half = l.text.length * 6.2 / 2;
-    search: for (const t of [.5, .35, .65, .25, .75]) for (const dy of [-10, 10]) {
+    const more = n => l.lanes.length > n ? ' +' + (l.lanes.length - n) : '', first = l.lanes[0];
+    const wording = [l.stage + ' ' + l.lanes.slice(0, 2).join(', ') + more(2), l.stage + ' ' + first + more(1),
+      l.stage + ' ' + (first.length > 10 ? first.slice(0, 9) + '…' : first) + more(1)];
+    l.text = wording[0]; l.labelAt = null;
+    search: for (const words of wording) for (const t of [.5, .35, .65, .25, .75]) for (const dy of [-10, 10]) {
+      const half = words.length * 6.2 / 2;
       const p = curveAt(l.from, l.to, t), box = { x0: p.x - half, x1: p.x + half, y0: p.y + dy - 6, y1: p.y + dy + 6 };
       if (box.x0 < left || box.x1 > w - 8 || box.y0 < top - 12 || box.y1 > bottom) continue;
       if (placed.some(o => box.x0 < o.x1 && o.x0 < box.x1 && box.y0 < o.y1 && o.y0 < box.y1)) continue;
-      placed.push(box); l.labelAt = { x: p.x, y: p.y + dy }; break search;
+      placed.push(box); l.text = words; l.labelAt = { x: p.x, y: p.y + dy }; break search;
     }
   }
   const handoffs = array(model.handoffs).flatMap(t => {

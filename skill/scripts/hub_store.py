@@ -668,8 +668,10 @@ class Store:
             WHERE latest_worktrees IS NOT NULL AND latest_worktrees_ts IS NULL""", (now,))
         before = self._load_chains()
         states = {key: dict(state, seen=now) if key in reported else state for key, state in before.items()}
-        # A merged lane that is still reported stays, so it cannot start again.
-        states = {key: state for key, state in states.items() if now - state["seen"] < 86400}
+        # A merged lane stays while it is reported and a week longer, so that
+        # an old session found again cannot start it again.
+        states = {key: state for key, state in states.items()
+                  if now - state["seen"] < (7 if state.get("merged") else 1) * 86400}
         self._save_chains(states, before)
 
     def _infer_handoffs(self, now):
@@ -679,7 +681,7 @@ class Store:
         repeated reports and hub restarts cannot replay a step.
         """
         before = self._load_chains()
-        hosts, reports, trunks, lanes, seen = {}, [], {}, {}, {}
+        hosts, reports, trunks, lanes, seen, worked, usable = {}, [], {}, {}, {}, {}, set()
         for row in self.db.execute("SELECT * FROM hosts ORDER BY coalesce(latest_worktrees_id, 0), host_id"):
             hosts[row["host_id"]] = row
             if row["latest_worktrees"] is None or (row["latest_worktrees_ts"] or 0) <= now - 86400:
@@ -688,19 +690,25 @@ class Store:
                 project = key.split("\n")[0]
                 if repo["main_codes"] is not None:
                     trunks.setdefault(project, {}).setdefault(row["host_id"], set()).update(repo["main_codes"])
+                usable.add((row["host_id"], project))
                 if tree["missing"]:
                     continue
                 reports.append(dict(tree, host=row["host_id"], project=project, repo=repo["repo"]))
                 if lane is not None:
                     lanes.setdefault(key, (lane, []))[1].append(reports[-1])
                     seen[key] = max(seen.get(key, 0), row["latest_worktrees_ts"])
+                    if tree["active"]:
+                        worked[key] = max(worked.get(key, 0), row["latest_worktrees_ts"])
         states = {key: dict(state) for key, state in before.items()}
         for key, (lane, holders) in lanes.items():
             state = states.setdefault(key, {"lane": lane, "first": holders[0]["host"], "seen": 0})
             state["seen"] = max(state["seen"], seen[key])
+            if key in worked:
+                state["worked"] = max(state.get("worked", 0), worked[key])
         # Settle who is kept before drawing anything, so an evicted lane that
         # comes back with every report cannot be drawn with every report.
-        kept = sorted(states, key=lambda key: (states[key]["seen"], key))[-LANE_LIMIT:]
+        # A job worked on more recently outlasts one that only sits there.
+        kept = sorted(states, key=lambda key: (states[key].get("worked", 0), states[key]["seen"], key))[-LANE_LIMIT:]
         states = {key: states[key] for key in sorted(kept)}
 
         def draw(key, sender, receiver, stage):
@@ -716,41 +724,53 @@ class Store:
             return tree["work"] == "ahead" and key.split("\n")[0] in trunks and tree["code"] not in main(key)
 
         # Builds first, for every lane: a review must know who else is building.
-        codes = {}
+        codes, homes, unsure = {}, {}, {}
         for key, state in states.items():
-            holders = lanes.get(key, (None, []))[1]
+            project, holders = key.split("\n")[0], lanes.get(key, (None, []))[1]
             if holders and not state.get("built"):
+                if "home" in state and (state["home"], project) not in usable:
+                    continue  # its home is silent just now
                 state["home"] = min(holders, key=lambda h: (LANE_HOMES.index(h["kind"]),
                                                             h["host"] != state["first"]))["host"]
             home = min((h for h in holders if h["host"] == state["home"]), default=None,
                        key=lambda h: (LANE_HOMES.index(h["kind"]), not h["active"]))
+            homes[key], theirs, borrowed = home, {
+                past["ahead"] for other, past in before.items()
+                if other != key and other.split("\n")[0] == project and past.get("ahead")}, False
             if home is not None:
                 state["repo"] = home["repo"]
                 if home["code"] is None:
+                    unsure[key] = {state["ahead"]} if state.get("ahead") else set()
                     continue
-                if ahead(key, home):
-                    state["ahead"] = home["code"]
+                if ahead(key, home) and home["code"] != state.get("ahead"):
+                    # A lane cut from another has no work of its own yet.
+                    borrowed = home["code"] in theirs or home["code"] == state.get("borrowed")
+                    state["borrowed" if borrowed else "ahead"] = home["code"]
             # The home alone says how far the job is: a builder reports the
             # old base until its work is brought home.
             code = state.get("ahead")
-            own = ahead(key, home) if home is not None else code is not None and code not in main(key)
+            own = (ahead(key, home) and not borrowed if home is not None
+                   else code is not None and code not in main(key))
             active = [h for h in holders if h["active"]]
             outside = [h for h in active if h["host"] != state["home"]]
             begun, merged = state.get("built"), state.get("merged")
-            ready = own and code != merged if merged else own or (home is not None and home["work"] == "new")
+            cut = home is not None and home["work"] == "new" and code not in main(key)
+            ready = own and code != merged if merged else own or cut
             if active and ready and (not begun or merged):
                 builder = (outside or active)[-1]["host"]
                 draw(key, state["home"], builder, "build")
                 state.update(built=builder, reviewer=None, merged=None)
-            elif outside and begun == state["home"] and not merged and not state.get("reviewer"):
+            elif (outside and begun == state["home"] and not merged and not state.get("reviewer")
+                  and code not in main(key)):
                 state["built"] = outside[-1]["host"]
                 draw(key, state["home"], state["built"], "build")
-            codes[key] = ({code} if own else set()) | {h["code"] for h in active if ahead(key, h)}
-        building = {key: found for key, found in codes.items()
-                    if states[key].get("built") and not states[key].get("merged")}
+            codes[key] = ({code} if own else set()) | {h["code"] for h in active if ahead(key, h)} - theirs
+        open_lanes = {key for key, state in states.items() if state.get("built") and not state.get("merged")}
+        building = {key: found for key, found in codes.items() if key in open_lanes}
+        unsure = {key: found for key, found in unsure.items() if key in open_lanes}
         for key, found in building.items():
             state, project = states[key], key.split("\n")[0]
-            shared = set().union(*(theirs for other, theirs in building.items()
+            shared = set().union(*(theirs for other, theirs in list(building.items()) + list(unsure.items())
                                    if other != key and other.split("\n")[0] == project))
             copies = [r for r in reports if r["project"] == project and r["branch"] is None and r["active"]
                       and r["code"] in found - shared]
@@ -758,6 +778,9 @@ class Store:
                 state["reviewer"] = copies[-1]["host"]
                 draw(key, state["built"], state["reviewer"], "review")
             having = [host for host, trunk in trunks.get(project, {}).items() if state.get("ahead") in trunk]
+            home = homes[key]
+            if home is not None and home["code"] == state.get("ahead") and home["work"] in ("in", "new"):
+                having.append(state["home"])
             if having:
                 draw(key, state.get("reviewer") or state["built"],
                      state["home"] if state["home"] in having else having[0], "merge")

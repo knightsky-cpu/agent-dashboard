@@ -379,8 +379,11 @@ def _wt_metadata(root):
     return common, admin
 
 
-def _wt_refs(common, refs):
-    """{ref: commit} for these refs only; never resolve symbolic refs or objects."""
+def _wt_refs(common, refs, strict=False):
+    """{ref: commit} for these refs only; never resolve symbolic refs or objects.
+
+    With strict, a packed-refs file that is there but cannot be read is an error.
+    """
     found, packed = {}, None
     for ref in refs:
         try:
@@ -391,7 +394,9 @@ def _wt_refs(common, refs):
             if packed is None:
                 try:
                     packed = _wt_read(os.path.join(common, 'packed-refs'), limit=256 * 1024)[0].split('\n')
-                except (OSError, ValueError, UnicodeError):
+                except (OSError, ValueError, UnicodeError) as exc:
+                    if strict and not isinstance(exc, FileNotFoundError):
+                        raise
                     packed = []
             matches = [line[:40] for line in packed if re.fullmatch(r'[0-9a-f]{40} ' + re.escape(ref), line)]
             if len(matches) == 1:
@@ -412,14 +417,19 @@ WT_TRUNKS = [place + name for place in ("refs/heads/", "refs/remotes/origin/")
 
 
 def _wt_trunk(common):
-    return list(dict.fromkeys(_wt_refs(common, WT_TRUNKS).values()))
+    """The trunks' commits, or None when git's files cannot say."""
+    try:
+        return list(dict.fromkeys(_wt_refs(common, WT_TRUNKS, strict=True).values()))
+    except (OSError, ValueError, UnicodeError):
+        return None
 
 
 # BC3 (owner, 2026-12-11): read-only git, on a worker thread. Configuration that
 # could start a program, take a lock or reach a network is switched off, and
 # only the short codes below ever leave the machine.
 GIT = "/usr/bin/git"
-GIT_SECONDS = 10
+GIT_SECONDS = 5
+GIT_BUDGET = 60
 GIT_BYTES = 256 * 1024
 GIT_TRUNK = 64
 GIT_RETRY = 60
@@ -431,16 +441,21 @@ GIT_RECENT = 3 * 86400
 
 def _git_command(common, args):
     return ([GIT, "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-             "-c", "protocol.allow=never", "-c", "core.bare=true"] + args,
-            {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_DIR": common, "GIT_CONFIG_NOSYSTEM": "1",
+             "-c", "protocol.allow=never", "-c", "core.bigFileThreshold=1m"] + args,
+            {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent", "GIT_DIR": common,
+             "GIT_INDEX_FILE": "/nonexistent/index", "GIT_CONFIG_NOSYSTEM": "1",
              "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1",
              "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "none"})
+
+
+class GitStopped(Exception):
+    """Git was stopped, not refused: the same question may well work later."""
 
 
 def _git(common, *stages, **options):
     """Run one read-only git command, or a pipe of them. Any doubt is an error."""
     feed = options.get("feed", "").encode("ascii")
-    running = []
+    running = options.get("running", [])
     def stop():
         for process in running:
             try:
@@ -467,7 +482,10 @@ def _git(common, *stages, **options):
         output = source.read(GIT_BYTES + 1)
         if len(output) > GIT_BYTES:
             raise ValueError("git result too large")
-        if any([process.wait() for process in running]):
+        ends = [process.wait() for process in running]
+        if any(end < 0 for end in ends):
+            raise GitStopped()
+        if any(ends):
             raise ValueError("git failed")
         return output.decode("ascii")
     finally:
@@ -480,6 +498,7 @@ def _git(common, *stages, **options):
                 except (OSError, AttributeError):
                     pass
             process.wait()
+        del running[:]
 
 
 class GitFacts:
@@ -492,9 +511,11 @@ class GitFacts:
         self.closed = False
         self.repos = {}
         self.pending = []
+        self.running = []
         # Sampling-loop memory only, never written anywhere: where agents worked.
         self.places = {}
         self.times = {}
+        self.stays = {}
         if thread:
             threading.Thread(target=self._work, name="git-facts", daemon=True).start()
 
@@ -508,13 +529,18 @@ class GitFacts:
 
     def touch(self, identities):
         now = self.clock()
-        self.times = {name: pair for name, pair in self.times.items() if now - pair[1] <= 600}
+        self.times = {name: pair for name, pair in self.times.items() if now - pair[1] <= 60}
+        self.stays = {name: at for name, at in self.stays.items() if now - at <= 600}
         for name in identities:
-            self.times[name] = (self.times.get(name, (now, now))[0], now)
+            first, last = self.times.get(name, (now, now))[:2]
+            # Glances more than a minute apart are not a stay.
+            first = first if now - last <= 60 else now
+            self.times[name] = (first, now)
+            if now - first >= 30:
+                self.stays[name] = now
 
     def active(self, identity):
-        first, last = self.times.get(identity, (0, 0))
-        return last - first >= 30
+        return self.clock() - self.stays.get(identity, -math.inf) <= 600
 
     def keep(self, commons):
         with self.lock:
@@ -522,17 +548,25 @@ class GitFacts:
             self.pending = [item for item in self.pending if item[0] in self.repos]
 
     def lookup(self, common, heads, trunk):
-        """(project, main_codes, {head: (code, work)}) as far as it is known now."""
-        heads, trunk = [h for h in heads if h], [t for t in trunk if t]
+        """(project, main_codes, {head: (code, work)}) as far as it is known now.
+
+        A trunk of None is one that could not be read: the last one stands.
+        """
+        heads = [h for h in heads if h]
         with self.lock:
             known = self.repos.setdefault(common, {"project": None, "trunk": None, "main": None, "codes": {},
                                                    "own": {}, "retry": None, "wait": GIT_RETRY})
+            trunk = known["trunk"] if trunk is None else trunk
             answers = {head: (known["codes"][head], self._standing(known, head))
-                       for head in heads if head in known["own"]}
+                       for head in heads if head in known["own"] and head in known["codes"]}
             stale = known["trunk"] != trunk or len(answers) < len(set(heads))
-            if stale and (known["retry"] is None or self.clock() >= known["retry"]):
-                self.pending = [item for item in self.pending if item[0] != common]
-                self.pending.append((common, heads, trunk))
+            if stale and trunk is not None and (known["retry"] is None or self.clock() >= known["retry"]):
+                # A newer question takes the older one's place in the queue.
+                places = [index for index, item in enumerate(self.pending) if item[0] == common]
+                if places:
+                    self.pending[places[0]] = (common, heads, trunk)
+                else:
+                    self.pending.append((common, heads, trunk))
                 self.wake.set()
             return known["project"], known["main"], answers
 
@@ -555,10 +589,15 @@ class GitFacts:
             common, heads, trunk = self.pending.pop(0)
             known = dict(self.repos[common])
         try:
-            found = dict(self._ask(common, heads, trunk, known["codes"], known["project"]),
-                         trunk=trunk, retry=None, wait=GIT_RETRY)
+            found, whole = self._ask(common, heads, trunk, known["codes"],
+                                     known["project"] if known["trunk"] == trunk else None)
+            found["trunk"] = trunk
         except Exception:
-            found = {"retry": self.clock() + known["wait"], "wait": min(GIT_RETRY_MOST, known["wait"] * 2)}
+            found, whole = {}, False
+        if whole:
+            found.update(retry=None, wait=GIT_RETRY)
+        else:
+            found.update(retry=self.clock() + known["wait"], wait=min(GIT_RETRY_MOST, known["wait"] * 2))
         with self.lock:
             if common in self.repos:
                 self.repos[common].update(found)
@@ -574,14 +613,28 @@ class GitFacts:
     def close(self):
         self.closed = True
         self.wake.set()
+        for process in list(self.running):
+            try:
+                process.kill()
+            except OSError:
+                pass
+
+    def _run(self, common, *stages, **options):
+        if self.closed:
+            raise GitStopped()
+        return _git(common, *stages, running=self.running, **options)
 
     def _ask(self, common, heads, trunk, codes, project):
-        if os.stat(common).st_uid != os.geteuid():
+        """(answers, whether they are all there)"""
+        if os.lstat(common).st_uid != os.geteuid():
             raise ValueError("another user's repository")
+        if os.path.lexists(os.path.join(common, "commondir")):
+            raise ValueError("a repository somewhere else")
+        started = self.clock()
         parents, times = {}, {}
-        def commits(args, feed=()):
+        def commits(args):
             order = []
-            for line in _git(common, ["rev-list", "--timestamp", "--parents"] + args).splitlines():
+            for line in self._run(common, ["rev-list", "--timestamp", "--parents"] + args).splitlines():
                 when, ids = line.split(" ")[0], line.split(" ")[1:]
                 if not ids or any(re.fullmatch(r"[0-9a-f]{40}", name) is None for name in ids):
                     raise ValueError("invalid commit")
@@ -590,46 +643,53 @@ class GitFacts:
             return order
         lines = [commits(["--first-parent", "-n", str(GIT_TRUNK), start, "--"]) for start in trunk]
         rows = [[name for commit in line for name in [commit] + parents[commit][1:]] for line in lines]
-        wanted = set(heads).union(*rows)
+        newest = [row[index] for index in range(max(map(len, rows), default=0)) for row in rows if index < len(row)]
+        newest = list(dict.fromkeys(newest))[:2 * GIT_TRUNK]
+        wanted = set(heads).union(newest)
         unread = sorted(wanted - set(parents))
         if unread:
             commits(["--no-walk=unsorted"] + unread + ["--"])
         codes = {commit: code for commit, code in codes.items() if commit in wanted}
-        codes.update(self._codes(common, sorted(wanted - set(codes)), parents))
+        codes.update(self._codes(common, sorted(wanted - set(codes)), parents, started))
         own = dict.fromkeys(heads)
         main = None
         if trunk:
             if heads:
-                unmerged = commits(["-n", str(GIT_OWN)] + sorted(set(heads)) + ["--not"] + trunk + ["--"])
+                # Newest first; a head older than all of these is old work anyway.
+                unmerged = self._run(common, ["rev-list", "-n", str(GIT_OWN)] + sorted(set(heads))
+                                     + ["--not"] + trunk + ["--"]).split()
                 own.update({head: times[head] for head in set(heads).intersection(unmerged)})
-            main = []
-            for index in range(max(map(len, rows))):
-                for row in rows:
-                    if index < len(row) and codes[row[index]] not in main:
-                        main.append(codes[row[index]])
-            main = main[:GIT_TRUNK]
-            if project is None and _git(common, ["rev-parse", "--is-shallow-repository"]).strip() == "false":
-                roots = _git(common, ["rev-list", "--first-parent", "--max-parents=0", trunk[0], "--"]).split()
+            main = list(dict.fromkeys(codes[commit] for commit in newest if commit in codes))[:GIT_TRUNK]
+            if project is None and self._run(common, ["rev-parse", "--is-shallow-repository"]).strip() == "false":
+                roots = self._run(common, ["rev-list", "--first-parent", "--max-parents=0", trunk[0], "--"]).split()
                 project = min(roots)[:12]
-        return {"project": project, "main": main, "codes": codes, "own": own}
+        whole = wanted <= set(codes) and self.clock() - started < GIT_BUDGET
+        return {"project": project, "main": main, "codes": codes, "own": own}, whole
 
-    @staticmethod
-    def _codes(common, commits, parents):
-        """A change's own id survives a rebase; a merge or an empty change keeps its commit id."""
+    def _codes(self, common, commits, parents, started):
+        """A change's own id survives a rebase; a merge or an empty change keeps its commit id.
+
+        A change git was stopped on is left out, to be asked again.
+        """
         codes = {commit: commit[:10] for commit in commits}
         plain = [commit for commit in commits if len(parents[commit]) < 2]
         batches = [plain[at:at + GIT_BATCH] for at in range(0, len(plain), GIT_BATCH)]
         while batches:
             batch = batches.pop()
             try:
+                if self.clock() - started >= GIT_BUDGET:
+                    raise GitStopped()
                 # No context lines, so that a neighbouring change does not alter the id.
-                answer = _git(common, ["diff-tree", "--stdin", "-p", "-U0", "--root", "--full-index",
-                                       "--no-ext-diff", "--no-textconv"], ["patch-id", "--stable"],
-                              feed="".join(commit + "\n" for commit in batch))
-            except ValueError:
+                answer = self._run(common, ["diff-tree", "--stdin", "-p", "-U0", "--root", "--full-index",
+                                            "--no-ext-diff", "--no-textconv"], ["patch-id", "--stable"],
+                                   feed="".join(commit + "\n" for commit in batch))
+            except (GitStopped, ValueError) as exc:
                 # One unreadable or enormous change must not hide the others.
-                if len(batch) > 1:
+                if len(batch) > 1 and self.clock() - started < GIT_BUDGET:
                     batches += [[commit] for commit in batch]
+                elif isinstance(exc, GitStopped):
+                    for commit in batch:
+                        del codes[commit]
                 continue
             for line in answer.splitlines():
                 patch, commit = line.split(" ")
@@ -655,8 +715,11 @@ def _wt_record(root, admin, kind, missing=False, common=None, heads=None):
     identity = hashlib.sha1(os.fsencode(root)).hexdigest()[:12]
     ref = "refs/heads/%s" % branch
     commit = text.lower() if branch is None else _wt_refs(common or admin, [ref]).get(ref)
+    # A lane stopped in a rebase is detached at its own work: not a copy of it.
+    rebasing = branch is None and any(os.path.lexists(os.path.join(admin, name))
+                                      for name in ("rebase-merge", "rebase-apply"))
     if heads is not None:
-        heads[identity] = commit
+        heads[identity] = None if rebasing else commit
     return {"id": identity, "name": _label(name, "git"),
             "kind": kind, "branch": branch, "detached": detached, "missing": missing,
             "head_mtime": mtime, "head": commit and commit[:7]}
