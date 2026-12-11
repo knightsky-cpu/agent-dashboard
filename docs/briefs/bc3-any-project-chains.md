@@ -23,7 +23,7 @@ The owner also asked the lead to build this one directly (2026-12-11). Review st
 
 | Where | Field | Meaning |
 |---|---|---|
-| repo | `project` | first 12 hex of the smallest first-parent root of the trunk; `null` when unknown or the repository is shallow |
+| repo | `project` | first 12 hex of the smallest first-parent root of the trunk or, in a copy without one (a builder's clone of a single branch), of what is checked out; `null` when unknown or the repository is shallow |
 | repo | `main_codes` | up to 64 codes, newest first; `null` when unknown |
 | worktree | `code` | the code of its head; `null` when unknown, and while the worktree is stopped in a rebase |
 | worktree | `work` | where its head stands against the trunk: `new` (exactly at a trunk's head), `in` (already in the trunk), `ahead` (its own work, newest commit under 3 days old), `old` (its own work, older); `null` when unknown |

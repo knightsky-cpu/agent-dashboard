@@ -661,9 +661,13 @@ class GitFacts:
                                      + ["--not"] + trunk + ["--"]).split()
                 own.update({head: times[head] for head in set(heads).intersection(unmerged)})
             main = list(dict.fromkeys(codes[commit] for commit in newest if commit in codes))[:GIT_TRUNK]
-            if project is None and self._run(common, ["rev-parse", "--is-shallow-repository"]).strip() == "false":
-                roots = self._run(common, ["rev-list", "--first-parent", "--max-parents=0", trunk[0], "--"]).split()
-                project = min(roots)[:12]
+        # A builder's copy often holds its own branch and no trunk: the first
+        # commit under that branch is the project's all the same.
+        start = trunk[:1] or sorted(set(heads))
+        if project is None and start and (
+                self._run(common, ["rev-parse", "--is-shallow-repository"]).strip() == "false"):
+            roots = self._run(common, ["rev-list", "--first-parent", "--max-parents=0"] + start + ["--"]).split()
+            project = min(roots)[:12]
         whole = wanted <= set(codes) and self.clock() - started < GIT_BUDGET
         return {"project": project, "main": main, "codes": codes, "own": own}, whole
 

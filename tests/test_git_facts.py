@@ -193,12 +193,36 @@ class CodeTests(FactsCase):
         self.assertIsNone(project)
         self.assertEqual(len(main_codes), 1)
 
-    def test_no_trunk_gives_codes_but_no_project_or_trunk_codes(self):
-        repo = Repo(self.temp / "lab", branch="topic")
-        head = repo.commit("a.txt")
-        project, main_codes, codes = self.ask(repo, [head], [])
-        self.assertEqual((project, main_codes), (None, None))
+    def test_a_builders_copy_of_one_branch_without_a_trunk_has_its_projects_code(self):
+        # How a builder really gets a job: a bundle of its branch alone.
+        repo = Repo(self.temp / "lab")
+        repo.commit("a.txt")
+        repo.git("checkout", "-q", "-b", "mn/topic")
+        head = repo.commit("b.txt")
+        repo.git("bundle", "create", "-q", str(self.temp / "job.bundle"), "mn/topic")
+        repo.git("clone", "-q", "-b", "mn/topic", str(self.temp / "job.bundle"), str(self.temp / "copy"))
+        copy = Repo.__new__(Repo)
+        copy.path = self.temp / "copy"
+        copy.git("remote", "remove", "origin")
+        project, main_codes, codes = self.ask(copy, [head], self.probe._wt_trunk(copy.common))
+        self.assertIsNone(main_codes)
         self.assertIn(head, codes)
+        self.assertIsNone(self.standing[head])
+        self.assertEqual(project, self.ask(repo)[0])
+
+    def test_no_trunk_and_nothing_checked_out_gives_no_project(self):
+        repo = Repo(self.temp / "lab", branch="topic")
+        repo.commit("a.txt")
+        self.assertEqual(self.ask(repo, [], [])[:2], (None, None))
+
+    def test_a_shallow_copy_without_a_trunk_has_no_project_code(self):
+        repo = Repo(self.temp / "lab", branch="topic")
+        repo.commit("a.txt")
+        repo.commit("b.txt")
+        repo.git("clone", "-q", "--depth", "1", "file://" + str(repo.path), str(self.temp / "copy"))
+        copy = Repo.__new__(Repo)
+        copy.path = self.temp / "copy"
+        self.assertIsNone(self.ask(copy, [copy.head()], [])[0])
 
 
 class SafetyTests(FactsCase):

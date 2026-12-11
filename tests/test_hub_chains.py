@@ -80,6 +80,15 @@ class StoryTests(ChainCase):
         self.report("beta", self.tree(code=MORE, work="in", kind="clone", active=True))
         self.assertEqual(len(self.links()), 3)
 
+    def test_builder_and_reviewer_copies_without_a_trunk_are_still_linked(self):
+        self.report("alpha", self.tree(code=MORE))
+        self.report("beta", self.tree(code=MORE, work=None, kind="clone", active=True), trunk=None)
+        self.report("alpha", self.tree(code=WORK))
+        self.report("gamma", self.copy(WORK, work=None, kind="clone"), trunk=None)
+        self.report("alpha", self.tree(code=WORK, work="in"), trunk=(WORK, MORE, BASE))
+        self.assertEqual(self.links(), [("alpha", "beta", "build-lane-1"), ("beta", "gamma", "review-lane-1"),
+                                        ("gamma", "alpha", "merge-lane-1")])
+
     def test_everything_on_one_machine_with_a_rebase_and_the_branch_deleted(self):
         main = self.tree("main", BASE, "new", kind="main")
         self.report("alpha", main, self.tree(code=BASE, work="new", active=True))
