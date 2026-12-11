@@ -720,3 +720,17 @@ Two independent reviews (2026-12-11); every confirmed code defect was fixed exce
 2. BC3-2 (minor): two stacked lanes first seen in one report both count the shared tip as theirs, so the upper one can show a merge it did not earn; it corrects itself at its next commit.
 3. BC3-3 (minor): a change that always takes over 5 seconds to diff makes its repository answer only once an hour while it is among the last 64 trunk commits.
 4. BC3-4 (test gap): mutants of the home rules survive in `_infer_handoffs`: the reset of the silent timer, the clone-rank test, the reviewer test beside it, `borrowed` remembered after the other lane is gone, and lanes of other projects in `theirs`.
+5. BC3-5 (minor): a builder that commits in its own clone, with a `--no-ff` merge and the home worktree removed, can show one extra build line.
+6. BC3-6 (minor): a branch used again on its home machine in a lesser kind of worktree gets no chain.
+
+## Following the work between machines, BC4 (`skill/scripts/{probe,collector,hub_store}.py`)
+
+Limits the owner accepted with the design (2026-12-11):
+
+1. BC4-1: only records still on a machine count. A deleted branch or a removed remote takes its records with it, and git drops records after 90 days.
+2. BC4-2: bare repositories, records switched off and the `reftable` format give no records; the Board then draws what BC3 draws.
+3. BC4-3: a trial merge into a local trunk that is never sent can be taken as the origin when no machine sent the work.
+4. BC4-4: a cherry-pick, or a patch with the same change, counts as made where it was applied.
+5. BC4-5: a restored copy of a repository carries its old records; times are clamped to 90 days but a recent copy could mislead.
+6. BC4-6: a stacked job is recognised only when the hub saw it cut from the other job's tip (`borrowed`); otherwise its line starts where the trunk under both was made.
+7. BC4-7 (test gap): the reporter's check that a reflog file is not in the `reftable` format is redundant with finding no record files, so its mutant survives.
