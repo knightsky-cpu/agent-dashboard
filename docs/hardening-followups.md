@@ -703,3 +703,9 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 6. 244-N4 (nit): `_expire_inferred_chains` runs on every ingest and rewrites `meta` each time. Run it only when something changes, or on a timer.
 7. 243-F5 (minor): a builder clone left on its branch after a merge starts a new chain when it goes from idle to worked.
 8. 243-P7 (nit): the Board's own `data.inferred === true` check is redundant with `store.js`.
+
+## Island band on unfolded screens, TR1c (`skill/assets/ops/{chrome,dock,holo,network,pipeline}.css`; page only; Claude CLI review 246 PASS on 7c0637a)
+
+1. 246-F1 (minor, user-visible on /ops): the dock header's 240 px clear zone also applies to the collapsed and expanded dock at the bottom of the screen, so at 669 px the strip wraps to two lines and takes about 40 px. Limit it to the maximised dock and the full-screen graph. Fix in TR1d.
+2. 246-F2 (minor): the maximised header's min-height adds the safe area a second time (the max dock already pads by it), wasting about 24 px of the Holo scene. Fix in TR1d.
+3. 246-F3 (test gap): the inspector's 560 px lower bound is pinned by a single width (M3 fails only the 560×669 test).
