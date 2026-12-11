@@ -31,6 +31,11 @@ HOST_PATTERN = r"[a-z0-9-]{1,32}"
 LANE_IGNORED = {"main", "master", "trunk", "develop", "dev", "HEAD", "hidden"}
 LANE_HOMES = ("linked", "main", "clone")
 LANE_LIMIT = 200
+# BC4 (owner, 2026-12-11): how far a copy may seem earlier than its original,
+# how old a job's starting point may be, and how long a merge waits for its machine.
+BC4_COPY_SECONDS = 60
+BC4_BASE_AGE = 7 * 86400
+BC4_WAIT = 600
 LANE_TIPS = 16
 EPOCH_PATTERN = r"[0-9a-f]{32}"
 SAMPLE_KEYS = {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct",
@@ -691,6 +696,23 @@ class Store:
         states = {key: state for key, state in states.items()
                   if now - state["seen"] < (7 if state.get("merged") else 1) * 86400}
         self._save_chains(states, before)
+
+    @staticmethod
+    def _origin(records):
+        """BC4: the machine a piece of work came from, or None (outside the lab, or unclear).
+
+        records: (host, corrected time, made here, sent). A record that was
+        put together and sent wins, then one put together; a copy wins over
+        neither unless it is more than a minute earlier, which makes it unclear.
+        """
+        made = [record for record in records if record[2]]
+        if not made:
+            return None
+        best = min([record for record in made if record[3]] or made, key=lambda record: (record[1], record[0]))
+        copies = [record[1] for record in records if not record[2]]
+        if copies and min(copies) < best[1] - BC4_COPY_SECONDS:
+            return None
+        return best[0]
 
     def _infer_handoffs(self, now):
         """BC3: draw build, review and merge from the latest reports of git facts.
