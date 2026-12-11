@@ -40,6 +40,11 @@ test('AC5 an app usage line older than 15 minutes never links: a signed-out app 
       bravo: { command: command() } });
     assert.ok(claudeCards(s).every(c => !c.machines.some(n => n.endsWith(' (app)'))), age + ' s old');
   }
+  for (const read_at of [T + 5 * 60 + 1, T + 2 * 3600, undefined, 'soon']) {
+    const s = snapshot({ alpha: { statusline: statusline([meter()], { read_at, attempt_at: typeof read_at === 'number' ? read_at : T }) },
+      bravo: { command: command() } });
+    assert.ok(claudeCards(s).every(c => !c.machines.some(n => n.endsWith(' (app)'))), 'read_at ' + read_at);
+  }
   const fresh = snapshot({ alpha: { statusline: statusline([meter()], { read_at: T - 15 * 60, attempt_at: T - 15 * 60 }) },
     bravo: { command: command() } });
   assert.deepEqual(claudeCards(fresh).find(c => c.machines[0] === 'Bravo').machines, ['Bravo', 'Alpha (app)']);
