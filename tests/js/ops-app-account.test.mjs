@@ -211,3 +211,14 @@ test('AC6 the Claude account signed in on the most machines comes first, then we
     bravo: { command: command(B, [meter('7d', T + 7200, 92)]) } });
   assert.deepEqual(claudeCards(even).map(c => c.machines[0]), ['Bravo', 'Alpha']);
 });
+
+test('AC7 the Accounts summary follows the card order: the main account, not the busiest (owner, 2026-12-11)', () => {
+  const s = snapshot({
+    alpha: { command: command(A, [meter('7d', T + 86400, 14)]) }, bravo: { command: command(A, [meter('7d', T + 86400, 14)]) },
+    charlie: { command: command(A, [meter('7d', T + 86400, 14)]) }, echo: { command: command(B, [meter('7d', T + 7200, 92)]) },
+  });
+  assert.equal(chip(cards(null, s, NOW)), 'Claude 14% wk');
+  const even = snapshot({ alpha: { command: command(A, [meter('7d', T + 86400, 14)]) },
+    bravo: { command: command(B, [meter('7d', T + 7200, 92)]) } });
+  assert.equal(chip(cards(null, even, NOW)), 'Claude 92% wk', 'a tie still shows the busiest');
+});

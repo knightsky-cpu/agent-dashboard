@@ -58,3 +58,7 @@ The owner: "i am not signed in on the top claude account on any of those machine
 ## AC6: the main account first (owner decision 2026-12-11)
 
 The owner asked for the personal (main) Claude account at the top of Accounts & usage. Nothing in the readings names an account "main", and no account is named in code, so the Claude cards are ordered by how many machines are signed in to the account through the command check (app links do not count), then by the highest weekly use, then the page's machine order. The summary chip keeps showing the busiest account.
+
+## AC7: the Accounts summary follows the cards (2026-12-11)
+
+The summary chip named the busiest Claude account; it now follows the AC6 card order (the account on the most machines first, then the busiest), so it names the owner's main account.

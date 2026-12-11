@@ -397,8 +397,10 @@ export function cards(serverBody, state, now) {
 /** Header chip text, e.g. "Claude 42% wk"; "Accounts" when no card has a reading. */
 export function chip(cs) {
   if (!Array.isArray(cs)) return 'Accounts';
+  // AC7: the same order as the cards (AC6): the main account first, then the busiest.
   const claude = cs.filter(c => isObj(c) && c.provider === 'claude' && Array.isArray(c.meters))
-    .sort((a, b) => weeklyUse(b) - weeklyUse(a));
+    .sort((a, b) => (Array.isArray(b.machines) ? signedIn(b) : 0) - (Array.isArray(a.machines) ? signedIn(a) : 0)
+      || weeklyUse(b) - weeklyUse(a));
   for (const c of [...claude, ...cs.filter(c => !claude.includes(c))]) {
     if (!isObj(c) || !Array.isArray(c.meters)) continue;
     const ms = c.meters.filter((m) => isObj(m) && m.percent !== null && num(m.percent) !== null);
