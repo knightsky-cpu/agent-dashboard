@@ -985,14 +985,29 @@ def _wt_facts(data, commons, heads, facts):
         for tree in trees:
             code, work = answers.get(heads.get(tree["id"]), (None, None))
             tree.update(code=code, work=work, active=facts.active(tree["id"]))
+    # BC4's records share what is left of the code limit, after every repo's trunk codes.
+    for common, repo in commons.items():
+        trees, main = repo["worktrees"], repo["main_codes"]
+        entered, bases = facts.extra(common, [heads.get(tree["id"]) for tree in trees if heads.get(tree["id"])])
+        if entered is not None:
+            entered = None if main is None else [list(item) for item in entered if item[0] in set(main)]
+        if entered is not None and len(entered) > budget:
+            entered = None
+        budget -= len(entered or ())
+        repo["entered"] = entered
+        for tree in trees:
+            tree["base"] = bases.get(heads.get(tree["id"]))
     size = lambda: len(json.dumps(data, separators=(",", ":")))
-    for repo in reversed(data["repos"]):
-        if size() > WT_REPORT_BYTES:
-            repo["main_codes"] = None
+    # Too big: BC4's records go first, then the trunk codes, then all of it.
+    for key in ("entered", "main_codes"):
+        for repo in reversed(data["repos"]):
+            if size() > WT_REPORT_BYTES:
+                repo[key] = None
+                repo["entered"] = None
     if size() > WT_REPORT_BYTES:
         for repo in data["repos"]:
-            for item, keys in [(repo, ("project", "main_codes"))] + [
-                    (tree, ("code", "work", "active")) for tree in repo["worktrees"]]:
+            for item, keys in [(repo, ("project", "main_codes", "entered"))] + [
+                    (tree, ("code", "work", "active", "base")) for tree in repo["worktrees"]]:
                 for key in keys:
                     del item[key]
 
