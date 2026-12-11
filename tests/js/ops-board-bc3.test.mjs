@@ -104,6 +104,26 @@ test('chains: a step recorded after the merge joins the finished chain instead o
   }
 });
 
+test('labels: none sits on a machine line or its dots', () => {
+  const events = [...lanes(3, 'wire', 'wire2'), ...lanes(3, 'wire', 'wire3', 'build', 11), ...lanes(2, 'wire2', 'wire3', 'review', 21)];
+  for (const [w, h] of [[382, 562], [669, 951], [786, 669], [1440, 900]]) {
+    const { G } = geo(events, w, h), lines = G.rows.map(r => r.y + r.h / 2);
+    assert.ok(G.chainLinks.some(l => l.labelAt), w + 'x' + h);
+    for (const l of G.chainLinks) if (l.labelAt) for (const y of lines)
+      assert.ok(Math.abs(l.labelAt.y - y) >= 13, w + 'x' + h + ' ' + l.text);
+  }
+});
+
+test('labels: each is drawn on a patch of the panel so a curve behind it cannot cut through the words', () => {
+  const { m, G } = geo(lanes(1, 'wire', 'wire2'));
+  const calls = []; board.drawBoard(proxy(calls), m, G, NOW + 100000, true);
+  const l = G.chainLinks[0], words = calls.findIndex(c => c[0] === 'fillText' && c[1][0] === l.text);
+  const patch = calls.slice(0, words).findLast(c => c[0] === 'fillRect');
+  assert.ok(patch); const [x, y, w, h] = patch[1];
+  assert.ok(x <= l.labelAt.x - l.text.length * 3.1 && x + w >= l.labelAt.x + l.text.length * 3.1);
+  assert.ok(y <= l.labelAt.y - 6 && y + h >= l.labelAt.y + 6 && h <= 16);
+});
+
 test('labels: a long one is shortened before it is left off, at the phone size too', () => {
   const one = geo([inf(1, 'build', 'wire', 'wire2', { chain: CH, repo: 'lab' }, 'continuity-board-chain')], 382, 562).G.chainLinks[0];
   assert.ok(one.labelAt); assert.match(one.text, /^build continu.*…$/);
@@ -214,8 +234,8 @@ test('labels: none overlap, all stay inside the board, and layout is determinist
 test('labels: a clash moves the later label to the other side of the same point, in chain order', () => {
   const { G } = geo([inf(1, 'build', 'wire', 'wire2', { chain: CH, repo: 'lab' }), inf(2, 'build', 'wire2', 'wire', { chain: CH2, repo: 'lab' })]);
   const [a, b] = G.chainLinks, mid = { x: (a.from.x + a.to.x) / 2, y: (a.from.y + a.to.y) / 2 };
-  assert.deepEqual(a.labelAt, { x: mid.x, y: mid.y - 10 }, 'first goes above the middle');
-  assert.deepEqual(b.labelAt, { x: mid.x, y: mid.y + 10 }, 'second goes below the same point');
+  assert.deepEqual(a.labelAt, { x: mid.x, y: mid.y - 14 }, 'first goes above the middle');
+  assert.deepEqual(b.labelAt, { x: mid.x, y: mid.y + 14 }, 'second goes below the same point');
 });
 
 test('labels: one that fits nowhere is left off but stays in the keyboard list; a straight same-row link is labelled', () => {
@@ -226,7 +246,7 @@ test('labels: one that fits nowhere is left off but stays in the keyboard list; 
   assert.equal(calls.filter(c => c[0] === 'fillText' && String(c[1][0]).includes(long)).length, 0);
   const { G: flat } = geo([inf(1, 'build', 'wire', 'wire', { chain: CH, repo: 'lab' })]);
   assert.equal(flat.chainLinks[0].from.y, flat.chainLinks[0].to.y);
-  assert.deepEqual(flat.chainLinks[0].labelAt, { x: (flat.chainLinks[0].from.x + flat.chainLinks[0].to.x) / 2, y: flat.chainLinks[0].from.y - 10 });
+  assert.deepEqual(flat.chainLinks[0].labelAt, { x: (flat.chainLinks[0].from.x + flat.chainLinks[0].to.x) / 2, y: flat.chainLinks[0].from.y - 14 });
 });
 
 test('labels: drawing writes each placed label at its spot, once, without clipping', () => {

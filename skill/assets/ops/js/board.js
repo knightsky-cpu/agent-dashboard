@@ -247,13 +247,14 @@ export function layoutBoard(model, width, height) {
     same.ids.push(l.id); if (!same.lanes.includes(l.lane)) same.lanes.push(l.lane);
     same.declared ||= l.declared; same.inferred ||= l.inferred; same.stale &&= l.stale;
   }
-  const placed = [];
+  // Labels keep clear of one another and of the machine lines with their dots.
+  const placed = rows.map(r => ({ x0: left, x1: w, y0: r.y + r.h / 2 - 7, y1: r.y + r.h / 2 + 7 }));
   for (const l of chainLinks) {
     const more = n => l.lanes.length > n ? ' +' + (l.lanes.length - n) : '', first = l.lanes[0];
     const wording = [l.stage + ' ' + l.lanes.slice(0, 2).join(', ') + more(2), l.stage + ' ' + first + more(1),
       l.stage + ' ' + (first.length > 10 ? first.slice(0, 9) + '…' : first) + more(1)];
     l.text = wording[0]; l.labelAt = null;
-    search: for (const words of wording) for (const t of [.5, .35, .65, .25, .75]) for (const dy of [-10, 10]) {
+    search: for (const words of wording) for (const t of [.5, .35, .65, .25, .75]) for (const dy of [-14, 14]) {
       const half = words.length * 6.2 / 2;
       const p = curveAt(l.from, l.to, t), box = { x0: p.x - half, x1: p.x + half, y0: p.y + dy - 6, y1: p.y + dy + 6 };
       if (box.x0 < left || box.x1 > w - 8 || box.y0 < top - 12 || box.y1 > bottom) continue;
@@ -384,7 +385,13 @@ export function drawBoard(g, model, G, now, reduced, history = [], selected = nu
     g.fillStyle = l.color; g.beginPath(); g.moveTo(l.to.x, l.to.y);
     g.lineTo(l.to.x - 7 * Math.cos(angle - .45), l.to.y - 7 * Math.sin(angle - .45));
     g.lineTo(l.to.x - 7 * Math.cos(angle + .45), l.to.y - 7 * Math.sin(angle + .45)); g.closePath(); g.fill();
-    if (l.labelAt) label(g, l.text, l.labelAt.x, l.labelAt.y, l.text.length * 6.2, l.color, 'center', 10);
+  }
+  // Names last, each on a patch of the panel, so no curve cuts through the words.
+  for (const l of array(G.chainLinks)) if (l.labelAt) {
+    const wide = l.text.length * 6.2;
+    g.globalAlpha = .88; g.fillStyle = C.panel; g.fillRect(l.labelAt.x - wide / 2 - 2, l.labelAt.y - 7, wide + 4, 14);
+    g.globalAlpha = l.stale ? .35 : 1;
+    label(g, l.text, l.labelAt.x, l.labelAt.y, wide, l.color, 'center', 10);
   }
   const effects = flowEffects(model, G, now, reduced);
   for (const t of effects.handoffs) {
