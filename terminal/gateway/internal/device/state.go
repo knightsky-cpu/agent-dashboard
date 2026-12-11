@@ -90,6 +90,82 @@ var deviceFields = []string{"id", "label", "issuerId", "created", "revoked", "pa
 func isNull(raw json.RawMessage) bool { return string(raw) == "null" }
 func absent(raw json.RawMessage) bool { return raw == nil || isNull(raw) }
 
+// Fields the writer always writes, per object. Fields its omitempty tags may
+// leave out (a credential id, a proof's optional parts) are not listed.
+var (
+	deviceFieldsV1   = []string{"id", "label", "issuerId", "created", "revoked", "passkeys", "deviceKeys"}
+	passkeyFields    = []string{"id", "publicKey", "signCount", "backupEligible", "backedUp"}
+	endorseFields    = []string{"key", "by", "label", "proof"}
+	ownerKeyFields   = []string{"kind", "publicKey"}
+	ownerProofFields = []string{"kind"}
+)
+
+// objectWith reads raw as one JSON object that has every named field, none
+// null. It returns the object, or false.
+func objectWith(raw json.RawMessage, fields []string) (map[string]json.RawMessage, bool) {
+	var o map[string]json.RawMessage
+	if absent(raw) || json.Unmarshal(raw, &o) != nil || o == nil {
+		return nil, false
+	}
+	for _, f := range fields {
+		if absent(o[f]) {
+			return nil, false
+		}
+	}
+	return o, true
+}
+
+// listOf reads raw as a JSON array of objects, each checked with check.
+func listOf(raw json.RawMessage, check func(json.RawMessage) bool) bool {
+	var items []json.RawMessage
+	if absent(raw) || json.Unmarshal(raw, &items) != nil {
+		return false
+	}
+	for _, it := range items {
+		if !check(it) {
+			return false
+		}
+	}
+	return true
+}
+
+// shapeOK checks that every field the writer of this version always writes is
+// present and not null, at every level (TH1-6). The typed decode that follows
+// would turn a null or a gap into a zero value: a null revoked un-revokes a
+// device, a null signCount switches off the replay counter.
+func shapeOK(data []byte, version int) bool {
+	top, ok := objectWith(data, []string{"killed", "usedIds", "devices"})
+	if !ok {
+		return false
+	}
+	return listOf(top["devices"], func(raw json.RawMessage) bool {
+		fields := deviceFieldsV1
+		if version == 2 {
+			fields = deviceFields
+		}
+		d, ok := objectWith(raw, fields)
+		if !ok {
+			return false
+		}
+		if !listOf(d["passkeys"], func(p json.RawMessage) bool { _, ok := objectWith(p, passkeyFields); return ok }) {
+			return false
+		}
+		if version != 2 {
+			return true
+		}
+		return listOf(d["endorsements"], func(raw json.RawMessage) bool {
+			e, ok := objectWith(raw, endorseFields)
+			if !ok {
+				return false
+			}
+			_, k := objectWith(e["key"], ownerKeyFields)
+			_, by := objectWith(e["by"], ownerKeyFields)
+			_, pr := objectWith(e["proof"], ownerProofFields)
+			return k && by && pr
+		})
+	})
+}
+
 // strict decodes exactly one object into v: no unknown fields, nothing after it.
 func strict(data []byte, v any) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -140,12 +216,8 @@ func decodeStrict(data []byte) (map[string]*Device, map[string]bool, bool, error
 		if !strict(data, &v1) || v1.Version != 1 {
 			return nil, nil, false, bad
 		}
-		// Version 1 always wrote killed and usedIds: a null is damage (PBb F2).
-		var shape struct {
-			Killed  json.RawMessage `json:"killed"`
-			UsedIDs json.RawMessage `json:"usedIds"`
-		}
-		if json.Unmarshal(data, &shape) != nil || isNull(shape.Killed) || isNull(shape.UsedIDs) {
+		// Version 1 always wrote every field: a null or a gap is damage (PBb F2, TH1-6).
+		if !shapeOK(data, 1) {
 			return nil, nil, false, bad
 		}
 		in = savedState{Version: 1, Killed: v1.Killed, UsedIDs: v1.UsedIDs}
@@ -157,21 +229,9 @@ func decodeStrict(data []byte) (map[string]*Device, map[string]bool, bool, error
 			return nil, nil, false, bad
 		}
 		// Version 2 always writes every field: a missing one, or a null that
-		// would load as a zero value, is damage (PBb F2).
-		var shape struct {
-			Killed  json.RawMessage              `json:"killed"`
-			UsedIDs json.RawMessage              `json:"usedIds"`
-			Devices []map[string]json.RawMessage `json:"devices"`
-		}
-		if json.Unmarshal(data, &shape) != nil || absent(shape.Killed) || absent(shape.UsedIDs) || shape.Devices == nil {
+		// would load as a zero value, is damage (PBb F2, TH1-6).
+		if !shapeOK(data, 2) {
 			return nil, nil, false, bad
-		}
-		for _, sd := range shape.Devices {
-			for _, field := range deviceFields {
-				if absent(sd[field]) {
-					return nil, nil, false, bad
-				}
-			}
 		}
 	default:
 		return nil, nil, false, bad
