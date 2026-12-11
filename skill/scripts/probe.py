@@ -542,6 +542,10 @@ GIT_TRUNK = 64
 GIT_RETRY = 60
 GIT_RETRY_MOST = 3600
 GIT_BATCH = 16
+# BC4: where work entered the trunk, after BC3's answer and never at its cost.
+GIT_EXTRA_SECONDS = 20
+GIT_EXTRA_COMMANDS = 300
+GIT_EXTRA_CACHE = 50000
 GIT_OWN = 5000
 GIT_RECENT = 3 * 86400
 
@@ -618,6 +622,9 @@ class GitFacts:
         self.closed = False
         self.repos = {}
         self.pending = []
+        # BC4's memory: each record line's answer, and each head's base, by their ids.
+        self.lines = {}
+        self.bases = {}
         self.running = []
         # Sampling-loop memory only, never written anywhere: where agents worked.
         self.places = {}
@@ -652,6 +659,8 @@ class GitFacts:
     def keep(self, commons):
         with self.lock:
             self.repos = {common: known for common, known in self.repos.items() if common in commons}
+            self.lines = {key: value for key, value in self.lines.items() if key[0] in commons}
+            self.bases = {key: value for key, value in self.bases.items() if key[0] in commons}
             self.pending = [item for item in self.pending if item[0] in self.repos]
 
     def lookup(self, common, heads, trunk):
@@ -662,11 +671,13 @@ class GitFacts:
         heads = [h for h in heads if h]
         with self.lock:
             known = self.repos.setdefault(common, {"project": None, "trunk": None, "main": None, "codes": {},
-                                                   "own": {}, "retry": None, "wait": GIT_RETRY})
+                                                   "own": {}, "retry": None, "wait": GIT_RETRY,
+                                                   "entered": None, "bases": {}, "extra_retry": None})
             trunk = known["trunk"] if trunk is None else trunk
             answers = {head: (known["codes"][head], self._standing(known, head))
                        for head in heads if head in known["own"] and head in known["codes"]}
-            stale = known["retry"] is not None or known["trunk"] != trunk or len(answers) < len(set(heads))
+            stale = (known["retry"] is not None or known["trunk"] != trunk or len(answers) < len(set(heads))
+                     or (known["extra_retry"] is not None and self.clock() >= known["extra_retry"]))
             if stale and trunk is not None and (known["retry"] is None or self.clock() >= known["retry"]):
                 # A newer question takes the older one's place in the queue.
                 places = [index for index, item in enumerate(self.pending) if item[0] == common]
@@ -705,10 +716,123 @@ class GitFacts:
             found.update(retry=None, wait=GIT_RETRY)
         else:
             found.update(retry=self.clock() + known["wait"], wait=min(GIT_RETRY_MOST, known["wait"] * 2))
+        newest = found.pop("newest", None)
         with self.lock:
             if common in self.repos:
                 self.repos[common].update(found)
+        if newest is not None:
+            self._step_extra(common, heads, trunk, found, newest)
         return True
+
+    def extra(self, common, heads):
+        """BC4's (entered, {head: base}) as far as known now; never blocks."""
+        with self.lock:
+            known = self.repos.get(common, {})
+            bases = known.get("bases", {})
+            return known.get("entered"), {head: bases.get(head) for head in heads}
+
+    def _step_extra(self, common, heads, trunk, found, newest):
+        """BC4's work for one question. Whatever happens, BC3's answer stands."""
+        main = set(found.get("main") or ())
+        wanted = {commit: found["codes"][commit] for commit in newest
+                  if commit in found["codes"] and found["codes"][commit] in main}
+        try:
+            entered, bases, complete = self._extra(common, [h for h in heads if h], trunk, wanted)
+        except Exception:
+            entered, bases, complete = None, {}, False
+        if len(self.lines) > GIT_EXTRA_CACHE:
+            self.lines.clear()
+        if len(self.bases) > GIT_EXTRA_CACHE:
+            self.bases.clear()
+        with self.lock:
+            known = self.repos.get(common)
+            if known is None:
+                return
+            if complete:
+                known.update(entered=entered, bases=bases, extra_retry=None)
+            else:
+                known["bases"] = dict(known["bases"], **bases)
+                known["extra_retry"] = self.clock() + GIT_RETRY
+
+    def _extra(self, common, heads, trunk, wanted):
+        """(entered, {head: base}, complete) from the trunk's records."""
+        if os.path.lexists(os.path.join(common, "reftable")):
+            return None, {}, True
+        deadline, spent = self.clock() + GIT_EXTRA_SECONDS, [0]
+        def run(args):
+            if spent[0] >= GIT_EXTRA_COMMANDS or self.clock() >= deadline:
+                raise GitStopped()
+            spent[0] += 1
+            return self._run(common, args)
+        records, sent, seen, bases = {}, set(), False, {}
+        try:
+            for ref in sorted(_wt_refs(common, WT_TRUNKS)):
+                remote, left = ref.startswith("refs/remotes/"), set(wanted)
+                for old, new, at, message in _reflog_lines(common, ref, self.wall()):
+                    seen = True
+                    if old == new:
+                        continue
+                    taken = self.lines.get((common, old, new))
+                    if taken is None:
+                        try:
+                            taken = self._taken(run, old, new)
+                        except ValueError:
+                            taken = frozenset()  # an object git no longer has
+                        self.lines[(common, old, new)] = taken
+                    made = _reflog_made(remote, message)
+                    for commit in taken.intersection(wanted):
+                        before = records.get(commit)
+                        if before is None or at < before[0] or (at == before[0] and made and not before[1]):
+                            records[commit] = (at, made)
+                        if _reflog_sent(remote, message):
+                            sent.add(commit)
+                    left -= taken
+                    if not left:
+                        break
+            for head in sorted(set(heads)):
+                if head in wanted:
+                    bases[head] = wanted[head]
+                    continue
+                key = (common, head, tuple(trunk))
+                if key not in self.bases:
+                    found = set()
+                    for tip in trunk:
+                        try:
+                            found.add(run(["merge-base", head, tip]).strip())
+                        except ValueError:
+                            continue
+                    found = sorted(found.intersection(wanted))
+                    if len(found) > 1:
+                        # Git says which is newest: none of the others comes after it.
+                        newest = run(["rev-list", "-n", "1", "--topo-order"] + found + ["--"]).strip()
+                        found = [newest] if newest in found else []
+                    self.bases[key] = found[0] if found else None
+                bases[head] = wanted.get(self.bases[key])
+        except GitStopped:
+            return None, bases, False
+        if not seen:
+            return None, bases, True
+        chosen = {}
+        for commit, (at, made) in records.items():
+            code, before = wanted[commit], chosen.get(wanted[commit])
+            if before is None or at < before[1] or (at == before[1] and made and not before[2]):
+                chosen[code] = [code, at, made, False]
+        for commit in sent.intersection(records):
+            chosen[wanted[commit]][3] = True
+        return [chosen[code] for code in sorted(chosen)], bases, True
+
+    def _taken(self, run, old, new):
+        """The commits one record took into the trunk: its first-parent line and merged tips."""
+        args = ["rev-list", "--first-parent", "--parents", "-n", "200", new]
+        if old != "0" * 40:
+            args.append("^" + old)
+        taken = set()
+        for line in run(args + ["--"]).splitlines():
+            ids = line.split(" ")
+            if any(re.fullmatch(r"[0-9a-f]{40}", name) is None for name in ids):
+                raise ValueError("invalid commit")
+            taken.update(ids[:1] + ids[2:])
+        return frozenset(taken)
 
     def _work(self):
         while not self.closed:
@@ -775,7 +899,7 @@ class GitFacts:
             roots = self._run(common, ["rev-list", "--first-parent", "--max-parents=0"] + start + ["--"]).split()
             project = min(roots)[:12]
         whole = wanted <= set(codes) and self.clock() - started < GIT_BUDGET
-        return {"project": project, "main": main, "codes": codes, "own": own}, whole
+        return {"project": project, "main": main, "codes": codes, "own": own, "newest": newest}, whole
 
     def _codes(self, common, commits, parents, started):
         """A change's own id survives a rebase; a merge or an empty change keeps its commit id.
