@@ -521,6 +521,8 @@ class Store:
         path.parent.chmod(0o700)
         self.lock = threading.RLock()
         self.vitals = {}
+        # BC4: when the next merge that waits for its machine is due (hub time).
+        self._next_wait = 0.0
         self.collector_code = collector_code(Path(__file__).resolve().parent)
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         path.chmod(0o600)
@@ -721,13 +723,25 @@ class Store:
         repeated reports and hub restarts cannot replay a step.
         """
         before = self._load_chains()
+        self._next_wait = now + 60  # if this pass fails, look again in a minute
         hosts, reports, trunks, lanes, seen, worked, usable = {}, [], {}, {}, {}, {}, set()
+        # BC4: each project's trunk records from every machine, on the hub's clock.
+        records, bc4, read = {}, {}, set()
         for row in self.db.execute("SELECT * FROM hosts ORDER BY coalesce(latest_worktrees_id, 0), host_id"):
             hosts[row["host_id"]] = row
             if row["latest_worktrees"] is None or (row["latest_worktrees_ts"] or 0) <= now - 86400:
                 continue
             for key, lane, repo, tree in self._lanes(row["host_id"], json.loads(row["latest_worktrees"])):
                 project = key.split("\n")[0]
+                if repo.get("entered") is not None and repo["main_codes"] is not None and id(repo) not in read:
+                    # Only a machine with a trunk and readable records is worth waiting for.
+                    read.add(id(repo))
+                    trunk, entered = bc4.setdefault(project, {}).setdefault(row["host_id"], (set(), set()))
+                    trunk.update(repo["main_codes"])
+                    for code, at, made, sent in repo["entered"]:
+                        entered.add(code)
+                        records.setdefault(project, {}).setdefault(code, []).append(
+                            (row["host_id"], at + (row["offset_s"] or 0), made, sent))
                 if repo["main_codes"] is not None:
                     trunks.setdefault(project, {}).setdefault(row["host_id"], set()).update(repo["main_codes"])
                 usable.add((row["host_id"], project))
@@ -742,6 +756,7 @@ class Store:
         states = {key: dict(state) for key, state in before.items()}
         for key, (lane, holders) in lanes.items():
             state = states.setdefault(key, {"lane": lane, "first": holders[0]["host"], "seen": 0})
+            state.setdefault("since", now)
             state["seen"] = max(state["seen"], seen[key])
             if key in worked:
                 state["worked"] = max(state.get("worked", 0), worked[key])
@@ -756,6 +771,18 @@ class Store:
                 "to_host": receiver, "label": "%s-%s" % (stage, states[key]["lane"]), "inferred": True,
                 "chain": hashlib.sha1(key.encode("utf-8")).hexdigest()[:12],
                 "repo": states[key]["repo"]}, now, provenance="inferred")
+
+        def start(key, builder):
+            """BC4: the build line starts where the job's starting point was put together."""
+            state, project = states[key], key.split("\n")[0]
+            holder = next((h for h in reversed(lanes.get(key, (None, []))[1]) if h["host"] == builder), None)
+            found = records.get(project, {}).get(holder and holder.get("base"), [])
+            origin = self._origin(found)
+            if origin is not None and not state.get("borrowed") and min(
+                    record[1] for record in found if record[0] == origin and record[2]) >= (
+                    state.get("since", now) - BC4_BASE_AGE):
+                return origin
+            return state["home"]
 
         def main(key):
             return set().union(*trunks.get(key.split("\n")[0], {}).values())
@@ -812,12 +839,12 @@ class Store:
             ready = own and code != merged if merged else own or cut
             if active and ready and (not begun or merged):
                 builder = (outside or active)[-1]["host"]
-                draw(key, state["home"], builder, "build")
+                draw(key, start(key, builder), builder, "build")
                 state.update(built=builder, reviewer=None, merged=None)
             elif (outside and begun == state["home"] and not merged and not state.get("reviewer")
                   and code not in main(key)):
                 state["built"] = outside[-1]["host"]
-                draw(key, state["home"], state["built"], "build")
+                draw(key, start(key, state["built"]), state["built"], "build")
             codes[key] = ({code} if own else set()) | (
                 {h["code"] for h in active if ahead(key, h)} - theirs - {state.get("borrowed")})
         open_lanes = {key for key, state in states.items() if state.get("built") and not state.get("merged")}
@@ -837,9 +864,19 @@ class Store:
             if home is not None and home["code"] == state.get("ahead") and home["work"] in ("in", "new"):
                 having.append(state["home"])
             if having:
-                draw(key, state.get("reviewer") or state["built"],
-                     state["home"] if state["home"] in having else having[0], "merge")
+                # BC4: the merge ends where the trunk first took the job in. Until a
+                # machine's records say so, wait a while for one that has not reported it.
+                origin = self._origin(records.get(project, {}).get(state["ahead"], []))
+                if origin is None and any(
+                        state["ahead"] not in trunk or state["ahead"] not in entered
+                        for trunk, entered in bc4.get(project, {}).values()):
+                    if now < state.setdefault("wait", now + BC4_WAIT):
+                        continue
+                draw(key, state.get("reviewer") or state["built"], origin or (
+                    state["home"] if state["home"] in having else having[0]), "merge")
                 state["merged"] = state["ahead"]
+                state.pop("wait", None)
+        self._next_wait = min([state["wait"] for state in states.values() if "wait" in state] or [math.inf])
         self._save_chains(states, before)
 
     def _deploy_latest(self, event, now):
@@ -1034,7 +1071,7 @@ class Store:
             reported = {key for key, _, _, tree in self._lanes(
                 host_id, json.loads(latest_host["latest_worktrees"])) if not tree["missing"]} if inventory_received else ()
             self._chain_step(self._expire_inferred_chains, now, reported)
-            if self._inference_inputs(latest_host) != prior_inputs:
+            if self._inference_inputs(latest_host) != prior_inputs or now >= self._next_wait:
                 self._chain_step(self._infer_handoffs, now)
             self.db.execute("UPDATE hosts SET last_seq = ? WHERE host_id = ?", (cursor, host_id))
             return inserted, rejected, cursor < header["last_seq"] and cursor > since
