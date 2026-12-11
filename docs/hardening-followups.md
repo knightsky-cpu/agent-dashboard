@@ -709,3 +709,5 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 1. 246-F1 (minor, user-visible on /ops): the dock header's 240 px clear zone also applies to the collapsed and expanded dock at the bottom of the screen, so at 669 px the strip wraps to two lines and takes about 40 px. Limit it to the maximised dock and the full-screen graph. Fix in TR1d.
 2. 246-F2 (minor): the maximised header's min-height adds the safe area a second time (the max dock already pads by it), wasting about 24 px of the Holo scene. Fix in TR1d.
 3. 246-F3 (test gap): the inspector's 560 px lower bound is pinned by a single width (M3 fails only the 560×669 test).
+4. 247-1 (test gap): the TR1d bottom-header test checks the ordinary end padding only at 669 px; other widths only assert the island padding is absent.
+5. 247-2 (nit): the safe-area test ignores the header's own 10 px top padding, so "safe + 120" is a lower bound, not the exact edge.
