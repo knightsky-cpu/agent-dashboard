@@ -421,7 +421,8 @@ def _wt_trunk(common):
     try:
         return list(dict.fromkeys(_wt_refs(common, WT_TRUNKS, strict=True).values()))
     except (OSError, ValueError, UnicodeError):
-        return None
+        # Too many packed branches, say. A trunk with a file of its own will do.
+        return list(dict.fromkeys(_wt_refs(common, WT_TRUNKS).values())) or None
 
 
 # BC3 (owner, 2026-12-11): read-only git, on a worker thread. Configuration that
@@ -559,7 +560,7 @@ class GitFacts:
             trunk = known["trunk"] if trunk is None else trunk
             answers = {head: (known["codes"][head], self._standing(known, head))
                        for head in heads if head in known["own"] and head in known["codes"]}
-            stale = known["trunk"] != trunk or len(answers) < len(set(heads))
+            stale = known["retry"] is not None or known["trunk"] != trunk or len(answers) < len(set(heads))
             if stale and trunk is not None and (known["retry"] is None or self.clock() >= known["retry"]):
                 # A newer question takes the older one's place in the queue.
                 places = [index for index, item in enumerate(self.pending) if item[0] == common]

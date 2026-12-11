@@ -50,9 +50,9 @@ State moves to a new `meta` key, `inferred_chains_2`, keyed by project and branc
 - **Project key:** `project`; when it is `null`, the host id and the id of the repo's first worktree, so it matches only itself.
 - **Lane:** as BC2 (last segment of the branch; default branches, now also `trunk`, ignored).
 - **Holder:** a worktree on the lane's branch, not missing.
-- **Home:** until the lane's first link, chosen again at each pass: a `linked` holder, then `main`, then `clone`, then the machine where the lane was seen first, then the one that reported longest ago. From the first link on it is fixed. A home whose machine does not report the project just now is waited for.
+- **Home:** until the lane's first link, chosen again at each pass: a `linked` holder, then `main`, then `clone`, then the machine where the lane was seen first, then the one that reported longest ago. The first link fixes it, with two exceptions: a home that was only a clone gives way to a worktree that appears before a review or merge, and a merged lane whose home let it go takes a new one. A home whose machine does not report the project is waited for, for an hour at most. Once the home is fixed, a lesser kind of holder on it (a builder's clone beside the linked worktree) does not count.
 - **Trunk codes:** every `main_codes` of the project, from every machine.
-- **Cut from another lane:** a tip that another lane of the project already had is not this lane's own work, until it moves on.
+- **Cut from another lane:** a tip that another lane of the project has had (its last 16 are kept) is not the own work of a lane that is not under way, until it moves on. Two lanes first seen at one tip both count it as theirs.
 - **Ahead:** the home's holder says `ahead`, and its code (the lane's *tip*) is not among the trunk codes, which are known. State keeps the last tip that was ahead. If the holder's code is `null`, nothing is inferred for the lane in this pass. If the home holds none any more, the last tip stands, and the lane is still checked for its merge. A builder's copy never sets the tip: its work stays uncommitted, so it reports the old base.
 
 Steps, at most once per chain:

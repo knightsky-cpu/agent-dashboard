@@ -711,3 +711,12 @@ Revoke, Kill, Reset and ClearKill keep their in-memory effect and report `device
 3. 246-F3 (test gap): the inspector's 560 px lower bound is pinned by a single width (M3 fails only the 560×669 test).
 4. 247-1 (test gap): the TR1d bottom-header test checks the ordinary end padding only at 669 px; other widths only assert the island padding is absent.
 5. 247-2 (nit): the safe-area test ignores the header's own 10 px top padding, so "safe + 120" is a lower bound, not the exact edge.
+
+## Board chains for any project, BC3 (`skill/scripts/{probe,collector,hub_store}.py`, `skill/assets/ops/js/{store,board}.js`)
+
+Two independent reviews (2026-12-11); every confirmed code defect was fixed except those here, which the lead left as rare.
+
+1. BC3-1 (minor): git's memory is not capped. A repository built to exhaust it could take several GB for 5 seconds. An agent must already be working in it.
+2. BC3-2 (minor): two stacked lanes first seen in one report both count the shared tip as theirs, so the upper one can show a merge it did not earn; it corrects itself at its next commit.
+3. BC3-3 (minor): a change that always takes over 5 seconds to diff makes its repository answer only once an hour while it is among the last 64 trunk commits.
+4. BC3-4 (test gap): mutants of the home rules survive in `_infer_handoffs`: the reset of the silent timer, the clone-rank test, the reviewer test beside it, `borrowed` remembered after the other lane is gone, and lanes of other projects in `theirs`.

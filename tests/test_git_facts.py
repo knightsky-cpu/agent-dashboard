@@ -461,6 +461,25 @@ class FailureTests(FactsCase):
         self.now += 60
         self.assertNotEqual(self.ask(repo, [first, head])[2][head], head[:10])
 
+    def test_a_stopped_trunk_commit_is_asked_again_though_nothing_moves(self):
+        repo = Repo(self.temp / "lab")
+        repo.commit("a.txt")
+        middle = repo.commit("b.txt")
+        head = repo.commit("c.txt")
+        real = self.probe._git
+        def stopped(common, *stages, **options):
+            if len(stages) > 1 and middle in options["feed"]:
+                raise self.probe.GitStopped()
+            return real(common, *stages, **options)
+        with patch.object(self.probe, "_git", stopped):
+            self.assertEqual(len(self.ask(repo, [head])[1]), 2)
+        self.now += 59
+        self.assertEqual(len(self.ask(repo, [head])[1]), 2)
+        self.now += 1
+        self.assertEqual(len(self.ask(repo, [head])[1]), 3)
+        self.facts.lookup(repo.common, [head], [head])
+        self.assertFalse(self.facts.step())
+
     def test_a_real_time_limit_counts_as_stopped(self):
         repo = Repo(self.temp / "lab")
         repo.commit("a.txt")

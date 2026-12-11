@@ -168,6 +168,61 @@ class StoryTests(ChainCase):
         self.report("alpha", self.tree("mn/b", MORE, work="in"), trunk=(MORE, "a000000009", WORK, BASE))
         self.assertEqual([x[2] for x in self.links()], ["build-a", "merge-a", "build-b", "merge-b"])
 
+    def test_a_job_that_takes_in_a_helpers_work_still_gets_its_merge(self):
+        for own in (False, True):
+            with self.subTest(own_commit_first=own):
+                self.hub = self.open_store(self.temp / str(own) / "hub.sqlite")
+                first = self.tree("mn/feature", MORE if own else BASE, "ahead" if own else "new", active=True)
+                self.report("alpha", first)
+                self.report("alpha", first, self.tree("mn/helper", WORK, active=True))
+                self.report("alpha", self.tree("mn/feature", WORK, active=True), self.tree("mn/helper", WORK))
+                self.report("alpha", self.tree("mn/feature", WORK, "in"), trunk=("3e46e00000", WORK, BASE))
+                self.assertEqual(sorted(x[2] for x in self.links()),
+                                 ["build-feature", "build-helper", "merge-feature", "merge-helper"])
+
+    def test_a_job_cut_from_an_earlier_version_of_another_waits_too(self):
+        self.report("alpha", self.tree("mn/a", WORK, active=True))
+        self.report("alpha", self.tree("mn/a", MORE, active=True))
+        self.report("beta", self.tree("mn/b", WORK, active=True))
+        self.report("alpha", self.tree("mn/a", MORE, "in"), trunk=(MORE, WORK, BASE))
+        self.assertEqual([x[2] for x in self.links()], ["build-a", "merge-a"])
+
+    def test_a_copy_still_open_from_anothers_review_is_not_this_jobs(self):
+        a, later = self.tree("mn/a", WORK, active=True), self.tree("mn/a", MORE, active=True)
+        self.report("alpha", a)
+        self.report("gamma", self.copy(WORK))
+        self.report("alpha", a, self.tree("mn/b", WORK))
+        self.report("beta", self.tree("mn/b", WORK, active=True, kind="clone"))
+        self.report("alpha", later, self.tree("mn/b", WORK))
+        self.report("alpha", later, self.tree("mn/b", "b000000001"))
+        self.assertEqual([x[2] for x in self.links()], ["build-a", "review-a", "build-b"])
+        self.report("gamma", self.copy("b000000001"))
+        self.assertEqual([x[2] for x in self.links()][3:], ["review-b"])
+
+    def test_a_branch_used_again_on_another_machine_is_a_new_chain_there(self):
+        self.report("alpha", self.tree(active=True))
+        self.report("alpha", self.tree("main", WORK, "new", kind="main"), trunk=(WORK, BASE))
+        self.report("beta", self.tree(code=MORE, active=True), trunk=(WORK, BASE))
+        self.report("beta", self.tree("main", MORE, "new", kind="main"), trunk=(MORE, WORK, BASE))
+        self.assertEqual(self.links()[2:], [("beta", "beta", "build-lane-1"), ("beta", "beta", "merge-lane-1")])
+
+    def test_a_builders_clone_left_at_home_never_takes_the_job_back(self):
+        clone = self.tree(code=MORE, kind="clone", active=True)
+        self.report("alpha", self.tree(active=True), clone)
+        self.report("alpha", clone)
+        self.report("alpha", clone, trunk=(MORE, BASE))
+        self.assertEqual([x[2] for x in self.links()], ["build-lane-1"])
+        self.report("alpha", clone, trunk=("3e46e00000", WORK, BASE))
+        self.assertEqual([x[2] for x in self.links()], ["build-lane-1", "merge-lane-1"])
+
+    def test_a_job_first_seen_at_its_builder_finds_its_home_later(self):
+        self.report("beta", self.tree(code=BASE, work="new", kind="clone", active=True))
+        self.report("alpha", self.tree(active=True))
+        self.report("gamma", self.copy())
+        self.report("alpha", self.tree(work="in"), trunk=(WORK, BASE))
+        self.assertEqual(self.links(), [("beta", "beta", "build-lane-1"), ("beta", "gamma", "review-lane-1"),
+                                        ("gamma", "alpha", "merge-lane-1")])
+
     def test_a_job_under_another_is_still_reviewed(self):
         self.report("alpha", self.tree("mn/a", WORK, active=True))
         self.report("alpha", self.tree("mn/a", WORK, active=True), self.tree("mn/b", WORK, active=True))
@@ -290,6 +345,27 @@ class BuildTests(ChainCase):
                 self.assertEqual(self.links(), [])
                 self.report("alpha", self.tree(), epoch="a" * 32 if silence == "nothing" else "b" * 32)
                 self.assertEqual(self.links(), [("alpha", "beta", "build-lane-1")])
+
+    def test_a_silent_home_is_waited_for_an_hour_at_most(self):
+        self.report("alpha", self.tree())
+        self.report("alpha", now=101)
+        self.report("beta", self.tree(active=True, kind="clone"), now=200)
+        self.report("beta", self.tree(active=False, kind="clone"), now=200 + 3599)
+        self.report("beta", self.tree(active=True, kind="clone"), now=200 + 3599)
+        self.assertEqual(self.links(now=200 + 3600), [])
+        self.report("beta", self.tree(active=False, kind="clone"), now=200 + 3600)
+        self.report("beta", self.tree(active=True, kind="clone"), now=200 + 3600)
+        self.assertEqual(self.links(now=200 + 3600), [("beta", "beta", "build-lane-1")])
+
+    def test_a_home_that_speaks_again_starts_the_wait_afresh(self):
+        self.report("alpha", self.tree())
+        self.report("alpha", now=101)
+        self.report("beta", self.tree(active=True, kind="clone", code=None), now=200)
+        self.report("alpha", self.tree(), now=3000)
+        self.report("alpha", now=3001)
+        self.report("beta", self.tree(active=True, kind="clone"), now=3002)
+        self.report("beta", self.tree(active=True, kind="clone", code=MORE), now=4000)
+        self.assertEqual([x[2] for x in self.links(now=4000)][1:], [])
 
     def test_a_home_that_reports_but_gave_the_job_up_is_chosen_again(self):
         self.report("alpha", self.tree())

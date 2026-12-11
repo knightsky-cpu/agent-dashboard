@@ -31,6 +31,7 @@ HOST_PATTERN = r"[a-z0-9-]{1,32}"
 LANE_IGNORED = {"main", "master", "trunk", "develop", "dev", "HEAD", "hidden"}
 LANE_HOMES = ("linked", "main", "clone")
 LANE_LIMIT = 200
+LANE_TIPS = 16
 EPOCH_PATTERN = r"[0-9a-f]{32}"
 SAMPLE_KEYS = {"ok", "cores", "load", "mem_total", "mem_used", "mem_used_pct",
                "mem_note", "procs", "sys"}
@@ -727,25 +728,40 @@ class Store:
         codes, homes, unsure = {}, {}, {}
         for key, state in states.items():
             project, holders = key.split("\n")[0], lanes.get(key, (None, []))[1]
-            if holders and not state.get("built"):
+            begun, merged = state.get("built"), state.get("merged")
+            rank = lambda h: LANE_HOMES.index(h["kind"])
+            if (state.get("home"), project) in usable:
+                state.pop("silent", None)
+            # The home is settled by the first link, unless that was drawn from
+            # a mere clone, or the job is merged and its home let it go.
+            if holders and (not begun or (merged and all(h["host"] != state["home"] for h in holders))
+                            or (state["rank"] == rank({"kind": "clone"}) and not merged
+                                and not state.get("reviewer") and any(h["kind"] != "clone" for h in holders))):
                 if "home" in state and (state["home"], project) not in usable:
-                    continue  # its home is silent just now
-                state["home"] = min(holders, key=lambda h: (LANE_HOMES.index(h["kind"]),
-                                                            h["host"] != state["first"]))["host"]
-            home = min((h for h in holders if h["host"] == state["home"]), default=None,
-                       key=lambda h: (LANE_HOMES.index(h["kind"]), not h["active"]))
-            homes[key], theirs, borrowed = home, {
-                past["ahead"] for other, past in before.items()
-                if other != key and other.split("\n")[0] == project and past.get("ahead")}, False
+                    if now - state.setdefault("silent", now) < 3600:
+                        continue  # its home is silent just now
+                best = min(holders, key=lambda h: (rank(h), h["host"] != state["first"]))
+                state.update(home=best["host"], rank=rank(best))
+                state.pop("silent", None)
+            # A clone left beside a settled home is a builder's, not the home.
+            home = min((h for h in holders if h["host"] == state["home"] and rank(h) <= state["rank"]),
+                       default=None, key=lambda h: (rank(h), not h["active"]))
+            homes[key], theirs, borrowed = home, set().union(*(
+                past.get("tips", ()) for other, past in before.items()
+                if other != key and other.split("\n")[0] == project)), False
             if home is not None:
                 state["repo"] = home["repo"]
                 if home["code"] is None:
                     unsure[key] = {state["ahead"]} if state.get("ahead") else set()
                     continue
                 if ahead(key, home) and home["code"] != state.get("ahead"):
-                    # A lane cut from another has no work of its own yet.
-                    borrowed = home["code"] in theirs or home["code"] == state.get("borrowed")
+                    # A lane cut from another has no work of its own yet. One
+                    # under way that takes the other's work in does.
+                    borrowed = (not begun or bool(merged)) and (
+                        home["code"] in theirs or home["code"] == state.get("borrowed"))
                     state["borrowed" if borrowed else "ahead"] = home["code"]
+                    if not borrowed:
+                        state["tips"] = (state.get("tips", []) + [home["code"]])[-LANE_TIPS:]
             # The home alone says how far the job is: a builder reports the
             # old base until its work is brought home.
             code = state.get("ahead")
@@ -753,7 +769,6 @@ class Store:
                    else code is not None and code not in main(key))
             active = [h for h in holders if h["active"]]
             outside = [h for h in active if h["host"] != state["home"]]
-            begun, merged = state.get("built"), state.get("merged")
             cut = home is not None and home["work"] == "new" and code not in main(key)
             ready = own and code != merged if merged else own or cut
             if active and ready and (not begun or merged):
@@ -764,7 +779,8 @@ class Store:
                   and code not in main(key)):
                 state["built"] = outside[-1]["host"]
                 draw(key, state["home"], state["built"], "build")
-            codes[key] = ({code} if own else set()) | {h["code"] for h in active if ahead(key, h)} - theirs
+            codes[key] = ({code} if own else set()) | (
+                {h["code"] for h in active if ahead(key, h)} - theirs - {state.get("borrowed")})
         open_lanes = {key for key, state in states.items() if state.get("built") and not state.get("merged")}
         building = {key: found for key, found in codes.items() if key in open_lanes}
         unsure = {key: found for key, found in unsure.items() if key in open_lanes}

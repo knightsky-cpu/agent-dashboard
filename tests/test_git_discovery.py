@@ -78,6 +78,13 @@ class FieldTests(DiscoveryFactsCase):
         self.discover([lane.path])
         self.assertIsNotNone(self.trees(self.discover([lane.path]))["lane-x"]["code"])
 
+    def test_very_many_packed_branches_do_not_hide_a_loose_trunk(self):
+        packed = self.repo.path / ".git/packed-refs"
+        packed.write_text("# pack-refs with: peeled fully-peeled sorted \n" + "".join(
+            "%s refs/tags/t%05d\n" % (self.repo.head(), n) for n in range(5000)))
+        self.discover([self.repo.path])
+        self.assertEqual(len(self.discover([self.repo.path])["repos"][0]["main_codes"]), 1)
+
     def test_unreadable_packed_branches_keep_the_last_answer(self):
         self.discover([self.repo.path])
         before = self.discover([self.repo.path])["repos"][0]["main_codes"]
