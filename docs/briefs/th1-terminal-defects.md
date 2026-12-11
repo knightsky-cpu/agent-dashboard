@@ -102,14 +102,14 @@ The owner asked on 2026-12-11 to finish the open items on the hardening list, te
   3. The file header says a damaged file never half-loads. No reason was found for stopping where it did.
   4. Only the load at start.
   5. See the tests below.
-  6. The file has one writer, the registry's save. Both versions of `encodeState` (v1 from abab940 to 977edfb, v2 from 484a868 on) write every checked field non-null: every slice is non-nil, there is no `omitempty` on these fields, and there are no pointers. So a file the code really wrote never has these nulls or gaps.
+  6. The file has one writer, the registry's save. Both versions of `encodeState` (v1 from abab940 to 977edfb, v2 from 484a868 on) write every checked field non-null: every slice is non-nil, there is no `omitempty` on these fields, and there are no pointers. **One exception, found in review:** builds 484a868 and 4bef9fb wrote endorsements as `{key, by, proof}`, with no `label` (it arrived in f5be622). So a missing label is a real old file, not damage.
 - **Fix:** one shape helper used by both versions.
   - **Version 1:** `killed`, `usedIds` and `devices` must be present and not null. Each device must have its seven fields present and not null.
   - **Both versions:** each passkey must have `id`, `publicKey`, `signCount`, `backupEligible` and `backedUp` present and not null.
-  - **Version 2:** each endorsement must have `key`, `by`, `label` and `proof` present and not null. The nested `key` and `by` must have `kind` and `publicKey`, and `proof` must have `kind`.
+  - **Version 2:** each endorsement must have `key`, `by` and `proof` present and not null. A missing `label` is allowed: such an endorsement is dropped and counted (PBc), as it never matches the device's label. An explicit `"label": null` is refused. The nested `key` and `by` must have `kind` and `publicKey`, and `proof` must have `kind`.
   - Fields that `omitempty` legitimately leaves out stay optional (credential id, and the proof's optional parts).
   - A well-formed endorsement with a bad proof is still dropped, not refused (PBc).
-- **RED:** `TestTH1CStateRefusesNullInside`, with the cases that load today: v1 `devices` null or missing; v1 `killed` or `usedIds` missing; v1 device fields null or missing; passkey `signCount`, `backupEligible` or `backedUp` null or missing; endorsement `label` or `proof` null or missing; and `proof.kind` missing. Each must be refused.
+- **RED:** `TestTH1CStateRefusesNullInside`, with the cases that load today: v1 `devices` null or missing; v1 `killed` or `usedIds` missing; v1 device fields null or missing; passkey `signCount`, `backupEligible` or `backedUp` null or missing; endorsement `label` null, `proof` null or missing; and `proof.kind` missing. Each must be refused. A missing `label` must load with the endorsement dropped and counted (`TestTH1HMissingEndorsementLabelIsDroppedNotFatal`).
 - **Coverage, already refused today:** passkey `id` or `publicKey` null or missing, and endorsement `key` or `by` null or missing, or missing their nested `kind` or `publicKey`.
 - The existing good v1 and v2 files must still load, including a v1 file with zero devices.
 - **Go-live note:** a refused file stops the gateway. The deploy keeps the old build beside the new one, and the lead checks that the service is active right after the restart. If it is not, the lead restores the old build at once.
@@ -154,7 +154,7 @@ The owner asked on 2026-12-11 to finish the open items on the hardening list, te
 
 ## Order and lanes
 
-- **Lane A** (`mn/th1`, sequential, because these tasks share `api.go`, `owners.go` and `app.mjs`): TH1-1, then TH1-4 with TH1-5, then TH1-7, then TH1-8.
+- **Lane A** (`mn/th1`, sequential, because these tasks share `api.go` and `owners.go`): TH1-1, then TH1-4 with TH1-5. TH1-7 was built in its own worktree on top of TH1-1, and TH1-8 in another (page only); both were stacked onto `mn/th1`.
 - **Lane B** (its own worktree): TH1-2 and TH1-3. These touch only `internal/agent/owner.go` and its tests.
 - **Lane C** (its own worktree): TH1-6. This touches only `internal/device/state.go` and its tests.
 - New test files, test functions and helpers carry a lane prefix (`th1a`, `th1b`, `th1c`; `TestTH1A…`, `TestTH1B…`, `TestTH1C…`), so the lanes cannot clash when stacked. Names already written above follow this rule when built.
@@ -172,3 +172,9 @@ The owner asked on 2026-12-11 to finish the open items on the hardening list, te
 2. Then the hub, with `deploy-labterm.sh`, which keeps the old build.
 3. Check the service is active and that a tab opens on each machine.
 4. Rollback: the `.bak` copies that both scripts keep.
+
+## Review record
+
+- **Plan review** (two independent reviewers, correctness and security): the rulings are folded into the items above (the keys-only fallback, the check placement, the bounded ack, the id check before `ownerAuth`, the lane prefixes).
+- **Full review of 922c3bd** (four reviewers, each finding confirmed by a second): one code defect, the missing-label refusal in TH1-6, fixed test-first. Six surviving mutants were closed with tests: the owners send guard's two boundaries and its refused-bytes reset, and `ownersFrame` with a differing `owner.json`, on both the changed and the unchanged path. The page's `done` wiring was also mutant-tested. Minor items: the missing-pane branch, an over-limit saved state, and a replaced socket's pending ack timer (now cancelled in `start()`).
+- **Final review of the fixes** (922c3bd..a0417e7): no code defect. This brief was brought in line with the label rule.
