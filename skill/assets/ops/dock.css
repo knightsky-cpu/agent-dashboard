@@ -6,7 +6,7 @@
 :root{--dk-foot:2.5rem;--dk-ease:cubic-bezier(.3,.7,.2,1)}
 .dock .vh{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;margin:-1px}
 html.dk-max:not(.is-scroll-view),html.dk-max:not(.is-scroll-view) body{overflow:hidden}
-html.dk-max .insp{max-height:calc(100vh - 8rem)}
+html.dk-max .insp{max-height:calc(100vh - env(safe-area-inset-top,0px) - 120px - 2.6rem)}
 
 .dock{position:fixed;z-index:50;left:max(.875rem,env(safe-area-inset-left,0px));right:max(.875rem,env(safe-area-inset-right,0px));bottom:0;height:12rem;
   display:flex;flex-direction:column;overflow:hidden;color:var(--ink);
@@ -151,7 +151,7 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live{transition:none}
 }
 @media (max-width:1180px){
   .rg-tip,.rg-side h4 span,.sgr .n,.sgr .r,.dk-cts,.dk-last,.dk-note{font-size:.6875rem}
-  html.dk-max .insp{max-height:min(72vh,calc(100vh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)));max-height:min(72dvh,calc(100dvh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px)))}
+  html.dk-max .insp{max-height:calc(min(72vh,calc(100vh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))) - env(safe-area-inset-top,0px) - 120px + 5.4rem);max-height:calc(min(72dvh,calc(100dvh - 5.5rem - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))) - env(safe-area-inset-top,0px) - 120px + 5.4rem)}
   .dock{padding-bottom:env(safe-area-inset-bottom,0px);left:max(.75rem,env(safe-area-inset-left,0px));right:max(.75rem,env(safe-area-inset-right,0px))}
   .dock[data-state="max"]{left:0;right:0;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
   .dock.fill{left:auto;right:auto;padding-bottom:0}

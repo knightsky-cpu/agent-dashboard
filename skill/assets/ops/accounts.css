@@ -16,7 +16,7 @@
 }
 .acc-panel h2, .acc-panel h3, .acc-panel p, .acc-panel ul { margin: 0; }
 
-.acc-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.acc-head { display: flex; align-items: center; justify-content: flex-start; gap: .5rem; flex-wrap: wrap; }
 .acc-ttl { font: 700 13px/1.1 var(--acc-disp); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
 .acc-refresh {
   font: 600 12px/1 var(--acc-disp); color: var(--ink); background: transparent;

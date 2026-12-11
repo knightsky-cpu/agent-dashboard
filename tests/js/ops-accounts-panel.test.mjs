@@ -238,17 +238,22 @@ test('refresh button fetches ?refresh=1, then waits up to 20 s', async () => {
   const el = fakeEl(); const h = makeCtx();
   const p = mountAccountsPanel(el, h.ctx);
   await flush();
+  const header = () => el.innerHTML.match(/<header class="acc-head">([\s\S]*?)<\/header>/)?.[1];
+  const followsTitle = () => assert.match(header(), /^<h2 class="acc-ttl">Accounts &amp; usage<\/h2><button[^>]*data-act="refresh"/);
+  followsTitle();
   assert.match(el.innerHTML, /<button[^>]*data-act="refresh"(?![^>]*disabled)[^>]*>/);
   el.click('refresh');
   await flush();
   assert.deepEqual(h.fetched, ['/accounts.json', '/accounts.json?refresh=1']);
   assert.match(el.innerHTML, /<button[^>]*data-act="refresh"[^>]*disabled[^>]*>/);
+  followsTitle();
   const cd = [...h.timers.timeouts.values()];
   assert.equal(cd.length, 1); assert.equal(cd[0].ms, COOLDOWN);
   el.click('refresh');
   await flush();
   assert.equal(h.fetched.length, 2, 'no second refresh while awaiting a reading');
   h.timers.fireTimeouts();
+  followsTitle();
   assert.match(el.innerHTML, /<button[^>]*data-act="refresh"(?![^>]*disabled)[^>]*>/);
   el.click('refresh');
   await flush();
@@ -417,6 +422,16 @@ test('accounts.css defines the matte black theme vars from the prototype', () =>
     assert.match(t, new RegExp(`${k}\\s*:\\s*${v}`, 'i'), k);
   }
   assert.doesNotMatch(t, /@import|url\(\s*['"]?https?:/i, 'no remote resources');
+});
+
+test('TR1b accounts header keeps Refresh beside the title on the left at every width', () => {
+  const t = css().replace(/\/\*[\s\S]*?\*\//g, '');
+  const heads = [...t.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => selector.includes('.acc-head'));
+  assert.equal(heads.length, 1, 'one header rule applies at all widths');
+  assert.match(heads[0][2], /justify-content:\s*flex-start\s*;/);
+  assert.match(heads[0][2], /gap:\s*\.5rem\s*;/);
+  assert.match(heads[0][2], /flex-wrap:\s*wrap\s*;/);
+  assert.match(t, /@media\s*\(pointer:\s*coarse\)\s*\{\s*\.acc-refresh,\s*\.acc-chip\s*\{\s*min-height:\s*44px/);
 });
 
 test('accounts.css: one column below 900 px, two columns from 900 px', () => {

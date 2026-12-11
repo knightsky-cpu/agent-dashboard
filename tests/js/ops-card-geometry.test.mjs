@@ -148,7 +148,7 @@ for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]]) for (c
     assert.equal(insp.position, 'fixed'); assert.equal(pop.position, 'fixed');
     const side = width >= 900;
     if (side) {
-      assert.equal(insp.right, '1rem'); assert.equal(insp.top, '5.4rem'); assert.equal(insp.width, '24rem');
+      assert.equal(insp.right, '1rem'); assert.equal(n(insp, 'top', height), 120 + safe); assert.equal(insp.width, '24rem');
     } else {
       assert.notEqual(insp.top, 'auto', 'phone cards start below the header, not at the bottom');
       const cardWidth = n(insp, 'width', width), cardTop = n(insp, 'top', height), centre = n(insp, 'left', width);
@@ -169,6 +169,20 @@ for (const [width, height] of [[382,562],[669,951],[786,669],[1440,900]]) for (c
       assert.equal(dialog.overflow, 'auto');
     }
   });
+for (const width of [900, 951, 1180, 1181, 1440]) for (const height of [400, 669, 900])
+  for (const safe of [0, 24]) for (const maximised of [false, true])
+    test(`TR1b inspector preserves bottom edge ${width}x${height}, safe ${safe}, maximised ${maximised}`, () => {
+      const env = { width, height, '--dock-h': '192px', 'safe-area-inset-top': safe + 'px', 'safe-area-inset-bottom': safe + 'px' };
+      const style = rules(sheet('chrome') + '\n' + sheet('dock'), width, '.insp', maximised);
+      const top = value(style.top, env), maxHeight = value(style['max-height'], env);
+      const oldHeight = maximised ? width <= 1180 ? Math.min(.72 * height, height - 5.5 * 16 - 2 * safe)
+        : height - 8 * 16 : height - 9 * 16 - 192;
+      assert.equal(top, 120 + safe, 'top clears the reserved band and safe area');
+      assert.ok(Math.abs(top + maxHeight - (5.4 * 16 + oldHeight)) < 1e-9, 'height shrinks by exactly the top displacement');
+      assert.equal(style.right, '1rem'); assert.equal(style.width, '24rem');
+      assert.equal(style.overflow, 'auto');
+    });
+
 for (const [width, height] of [[382,562],[669,951],[786,669]]) test(`PW1 Holo top respects header ${width}x${height}`, () => {
   const pop = rules(sheet('holo'), width, '.hv-pop');
   const env = { width, height, '--card-header-height': '44px' };

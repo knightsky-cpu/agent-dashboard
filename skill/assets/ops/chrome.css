@@ -137,7 +137,8 @@ html.lg-off #lgTg{position:relative;transform:none}
 }
 
 /* ---------- inspector ---------- */
-.insp{--c:var(--n1);position:fixed;z-index:60;top:5.4rem;right:1rem;width:24rem;max-height:calc(100vh - 9rem - var(--dock-h));overflow:auto;overscroll-behavior:contain;
+/* TR1b: lower the top and shorten the card equally, preserving its bottom clearance. */
+.insp{--c:var(--n1);position:fixed;z-index:60;top:calc(env(safe-area-inset-top,0px) + 120px);right:1rem;width:24rem;max-height:calc(100vh - env(safe-area-inset-top,0px) - 120px - 3.6rem - var(--dock-h));overflow:auto;overscroll-behavior:contain;
   background:#0a0d1c;border:1px solid var(--c);border-radius:10px;padding:.7rem .85rem .8rem;
   box-shadow:0 24px 70px #000e,0 0 26px color-mix(in srgb,var(--c) 30%,transparent)}
 .insp:focus{outline:none}
