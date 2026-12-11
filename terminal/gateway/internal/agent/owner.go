@@ -161,6 +161,50 @@ func canonical(k agentproto.OwnerKey) string {
 	return string(c)
 }
 
+// ownerFileCheck is what owner.json holds against the session's pinned keys.
+type ownerFileCheck int
+
+const (
+	ownerFileGone    ownerFileCheck = iota // missing or damaged: the session is denied
+	ownerFileSame                          // the same set as the session holds
+	ownerFileDiffers                       // a valid but different set
+)
+
+// recheckOwners loads owner.json with the same checks as at connection start
+// and compares it with the pinned keys. p.mu must be held and p.state must be
+// pinHeld. A missing or damaged file moves the session to the denied state
+// with no keys. A different set changes nothing: keys are never adopted from
+// the file mid-connection.
+func (a *Agent) recheckOwners(p *ownerPins) ownerFileCheck {
+	keys, ok, err := loadOwners(a.config.StateDir)
+	if err != nil || !ok {
+		p.state, p.keys = pinDenied, nil
+		return ownerFileGone
+	}
+	if sameOwnerSet(keys, p.keys) {
+		return ownerFileSame
+	}
+	return ownerFileDiffers
+}
+
+// sameOwnerSet: the two lists hold exactly the same keys. Order is ignored
+// and nil equals empty. The keys are compared whole, never by fingerprint.
+func sameOwnerSet(a, b []agentproto.OwnerKey) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	in := make(map[string]bool, len(a))
+	for _, k := range a {
+		in[canonical(k)] = true
+	}
+	for _, k := range b {
+		if !in[canonical(k)] {
+			return false
+		}
+	}
+	return true
+}
+
 // ownersFrame takes the hub's owners frame. Unpinned, the connection's first
 // good frame is pinned as-is. Pinned, keys the hub no longer lists are
 // removed, and a listed key is added only when an endorsement by a key that
@@ -196,8 +240,7 @@ func (a *Agent) ownersFrame(o *agentproto.Owners) {
 	}
 	// owner.json is the truth: removed (repin) or damaged since the
 	// session began, trust nothing until the next connection.
-	if _, ok, err := loadOwners(a.config.StateDir); err != nil || !ok {
-		p.state, p.keys = pinDenied, nil
+	if a.recheckOwners(p) == ownerFileGone {
 		return
 	}
 	listed := make(map[string]agentproto.OwnerKey, len(o.Keys))
@@ -231,7 +274,7 @@ func (a *Agent) ownersFrame(o *agentproto.Owners) {
 	if next == nil {
 		next = []agentproto.OwnerKey{}
 	}
-	if agentproto.Fingerprint(next) == agentproto.Fingerprint(p.keys) {
+	if sameOwnerSet(next, p.keys) {
 		return
 	}
 	if err := saveOwners(a.config.StateDir, next); err != nil {
@@ -278,6 +321,11 @@ func (a *Agent) ownerProves(proof agentproto.OwnerProof, statement []byte) bool 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.state != pinHeld {
+		return false
+	}
+	// owner.json is the truth on every proof, not only on an owners frame:
+	// a repin takes effect at once, and a hand edit never widens trust.
+	if a.recheckOwners(p) != ownerFileSame {
 		return false
 	}
 	for _, k := range p.keys {
