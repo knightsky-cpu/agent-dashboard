@@ -240,13 +240,20 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live{transition:none}
 .dock[data-state="max"] .dk-sw{order:6}
 .dock[data-state="max"] .dk-bts{order:7;margin-left:0}
 
-/* TR1c: one clear zone covers Max/Restore, Hide and the maximised counts.
+/* TR1c/TR1d: only top-reaching docks reserve the island band; bottom docks keep their compact rows.
+   One clear zone covers Max/Restore, Hide and the maximised counts.
    Let whole controls/counts wrap. The maximised header fills the band's height
    so the Ring roster and its Legend cannot rise into it beside a short scene. */
 @media (min-width:560px){
-  .dk-hd,.dock[data-state="collapsed"] .dk-hd{padding-inline-end:var(--island-clear,240px);flex-wrap:wrap}
-  .dk-bts{flex-shrink:0}
-  .dk-cts{flex-wrap:wrap}
+  .dock[data-state="max"] .dk-hd,.dock.fill .dk-hd{padding-inline-end:var(--island-clear,240px);flex-wrap:wrap}
+  .dock[data-state="max"] .dk-bts,.dock.fill .dk-bts{flex-shrink:0}
+  .dock[data-state="max"] .dk-cts,.dock.fill .dk-cts{flex-wrap:wrap}
+  /* Unpadded desktop overlays include the safe area here. Scrolling graph
+     overlays and smaller docks already include it in their outer padding. */
   .dock[data-state="max"] .dk-hd{min-height:calc(env(safe-area-inset-top,0px) + 120px)}
+  .app.scroll-view>#dock.dock.fill[data-state="max"] .dk-hd{min-height:120px}
   .dock[data-state="max"] .rg-side h4{justify-content:flex-start}
+}
+@media (min-width:560px) and (max-width:1180px){
+  .dock[data-state="max"] .dk-hd{min-height:120px}
 }

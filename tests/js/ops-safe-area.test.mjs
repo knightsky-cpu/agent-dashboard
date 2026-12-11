@@ -464,6 +464,12 @@ test('SA1: tap targets stay at least 44px and the focused graph keeps its header
 });
 
 // TR1c: the full-width rows reserve the same physical corner as the header.
+function dockSelectors(state, fill = false, part = '') {
+  const child = part ? ' .dk-' + part : '';
+  return [part ? '.dk-' + part : '.dock', `.dock[data-state="${state}"]` + child,
+    ...(fill ? ['.dock.fill' + child] : []), ...(fill && state !== 'max' ? [D + child] : [])];
+}
+
 for (const w of [560, 669, 786, 951, 1440]) for (const coarse of [false, true])
   test(`TR1c Network row clears the 240px band at ${w}px, coarse ${coarse}`, () => {
     const size = { w, h: 669, coarse };
@@ -475,20 +481,56 @@ for (const w of [560, 669, 786, 951, 1440]) for (const coarse of [false, true])
   test(`TR1c dock rows clear the 240px band at ${w}px, coarse ${coarse}`, () => {
     const size = { w, h: 669, coarse };
     for (const state of ['collapsed', 'expanded', 'max']) for (const fill of [false, true]) {
-      const dock = `.dock[data-state="${state}"]`;
-      const head = ['.dk-hd', ...(fill ? ['.dock.fill:not([data-state="max"]) .dk-hd'] : []), dock + ' .dk-hd'];
+      if (!fill && state !== 'max') continue; // TR1d: bottom docks never enter the island band.
+      const head = dockSelectors(state, fill, 'hd');
       assert.equal(value(head, 'padding-inline-end', size), 'var(--island-clear,240px)', `${state}, fill ${fill}: Hide and Max/Restore stay inside the row`);
       assert.equal(value(head, 'flex-wrap', size), 'wrap', `${state}: controls stay whole on another line`);
-      assert.equal(value(['.dk-cts', dock + ' .dk-cts'], 'flex-wrap', size), 'wrap', 'each busy/waiting/hand-off count stays whole');
+      assert.equal(value(dockSelectors(state, fill, 'cts'), 'flex-wrap', size), 'wrap', 'each busy/waiting/hand-off count stays whole');
+      assert.equal(value(dockSelectors(state, fill, 'bts'), 'flex-shrink', size), '0', 'button group cannot be crushed');
     }
-    assert.equal(value(['.dk-bts'], 'flex-shrink', size), '0', 'button group cannot be crushed');
   });
+for (const [w, h] of [[560, 786], [669, 786], [786, 669], [1180, 786], [1440, 900]])
+  for (const coarse of [false, true])
+    test(`TR1d bottom headers keep their original row layout at ${w}x${h}, coarse ${coarse}`, () => {
+      const size = { w, h, coarse };
+      for (const state of ['collapsed', 'expanded']) {
+        const head = dockSelectors(state, false, 'hd');
+        assert.equal(value(head, 'padding-inline-end', size), undefined, state + ': no island end padding');
+        const compact = w <= 1180 && state === 'collapsed';
+        assert.equal(value(head, 'flex-wrap', size), compact ? 'nowrap' : 'wrap', state + ': pre-TR1c flex layout');
+        assert.equal(value(dockSelectors(state, false, 'cts'), 'flex-wrap', size, 'nowrap'), 'nowrap', state + ': counts stay on one line');
+        assert.equal(value(dockSelectors(state, false, 'bts'), 'flex-shrink', size, '1'), '1', state + ': original flex shrink');
+        if (w === 669) assert.equal(value(head, 'padding-right', size), compact ? '.5rem' : '.55rem', state + ': ordinary end padding');
+      }
+    });
 for (const w of [560, 669, 786, 951, 1440])
   test(`TR1c maximised Ring roster clears band at ${w}px`, () => {
     const size = { w, h: 669, coarse: true }, max = '.dock[data-state="max"]';
-    assert.equal(value(['.dk-hd', max + ' .dk-hd'], 'min-height', size), 'calc(env(safe-area-inset-top,0px) + 120px)', 'Ring roster starts below the band even beside a short Ring');
+    assert.equal(px(value(['.dk-hd', max + ' .dk-hd'], 'min-height', size)), 120, 'Ring roster starts below the band even beside a short Ring (zero safe area)');
     assert.equal(value(['.rg-side h4', max + ' .rg-side h4'], 'justify-content', size), 'flex-start', 'roster counts and Hide legend stay beside their labels');
   });
+for (const [w, h] of [[560, 786], [669, 786], [786, 669], [1180, 786], [1180.01, 786], [1440, 900]])
+  for (const coarse of [false, true])
+    test(`TR1d maximised header reserves the top safe area once at ${w}x${h}, coarse ${coarse}`, () => {
+      const size = { w, h, coarse };
+      for (const layout of ['ops', 'graph', 'scroll-graph']) {
+        const fill = layout !== 'ops';
+        const dock = dockSelectors('max', fill), head = dockSelectors('max', fill, 'hd');
+        if (layout === 'graph') dock.push('.app.view:not(.scroll-view)>#dock.dock.fill[data-state="max"]');
+        if (layout === 'scroll-graph') {
+          const max = '.app.scroll-view>#dock.dock.fill[data-state="max"]';
+          dock.push(max);
+          head.push(max + ' .dk-hd');
+        }
+        for (const safe of [0, 24]) {
+          const length = v => px(v.replace(/env\(safe-area-inset-top,0px\)/g, safe + 'px'));
+          const padding = length(value(dock, 'padding-top', size, '0px'));
+          assert.equal(padding, w <= 1180 || layout === 'scroll-graph' ? safe : 0, layout + ': existing dock padding');
+          const minHeight = length(value(head, 'min-height', size, '0px'));
+          assert.equal(padding + minHeight, safe + 120, `${layout}, safe ${safe}: header bottom reserves exactly safe + 120, never twice safe + 120`);
+        }
+      }
+    });
 for (const w of [382, 519, 540, 559.99])
   test(`TR1c folded rows keep their existing layout at ${w}px`, () => {
     const size = { w, h: 562, coarse: true };
