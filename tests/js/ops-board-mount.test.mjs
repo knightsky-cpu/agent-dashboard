@@ -45,9 +45,9 @@ test('PV1 Board announces counts and keeps keyboard focus on an agent across upd
     assert.equal(x.el.querySelector('[data-board-summary]').getAttribute('aria-live'), 'polite');
     assert.match(x.el.querySelector('[data-board-summary]').textContent, /2 agents.*1 busy.*1 waiting.*1 at review/);
     const key = 'pod:alpha|agent|lane-1';
-    const button = x.el.querySelectorAll('[data-board-key]').find(b => b.dataset.boardKey === key); button.focus();
+    const button = [...x.el.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === key); button.focus();
     const s = state(); s.machines[0].agents[0].status = 'idle'; x.handle.render(s);
-    const replacement = x.el.querySelectorAll('[data-board-key]').find(b => b.dataset.boardKey === key);
+    const replacement = [...x.el.querySelectorAll('[data-board-key]')].find(b => b.dataset.boardKey === key);
     assert.equal(x.doc.activeElement, replacement); assert.equal(replacement.focusOptions.preventScroll, true);
   } finally { x.handle.destroy(); }
 });
@@ -70,7 +70,7 @@ test('PW3c worktree card keeps every labelled value distinct from its heading an
   const rows = id => {
     const { el } = dom();
     el.innerHTML = inspectorHTML(s, { ...ref, id }, { now: () => 1000000 });
-    return el.querySelectorAll('.row').map(row => [row.querySelector('span').textContent, row.querySelector('b').textContent]);
+    return [...el.querySelectorAll('.row')].map(row => [row.querySelector('span').textContent, row.querySelector('b').textContent]);
   };
   assert.deepEqual(rows('aaaaaaaaaaaa'), [
     ['Repo', 'lab'], ['Folder', 'feature-folder'], ['Branch', 'p4/demo'], ['Kind', 'linked'],

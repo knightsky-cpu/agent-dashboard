@@ -229,7 +229,7 @@ function keepCodexReading(accounts, machine, rows, readAt, windowKey) {
     if (!key) continue;
     const meter = {};
     if (accountNumber(row.used_percent, 100)) meter.used_percent = row.used_percent;
-    if (positive(row.resets_at)) meter.resets_at = row.resets_at;
+    if (positive(row.resets_at) && accountNumber(row.resets_at)) meter.resets_at = row.resets_at;
     reading[key] = meter;
   }
   return reading.weekly || reading.fiveHour ? { ...accounts, [machine]: reading } : accounts;
@@ -829,6 +829,7 @@ function reduceAction(state, action, deps) {
 
 // One lifetime rule for both usage consumers. Polls/errors expire quiet sessions even without SSE.
 const SESSION_AGE_MS = 30 * 60 * 1000;
+const SESSION_MAX = 500;
 export function reduce(state, action, deps) {
   const next = reduceAction(state, action, deps);
   const now = fin(action && action.now);
@@ -847,8 +848,12 @@ export function reduce(state, action, deps) {
     }
   }
   const entries = Object.entries(next.sessions || {});
-  const kept = entries.filter(([, s]) => !s.ended && (now === null || !Number.isFinite(s.lastSeenMs)
+  let kept = entries.filter(([, s]) => !s.ended && (now === null || !Number.isFinite(s.lastSeenMs)
     || now - s.lastSeenMs < SESSION_AGE_MS));
+  // An explicit cap on top of the lifetime rule: keep the most recently seen (later entry wins a tie).
+  if (kept.length > SESSION_MAX) kept = kept.map((e, i) => [e, i])
+    .sort((a, b) => (fin(b[0][1].lastSeenMs) ?? -Infinity) - (fin(a[0][1].lastSeenMs) ?? -Infinity) || b[1] - a[1])
+    .slice(0, SESSION_MAX).sort((a, b) => a[1] - b[1]).map(([e]) => e);
   return kept.length === entries.length ? bounded : { ...bounded, sessions: Object.fromEntries(kept) };
 }
 

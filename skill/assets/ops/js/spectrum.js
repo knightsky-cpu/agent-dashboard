@@ -94,7 +94,8 @@ export function buildSpectrum(state, history, nowMs) {
       const samples = new Map(array(own(state.busySamples, wire)).map(([t, sum, n]) => [t, sum / n]));
       // A partial first minute is never presented as a measured whole minute.
       if (finite(since)) for (let bucket = Math.max(first, Math.ceil(since / 60) * 60); bucket < current; bucket += 60) {
-        if (!readings.has(bucket)) readings.set(bucket, { bucket, events: counts.get(bucket) || 0, busy: samples.get(bucket) ?? null });
+        // Measured only when the wire reported a sample or an event in the minute; otherwise a gap.
+        if (!readings.has(bucket) && (counts.has(bucket) || samples.has(bucket))) readings.set(bucket, { bucket, events: counts.get(bucket) || 0, busy: samples.get(bucket) ?? null });
       }
       for (const [bucket, reading] of readings) {
         const previous = buckets.get(bucket);

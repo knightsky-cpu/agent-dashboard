@@ -118,8 +118,8 @@ test('SP2b busy means use valid per-wire samples only, including empty lists and
   const s = measured(events), before = structuredClone(s);
   const duplicate = reduce(s, { type: 'history', body: { events }, now: NOW });
   assert.deepEqual(spectrum.buildSpectrum(duplicate, null, NOW).rows[0].minutes.slice(-5, -1), [
-    { bucket: 3360, events: 0, busy: 1 }, { bucket: 3420, events: 0, busy: null },
-    { bucket: 3480, events: 0, busy: null }, { bucket: 3540, events: 0, busy: null }]);
+    { bucket: 3360, events: 0, busy: 1 }, { bucket: 3420, events: null, busy: null },
+    { bucket: 3480, events: null, busy: null }, { bucket: 3540, events: null, busy: null }]);
   assert.deepEqual(s, before, 'reducing history does not mutate the input');
   const reset = reduce(s, { type: 'reset' });
   reset.hostMap = { wire: 'alpha' };
@@ -133,7 +133,7 @@ test('SP2b two wires sum history and measured minutes; each wire rollup override
   const h = { res: 60, hosts: { wire: { machine: 'alpha', buckets: [[3480, null, 7], [3540, 2, 8]] },
     second: { machine: 'alpha', buckets: [[3480, 3, 9], [3540, 4, 10]] } } };
   assert.deepEqual(spectrum.buildSpectrum(s, h, NOW).rows[0].minutes.slice(-5, -1), [
-    { bucket: 3360, events: 2, busy: 3 }, { bucket: 3420, events: 0, busy: null },
+    { bucket: 3360, events: 2, busy: 3 }, { bucket: 3420, events: null, busy: null },
     { bucket: 3480, events: 16, busy: 3 }, { bucket: 3540, events: 18, busy: 6 }]);
   h.hosts.wire.buckets.push([3360, 4, 20]);
   assert.deepEqual(spectrum.buildSpectrum(s, h, NOW).rows[0].minutes.at(-5), { bucket: 3360, events: 21, busy: 6 });

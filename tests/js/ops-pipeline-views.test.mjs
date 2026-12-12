@@ -49,12 +49,12 @@ test('PW4 marking the switch moves aria-current to the chosen view only', () => 
   const { el } = dom();
   el.innerHTML = views.viewLinkHTML('pipeline', keyed, 'board');
   views.markPipelineView(el, 'circuit');
-  const current = el.querySelectorAll('[data-pipeline-view]').filter(a => a.getAttribute('aria-current') === 'page');
+  const current = [...el.querySelectorAll('[data-pipeline-view]')].filter(a => a.getAttribute('aria-current') === 'page');
   assert.deepEqual(current.map(a => a.dataset.pipelineView), ['board']);
   views.markPipelineView(el, 'bogus');
-  assert.deepEqual(el.querySelectorAll('[data-pipeline-view]').filter(a => a.getAttribute('aria-current') === 'page')
+  assert.deepEqual([...el.querySelectorAll('[data-pipeline-view]')].filter(a => a.getAttribute('aria-current') === 'page')
     .map(a => a.dataset.pipelineView), ['board']);
-  assert.equal(el.querySelectorAll('a').find(a => a.textContent === 'Run Log').getAttribute('aria-current'), null);
+  assert.equal([...el.querySelectorAll('a')].find(a => a.textContent === 'Run Log').getAttribute('aria-current'), null);
   views.markPipelineView(null, 'board');
 });
 

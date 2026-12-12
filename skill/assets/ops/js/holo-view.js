@@ -276,7 +276,7 @@ export function mount(el, ctx) {
       domSig = sig;
       replace(bar, '<button type="button" data-action="all" aria-pressed="' + (!mem.focus) + '">0 · All machines</button>'
         + scene.clusters.map((m, i) => '<button type="button" data-machine="' + esc(m.id) + '" data-color="' + hex(m.color) + '" aria-pressed="' + (mem.focus === m.id) + '"><b>'
-          + esc(i < 9 ? i + 1 + ' · ' : '') + '<bdi>' + esc(m.name) + '</bdi>' + '</b><span>' + esc(staleText(m) || scene.nodes.filter(n => n.machine === m.id).length + ' agents') + '</span></button>').join(''));
+          + esc(i < 9 ? i + 1 + ' · ' : '') + '<bdi>' + esc(m.name) + '</bdi>' + '</b><span>' + esc(staleText(m) || (c => c + (c === 1 ? ' agent' : ' agents'))(scene.nodes.filter(n => n.machine === m.id).length)) + '</span></button>').join(''));
       for (const b of bar.querySelectorAll('[data-color]')) b.style.setProperty('--c', hex(b.dataset.color));
       agents.setAttribute('aria-label', mem.focus ? 'Agents on ' + scene.byMachine[mem.focus].name : 'All agents');
       const nodes = scene.nodes.filter(n => !mem.focus || n.machine === mem.focus);

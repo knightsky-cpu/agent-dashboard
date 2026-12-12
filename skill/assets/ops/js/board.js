@@ -108,10 +108,12 @@ export function buildBoard(state, nowMs, reduced = false) {
     const p = byHook.get(e.joinKey?.hookKey);
     if (!p || e.host !== p.machine) continue;
     const t = eventTime(e), age = t === null ? null : Math.max(0, now - t);
-    if (array(state.pulses).some(x => x.id === e.id && nowMs - x.at >= 0 && nowMs - x.at < 650)) {
-      p.flash = !p.stale; p.tool = e.hook?.tool_name || p.tool;
+    let fresh = false; // one pass over the pulses: a flash under 650 ms old, and the newest flare time
+    for (const x of array(state.pulses)) if (x?.id === e.id) {
+      if (nowMs - x.at >= 0 && nowMs - x.at < 650) fresh = true;
+      if (finite(x.at) && (p.flareAt === null || x.at > p.flareAt)) p.flareAt = x.at;
     }
-    for (const x of array(state.pulses)) if (x?.id === e.id && finite(x.at) && (p.flareAt === null || x.at > p.flareAt)) p.flareAt = x.at;
+    if (fresh) { p.flash = !p.stale; p.tool = e.hook?.tool_name || p.tool; }
     if (e.kind === 'tool.end' && e.hook?.ok === false && t !== null && (p.failAt === null || t * 1000 > p.failAt)) p.failAt = t * 1000;
     if (e.kind === 'tool.end' && e.hook?.ok === false && age !== null && age < 20) tiles.push({
       kind: 'failure', key: 'failure:' + e.id, name: p.name, machine: p.machine, machineName: p.machineName,
@@ -379,6 +381,7 @@ export function drawBoard(g, model, G, now, reduced, history = [], selected = nu
     }
   }
   for (const l of array(G.chainLinks)) {
+    if (l.from.x === l.to.x && l.from.y === l.to.y) continue; // a link from a point to itself has no curve or arrowhead
     g.globalAlpha = l.stale ? .35 : .8; g.strokeStyle = l.color; g.lineWidth = 1.8;
     g.setLineDash(l.declared && !l.inferred ? [6, 4] : []); curve(g, l.from, l.to); g.stroke(); g.setLineDash([]);
     const near = curveAt(l.from, l.to, .96), angle = Math.atan2(l.to.y - near.y, l.to.x - near.x);

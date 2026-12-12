@@ -1,5 +1,5 @@
 // Synthetic DOM for Board mount tests; no browser or network.
-// Opt-in browser-shaped query results expose accidental reliance on Array methods.
+// Browser-shaped query results (the default) expose accidental reliance on Array methods; pass nodeLists: false to opt out.
 class NodeListLike {
   constructor(items) { this.length = items.length; Object.assign(this, items); }
   item(i) { return this[i] ?? null; }
@@ -75,7 +75,7 @@ class Element {
   focus(options) { this.ownerDocument.activeElement = this; this.focusOptions = options; }
   blur() { if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body; }
 }
-function dom({ nodeLists = false } = {}) {
+function dom({ nodeLists = true } = {}) {
   const doc = new Element('document', null); doc.ownerDocument = doc;
   doc.nodeLists = nodeLists;
   doc.createElement = tag => new Element(tag, doc);

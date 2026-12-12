@@ -18,11 +18,11 @@ function graphStatus(a, procs, hasProcs) {
   const recorded = Object.hasOwn(a, 'record') ? a.record : a.status;
   if (!hasProcs || a.match === false) return recorded;
   if (!procs.length) return a.kind === 'codex' ? 'idle' : 'off';
-  const acts = procs.map(p => p.act);
+  const acts = procs.map(p => p.act).filter(Boolean);
+  if (!acts.length) return a.kind === 'codex' ? recorded === 'review' ? 'review' : 'busy' : recorded;
   if (acts.includes('busy')) return recorded === 'review' ? 'review' : 'busy';
   if (acts.includes('wait')) return 'wait';
-  if (acts.includes('idle')) return recorded === 'wait' ? 'wait' : 'idle';
-  return a.kind === 'codex' ? recorded === 'review' ? 'review' : 'busy' : recorded;
+  return recorded === 'wait' ? 'wait' : 'idle';
 }
 
 function groups(state) {

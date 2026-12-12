@@ -286,7 +286,7 @@ function setup({ view = 'graph', width = 382, reduced = false, initialRender = t
 test('LG1 mounted Graph lists only drawn nodes in both modes and clears a removed focus', () => {
   const x = setup({ docked: true });
   assert.equal(x.el.querySelectorAll('.hv-node').length, 1, 'off and inactive inferred nodes are absent on load');
-  assert.match(x.q('.hv-machines').textContent, /1 agents/);
+  assert.match(x.q('.hv-machines').textContent, /1 agent(?!s)/);
   const row = x.q('.hv-node');
   row.focus();
   x.s.machines[0].agents[0].status = 'idle'; x.render();
@@ -317,7 +317,7 @@ test('LG1 Ring and Holo use the same live ids and writer pulse attribution', () 
   const ids = x.el.querySelectorAll('.hv-node').map(b => b.dataset.node).sort();
   assert.equal(ids.length, 1, 'measured absence hides the busy prefix record in both views');
   assert.match(x.q('.hv-info').textContent, /lab-term-story-1/);
-  assert.match(x.q('.hv-machines').textContent, /1 agents/);
+  assert.match(x.q('.hv-machines').textContent, /1 agent(?!s)/);
   x.ctx.ui.mode = 'ring'; x.render();
   assert.deepEqual(x.el.querySelectorAll('.rg-n').map(b => b.dataset.id).sort(), ids);
   assert.match(x.q('[data-s="busy"]').textContent, /lab-term-story-1/);
@@ -3100,9 +3100,7 @@ test('LG4 focused camera follows the moving machine through periodic and data la
     if (i % 5 === 0) x.render();
     const frame = x.draws.slice(x.draws.findLastIndex(d => d.op === 'clearRect'));
     const core = frame.find(d => d.op === 'arc' && d.stroke === '#00e5ff' && Math.abs(d.args[0] - 191) < 1e-8 && Math.abs(d.args[1] - 191) < 1e-8);
-    assert.ok(core);
-    assert.ok(Math.abs(core.args[0] - 191) < 1e-8, 'focused machine stays at the camera target');
-    assert.ok(Math.abs(core.args[1] - 191) < 1e-8);
+    assert.ok(core, 'focused machine stays at the camera target');
     assert.equal(radiusOf(x), 430);
   }
 });
@@ -3257,4 +3255,135 @@ test('LG5 agent label rectangles reserve planet and Lab core names', t => {
     }
   }
   assert.ok(checked > 0, 'agent labels remain available');
+});
+
+// HZ-F1 LG5-F1: the painter's own comet and hand-off endpoints are the planet when the moon is missing.
+const hzTwoPlanets = (x, handoff) => {
+  x.s = { ...x.s, machines: [{ id: 'alpha', name: 'Alpha', color: '#cc77ee', agents: [], unrecorded: [] },
+    { id: 'beta', name: 'Beta', color: '#33ddaa', agents: [], unrecorded: [] }],
+  hosts: { alpha: {}, beta: {} }, hostMap: { 'source-1': 'alpha', 'source-2': 'beta' }, log: [], pulses: [], hookAgents: {}, edges: [], lastId: 0 };
+  x.s = reduce(x.s, { type: 'event', id: 1, now: NOW, env: { kind: 'handoff', host_id: 'source-1',
+    ts: NOW / 1000, ts_ingest: NOW / 1000, provenance: 'observed', data: handoff } });
+};
+for (const reduced of [false, true]) test(`HZ-F1 a hand-off with no moon at either end is drawn between the two planets, reduced=${reduced}`, t => {
+  const x = setup({ docked: true, reduced, initialRender: false }); t.after(() => x.handle.destroy());
+  hzTwoPlanets(x, { from_pid: 42, from_tool: 'codex', to: 'beta', label: 'lane-1' });
+  x.render(); x.draws.length = 0; x.tick(20); if (reduced) x.render();
+  const frame = lg5Frame(x);
+  const planet = stroke => frame.find(d => d.op === 'arc' && d.stroke === stroke).args.slice(0, 2);
+  const dot = frame.filter(d => d.op === 'arc' && d.stroke === '#ffb454').at(-1);
+  assert.ok(dot, 'the hand-off dot reaches the canvas');
+  const lines = frame.filter(d => d.op === 'lineTo' && d.stroke === '#ffb454');
+  const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1.5;
+  if (reduced) {
+    assert.ok(near(dot.args, planet('#33ddaa')), 'reduced still mark ends on the receiving planet');
+    assert.ok(near(lines.at(-1).args, planet('#33ddaa')));
+  } else {
+    assert.ok(near(dot.args, planet('#cc77ee')), 'a hand-off with no sender moon starts on the sending planet');
+    assert.ok(near(frame.find(d => d.op === 'moveTo' && d.stroke === '#ffb454').args, planet('#cc77ee')));
+  }
+});
+test('HZ-F1 an observed comet with no predecessor starts on the planet, not the Lab core', t => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].color = '#cc77ee'; seenEvent(x.s); x.render();
+  const frame = lg5Frame(x);
+  const planet = frame.find(d => d.op === 'arc' && d.stroke === '#cc77ee').args;
+  const start = frame.find(d => d.op === 'moveTo' && d.width === 1.5).args;
+  assert.ok(Math.hypot(start[0] - planet[0], start[1] - planet[1]) < 1.5, 'comet leaves the planet');
+});
+
+// HZ-F1 LG5-F2: a stale planet's glow is drawn at alpha .4, a live one's at 1.
+for (const stale of [false, true]) test(`HZ-F1 planet glow alpha follows staleness, stale=${stale}`, t => {
+  const x = setup({ reduced: true, initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents = []; x.s.machines[0].unrecorded = []; x.s.machines[0].color = '#cc77ee';
+  if (stale) x.s.hosts.alpha = { stale: true, staleSinceMs: NOW };
+  x.render();
+  const disc = lg5Discs(x).find(d => d.stroke === (stale ? '#7a83a8' : '#cc77ee'));
+  assert.ok(disc, 'planet disc painted');
+  const glow = lg5Frame(x).find(d => d.op === 'fillRect' && typeof d.fill === 'object'
+    && Math.abs(d.args[0] + d.args[2] / 2 - disc.args[0]) < 1e-6);
+  assert.ok(glow, 'glow painted over the planet');
+  assert.equal(glow.alpha, stale ? .4 : 1);
+});
+
+// HZ-F1 LG-209-F3: the machine chip uses the singular for one agent.
+test('HZ-F1 the Holo machine chip reads "1 agent" for one node and "0 agents" for none', t => {
+  const x = setup({ docked: true, reduced: true }); t.after(() => x.handle.destroy());
+  assert.equal(x.el.querySelectorAll('.hv-node').length, 1);
+  assert.match(x.q('.hv-machines').textContent, /1 agent(?!s)/);
+  assert.doesNotMatch(x.q('.hv-machines').textContent, /1 agents/);
+  const none = setup({ docked: true, reduced: true, initialRender: false }); t.after(() => none.handle.destroy());
+  none.s.machines[0].agents = []; none.s.machines[0].unrecorded = []; none.render();
+  assert.match(none.q('.hv-machines').textContent, /0 agents/);
+});
+
+// HZ-F1 LG4-F1: no orbital ring is drawn as closed line segments either.
+// A closed loop is a path that returns to its start, or is closed, after at least eight segments.
+const hzClosedLoops = draws => {
+  const loops = []; let start = null, last = null, n = 0;
+  const end = closed => {
+    if (start && n >= 8 && (closed || Math.hypot(last[0] - start[0], last[1] - start[1]) < 1.5)) loops.push(n);
+    start = last = null; n = 0;
+  };
+  for (const d of draws) {
+    if (d.op === 'beginPath') end(false);
+    else if (d.op === 'moveTo') { end(false); start = last = d.args; }
+    else if (d.op === 'lineTo' && start) { last = d.args; n++; }
+    else if (d.op === 'closePath') end(true);
+  }
+  end(false);
+  return loops;
+};
+test('HZ-F1 a painted frame holds no closed loop of line segments, orbiting or not, across four views', t => {
+  for (const reduced of [true, false]) for (const view of [{}, { focus: true }]) {
+    const x = setup({ reduced }); t.after(() => x.handle.destroy());
+    x.s.machines[0].agents = Array.from({ length: 6 }, (_, i) => ({ id: `a${i}`, name: `lane-${i}`, kind: 'build', status: 'busy', provenance: 'reported', procs: [{ cpu: 50 }] }));
+    x.render();
+    if (view.focus) click(x, '[data-machine="alpha"]');
+    x.tick(100); x.tick(100);
+    assert.ok(lg5Frame(x).length > 10, 'a frame was painted: ' + lg5Frame(x).length + ' of ' + x.draws.length);
+    assert.deepEqual(hzClosedLoops(lg5Frame(x)), [], `reduced=${reduced} focus=${!!view.focus}`);
+  }
+});
+test('HZ-F1 the closed-loop detector sees a circle drawn as line segments, closed or returning to its start', () => {
+  const ring = (close, steps = 24) => [{ op: 'beginPath', args: [] }, { op: 'moveTo', args: [10, 0] },
+    ...Array.from({ length: steps }, (_, i) => ({ op: 'lineTo', args: [10 * Math.cos((i + 1) / steps * 2 * Math.PI), 10 * Math.sin((i + 1) / steps * 2 * Math.PI)] })),
+    ...(close ? [{ op: 'closePath', args: [] }] : []), { op: 'stroke', args: [] }];
+  assert.deepEqual(hzClosedLoops(ring(true)), [24]);
+  assert.deepEqual(hzClosedLoops(ring(false)), [24]);
+  assert.deepEqual(hzClosedLoops(ring(false, 6)), [], 'a short loop is a box or a triangle, not a ring');
+  assert.deepEqual(hzClosedLoops(ring(false).slice(0, -8)), [], 'an open arc is not a ring');
+});
+
+// HZ-F1 LG4-F2: the orbit clock runs on through a layout or a data refresh (M25, M28).
+// The same scenario with and without a refresh in the middle must put every planet and moon in the same place.
+const hzOrbitRun = (t, refresh) => {
+  const x = setup({ initialRender: false }); t.after(() => x.handle.destroy());
+  x.s.machines[0].agents[0].procs = [{ cpu: 30 }]; x.render();
+  click(x, '[data-action="right"]');
+  for (let i = 0; i < 10; i++) x.tick(100);
+  if (refresh) {
+    x.s = { ...x.s, machines: [{ ...x.s.machines[0], agents: x.s.machines[0].agents.map(a => ({ ...a, procs: [{ cpu: 31 }] })) }], lastId: 1 };
+    x.render();
+    x.ctx.setUi({ links: false }); x.render();
+  }
+  for (let i = 0; i < 10; i++) x.tick(100);
+  x.draws.length = 0; x.tick(100);
+  return lg5Frame(x).filter(d => d.op === 'arc').map(d => d.args.slice(0, 2).map(v => Math.round(v * 100) / 100));
+};
+test('HZ-F1 a data and layout refresh in the middle leaves every orbiting disc where an unrefreshed run puts it', t => {
+  const control = hzOrbitRun(t, false), refreshed = hzOrbitRun(t, true);
+  assert.ok(control.length >= 3, 'planet and moons painted');
+  assert.deepEqual(refreshed, control);
+});
+
+// HZ-F1 LG4-F5: under reduced motion the Orbit state cannot change, even once motion comes back (M6c).
+test('HZ-F1 an Orbit click under reduced motion changes nothing, so Orbit is still on when motion returns', t => {
+  const x = setup({ reduced: true }); t.after(() => x.handle.destroy());
+  const button = x.q('[data-action="orbit"]');
+  assert.equal(button.disabled, true);
+  fire(button, 'click', { detail: 0 });
+  x.rm = false; x.render();
+  assert.equal(x.q('[data-action="orbit"]').getAttribute('aria-pressed'), 'true', 'the ignored clicks never toggled it off');
+  assert.equal(x.q('[data-action="orbit"]').disabled, false);
 });
