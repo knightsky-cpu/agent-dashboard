@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -92,6 +93,20 @@ func TestTH2ZombieOnlyBeforeKillIsPresentUntilOwnKill(t *testing.T) {
 // promptly, and nothing touches the own group once the sentinel has latched.
 func TestTH2ZombieOnlyAfterOwnKillLatchesAndStopsSignalling(t *testing.T) {
 	p, _, calls := th2HiddenZombieProcess(t, errOwnGroupZombieOnly, nil)
+	// Count membership scans (one per Close pass) so "same pass" is decided by
+	// scan count, not by wall-clock distance, which load can stretch.
+	var scans atomic.Int64
+	enumerate := p.enumerate
+	p.enumerate = func(pid int) ([]sessionProcess, error) {
+		scans.Add(1)
+		return enumerate(pid)
+	}
+	var scansAtCall []int64
+	ownSignal := p.ownGroupSignal
+	p.ownGroupSignal = func(sig syscall.Signal) error {
+		scansAtCall = append(scansAtCall, scans.Load())
+		return ownSignal(sig)
+	}
 	started := time.Now()
 	err := p.Close()
 	if err != nil {
@@ -106,10 +121,10 @@ func TestTH2ZombieOnlyAfterOwnKillLatchesAndStopsSignalling(t *testing.T) {
 	}
 	if n := len(*calls); n < 2 || (*calls)[n-1].sig != 0 || (*calls)[n-2].sig != syscall.SIGKILL {
 		t.Errorf("expected the KILL then exactly one latching probe as the last own-group calls: %s", th2Describe(*calls))
-	} else if gap := (*calls)[n-1].at - (*calls)[n-2].at; gap > 3*time.Millisecond {
+	} else if scansAtCall[n-1] != scansAtCall[n-2] {
 		// The latching probe must be the in-step probe directly after the KILL,
-		// not a probe from a later pass (a pass waits up to 5 ms).
-		t.Errorf("latching probe %v after the KILL, not within the same pass: %s", gap, th2Describe(*calls))
+		// not a probe from a later pass (a later pass scans membership first).
+		t.Errorf("latching probe ran %d scans after the KILL, not within the same pass: %s", scansAtCall[n-1]-scansAtCall[n-2], th2Describe(*calls))
 	}
 }
 
