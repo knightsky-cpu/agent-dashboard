@@ -19,6 +19,7 @@ from tests import test_hub_chains
 from tests import test_hub_store as base
 from tests import test_hub_pull
 from tests import test_hub_routes
+from tests.registry_isolation import isolated_registry
 
 import live
 import chat
@@ -27,6 +28,7 @@ import hub_store  # noqa: F401  (path is set by test_hub_routes)
 SCRIPTS = Path(__file__).resolve().parents[1] / "skill" / "scripts"
 
 
+@isolated_registry
 class RouteFixture(unittest.TestCase):
     """Borrow the route fixtures without inheriting (and rerunning) that suite's tests."""
     setUp = test_hub_routes.HubRouteTests.setUp
@@ -41,6 +43,7 @@ class RouteFixture(unittest.TestCase):
     rollup_request = test_hub_routes.HubRouteTests.rollup_request
 
 
+@isolated_registry
 class HubRollupParameterTests(RouteFixture):
     def test_since_refuses_non_ascii_digits_after_a_valid_first_digit(self):
         self.hub()
@@ -80,6 +83,7 @@ class HubRollupParameterTests(RouteFixture):
                     self.assert_status(self.rollup_request(query, key=False), 400)
 
 
+@isolated_registry
 class RollupLockTests(RouteFixture):
     def test_activity_rollups_waits_for_the_store_lock(self):
         store = self.hub()
@@ -102,6 +106,7 @@ class RollupLockTests(RouteFixture):
         self.assertEqual(result, [{"alpha": [[0, 1.5, 2]]}])
 
 
+@isolated_registry
 class AttentionCloserScopeTests(test_hub_attention.AttentionTests):
     """Reuse the attention fixtures; the inherited tests are switched off below."""
 
@@ -138,6 +143,7 @@ class AttentionCloserScopeTests(test_hub_attention.AttentionTests):
                          [dict(wait_id=wait, closer_id=newer, closer_ts=99999)])
 
 
+@isolated_registry
 class FingerprintHelperTests(unittest.TestCase):
     def helper(self):
         spec = importlib.util.spec_from_file_location("deploy_code_hz", SCRIPTS / "deploy_code.py")
@@ -199,6 +205,7 @@ class FingerprintHelperTests(unittest.TestCase):
                     self.assertEqual(module.collector_code(folder, (name,)), "unknown")
 
 
+@isolated_registry
 class PullFixture(unittest.TestCase):
     """Borrow the Puller fixtures without rerunning that suite's tests."""
     setUp = test_hub_pull.PullTests.setUp
@@ -210,6 +217,7 @@ class PullFixture(unittest.TestCase):
     host = test_hub_pull.PullTests.host
 
 
+@isolated_registry
 class EpochResetThroughPullerTests(PullFixture):
     def test_epoch_reset_discards_reply_then_repull_records_one_reset(self):
         store = self.store()
@@ -245,6 +253,7 @@ class EpochResetThroughPullerTests(PullFixture):
         self.assertEqual(kinds.count("heartbeat"), 5)
 
 
+@isolated_registry
 class DetachedCloneAtMainTests(test_hub_chains.ChainCase):
     def setUp(self):
         base.StoreTests.setUp(self)
@@ -262,6 +271,7 @@ class DetachedCloneAtMainTests(test_hub_chains.ChainCase):
                 self.assertFalse([x for x in self.links() if x[2].startswith("review")])
 
 
+@isolated_registry
 class HomeRuleTests(test_hub_chains.ChainCase):
     def setUp(self):
         base.StoreTests.setUp(self)
@@ -344,6 +354,7 @@ class HomeRuleTests(test_hub_chains.ChainCase):
         self.assertEqual(sorted(x[2] for x in self.links()), ["build-one", "build-two"])
 
 
+@isolated_registry
 class LauncherControlTests(test_fix_fs_launcher.LauncherTests):
     """Launcher controls: our_pid, the pid recheck after the HTTP probe, the key pattern in open_page."""
 
@@ -410,6 +421,7 @@ EXPECTED_POLICY = ("default-src 'self'; script-src 'nonce-%s'; style-src 'self' 
                    "base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 
 
+@isolated_registry
 class ClassicPolicyFullTests(unittest.TestCase):
     response = test_fix_fs_security.ClassicPolicyTests.response
 
@@ -428,6 +440,7 @@ class ClassicPolicyFullTests(unittest.TestCase):
                 self.assertEqual(headers["Referrer-Policy"], "no-referrer")
 
 
+@isolated_registry
 class ConnectionDefaultTests(unittest.TestCase):
     def test_header_deadline_and_connection_limit_defaults_are_pinned(self):
         self.assertEqual(live.Handler.header_timeout, 10)
@@ -449,6 +462,7 @@ def reminder(body, opening="<system-reminder>", closing="</system-reminder>"):
     return opening + body + closing
 
 
+@isolated_registry
 class MidturnReaderTests(unittest.TestCase):
     def test_a_plain_reminder_yields_the_message(self):
         self.assertEqual(chat._midturn(reminder(PREFIX + " Please continue.")), ["Please continue."])
@@ -506,6 +520,7 @@ class MidturnReaderTests(unittest.TestCase):
         self.assertEqual(chat._midturn(reminder(PREFIX + " This is how Claude Code surfaces x")), [])
 
 
+@isolated_registry
 class FeedShapeTests(unittest.TestCase):
     def feed(self, lines):
         with tempfile.TemporaryDirectory() as temp:
@@ -565,6 +580,7 @@ class FeedShapeTests(unittest.TestCase):
 
 
 
+@isolated_registry
 class HandoffParentStartTests(unittest.TestCase):
     """LG3-210-F5b: a parent that started after its child is a recycled pid."""
 
