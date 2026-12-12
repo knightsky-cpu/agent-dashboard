@@ -1,9 +1,11 @@
 """MV1 invented OS readings; every I/O boundary is patched."""
 from contextlib import ExitStack
 import io
+import os
 import struct
 from pathlib import Path
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 import unittest
@@ -484,6 +486,28 @@ class HostileReaderTests(VitalsCase):
         with patch.object(probe.time, "monotonic", REAL_CLOCK):
             self.assertEqual(self.original_sh(slow, timeout=1, partial=True), "")
         self.assertLess(REAL_CLOCK() - began, 2)
+
+    def test_shared_sh_deadline_holds_when_the_child_closes_stdout_and_keeps_running(self):
+        # EOF arrives at once, so only the wait after the read loop enforces the deadline.
+        quiet = [sys.executable, "-I", "-c", "import os, time; print('x', flush=True); os.close(1); time.sleep(6)"]
+        began = REAL_CLOCK()
+        with patch.object(probe.time, "monotonic", REAL_CLOCK):
+            self.assertEqual(self.original_sh(quiet, timeout=1, partial=True), "")
+        self.assertLess(REAL_CLOCK() - began, 3)
+
+    def test_shared_sh_discards_the_tool_standard_error(self):
+        noisy = [sys.executable, "-I", "-c", "import sys; sys.stderr.write('tool-warning'); print('ok')"]
+        with tempfile.TemporaryFile() as sink:
+            saved = os.dup(2)
+            try:
+                os.dup2(sink.fileno(), 2)
+                result = self.original_sh(noisy, timeout=5)
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            sink.seek(0)
+            self.assertEqual(sink.read(), b"")
+        self.assertEqual(result, "ok\n")
 
     def test_file_readers_replace_bad_bytes_and_bound_integer_tokens(self):
         def opened(path, **kwargs):

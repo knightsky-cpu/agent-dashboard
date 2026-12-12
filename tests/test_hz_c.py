@@ -116,6 +116,14 @@ class ProbeOutputCapTests(unittest.TestCase):
             self.assertEqual(snapshot.probe("local", ".", timeout=1), {"ok": False})
         self.assertLess(time.monotonic() - began, 4)
 
+    def test_deadline_holds_when_the_child_closes_stdout_and_keeps_running(self):
+        # EOF arrives at once, so only the wait after the read loop enforces the deadline.
+        body = "import os, time\nprint(%r, flush=True)\nos.close(1)\ntime.sleep(6)\n" % reading_line()
+        began = time.monotonic()
+        with self.script(body):
+            self.assertEqual(snapshot.probe("local", ".", timeout=1), {"ok": False})
+        self.assertLess(time.monotonic() - began, 3)
+
     def test_a_remote_that_never_reads_standard_input_still_times_out(self):
         # The source is larger than a pipe buffer, so a synchronous write would block forever.
         began = time.monotonic()
