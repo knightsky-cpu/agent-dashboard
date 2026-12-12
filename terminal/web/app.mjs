@@ -1,5 +1,5 @@
 import { Api, friendlyError } from './api.mjs';
-import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, parseLink, linkMachine, machineColour, validShellId } from './model.mjs';
+import { Tabs, shortTabLabel, defaultFontSize, clampFontSize, tabKey, parseTab, machineColour, validShellId } from './model.mjs';
 import { SYMBOLS } from './keys.mjs';
 import { readTabs, saveTabs, viewportBox } from './terminal.mjs';
 import { Connection } from './socket.mjs';
@@ -43,13 +43,6 @@ export class TerminalApp {
     this.machine = '';
     this.epoch = 0;
     this.symbols = false;
-    // BT1: the Machines page's btop link, #open=<machine>&run=btop. It is read once and
-    // cleared at once, so a reload never runs it again. The first start() that reaches the
-    // ready page takes it in that same step (BT1d); signin() and leaving the page drop it if not yet taken.
-    this.signinShown = false;
-    const hash = window.location?.hash;
-    this.link = hash ? parseLink(hash) : null;
-    if (hash) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
     this.$ = id => document.getElementById(id);
     this.$('label').value = api.platform;
     this.$('signin-form').onsubmit = event => {
@@ -100,7 +93,7 @@ export class TerminalApp {
     window.addEventListener('resize', resize);
     window.visualViewport?.addEventListener('resize', resize);
     window.visualViewport?.addEventListener('scroll', resize);
-    window.addEventListener('pagehide', () => { this.link = null; this.stopPanes(); });
+    window.addEventListener('pagehide', () => this.stopPanes());
     window.addEventListener('pageshow', event => event.persisted ? this.start() : undefined);
     this.resize();
   }
@@ -196,9 +189,6 @@ export class TerminalApp {
     this.tabs = new Tabs();
   }
   signin(mode) {
-    // BT1d (review 190): a btop link not yet taken outlives only the first sign-in, pairing or unlock screen the page shows; any other screen, the switched-off one included, drops it.
-    if (mode === 'killed' || this.signinShown) this.link = null;
-    this.signinShown = true;
     // PB item 8: a lock, a sign-out, a key_reset or a switched-off terminal deletes the session key
     // and pass; the next unlock or sign-in mints new ones.
     void this.api.dropPass?.();
@@ -243,11 +233,6 @@ export class TerminalApp {
       this.machine = me.machine;
       this.mode = 'ready';
       this.armIdle();
-      // BT1d (review 190): the ready page takes the link in this same step; nothing puts it back.
-      // It opens after the saved tabs are restored: opening it first would let its persist()
-      // overwrite the saved list before the restore reads it, and take one of the six places.
-      const link = this.link;
-      this.link = null;
       this.$('signin-screen').hidden = true;
       this.$('terminal-screen').hidden = false;
       this.$('add-shell').disabled = this.$('devices-button').disabled = false;
@@ -285,27 +270,7 @@ export class TerminalApp {
       if (epoch !== this.epoch) return;
       this.persist();
       this.renderTabs();
-      await this.openLink(epoch, link);
     });
-  }
-  // BT1: once signed in, the link opens a new shell on a machine the hub lists and types
-  // the allow-listed command once, when that shell first connects. start() has already
-  // taken the link (BT1d). If the session changes before or during a wait (a lock, an
-  // unlock, a left page: each bumps the epoch) or a request fails, the link is lost; the
-  // user clicks btop again.
-  async openLink(epoch, link) {
-    const live = () => epoch === this.epoch && this.mode === 'ready';
-    if (!link || !live()) return;
-    const { machines } = await this.api.machines();
-    if (!live()) return;
-    // The Machines page may name the machine in another case: the hub's own name is used from here (BT1b).
-    const machine = linkMachine(machines.map(m => m.name), link.machine);
-    if (!machine) return;
-    // A full row would leave the new shell running with no tab.
-    if (this.tabs.names.length >= 6) { this.message('You can open at most six tabs. Detach one to continue.'); return; }
-    const made = await this.api.createShell(this.remote(machine));
-    if (!live()) return; // a start from before a lock opens nothing later (as review 153 F3)
-    await this.open(tabKey(machine, made.name), { id: made.id, onConnected: connection => connection.send(link.keys) });
   }
   // The machine to name in requests: none for the hub's own shells.
   remote(machine) { return machine === this.machine ? undefined : machine; }
@@ -313,10 +278,9 @@ export class TerminalApp {
     const hash = machineColour(machine);
     for (let i = 0; i < 6; i++) this.$('app').classList.toggle(`machine-${i}`, i === hash);
   }
-  // Opens the shell with this id (FT2). onConnected runs once, the first time a connection this
-  // call starts is ready (BT1). An ended tab (its name now belongs to another shell) gets a pane
-  // and never connects.
-  async open(name, { id, ended = false, onConnected } = {}) {
+  // Opens the shell with this id (FT2). An ended tab (its name now belongs to another shell) gets
+  // a pane and never connects.
+  async open(name, { id, ended = false } = {}) {
     if (this.mode !== 'ready') return;
     if (!parseTab(name)) name = tabKey(this.machine, name);
     if (!parseTab(name)) return; // an invalid key opens nothing (review 146 F4)
@@ -336,12 +300,10 @@ export class TerminalApp {
       const host = this.element('div', undefined, 'terminal-pane');
       this.$('terminal-stack').append(host);
       const { machine, shell } = parseTab(name);
-      let ready = onConnected;
       const setState = state => {
         const entry = this.panes.get(name);
         if (entry) entry.state = state;
         if (this.tabs.current === name) this.$('connection-state').textContent = state;
-        if (state === 'Connected' && ready) { const run = ready; ready = null; run(connection); }
       };
       const connection = this.makeConnection({ api: this.api, shell, id, machine: this.remote(machine), host: this.window.location.host,
         onData: (data, done) => {
@@ -528,10 +490,11 @@ export class TerminalApp {
     await this.picker();
   }
   async devices() {
-    const epoch = this.epoch;
+    const epoch = this.epoch, gen = this.panelGen;
     const { devices } = await this.api.devices();
     const code = await this.ownCode(devices).catch(() => null);
-    if (epoch !== this.epoch || this.mode !== 'ready') return;
+    // A panel closed or replaced while the list loaded stays so (PB-F11).
+    if (epoch !== this.epoch || this.mode !== 'ready' || gen !== this.panelGen) return;
     const body = this.panel('Devices');
     // PB item 10, rulings Q2 and Q3: another device the hub says is not endorsed is not approved for
     // the machines yet; Approve endorses its first owner key. PBc: only the Lab Ops app approves.
@@ -613,7 +576,7 @@ export class TerminalApp {
       if (!current()) return;
       await this.api.endorse(device.id, device.ownerKeys[0], device.label);
     }
-    if (epoch === this.epoch && this.mode === 'ready') await this.devices();
+    if (current()) await this.devices();
   }
   async revoke(device) {
     if (!this.confirm(`Revoke ${device.label}? Its terminal connections will close.`)) return;
