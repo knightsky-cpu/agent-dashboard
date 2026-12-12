@@ -44,6 +44,7 @@ func TestSmallRegistryRule(t *testing.T) {
 		{"retry-twice", strings.Replace(retry, "r.state.retry(r);", "r.state.retry(r);r.state.retry(r);", 1), retryHelper, false},
 		{"other-helper", strings.Replace(retry, "r.state.retry(r)", "r.state.persist(r)", 1), retryHelper + `;func(s *registryState) persist(r *Registry){}`, false},
 		{"other-argument", strings.Replace(retry, "r.state.retry(r)", "r.state.retry(nil)", 1), retryHelper, false},
+		{"extra-argument", strings.Replace(retry, "r.state.retry(r)", "r.state.retry(r, r)", 1), `func(s *registryState) retry(r, q *Registry){}`, false},
 		{"other-receiver", strings.Replace(retry, "r.state.retry(r)", "(&registryState{}).retry(r)", 1), retryHelper, false},
 		{"other-statement", strings.Replace(retry, "r.state.retry(r)", "r.state.killed=false", 1), retryHelper, false},
 		{"goroutine-in-owner", strings.Replace(retry, "r.state.retry(r)", "go r.state.retry(r)", 1), retryHelper, false},

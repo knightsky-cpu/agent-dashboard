@@ -522,8 +522,19 @@ func TestH5AgentStreamRefusesInputAfterSessionEnds(t *testing.T) {
 	f.advance(2 * time.Hour) // past the idle limit: the table ends the session on its next look
 	_ = c.Write(ctx, websocket.MessageBinary, []byte("late"))
 	_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","rows":30,"cols":90}`))
-	if _, data, err := c.Read(ctx); err == nil {
-		t.Fatalf("the agent answered input sent after the session ended: %q", data)
+	// The echo of "live" may still be on its way: read it off, then the
+	// socket must end without ever answering "late".
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				t.Fatal("the socket stayed open after the session ended")
+			}
+			break
+		}
+		if string(data) != "live" {
+			t.Fatalf("the agent answered input sent after the session ended: %q", data)
+		}
 	}
 	waitClosed(t, ctx, stream, "agent stream after the session ended")
 	select {

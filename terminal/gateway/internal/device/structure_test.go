@@ -3,7 +3,7 @@ package device
 import "go/ast"
 
 // Compare the actual receiver and callback names; callback type aliases and
-// moved methods do not change this three-statement lock contract.
+// moved methods do not change this lock contract (lock, deferred unlock, optional retry, callback).
 func registryLockOwnerValid(fn *ast.FuncDecl) bool {
 	if len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 || fn.Type.Params == nil || len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) != 1 || (len(fn.Body.List) != 3 && len(fn.Body.List) != 4) {
 		return false
