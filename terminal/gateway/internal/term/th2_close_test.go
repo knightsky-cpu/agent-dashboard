@@ -106,6 +106,42 @@ func TestTH2ZombieOnlyAfterOwnKillLatchesAndStopsSignalling(t *testing.T) {
 	}
 	if n := len(*calls); n < 2 || (*calls)[n-1].sig != 0 || (*calls)[n-2].sig != syscall.SIGKILL {
 		t.Errorf("expected the KILL then exactly one latching probe as the last own-group calls: %s", th2Describe(*calls))
+	} else if gap := (*calls)[n-1].at - (*calls)[n-2].at; gap > 3*time.Millisecond {
+		// The latching probe must be the in-step probe directly after the KILL,
+		// not a probe from a later pass (a pass waits up to 5 ms).
+		t.Errorf("latching probe %v after the KILL, not within the same pass: %s", gap, th2Describe(*calls))
+	}
+}
+
+// The last-resort own KILL: the child is reaped but the reader never reaches
+// EOF, so the own step never runs; the hidden member is invisible to scans and
+// the probe always reports zombie-only. At the deadline the unbudgeted probe
+// must still count that as present and send the own KILL.
+func TestTH2DeadlineSendsLastResortOwnKillOnZombieOnly(t *testing.T) {
+	p := fakeProcess(t)
+	p.closeLimit = 300 * time.Millisecond
+	close(p.childDone)
+	p.enumerate = func(int) ([]sessionProcess, error) { return nil, nil }
+	p.sendSignal = func(target int, sig syscall.Signal) error {
+		t.Errorf("empty session authorized signal %v to %d", sig, target)
+		return nil
+	}
+	var calls []th2OwnCall
+	entry := time.Now()
+	p.ownGroupSignal = func(sig syscall.Signal) error {
+		var ret error
+		if sig == 0 {
+			ret = errOwnGroupZombieOnly
+		}
+		calls = append(calls, th2OwnCall{sig, time.Since(entry), ret})
+		return ret
+	}
+	err := p.Close()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close = %v, want DeadlineExceeded: %s", err, th2Describe(calls))
+	}
+	if _, ok := th2FirstCall(calls, syscall.SIGKILL); !ok {
+		t.Errorf("no last-resort own KILL at the deadline: %s", th2Describe(calls))
 	}
 }
 

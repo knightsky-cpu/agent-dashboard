@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,6 +21,9 @@ import (
 )
 
 const th2HelperEnv = "TH2_SUBREAPER_HELPER"
+
+// th2HelperSid is the helper's own session id, set once Start has succeeded.
+var th2HelperSid int
 
 // TH2: on Linux a hopper that forks and then exits leaves its successor
 // invisible to a /proc scan taken in between. This test keeps every exited
@@ -32,13 +36,19 @@ const th2HelperEnv = "TH2_SUBREAPER_HELPER"
 // only inside the helper, never in the test binary that runs the other tests.
 func TestTH2LinuxSubreaperZombieHopperClose(t *testing.T) {
 	if os.Getenv(th2HelperEnv) == "1" {
+		// A dead parent must not kill the helper mid-cleanup.
+		signal.Ignore(syscall.SIGPIPE)
 		th2SubreaperHelper(t)
 		return
 	}
 	dir := t.TempDir()
 	stop := filepath.Join(dir, "stop")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+	// Registered before the main cleanup: cleanups run last-in, first-out, so
+	// the helper's context is cancelled only after that cleanup has stopped the
+	// hopper, closed stdin and waited for the helper. A defer would cancel
+	// first and make exec SIGKILL the helper.
+	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTH2LinuxSubreaperZombieHopperClose$")
 	cmd.Env = append(os.Environ(), th2HelperEnv+"=1", "TH2_DIR="+dir, "TH2_STOP="+stop)
 	stdin, err := cmd.StdinPipe()
@@ -154,6 +164,7 @@ exit 0
 		fail("start: %v", err)
 		return
 	}
+	th2HelperSid = p.PID()
 	fmt.Printf("TH2 sid %d\n", p.PID())
 	if _, err := io.ReadFull(p, make([]byte, 5)); err != nil {
 		fail("ready: %v", err)
@@ -175,14 +186,31 @@ exit 0
 		fail("Close exceeded limit plus slack: %v", elapsed)
 		return
 	}
+	// Accept only a stable absence: ESRCH at once, or the zombie-only sentinel
+	// on 3 consecutive probes. A nil result, or a sentinel run broken by nil,
+	// keeps retrying within the window.
 	var groupErr error
+	sentinels, stable := 0, false
 	for retry := time.Now().Add(200 * time.Millisecond); ; time.Sleep(2 * time.Millisecond) {
 		groupErr = signalOwnGroup(p.PID(), 0)
-		if errors.Is(groupErr, syscall.ESRCH) || errors.Is(groupErr, errOwnGroupZombieOnly) || !time.Now().Before(retry) {
+		if errors.Is(groupErr, syscall.ESRCH) {
+			stable = true
+			break
+		}
+		if errors.Is(groupErr, errOwnGroupZombieOnly) {
+			sentinels++
+			if sentinels >= 3 {
+				stable = true
+				break
+			}
+		} else {
+			sentinels = 0
+		}
+		if !time.Now().Before(retry) {
 			break
 		}
 	}
-	if !errors.Is(groupErr, syscall.ESRCH) && !errors.Is(groupErr, errOwnGroupZombieOnly) {
+	if !stable {
 		fail("strict trial left group present: %v", groupErr)
 		return
 	}
@@ -206,6 +234,14 @@ exit 0
 // adopted child that has exited, so no zombie outlives the helper's cleanup.
 func th2HelperFinish() {
 	_, _ = io.Copy(io.Discard, os.Stdin)
+	// Clean up on its own too, so a dead parent cannot leave a hopper running:
+	// stop the hopper, then kill the helper's own session, bounded.
+	if stop := os.Getenv("TH2_STOP"); stop != "" {
+		_ = os.WriteFile(stop, nil, 0600)
+	}
+	if th2HelperSid > 0 {
+		_, _ = cleanupSessionGroups(th2HelperSid, sessionProcesses, syscall.Kill, func(string, ...any) {}, time.Now().Add(5*time.Second))
+	}
 	for round := 0; round < 5; round++ {
 		for {
 			var status syscall.WaitStatus

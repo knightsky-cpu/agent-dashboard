@@ -157,14 +157,31 @@ cycle "$1" "$2"
 				// orphan zombie may still hold the group: the probe then reports
 				// ESRCH or errOwnGroupZombieOnly (waiting on init). Retry briefly
 				// and fail only if a nil result (a live member) persists.
+				// Only a stable absence passes: ESRCH at once, or the sentinel on 3
+				// consecutive probes. A nil result, or a sentinel run broken by nil,
+				// keeps retrying within the window.
 				var groupErr error
+				sentinels, stable := 0, false
 				for retry := time.Now().Add(200 * time.Millisecond); ; time.Sleep(2 * time.Millisecond) {
 					groupErr = signalOwnGroup(p.PID(), 0)
-					if errors.Is(groupErr, syscall.ESRCH) || errors.Is(groupErr, errOwnGroupZombieOnly) || !time.Now().Before(retry) {
+					if errors.Is(groupErr, syscall.ESRCH) {
+						stable = true
+						break
+					}
+					if errors.Is(groupErr, errOwnGroupZombieOnly) {
+						sentinels++
+						if sentinels >= 3 {
+							stable = true
+							break
+						}
+					} else {
+						sentinels = 0
+					}
+					if !time.Now().Before(retry) {
 						break
 					}
 				}
-				if !errors.Is(groupErr, syscall.ESRCH) && !errors.Is(groupErr, errOwnGroupZombieOnly) {
+				if !stable {
 					t.Fatalf("strict same-group trial left group present: %v", groupErr)
 				}
 			}
