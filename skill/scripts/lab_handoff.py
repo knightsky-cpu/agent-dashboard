@@ -51,7 +51,7 @@ def _parent(pid, deadline):
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=remaining, check=True, env=_ps_env())
     fields = result.stdout.decode('utf-8', errors='replace').strip().split(None, 6)
-    if len(fields) != 7 or not fields[0].isdecimal():
+    if len(fields) != 7 or not (fields[0].isascii() and fields[0].isdecimal()):
         raise ValueError()
     return int(fields[0]), os.path.basename(fields[6].strip()), _start_key(fields[1:6])
 

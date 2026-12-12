@@ -786,6 +786,59 @@ class TailnetTests(unittest.TestCase):
                                           "Tailscale key expired", "Tailscale relay warning"])
         self.assertEqual(len(seen), 4)
 
+    def test_stop_during_a_poll_resets_timers_flags_rates_and_caches(self):
+        # HV-196F2-F5: an abandoned poll must not seed the next run (HZ-X: the reset block in tick()'s finally).
+        stop = threading.Event()
+        calls = []
+        def runner(argv, timeout, max_bytes):
+            calls.append(argv)
+            if len(calls) > first:
+                stop.set()
+            return self.runner(argv, timeout, max_bytes)
+        feed = self.feed(runner)
+        first = 10 ** 6
+        feed.tick(NOW)
+        self.status["Peer"]["a"].update(RxBytes=200, TxBytes=450)
+        feed.tick(NOW + 5)
+        self.assertTrue(feed.counters and feed.latencies and feed.netcheck["relays"])
+        self.assertEqual((feed.funnel_off, feed.serve_only), (True, True))
+        self.assertTrue(all(feed.due.values()))
+        first = len(calls)
+        feed.tick(NOW + 400, stop=stop)
+        self.assertTrue(stop.is_set())
+        self.assertEqual(feed.due, dict.fromkeys(feed.due, 0))
+        self.assertEqual((feed.funnel_off, feed.serve_only), (False, False))
+        self.assertEqual(feed.counters, {})
+        self.assertEqual(feed.latencies, {})
+        self.assertEqual(feed.netcheck, {"udp": None, "nat": "unknown", "relays": []})
+
+    def test_a_poll_that_was_not_stopped_keeps_its_state(self):
+        feed = self.feed()
+        feed.tick(NOW, stop=threading.Event())
+        self.assertTrue(all(feed.due.values()))
+        self.assertEqual((feed.funnel_off, feed.serve_only), (True, True))
+        self.assertTrue(feed.counters and feed.latencies and feed.netcheck["relays"])
+
+    def test_machine_ids_outside_the_lowercase_hyphen_pattern_are_dropped(self):
+        ok32 = "a" * 32
+        machines = [{"id": name, "host": "none"} for name in
+                    ("lane-1", ok32, "a" * 33, "", "Upper", "under_score", "dot.ted", "sp ace", "tail\n")]
+        machines += [{"id": 7, "host": "none"}, {"id": None, "host": "none"}, {"host": "none"}]
+        self.status["Peer"] = {"a": peer("lane-1"), "b": peer(ok32)}
+        feed = self.module.Feed(machines, self.runner)
+        self.assertEqual([name for name, _ in feed.machines], ["lane-1", ok32])
+        feed.tick(NOW)
+        self.assertEqual([row["machine"] for row in feed.snapshot()["peers"]], ["lane-1", ok32])
+
+    def test_key_expiry_days_floor_at_zero_and_count_whole_days(self):
+        self.status["Peer"] = {"a": peer("alpha")}
+        for delta, days in ((-86400, 0), (-1, 0), (0, 0), (86399, 0), (86400, 1), (172799, 1), (172800, 2)):
+            with self.subTest(delta=delta):
+                stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW + delta))
+                self.status["Peer"]["a"]["KeyExpiry"] = stamp
+                row = self.feed()._build(self.status, self.feed()._matches(self.status), NOW)["peers"][0]
+                self.assertEqual(row["key_expiry_days"], days)
+
 
 if __name__ == "__main__":
     unittest.main()

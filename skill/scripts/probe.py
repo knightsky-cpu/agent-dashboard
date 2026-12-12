@@ -34,6 +34,7 @@ import sys
 import stat
 import threading
 import time
+import unicodedata
 
 AGENT_TOOLS = {"claude", "codex", "agy"}
 HELPERS = 400
@@ -1320,10 +1321,22 @@ def tmux_panes():
     return panes
 
 
+# Keep identical to collector._private_string_safe's user-name rule (normalised,
+# case-folded, whole-word); this probe also runs as standalone source.
+def _user_name_free(value):
+    def comparison(text):
+        visible = "".join(char for char in text if unicodedata.category(char) != "Cf")
+        text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", visible).casefold())
+        return text.replace("\u0131", "i").replace("i\u0307", "i")
+    named = comparison(value)
+    return not any(name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", named)
+                   for name in (comparison(name) for name in USER_NAMES))
+
+
 # Keep identical to collector._label; this probe also runs as standalone source.
 def _label(value, tool):
     return value if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9 ._:-]{1,64}", value)
-                     and _address_free(value) and value.strip() not in USER_NAMES) else tool
+                     and _address_free(value) and _user_name_free(value)) else tool
 
 
 def claude_register():

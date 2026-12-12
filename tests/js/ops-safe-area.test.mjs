@@ -568,3 +568,90 @@ for (const w of [382, 519, 540, 559.99])
     assert.equal(value(['.dk-bts'], 'flex-shrink', size), undefined);
     assert.equal(value(['.rg-side h4', '.dock[data-state="max"] .rg-side h4'], 'justify-content', size), 'space-between');
   });
+
+// TR1-m2: the TR1 sheets relax the SA1 rules from 560px up; pin both sides of that boundary and a wide desktop.
+const BOUNDARY = Object.freeze([559, 560, 900].flatMap(w => [true, false].map(coarse => ({ w, h: 800, coarse }))));
+test('TR1-m2 Pipeline keeps the corner zone clear at 559, 560 and 900px', () => {
+  for (const size of BOUNDARY) {
+    const g = pipelineHeader(size), at = size.w + 'px, coarse ' + size.coarse;
+    assert.ok(!zoneHit(g, size.w), at + ': switch at ' + JSON.stringify(g));
+    assert.ok(g.top >= ZONE.top, at + ': the switch starts below the zone (' + g.top + ')');
+  }
+});
+test('TR1-m2 Run Log keeps the corner zone clear at 559, 560 and 900px', () => {
+  for (const size of BOUNDARY) {
+    const g = runlogHeader(size), at = size.w + 'px, coarse ' + size.coarse;
+    assert.ok(!zoneHit(g, size.w), at + ': link at ' + JSON.stringify(g));
+    assert.ok(g.top >= ZONE.top, at + ': the link starts below the zone (' + g.top + ')');
+    assert.equal(px(value(RL_LINK, 'min-height', size)), 44, at + ': tap target');
+  }
+});
+// The effective end padding: per selector (most specific first) the logical longhand, else the padding shorthand.
+function effectiveEnd(selectors, size) {
+  for (const sel of [...selectors].reverse()) {
+    const v = value([sel], 'padding-inline-end', size) ?? value([sel], 'padding-right', size);
+    if (v !== undefined) return v;
+  }
+  return undefined;
+}
+test('TR1-m2 Pipeline header track: folded at 559px, growing with wrapping from 560px, and at 900px', () => {
+  for (const size of BOUNDARY) {
+    const rows = value(['.app.view', P, 'html.is-view ' + P], 'grid-template-rows', size), at = size.w + 'px';
+    const hdr = ['.hdr-strip', '.app[data-area="pipeline"] .hdr-strip', P + ' #hdr', 'html .app.view #hdr.hdr-strip'];
+    if (size.w >= 560) {
+      assert.equal(rows, 'auto minmax(0,1fr)', at);
+      assert.equal(value(hdr, 'height', size), 'auto', at);
+      assert.equal(value(hdr, 'overflow', size), 'visible', at);
+      assert.equal(effectiveEnd(hdr, size), 'var(--island-clear)', at + ': the Pipeline padding:0 shorthand must not win');
+      assert.equal(value(hdr, 'flex-wrap', size), 'wrap', at);
+    } else {
+      assert.match(rows, /^\d+px minmax\(0,1fr\)$/, at + ': a fixed header track');
+      assert.equal(value(hdr, 'overflow', size), 'hidden', at);
+      assert.notEqual(value(hdr, 'padding-inline-end', size, ''), 'var(--island-clear)', at + ': no island reserve while folded');
+    }
+  }
+});
+
+// SA1-M3: the header layout model. These pin properties that move a control into or out of the corner zone but
+// that the position estimates above do not read: line direction, the title's own line, the status items' flex
+// and wrapping, and the dock title. Each was a surviving mutant.
+const STRIP_SEL = ['.hdr', '.hdr-strip', RS, P + ' #hdr', 'html .app.view #hdr.hdr-strip'];
+const TITLE_SEL = ['.hdr-strip .strip-t', RS + ' .strip-t', P + ' #hdr .strip-t', '.app[data-area="runlog"] .hdr-strip .strip-t'];
+const ALL_SIZES = Object.freeze([...SIZES, ...BOUNDARY, ...[520, 540, 559.99].map(w => ({ w, h: 800, coarse: true }))]);
+test('SA1-M3 the headers run left to right, so the corner zone stays on the pill side', () => {
+  for (const size of ALL_SIZES)
+    assert.equal(value(STRIP_SEL, 'flex-direction', size, 'row'), 'row', size.w + 'px, coarse ' + size.coarse);
+});
+test('SA1-M3 the strip title keeps its own width and never claims a whole line', () => {
+  for (const size of ALL_SIZES) {
+    const at = size.w + 'px';
+    assert.equal(value(TITLE_SEL, 'flex-basis', size, 'auto'), 'auto', at);
+    assert.equal(value(TITLE_SEL, 'flex-grow', size, '0'), '0', at);
+    assert.equal(value(TITLE_SEL, 'width', size, 'auto'), 'auto', at);
+  }
+});
+test('SA1-M3 the dock title does not take its own line, expanded or maximised', () => {
+  const sel = ['.dk-tt', '.dock[data-state="expanded"] .dk-tt', D + ' .dk-tt', X + ' .dk-tt'];
+  for (const size of ALL_SIZES) {
+    const at = size.w + 'px';
+    assert.equal(value(sel, 'flex-basis', size, 'auto'), 'auto', at);
+    assert.equal(value(sel, 'flex-grow', size, '0'), '0', at);
+    assert.equal(value(sel, 'width', size, 'auto'), 'auto', at);
+  }
+});
+test('SA1-M3 folded Run Log status items keep zero flex-basis, and their text never wraps (520 to 559.99px)', () => {
+  for (const size of ALL_SIZES.filter(s => s.w < 560)) {
+    const at = size.w + 'px';
+    const short = runlogStrip(size, STATUS.short), long = runlogStrip(size, STATUS.long);
+    assert.equal(long.lines, 1, at + ': a long status stays on one line');
+    assert.equal(long.strip, short.strip, at + ': strip height');
+    const strip = value(RL_STRIP, 'white-space', size);
+    assert.equal(strip, 'nowrap', at);
+    for (const cls of ['strip-n', 'clock', 'age', 'stl']) {
+      const sel = ['.hdr-strip .' + cls, RS + ' .' + cls];
+      if (value(sel, 'display', size, 'inline') === 'none') continue;
+      assert.equal(value(sel, 'white-space', size, strip), 'nowrap', at + ' ' + cls + ' never wraps');
+      assert.match(value(sel, 'flex-basis', size, 'auto'), /^0(?:px|%)?$/, at + ' ' + cls + ' takes only leftover room');
+    }
+  }
+});

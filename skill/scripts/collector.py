@@ -31,7 +31,7 @@ USER_NAMES = {os.path.basename(home) for home in
 # Keep identical to probe._label: that probe also runs as standalone source.
 def _label(value, tool):
     return value if (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9 ._:-]{1,64}", value)
-                     and _address_free(value) and value.strip() not in USER_NAMES) else tool
+                     and _address_free(value) and _private_string_safe(value)) else tool
 
 
 _accounts_spec = importlib.util.spec_from_file_location("account_reader", Path(__file__).resolve().with_name("account_reader.py"))
@@ -1620,6 +1620,9 @@ class AccountsInbox(ClaudeHooks):
         return "accounts.reading", data
 
 
+DEAD_REGISTER_RECHECK = 60.0  # seconds before a dead register file's process is looked up again
+
+
 class ClaudeRegister:
     def __init__(self, sessions_dir, mono=time.monotonic, ignored=lambda pid: False,
                  start_key=lambda pid: None):
@@ -1628,6 +1631,9 @@ class ClaudeRegister:
         self.start_key = start_key
         self.mono = mono
         self.unsupported = set()
+        # SP4-N2: file name -> (file stamp, pid, session id, when), for a process found dead
+        # at first sight, so a register file nobody removes costs one lookup, not one per poll.
+        self.dead = {}
 
     def poll(self, spool, now):
         try:
@@ -1647,6 +1653,7 @@ class ClaudeRegister:
                     if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
                         continue
                     raw = stream.read(65537)
+                    stamp = (info.st_mtime_ns, info.st_size)
                 if len(raw) > 65536:
                     continue
                 register = json.loads(raw, parse_constant=_reject_constant)
@@ -1668,8 +1675,15 @@ class ClaudeRegister:
                 continue
             key = "%s:%s" % (register["pid"], register["sessionId"])
             # Existing identities keep their file-based update/end lifecycle.
-            if key not in spool.state["claude"] and self.start_key(register["pid"]) is None:
-                continue
+            if key not in spool.state["claude"]:
+                seen = self.dead.get(entry.name)
+                identity = (stamp, register["pid"], register["sessionId"])
+                if seen is not None and seen[0] == identity and self.mono() - seen[1] < DEAD_REGISTER_RECHECK:
+                    continue
+                if self.start_key(register["pid"]) is None:
+                    self.dead[entry.name] = (identity, self.mono())
+                    continue
+            self.dead.pop(entry.name, None)
             data = {"harness": "claude", "pid": register["pid"],
                     "session_id": register["sessionId"], "status": register["status"]}
             for source, target in (("procStart", "proc_start"), ("kind", "kind"),
@@ -1678,6 +1692,8 @@ class ClaudeRegister:
                 form = "id" if target in ("proc_start", "version") else "name"
                 data[target] = value if _hook_check(value, form) else ""
             current[key] = data
+        present = {entry.name for entry in files}
+        self.dead = {name: value for name, value in self.dead.items() if name in present}
         previous = spool.state["claude"]
         for key in list(previous):
             if key not in current:

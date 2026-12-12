@@ -117,10 +117,30 @@ func parseServe(args []string) (serveConfig, error) {
 		c.web = filepath.Clean(c.web)
 	}
 	if c.machine == "" {
-		c.machine, _ = os.Hostname()
+		c.machine = machineFromHostname()
+	}
+	if !agentproto.ValidMachine(c.machine) {
+		return c, errors.New("--machine must be 1 to 24 letters, digits or hyphens")
 	}
 	return c, nil
 }
+
+// machineFromHostname turns the host name into a name the page's tab keys
+// accept: its first label, letters, digits and hyphens only, at most 24.
+func machineFromHostname() string {
+	name, _ := hostName()
+	name, _, _ = strings.Cut(name, ".")
+	var b strings.Builder
+	for _, r := range name {
+		if (r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') && b.Len() < 24 {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// hostName is os.Hostname, replaceable in tests.
+var hostName = os.Hostname
 
 func parseAdmin(args []string) (command, dir string, err error) {
 	if len(args) == 0 {

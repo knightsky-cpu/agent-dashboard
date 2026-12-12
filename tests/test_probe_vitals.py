@@ -497,7 +497,7 @@ class HostileReaderTests(VitalsCase):
 
     def test_shared_sh_discards_the_tool_standard_error(self):
         noisy = [sys.executable, "-I", "-c", "import sys; sys.stderr.write('tool-warning'); print('ok')"]
-        with tempfile.TemporaryFile() as sink:
+        with tempfile.TemporaryDirectory() as folder, open(Path(folder) / "sink", "w+b") as sink:
             saved = os.dup(2)
             try:
                 os.dup2(sink.fileno(), 2)

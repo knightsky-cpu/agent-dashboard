@@ -36,7 +36,9 @@ function boardChains(state, rows, nowMs) {
     const parsed = parseChainLabel(e.data?.label), d = e.data;
     const inferred = e.provenance === 'inferred' && d?.inferred === true;
     const fromMachine = d?.declared === true ? d.from : state.hostMap?.[e.host_id], machine = d?.to ?? state.hostMap?.[d?.to_host];
-    if (!parsed || !machines.has(fromMachine) || !machines.has(machine)) continue;
+    // A lead-recorded hand-off is also recorded somewhere: that host has to be a machine here too.
+    if (!parsed || !machines.has(fromMachine) || !machines.has(machine)
+      || (d?.declared === true && !machines.has(state.hostMap?.[e.host_id]))) continue;
     // BC3: a chain key (inferred, from git) wins; an event without one joins the one open chain
     // of its lane name, or the one just finished unless it starts a build, else keeps its own.
     const named = [...chains.values()].filter(c => c.lane === parsed.lane), open = named.filter(c => !c.complete);

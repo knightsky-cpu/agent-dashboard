@@ -120,8 +120,11 @@ def _run_bounded(cmd, stdin, timeout, max_bytes):
             process.stdout.close()
 
 
+PROC_FIELDS = ("tool", "label", "state", "n", "up", "cpu", "rss", "procs", "act", "act_basis", "quiet", "pids", "wt")
+
+
 def clean_procs(groups):
-    """Validate untrusted process groups, retaining optional legacy fields."""
+    """Validate untrusted process groups; only the fields the probe emits survive."""
     if not isinstance(groups, list):
         return None
 
@@ -153,7 +156,7 @@ def clean_procs(groups):
         wt = group.get("wt")
         return wt is None or (isinstance(wt, str) and re.fullmatch(r"[0-9a-f]{12}", wt) is not None)
 
-    return [dict(group) for group in groups if valid(group)]
+    return [{key: group[key] for key in PROC_FIELDS if key in group} for group in groups if valid(group)]
 
 
 def sane(r):

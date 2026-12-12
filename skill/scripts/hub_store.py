@@ -326,6 +326,9 @@ def _vitals_data(data):
             elif not rule(item):
                 raise ValueError("invalid vitals value")
     check(data, schema)
+    disk = data.get("disk") or {}
+    if disk.get("used") is not None and disk.get("total") is not None and disk["used"] > disk["total"]:
+        raise ValueError("invalid vitals value")
     return copy.deepcopy(data)
 
 
@@ -1162,11 +1165,17 @@ class Store:
                     hosts[row["host_id"]].setdefault("accounts", {}).setdefault(row["provider"], {})[
                         row["source"]] = json.loads(row["body"])
             maximum = self.id_range()[1]
+            # A chain still open server-side keeps its links up to a week, so a fresh
+            # page shows the chain an open page shows (the same week merged chains keep).
+            open_chains = sorted({hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+                                  for key, state in self._load_chains().items() if not state.get("merged")})
             handoffs = [dict(json.loads(row["body"]), id=row["id"], ts_ingest=row["ts_ingest"])
                         for row in self.db.execute(
                             "SELECT id, ts_ingest, body FROM events WHERE kind = 'handoff' "
-                            "AND ts_ingest >= ? AND ts_ingest <= ? "
-                            "ORDER BY ts_ingest DESC, id DESC LIMIT 200", (now - 86400, now))]
+                            "AND ts_ingest <= ? AND (ts_ingest >= ? OR (ts_ingest >= ? "
+                            "AND json_extract(body, '$.data.chain') IN (SELECT value FROM json_each(?)))) "
+                            "ORDER BY ts_ingest DESC, id DESC LIMIT 200",
+                            (now, now - 86400, now - 7 * 86400, json.dumps(open_chains)))]
             attention = [dict(json.loads(row["body"]), id=row["id"], ts_ingest=row["ts_ingest"])
                          for row in self.db.execute(
                              "SELECT id, ts_ingest, body FROM events WHERE " + ATTENTION_WHERE
@@ -1183,7 +1192,7 @@ class Store:
                 # parent root. Both searches are indexed, id-ordered and LIMIT 1.
                 actor = "" if data.get("parent") and data.get("agent_id") == data.get("session_id") else data.get("agent_id", "")
                 row = self.db.execute("""SELECT id, ts_host FROM events WHERE """
-                    + CLOSE_WAIT_WHERE + """ AND host_id = ?
+                    + CLOSE_WAIT_WHERE + """ AND provenance = 'observed' AND host_id = ?
                     AND json_extract(body, '$.data.harness') = ?
                     AND json_extract(body, '$.data.session_id') = ?
                     AND (kind = 'session.end' OR
@@ -1195,7 +1204,7 @@ class Store:
                      actor, wait["id"], wait["ts"])).fetchone()
                 if not actor:
                     parent = self.db.execute("""SELECT id, ts_host FROM events WHERE
-                        kind IN ('subagent.start', 'subagent.stop') AND host_id = ?
+                        kind IN ('subagent.start', 'subagent.stop') AND provenance = 'observed' AND host_id = ?
                         AND json_extract(body, '$.data.harness') = ?
                         AND coalesce(nullif(json_extract(body, '$.data.parent'), ''),
                                      json_extract(body, '$.data.session_id')) = ?
