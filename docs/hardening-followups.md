@@ -736,3 +736,24 @@ Limits the owner accepted with the design (2026-12-11):
 7. BC4-7 (test gap): the reporter's check that a reflog file is not in the `reftable` format is redundant with finding no record files, so its mutant survives.
 8. BC4-8 (review, kept): the 20-second limit is checked before each git command, which may itself take 5 seconds, so a question can run about 25 seconds.
 9. BC4-9 (review, kept): jobs saved before BC4 measure the 7-day age of their starting point from the day BC4 went live.
+
+## Terminal defects closed, TH1 and TH2 (2026-12-11; `terminal/gateway`, `terminal/web`; briefs `th1-terminal-defects.md`, `th2-linux-close.md`)
+
+Closed, each test-first with its mutants killed, after plan reviews, a full review and a security review:
+1. TH1-1, the `agentproto` frame decoder's `d.More()` (line 190 above): trailing data after a frame or a request body is refused.
+2. TH1-2 (PB F8): `repin` takes effect at once; `owner.json` is rechecked on every owner proof.
+3. TH1-3 (PB F9): owner-key sets are compared exactly, never by fingerprint.
+4. TH1-4 (PB F6): the owners frame never exceeds the agent's limit; removals still flow (keys-only frame); growth past the limit is refused with 409 `limit`.
+5. TH1-5 (PB-6): approving a device writes `device_endorsed` to the audit log.
+6. TH1-6 (PB-8, PB-15): the devices file refuses nulls and gaps the writer never writes; a PB-era endorsement without a label is dropped and counted, not fatal.
+7. TH1-7 (external audit item 1): ending a shell carries its id; a stale id answers 404 and the page says "Shell changed".
+8. TH1-8 (external audit item 2): the page acks output at most 4 MiB ahead of what xterm has drawn.
+9. TH2 (the FT2 Linux-only failure of `TestLeadRunCloseParallelSameGroupLeaderDiesOnHUP`): a product defect. On Linux a zombie-only `/proc` scan could latch "own group gone" before Close's own KILL, so a HUP- and TERM-ignoring member that forks could outlive a nil Close. It now counts as absence only after the own SIGKILL. Proven on the Bravo: the subreaper regression test fails 3 of 3 on the unfixed code and passes 3 of 3 on the fix; the strict test passed three runs with no failures.
+10. LOA-N2 (Lab Ops app, separate repository, branch `loa-n2`): a failed key delete is reported as `failed`, not `reset`.
+
+Left open, minor:
+1. TH2-1 (test gap): the one line in the app's `sign()` that passes the delete result on cannot run in the simulator (it needs a real Secure Enclave key); covered by review only.
+2. TH2-2 (flake watch): `TestCloseDrainSlowWriter/0/sh` failed once in one full `internal/term` run on the Alpha and passed on every rerun; TH2 cannot reach it on darwin.
+3. TH2-3 (timing): `TestTH2ZombieOnlyAfterOwnKillLatchesAndStopsSignalling` requires the latching probe within 3 ms of the own KILL; it could flake only under very heavy load.
+4. TH2-4 (accepted limit): a member the gateway user may not signal (setuid), or one that joins the session's group while zombies hold it, can still outlive Close after the own KILL, as since dc6ffc2.
+5. TH1-9 (test gap): the hub's API body decode is also refused at the gate (`gate.go`), so the dispatch check is defence in depth; its test calls `dispatch` directly.
