@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+REAL_CLOCK = time.perf_counter
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skill/scripts"))
 with patch("os.path.expanduser", return_value=str(ROOT / ".tmp/lane-mv/home")):
@@ -437,14 +438,52 @@ class HostileReaderTests(VitalsCase):
         self.responses[("/usr/bin/pmset", "-g", "batt")] = "9" * 5000 + "%; charging;"
         self.assertIsNone(probe._vdarwin_battery())
 
-    def test_shared_sh_requests_replacement_decoding(self):
-        # Patch only the process boundary; decoding policy is part of sh's call.
-        def run(args, **kwargs):
-            self.assertEqual(kwargs.get("errors"), "replace")
-            self.assertTrue(kwargs["text"])
-            return SimpleNamespace(returncode=0, stdout="\ufffd")
-        with patch.object(probe.subprocess, "run", side_effect=run):
-            self.assertEqual(self.original_sh(["/synthetic/command"], timeout=1), "\ufffd")
+    def test_shared_sh_replaces_bad_bytes_and_caps_output(self):
+        # A real child at the process boundary: decoding policy and the byte cap are part of sh.
+        def child(code):
+            return [sys.executable, "-I", "-c", code]
+        bad = child("import sys; sys.stdout.buffer.write(b'a\\xffb')")
+        self.assertEqual(self.original_sh(bad, timeout=5), "a\ufffdb")
+        self.assertEqual(self.original_sh(child("print('ok'); raise SystemExit(3)"), timeout=5), "")
+        self.assertEqual(self.original_sh(child("print('ok'); raise SystemExit(3)"), timeout=5, partial=True), "ok\n")
+        endless = child("import sys\nwhile True:\n    sys.stdout.write('x' * 65536)\n    sys.stdout.flush()")
+        with patch.object(probe, "SH_MAX_BYTES", 100000, create=True), patch.object(probe.time, "monotonic", REAL_CLOCK):
+            began = REAL_CLOCK()
+            self.assertEqual(self.original_sh(endless, timeout=15, partial=True), "")
+            self.assertLess(REAL_CLOCK() - began, 8)
+            exact = child("import sys; sys.stdout.write('x' * 100000)")
+            self.assertEqual(self.original_sh(exact, timeout=5), "x" * 100000)
+            over = child("import sys; sys.stdout.write('x' * 100001)")
+            self.assertEqual(self.original_sh(over, timeout=5), "")
+
+    def test_shared_sh_times_out_and_kills_the_child(self):
+        # The pid of the child sh starts is watched until it is gone.
+        pids = []
+        real_popen = probe.subprocess.Popen
+
+        def spy(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            pids.append(process.pid)
+            return process
+        began = REAL_CLOCK()
+        with patch.object(probe.subprocess, "Popen", side_effect=spy), patch.object(probe.time, "monotonic", REAL_CLOCK):
+            self.assertEqual(self.original_sh([sys.executable, "-I", "-c", "import time; time.sleep(8)"], timeout=1), "")
+        self.assertLess(REAL_CLOCK() - began, 4)
+        for _ in range(20):
+            try:
+                probe.os.kill(pids[0], 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        probe.os.kill(pids[0], 9)
+        self.fail("the child is still running")
+
+    def test_shared_sh_deadline_holds_while_output_keeps_coming(self):
+        slow = [sys.executable, "-I", "-c", "import sys, time\nfor _ in range(15):\n    sys.stdout.write('x'); sys.stdout.flush(); time.sleep(0.2)"]
+        began = REAL_CLOCK()
+        with patch.object(probe.time, "monotonic", REAL_CLOCK):
+            self.assertEqual(self.original_sh(slow, timeout=1, partial=True), "")
+        self.assertLess(REAL_CLOCK() - began, 2)
 
     def test_file_readers_replace_bad_bytes_and_bound_integer_tokens(self):
         def opened(path, **kwargs):

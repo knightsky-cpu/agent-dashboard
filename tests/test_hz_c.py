@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -108,6 +109,44 @@ class ProbeOutputCapTests(unittest.TestCase):
             self.assertEqual(snapshot.probe("local", "."), {"ok": False})
         with self.script("import time\ntime.sleep(30)\n"):
             self.assertEqual(snapshot.probe("local", ".", timeout=1), {"ok": False})
+
+    def test_deadline_holds_while_the_child_keeps_stdout_open(self):
+        began = time.monotonic()
+        with self.script("import time\ntime.sleep(8)\n"):
+            self.assertEqual(snapshot.probe("local", ".", timeout=1), {"ok": False})
+        self.assertLess(time.monotonic() - began, 4)
+
+    def test_a_remote_that_never_reads_standard_input_still_times_out(self):
+        # The source is larger than a pipe buffer, so a synchronous write would block forever.
+        began = time.monotonic()
+        with self.script("# " + "x" * 400000 + "\n"), \
+                patch.object(snapshot, "ssh_cmd", return_value=[sys.executable, "-I", "-c", "import time; time.sleep(8)"]):
+            self.assertEqual(snapshot.probe("alpha", ".", timeout=1), {"ok": False})
+        self.assertLess(time.monotonic() - began, 4)
+
+    def child_is_gone_after(self, body, cap=4 * 1024 * 1024):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        pid_file = Path(folder.name) / "pid"
+        head = "import os, sys\nopen(%r, 'w').write(str(os.getpid()))\n" % str(pid_file)
+        with self.script(head + body), patch.multiple(snapshot, PROBE_MAX_BYTES=cap):
+            self.assertEqual(snapshot.probe("local", ".", timeout=1), {"ok": False})
+        pid = int(pid_file.read_text())
+        for _ in range(20):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        os.kill(pid, 9)
+        self.fail("the child is still running")
+
+    def test_a_timed_out_child_is_killed(self):
+        self.child_is_gone_after("import time\ntime.sleep(20)\n")
+
+    def test_an_over_cap_child_is_killed(self):
+        self.child_is_gone_after(
+            "while True:\n    sys.stdout.write('x' * 65536)\n    sys.stdout.flush()\n", cap=100000)
 
     def test_remote_probe_passes_the_source_on_standard_input(self):
         fake = ("import sys\nsource = sys.stdin.read()\n"

@@ -27,6 +27,7 @@ import math
 import os
 import platform
 import re
+import selectors
 import shutil
 import subprocess
 import sys
@@ -144,12 +145,41 @@ def _address_free(value):
     return True
 
 
+SH_MAX_BYTES = 4 * 1024 * 1024  # a tool's output is read up to this many bytes, then it is killed
+
+
 def sh(cmd, timeout=15, partial=False):
+    process = None
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
-        return out.stdout if (out.returncode == 0 or partial) else ""
+        deadline = time.monotonic() + timeout
+        process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        output = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    return ""
+                chunk = os.read(process.stdout.fileno(), min(65536, SH_MAX_BYTES + 1 - len(output)))
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if len(output) > SH_MAX_BYTES:
+                    return ""
+        code = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+        return bytes(output).decode("utf-8", "replace") if (code == 0 or partial) else ""
     except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
         return ""
+    finally:
+        if process is not None:
+            try:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            finally:
+                process.stdout.close()
 
 
 def metrics_darwin():
