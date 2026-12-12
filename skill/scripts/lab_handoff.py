@@ -36,13 +36,20 @@ def _start_key(fields):
     return (int(year), MONTHS[month], int(day), clock)
 
 
+def _ps_env():
+    # English month names and one zone, whatever the caller's locale or TZ.
+    env = {k: v for k, v in os.environ.items() if not k.startswith('LC_') and k not in ('LANG', 'LANGUAGE', 'TZ')}
+    env.update(LC_ALL='C', LANG='C', TZ='UTC0')
+    return env
+
+
 def _parent(pid, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError()
     result = subprocess.run(['ps', '-p', str(pid), '-o', 'ppid=', '-o', 'lstart=', '-o', 'comm='],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            timeout=remaining, check=True)
+                            timeout=remaining, check=True, env=_ps_env())
     fields = result.stdout.decode('utf-8', errors='replace').strip().split(None, 6)
     if len(fields) != 7 or not fields[0].isdecimal():
         raise ValueError()

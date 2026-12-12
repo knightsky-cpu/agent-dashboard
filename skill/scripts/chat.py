@@ -72,8 +72,12 @@ def _questions(inp):
     if not isinstance(inp, dict):
         return ""
     out = []
-    for q in (inp or {}).get("questions") or []:
-        opts = [str(o.get("label", "")) for o in q.get("options") or [] if isinstance(o, dict)]
+    questions = inp.get("questions")
+    for q in questions if isinstance(questions, list) else []:
+        if not isinstance(q, dict):
+            continue
+        options = q.get("options")
+        opts = [str(o.get("label", "")) for o in (options if isinstance(options, list) else []) if isinstance(o, dict)]
         out.append(str(q.get("question", "")) + ("\nChoices: " + " / ".join(opts) if opts else ""))
     return "\n\n".join(out)
 
