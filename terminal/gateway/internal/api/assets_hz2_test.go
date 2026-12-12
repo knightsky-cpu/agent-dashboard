@@ -13,14 +13,23 @@ import (
 
 func assetStepOnce(t *testing.T, stage, rel string, fn func()) {
 	t.Helper()
+	fired := false
 	assetStep = func(s, r string) {
 		if s != stage || r != rel {
 			return
 		}
 		assetStep = nil
+		fired = true
 		fn()
 	}
-	t.Cleanup(func() { assetStep = nil })
+	t.Cleanup(func() {
+		assetStep = nil
+		// A hook that never ran swapped nothing: the test would pass without
+		// testing anything.
+		if !fired {
+			t.Errorf("the %q hook for %q never ran", stage, rel)
+		}
+	})
 }
 
 func mustRename(t *testing.T, from, to string) {
@@ -128,5 +137,54 @@ func TestHZAssetEntryVanishedAfterListingRefusesTheStart(t *testing.T) {
 	})
 	if _, err := loadAssets(web); err == nil {
 		t.Fatal("an entry that vanished after the listing was skipped")
+	}
+}
+
+// Every assetStep call site is pinned: the walk of a web folder holding one
+// folder with one file reaches exactly these points, in this order. A call
+// deleted, doubled or moved across a neighbouring step changes the sequence.
+func TestHZAssetStepPointsAreExactlyTheseInOrder(t *testing.T) {
+	web := t.TempDir()
+	writeFile(t, filepath.Join(web, "vendor", "v.mjs"), "ok")
+	var seen []string
+	assetStep = func(stage, rel string) { seen = append(seen, stage+" "+rel) }
+	t.Cleanup(func() { assetStep = nil })
+	if _, err := loadAssets(web); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"opened .",
+		"listed vendor",
+		"opened vendor",
+		"listed vendor/v.mjs",
+		"opened v.mjs",
+		"statted v.mjs",
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("hook points %q: want %q", seen, want)
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Fatalf("hook point %d is %q: want %q (all: %q)", i, seen[i], want[i], seen)
+		}
+	}
+}
+
+// The file's "opened" hook sits before its fstat, and "statted" after it: a
+// file grown past the cap at "opened" is seen by the fstat and refused as
+// changed; one grown at "statted" is read only to the cap and refused as too
+// large. A hook moved across the fstat swaps these two answers.
+func TestHZAssetFileOpenedHookIsBeforeItsFstat(t *testing.T) {
+	web := t.TempDir()
+	p := filepath.Join(web, "a.mjs")
+	writeFile(t, p, "ok")
+	assetStepOnce(t, "opened", "a.mjs", func() {
+		if err := os.Truncate(p, maxAssetBytes+1); err != nil {
+			t.Error(err)
+		}
+	})
+	_, err := loadAssets(web)
+	if err == nil || err.Error() != "web file changed while reading" {
+		t.Fatalf("a file grown before its fstat: %v", err)
 	}
 }

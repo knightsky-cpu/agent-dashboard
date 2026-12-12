@@ -66,7 +66,7 @@ func TestHZOriginIsMatchedExactly(t *testing.T) {
 	variants := func(origin string) map[string]string {
 		return map[string]string{
 			"upper-case scheme": strings.Replace(origin, "http:", "HTTP:", 1),
-			"upper-case host":   strings.Replace(origin, "127.0.0.1", "LOCALHOST", 1),
+			"another host":      strings.Replace(origin, "127.0.0.1", "LOCALHOST", 1),
 			"wrong port":        "http://127.0.0.1:1",
 			"trailing slash":    origin + "/",
 		}

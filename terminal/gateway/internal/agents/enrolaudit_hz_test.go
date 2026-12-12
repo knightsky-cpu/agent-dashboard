@@ -28,6 +28,9 @@ func TestHZExpiredAgentFinishEnrollIsAudited(t *testing.T) {
 	if err := r.FinishEnroll(ch, sig); err == nil {
 		t.Fatal("an expired enrolment was accepted")
 	}
+	if len(r.Machines()) != 0 {
+		t.Fatal("an expired enrolment stored an agent")
+	}
 	got := fixEvents(t, &out)
 	fixWant(t, got, "agent_enroll_refused//agent/enroll/expired")
 	if got[0].Agent == "" || got[0].Agent == "alpha" {
