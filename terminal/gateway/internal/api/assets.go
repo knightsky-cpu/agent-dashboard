@@ -44,6 +44,14 @@ var (
 // at that moment.
 var assetChecked func(rel string)
 
+// assetStep, when set by a test, runs at a named point of the walk: "listed"
+// (an entry was listed, before its lstat), "opened" (a folder or file was
+// opened, before its fstat; "." is the web folder) and "statted" (a file's
+// fstat passed, before it is read). rel is the entry's path under the web
+// folder, except for a file, where it is the name in its folder. It is nil in
+// production; a test uses it to change the disk at that moment.
+var assetStep func(stage, rel string)
+
 const placeholder = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Lab terminal</title><p>Lab terminal: the page is not installed.</p></html>"
 
 // loadAssets maps "/" to index.html and "/assets/<path>" to every other regular
@@ -73,6 +81,9 @@ func loadAssets(web string) (map[string]asset, error) {
 		return nil, err
 	}
 	defer root.Close()
+	if assetStep != nil {
+		assetStep("opened", ".")
+	}
 	// The folder opened must be the one checked, not a link swapped in since.
 	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
 		return nil, errors.New("web folder changed while opening")
@@ -109,6 +120,9 @@ func walkAssets(dir *os.Root, prefix string, assets map[string]asset) error {
 		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
+		if assetStep != nil {
+			assetStep("listed", prefix+e.Name())
+		}
 		info, err := dir.Lstat(e.Name())
 		if err != nil {
 			return err
@@ -122,6 +136,9 @@ func walkAssets(dir *os.Root, prefix string, assets map[string]asset) error {
 			sub, err := dir.OpenRoot(e.name)
 			if err != nil {
 				return err
+			}
+			if assetStep != nil {
+				assetStep("opened", rel)
 			}
 			// OpenRoot opens only a directory; it must be the one lstat'ed.
 			opened, err := sub.Stat(".")
@@ -177,9 +194,15 @@ func readAsset(dir *os.Root, name string, walked fs.FileInfo) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	if assetStep != nil {
+		assetStep("opened", name)
+	}
 	fi, err := f.Stat()
 	if err != nil || !os.SameFile(walked, fi) || !fi.Mode().IsRegular() || fi.Size() > maxAssetBytes {
 		return nil, errors.New("web file changed while reading")
+	}
+	if assetStep != nil {
+		assetStep("statted", name)
 	}
 	body, err := io.ReadAll(io.LimitReader(f, maxAssetBytes+1))
 	if err != nil {
