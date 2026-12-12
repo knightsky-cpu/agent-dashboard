@@ -69,6 +69,8 @@ def _is_owner_text(text):
 
 
 def _questions(inp):
+    if not isinstance(inp, dict):
+        return ""
     out = []
     for q in (inp or {}).get("questions") or []:
         opts = [str(o.get("label", "")) for o in q.get("options") or [] if isinstance(o, dict)]
@@ -123,7 +125,8 @@ def read_feed(path):
                 if _is_owner_text(text):
                     items.append({"role": "owner", "text": text, "ts": ts})
             continue
-        content = (d.get("message") or {}).get("content")
+        message = d.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
         if t == "user":
             raws = [_result_blocks(b) for b in content
                     if isinstance(b, dict) and b.get("type") == "tool_result"] if isinstance(content, list) else []
@@ -138,7 +141,8 @@ def read_feed(path):
                 for b in content:
                     if not isinstance(b, dict):
                         continue
-                    if b.get("type") == "tool_result" and b.get("tool_use_id") in asks:
+                    if (b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str)
+                            and b["tool_use_id"] in asks):
                         text = _clean(_result_text(b))
                         if text:
                             items.append({"role": "answer", "text": text, "ts": ts})
@@ -155,7 +159,8 @@ def read_feed(path):
                     if text:
                         items.append({"role": "claude", "text": text, "ts": ts})
                 elif b.get("type") == "tool_use" and b.get("name") == "AskUserQuestion":
-                    asks.add(b.get("id"))
+                    if isinstance(b.get("id"), str) and b["id"]:
+                        asks.add(b["id"])
                     text = _clean(_questions(b.get("input")))
                     if text:
                         items.append({"role": "question", "text": text, "ts": ts})

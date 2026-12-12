@@ -14,6 +14,8 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+START = (2026, 12, 7, '09:00:00')
+LSTART = b'Mon Dec  7 09:00:00 2026'
 
 
 class HandoffCommandTests(unittest.TestCase):
@@ -36,8 +38,8 @@ class HandoffCommandTests(unittest.TestCase):
 
     def test_topmost_agent_crosses_nonagent_parents_and_writes_only_four_fields(self):
         # Choosing the nearest agent or stopping at a shell loses the true sender.
-        tree = {90: (80, 'bash'), 80: (70, 'codex'), 70: (60, 'sh'),
-                60: (50, 'claude'), 50: (0, 'init')}
+        tree = {90: (80, 'bash', START), 80: (70, 'codex', START), 70: (60, 'sh', START),
+                60: (50, 'claude', START), 50: (0, 'init', START)}
         with patch.object(self.command.os, 'getppid', return_value=90), \
                 patch.object(self.command, '_parent', side_effect=lambda pid, deadline: tree[pid]):
             self.invoke()
@@ -49,12 +51,12 @@ class HandoffCommandTests(unittest.TestCase):
     def test_all_tools_and_exact_command_names(self):
         for tool in ('claude', 'codex', 'agy'):
             with self.subTest(tool=tool), patch.object(self.command.os, 'getppid', return_value=12), \
-                    patch.object(self.command, '_parent', side_effect=lambda pid, deadline: (0, tool)):
+                    patch.object(self.command, '_parent', side_effect=lambda pid, deadline: (0, tool, START)):
                 self.invoke()
         lines = (self.home / 'inbox/handoff.jsonl').read_text().splitlines()
         self.assertEqual([json.loads(line)['from_tool'] for line in lines], ['claude', 'codex', 'agy'])
         for tool in ('codex-helper', 'claudeish', 'python'):
-            with patch.object(self.command, '_parent', return_value=(0, tool)):
+            with patch.object(self.command, '_parent', return_value=(0, tool, START)):
                 self.invoke()
         self.assertEqual(len((self.home / 'inbox/handoff.jsonl').read_text().splitlines()), 3)
 
@@ -90,7 +92,7 @@ class HandoffCommandTests(unittest.TestCase):
         self.assertEqual([row['from'] for row in rows], ['a', 'b' * 32])
 
     def test_valid_maximum_target_label_and_existing_file_mode(self):
-        with patch.object(self.command, '_parent', return_value=(0, 'agy')):
+        with patch.object(self.command, '_parent', return_value=(0, 'agy', START)):
             self.invoke(['--label', 'a' * 64, '--to', 'b' * 32])
             path = self.home / 'inbox/handoff.jsonl'
             self.assertEqual(json.loads(path.read_text())['label'], 'a' * 64)
@@ -100,19 +102,19 @@ class HandoffCommandTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_no_ancestor_cycle_or_failed_lookup_writes_nothing(self):
-        for answer in ((0, 'bash'), (22, 'bash'), (22, 'codex')):
+        for answer in ((0, 'bash', START), (22, 'bash', START), (22, 'codex', START)):
             with patch.object(self.command.os, 'getppid', return_value=22), \
                     patch.object(self.command, '_parent', return_value=answer):
                 self.invoke()
         # An incomplete chain must not claim a lower agent is the highest one.
-        with patch.object(self.command, '_parent', side_effect=[(23, 'codex'), OSError('invented')]):
+        with patch.object(self.command, '_parent', side_effect=[(23, 'codex', START), OSError('invented')]):
             self.invoke()
         with patch.object(self.command, '_parent', side_effect=KeyboardInterrupt()):
             self.invoke()
         self.assertFalse(self.home.exists())
 
     def test_arguments_fail_closed_and_quiet_before_looking_at_processes(self):
-        with patch.object(self.command, '_parent', return_value=(0, 'codex')):
+        with patch.object(self.command, '_parent', return_value=(0, 'codex', START)):
             for args in ([], ['--help'], ['--to', 'BETA', '--label', 'lane-1'],
                          ['--to', '192-0-2-1', '--label', 'lane-1'],
                          ['--to', 'x' * 33, '--label', 'lane-1'],
@@ -139,20 +141,20 @@ class HandoffCommandTests(unittest.TestCase):
 
     def test_parent_reads_only_parent_pid_and_short_command_with_remaining_timeout(self):
         def run(argv, **kw):
-            self.assertEqual(argv, ['ps', '-p', '12', '-o', 'ppid=', '-o', 'comm='])
+            self.assertEqual(argv, ['ps', '-p', '12', '-o', 'ppid=', '-o', 'lstart=', '-o', 'comm='])
             self.assertGreater(kw['timeout'], 0)
             self.assertLessEqual(kw['timeout'], 1)
             self.assertIs(kw['stderr'], subprocess.DEVNULL)
-            return subprocess.CompletedProcess(argv, 0, b'  4 codex\n')
+            return subprocess.CompletedProcess(argv, 0, b'  4 ' + LSTART + b' codex\n')
         with patch.object(self.command.time, 'monotonic', return_value=10), \
                 patch.object(self.command.subprocess, 'run', side_effect=run):
-            self.assertEqual(self.command._parent(12, 11), (4, 'codex'))
+            self.assertEqual(self.command._parent(12, 11), (4, 'codex', START))
 
     def test_agent_command_uses_basename_of_comm_without_reading_arguments(self):
         for tool in ('claude', 'codex', 'agy'):
             with self.subTest(tool=tool), patch.object(self.command.os, 'getppid', return_value=12), \
                     patch.object(self.command.subprocess, 'run', return_value=subprocess.CompletedProcess(
-                        ['ps'], 0, ('  0 /invented/bin/' + tool + '\n').encode())):
+                        ['ps'], 0, ('  0 ' + LSTART.decode() + ' /invented/bin/' + tool + '\n').encode())):
                 self.invoke()
         path = self.home / 'inbox/handoff.jsonl'
         self.assertTrue(path.exists(), 'each comm basename must identify an agent ancestor')
@@ -162,16 +164,16 @@ class HandoffCommandTests(unittest.TestCase):
     def test_negative_parent_after_a_lower_agent_fails_closed_and_quiet(self):
         with patch.object(self.command.os, 'getppid', return_value=12), \
                 patch.object(self.command.subprocess, 'run', side_effect=[
-                    subprocess.CompletedProcess(['ps'], 0, b'  4 codex\n'),
-                    subprocess.CompletedProcess(['ps'], 0, b' -1 claude\n')]):
+                    subprocess.CompletedProcess(['ps'], 0, b'  4 ' + LSTART + b' codex\n'),
+                    subprocess.CompletedProcess(['ps'], 0, b' -1 ' + LSTART + b' claude\n')]):
             self.invoke()
         self.assertFalse(self.home.exists())
 
     def test_short_parent_command_may_contain_spaces_or_nonascii(self):
         for command in ('Editor Helper', 'caf\u00e9 helper'):
-            answer = subprocess.CompletedProcess(['ps'], 0, ('  4 ' + command + '\n').encode())
+            answer = subprocess.CompletedProcess(['ps'], 0, ('  4 ' + LSTART.decode() + ' ' + command + '\n').encode())
             with patch.object(self.command.subprocess, 'run', return_value=answer):
-                self.assertEqual(self.command._parent(12, time.monotonic() + 1), (4, command))
+                self.assertEqual(self.command._parent(12, time.monotonic() + 1), (4, command, START))
 
     def test_deadline_and_lookup_timeout_are_quiet_and_do_not_append(self):
         with patch.object(self.command.time, 'monotonic', side_effect=[0, 2]):
@@ -202,7 +204,7 @@ class HandoffCommandTests(unittest.TestCase):
         path = inbox / 'handoff.jsonl'
         target = self.home / 'target'
         target.write_bytes(b'keep')
-        with patch.object(self.command, '_parent', return_value=(0, 'agy')):
+        with patch.object(self.command, '_parent', return_value=(0, 'agy', START)):
             path.symlink_to(target)
             self.invoke()
             self.assertEqual(target.read_bytes(), b'keep')
@@ -306,7 +308,7 @@ class HandoffCommandTests(unittest.TestCase):
         target = self.home / 'target'
         target.mkdir(mode=0o700)
         inbox.symlink_to(target, target_is_directory=True)
-        with patch.object(self.command, '_parent', return_value=(0, 'codex')):
+        with patch.object(self.command, '_parent', return_value=(0, 'codex', START)):
             self.invoke()
         self.assertEqual(list(target.iterdir()), [])
 

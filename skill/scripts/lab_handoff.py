@@ -22,26 +22,44 @@ APPEND_CEILING = 1.0
 RETRY_SLEEP = 0.0005
 
 
+MONTHS = {name: number for number, name in enumerate(
+    ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'), 1)}
+
+
+def _start_key(fields):
+    # ps lstart is "Wdy Mon DD HH:MM:SS YYYY"; the weekday is not needed.
+    month, day, clock, year = fields[1], fields[2], fields[3], fields[4]
+    if (month not in MONTHS or not (day.isascii() and day.isdecimal())
+            or not (year.isascii() and year.isdecimal())
+            or re.fullmatch(r'[0-9]{2}:[0-9]{2}:[0-9]{2}', clock) is None):
+        raise ValueError()
+    return (int(year), MONTHS[month], int(day), clock)
+
+
 def _parent(pid, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError()
-    result = subprocess.run(['ps', '-p', str(pid), '-o', 'ppid=', '-o', 'comm='],
+    result = subprocess.run(['ps', '-p', str(pid), '-o', 'ppid=', '-o', 'lstart=', '-o', 'comm='],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=remaining, check=True)
-    parent, command = result.stdout.decode('utf-8', errors='replace').strip().split(None, 1)
-    if not parent.isdecimal():
+    fields = result.stdout.decode('utf-8', errors='replace').strip().split(None, 6)
+    if len(fields) != 7 or not fields[0].isdecimal():
         raise ValueError()
-    return int(parent), os.path.basename(command.strip())
+    return int(fields[0]), os.path.basename(fields[6].strip()), _start_key(fields[1:6])
 
 
 def _ancestor(deadline):
-    pid, seen, found = os.getppid(), set(), None
+    pid, seen, found, child_start = os.getppid(), set(), None, None
     while pid > 0:
         if pid in seen or time.monotonic() >= deadline:
             return None
         seen.add(pid)
-        parent, tool = _parent(pid, deadline)
+        parent, tool, started = _parent(pid, deadline)
+        # A process cannot start after its own child; this pid was recycled.
+        if child_start is not None and started > child_start:
+            return None
+        child_start = started
         if tool in ('claude', 'codex', 'agy'):
             found = (pid, tool)
         pid = parent
