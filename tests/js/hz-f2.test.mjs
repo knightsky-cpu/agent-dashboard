@@ -582,3 +582,35 @@ test('PG2-F2 removing a node before an unkeyed canvas keeps the same canvas, siz
   assert.ok(el.querySelector('canvas') === canvas, 'still the same canvas after the preceding nodes change type and count');
   assert.equal(el.querySelectorAll('canvas').length, 1);
 });
+
+// RV-F2-1: the canvas search starts at the current position; an earlier, already-placed canvas is never taken again.
+test('RV-F2-1 two unkeyed sibling canvases keep their identity and order when a node before them is removed', () => {
+  const { el } = dom();
+  patchHTML(el, '<p>x</p><canvas class="base"></canvas><canvas class="fx"></canvas>');
+  const [base, fx] = el.querySelectorAll('canvas');
+  base.painted = 'base-pixels'; fx.painted = 'fx-pixels';
+  patchHTML(el, '<canvas class="base"></canvas><canvas class="fx"></canvas>');
+  const after = el.querySelectorAll('canvas');
+  assert.equal(after.length, 2, 'both canvases remain');
+  assert.ok(after[0] === base, 'first canvas is the same element');
+  assert.ok(after[1] === fx, 'second canvas is the same element');
+  assert.equal(base.painted, 'base-pixels');
+  assert.equal(fx.painted, 'fx-pixels');
+  assert.deepEqual(after.map(n => n.getAttribute('class')), ['base', 'fx']);
+});
+
+// RV-F2-2: an unkeyed fresh canvas never takes a keyed old canvas.
+test('RV-F2-2 an unkeyed canvas appearing before a keyed canvas leaves the keyed one with its key and node', () => {
+  const { el } = dom();
+  patchHTML(el, '<canvas data-key="k" class="k"></canvas>');
+  const keyed = el.querySelector('canvas');
+  keyed.painted = 'keyed-pixels';
+  patchHTML(el, '<canvas class="plain"></canvas><canvas data-key="k" class="k"></canvas>');
+  const after = el.querySelectorAll('canvas');
+  assert.equal(after.length, 2, 'both canvases present');
+  assert.ok(after[0] !== keyed, 'the unkeyed canvas is a new node');
+  assert.ok(after[1] === keyed, 'the keyed canvas keeps its node');
+  assert.equal(keyed.getAttribute('data-key'), 'k');
+  assert.equal(keyed.painted, 'keyed-pixels');
+  assert.equal(after[0].getAttribute('class'), 'plain');
+});
