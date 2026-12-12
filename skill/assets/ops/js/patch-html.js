@@ -9,7 +9,9 @@ function children(parent, next) {
   for (const fresh of [...next.childNodes]) {
     const cursor = parent.childNodes[index];
     const id = key(fresh);
-    const old = id ? keyed.get(id) : (!key(cursor || {}) && same(cursor, fresh) ? cursor : null);
+    // A canvas holds the painter's pixels: match it by type among the remaining siblings, not by position.
+    const canvas = fresh.nodeName === 'CANVAS' && !id ? [...parent.childNodes].slice(index).find(n => n.nodeName === 'CANVAS' && !key(n)) : null;
+    const old = id ? keyed.get(id) : canvas || (!key(cursor || {}) && same(cursor, fresh) ? cursor : null);
     if (same(old, fresh)) {
       if (old.nodeType === 1) {
         // The old declaration owns this patch; fresh defaults apply only on insertion.

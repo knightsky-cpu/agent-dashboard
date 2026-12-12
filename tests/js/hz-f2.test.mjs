@@ -158,7 +158,7 @@ test('PG4-F4 a LAN toggle between renders leaves every path with its own node, c
   const after = paths(el);
   assert.deepEqual(after.map(describe), ['tn-arc direct', 'tn-lan#bravo', 'tn-arc relay', 'tn-lan#charlie']);
   const arcsAfter = after.filter(n => n.className.startsWith('tn-arc'));
-  assert.deepEqual(arcsAfter, [arcAlpha, arcBravo], 'each arc keeps its own node');
+  assert.ok(arcsAfter.length === 2 && arcsAfter[0] === arcAlpha && arcsAfter[1] === arcBravo, 'each arc keeps its own node');
   assert.deepEqual(arcsAfter.map(n => n.getAttribute('stroke-dashoffset')), ['-8', '-16']);
   assert.deepEqual(arcsAfter.map(n => n.className), ['tn-arc direct', 'tn-arc relay']);
   assert.equal(after.find(n => n.getAttribute('data-lan') === 'charlie'), lanCharlie, 'a LAN line keeps its node');
@@ -166,7 +166,8 @@ test('PG4-F4 a LAN toggle between renders leaves every path with its own node, c
     'LAN lines never take a dash offset');
   // Bravo's line returns for Alpha as well.
   patchHTML(el, sceneSVG({ nodes: sceneNodes({ alpha: true, bravo: true }), routerMs: 3 }));
-  assert.deepEqual(paths(el).filter(n => n.className.startsWith('tn-arc')), [arcAlpha, arcBravo]);
+  const arcsBack = paths(el).filter(n => n.className.startsWith('tn-arc'));
+  assert.ok(arcsBack.length === 2 && arcsBack[0] === arcAlpha && arcsBack[1] === arcBravo, 'arcs keep their nodes when the LAN line returns');
   assert.deepEqual([arcAlpha, arcBravo].map(n => n.getAttribute('stroke-dashoffset')), ['-8', '-16']);
 });
 
@@ -563,4 +564,21 @@ test('PG2-F2 a node inserted before a canvas leaves the same canvas element, siz
   assert.ok(el.querySelector('.late'), 'the new node is present');
   patchHTML(el, '<section><p class="late">state-dependent</p><div data-key="a">A</div><canvas></canvas></section>');
   assert.equal(el.querySelector('canvas'), canvas, 'a repeat patch keeps it too');
+});
+
+// PG2-F2 (hazard): removing or changing a state-dependent node BEFORE a canvas must not replace the canvas.
+test('PG2-F2 removing a node before an unkeyed canvas keeps the same canvas, size and pixels', () => {
+  const { el } = dom();
+  patchHTML(el, '<section><p>x</p><div>A</div><canvas></canvas></section>');
+  const canvas = el.querySelector('canvas');
+  canvas.setAttribute('width', '300'); canvas.setAttribute('height', '150'); canvas.painted = 'pixels';
+  patchHTML(el, '<section><div>A</div><canvas></canvas></section>');
+  assert.ok(el.querySelector('canvas') === canvas, 'the canvas element is reused after a preceding node is removed');
+  assert.equal(canvas.painted, 'pixels');
+  assert.deepEqual(['width', 'height'].map(a => canvas.getAttribute(a)), ['300', '150']);
+  assert.equal(el.querySelectorAll('canvas').length, 1);
+  patchHTML(el, '<section><b>y</b><i>z</i><div>A</div><canvas></canvas></section>');
+  patchHTML(el, '<section><div>A</div><canvas></canvas></section>');
+  assert.ok(el.querySelector('canvas') === canvas, 'still the same canvas after the preceding nodes change type and count');
+  assert.equal(el.querySelectorAll('canvas').length, 1);
 });
