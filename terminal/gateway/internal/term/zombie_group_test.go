@@ -16,23 +16,30 @@ func TestOwnGroupProbeZombieEvidence(t *testing.T) {
 		name                string
 		stats               []string
 		scanErr, errorProbe error
-		gone                bool
+		want                error
 	}{
-		{"zombie", []string{"102 (job) Z 1 101 101 0"}, nil, nil, true},
-		{"dead", []string{"102 (job) X 1 101 101 0"}, nil, nil, true},
-		{"live", []string{"102 (job) S 1 101 101 0"}, nil, nil, false},
-		{"mixed", []string{"102 (job) Z 1 101 101 0", "103 (job) R 1 101 101 0"}, nil, nil, false},
-		{"invisible", nil, nil, nil, false},
-		{"other-group", []string{"102 (job) Z 1 202 101 0"}, nil, nil, false},
-		{"malformed", []string{"malformed"}, nil, nil, false},
-		{"refused", nil, syscall.EPERM, nil, false},
-		{"probe-refused", []string{"102 (job) Z 1 101 101 0"}, nil, syscall.EPERM, false},
-		{"kernel-gone", nil, nil, syscall.ESRCH, true},
+		{"zombie", []string{"102 (job) Z 1 101 101 0"}, nil, nil, errOwnGroupZombieOnly},
+		{"dead", []string{"102 (job) X 1 101 101 0"}, nil, nil, errOwnGroupZombieOnly},
+		{"live", []string{"102 (job) S 1 101 101 0"}, nil, nil, nil},
+		{"mixed", []string{"102 (job) Z 1 101 101 0", "103 (job) R 1 101 101 0"}, nil, nil, nil},
+		{"invisible", nil, nil, nil, nil},
+		{"other-group", []string{"102 (job) Z 1 202 101 0"}, nil, nil, nil},
+		{"malformed", []string{"malformed"}, nil, nil, nil},
+		{"refused", nil, syscall.EPERM, nil, nil},
+		{"probe-refused", []string{"102 (job) Z 1 101 101 0"}, nil, syscall.EPERM, syscall.EPERM},
+		{"kernel-gone", nil, nil, syscall.ESRCH, syscall.ESRCH},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := ownGroupProbeResult(101, tc.errorProbe, tc.stats, tc.scanErr)
-			if errors.Is(err, syscall.ESRCH) != tc.gone {
-				t.Fatalf("group probe result %v; gone=%t", err, tc.gone)
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("group probe result %v; want nil", err)
+				}
+			} else if !errors.Is(err, tc.want) {
+				t.Fatalf("group probe result %v; want %v", err, tc.want)
+			}
+			if tc.want != errOwnGroupZombieOnly && errors.Is(err, errOwnGroupZombieOnly) {
+				t.Fatalf("unexpected zombie-only result %v", err)
 			}
 			if tc.errorProbe != nil && !errors.Is(err, tc.errorProbe) {
 				t.Fatalf("lost kernel error: %v", err)
@@ -66,5 +73,13 @@ func TestProcGroupStatsOwnedTree(t *testing.T) {
 	}
 	if _, err := procGroupStats(filepath.Join(root, "absent")); err == nil {
 		t.Fatal("missing process table accepted")
+	}
+}
+
+// The sentinel must never read as a kernel absence: a zombie-only scan is not
+// proof that no live member remains.
+func TestTH2ZombieOnlySentinelIsNotESRCH(t *testing.T) {
+	if errors.Is(errOwnGroupZombieOnly, syscall.ESRCH) {
+		t.Fatal("errOwnGroupZombieOnly wraps ESRCH")
 	}
 }

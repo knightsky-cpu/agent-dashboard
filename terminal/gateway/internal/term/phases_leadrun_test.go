@@ -153,8 +153,19 @@ cycle "$1" "$2"
 			if !newGroup {
 				// Atomic group probe (with Linux zombie handling), in addition to
 				// later non-atomic session scans. No cleanup has run at this point.
-				if err := signalOwnGroup(p.PID(), 0); !errors.Is(err, syscall.ESRCH) {
-					t.Fatalf("strict same-group trial left group present: %v", err)
+				// After Close every member has been killed. On Linux an unreaped
+				// orphan zombie may still hold the group: the probe then reports
+				// ESRCH or errOwnGroupZombieOnly (waiting on init). Retry briefly
+				// and fail only if a nil result (a live member) persists.
+				var groupErr error
+				for retry := time.Now().Add(200 * time.Millisecond); ; time.Sleep(2 * time.Millisecond) {
+					groupErr = signalOwnGroup(p.PID(), 0)
+					if errors.Is(groupErr, syscall.ESRCH) || errors.Is(groupErr, errOwnGroupZombieOnly) || !time.Now().Before(retry) {
+						break
+					}
+				}
+				if !errors.Is(groupErr, syscall.ESRCH) && !errors.Is(groupErr, errOwnGroupZombieOnly) {
+					t.Fatalf("strict same-group trial left group present: %v", groupErr)
 				}
 			}
 			survived := false

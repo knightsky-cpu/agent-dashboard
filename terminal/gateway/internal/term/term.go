@@ -298,6 +298,9 @@ func (p *Process) Close() error {
 			}
 		}
 		ownGone := false
+		// ownKilled is set only once the own-group SIGKILL has returned nil.
+		// Only after it may a zombie-only probe count as absence.
+		ownKilled := false
 		snapshot := func(members []sessionProcess, err error) {
 			p.snapshotGroups(groups, members, err)
 			if ownGone {
@@ -316,19 +319,39 @@ func (p *Process) Close() error {
 		// signal. The group cannot be reused while members exist; reuse between
 		// this probe and signal requires a full PID wraparound in that gap, the
 		// same accepted snapshot-then-signal race as snapshotGroups.
+		//
+		// Probing on every pass keeps that window one pass wide. A group id held
+		// by a zombie cannot be reused, so a zombie-only result (treated as
+		// present until our own KILL) keeps the id ours across passes; the
+		// residual case is the same accepted full-wraparound class.
+		// A kernel ESRCH is authoritative at any time. A zombie-only scan
+		// (errOwnGroupZombieOnly) is not: the /proc scan can miss a live member
+		// forked after its listing. It counts as present, so the scheduled TERM
+		// and KILL go out, and latches absence only after our own SIGKILL has
+		// been delivered, which reaches every member including one forked during
+		// the kill (best-effort limits: a member this user may not signal).
 		probeOwn := func(deadline time.Time) bool {
 			if !deadline.IsZero() && !time.Now().Before(deadline) {
 				return false
 			}
 			err := p.ownGroupSignal(0)
-			if errors.Is(err, syscall.ESRCH) {
+			present := err == nil
+			switch {
+			case errors.Is(err, syscall.ESRCH):
 				ownGone = true
+			case errors.Is(err, errOwnGroupZombieOnly):
+				if ownKilled {
+					ownGone = true
+				} else {
+					present = true
+				}
 			}
-			return err == nil && (deadline.IsZero() || time.Now().Before(deadline))
+			return present && (deadline.IsZero() || time.Now().Before(deadline))
 		}
 		finishDeadline := func() {
 			// The final kill is mandatory even if an OS enumeration or signal syscall
-			// consumed the budget. Only this branch takes an unbudgeted fresh snapshot.
+			// consumed the budget. Only this branch takes an unbudgeted fresh snapshot,
+			// and its probe may run one extra unbudgeted /proc scan (bounded, no loop).
 			members, err := p.enumerate(p.PID())
 			snapshot(members, err)
 			p.signalGroups(syscall.SIGKILL, groups, time.Time{})
@@ -374,7 +397,9 @@ func (p *Process) Close() error {
 						_ = p.ownGroupSignal(syscall.SIGTERM)
 						termed[p.PID()] = time.Now()
 					} else if (phase == deadlinePhase || (phase == killPhase && !now.Before(killAt))) && time.Since(at) >= p.closeLimit/16 {
-						_ = p.ownGroupSignal(syscall.SIGKILL)
+						if p.ownGroupSignal(syscall.SIGKILL) == nil {
+							ownKilled = true
+						}
 						if time.Now().Before(limit) {
 							probeOwn(limit)
 						}

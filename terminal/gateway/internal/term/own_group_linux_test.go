@@ -48,7 +48,11 @@ func TestLeadRunLinuxZombieOwnGroupProbe(t *testing.T) {
 	if err := syscall.Kill(-sid, 0); err != nil {
 		t.Fatalf("kernel did not retain zombie group: %v", err)
 	}
-	if err := signalOwnGroup(sid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("zombie-only own group still live: %v", err)
+	err := signalOwnGroup(sid, 0)
+	if !errors.Is(err, errOwnGroupZombieOnly) {
+		t.Fatalf("zombie-only own group not reported as zombie-only: %v", err)
+	}
+	if errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("zombie-only own group reported as kernel absence: %v", err)
 	}
 }

@@ -9,9 +9,17 @@ import (
 	"syscall"
 )
 
-// Linux kill(-sid, 0) includes unreaped zombies. Only positive evidence of
-// zombie-only membership can override that successful probe. An empty scan
-// may have missed a live fork, so it never establishes absence on its own.
+// errOwnGroupZombieOnly reports that the kernel probe succeeded but the /proc
+// scan saw only zombie members. It is evidence, not proof of absence: the scan
+// is not atomic, so a live member forked after the directory listing is never
+// seen. It deliberately does not wrap ESRCH.
+var errOwnGroupZombieOnly = errors.New("own group holds only zombies")
+
+// Linux kill(-sid, 0) includes unreaped zombies. Positive evidence of
+// zombie-only membership is reported as errOwnGroupZombieOnly, never as ESRCH:
+// the scan lists /proc and then reads each entry, so a live member forked in
+// between is invisible. An empty scan likewise establishes nothing. Only the
+// caller, after its own SIGKILL, may treat the sentinel as absence.
 func ownGroupProbeResult(sid int, probe error, stats []string, scanErr error) error {
 	if probe != nil || scanErr != nil {
 		return probe
@@ -32,7 +40,7 @@ func ownGroupProbeResult(sid int, probe error, stats []string, scanErr error) er
 		zombies = true
 	}
 	if zombies {
-		return syscall.ESRCH
+		return errOwnGroupZombieOnly
 	}
 	return probe
 }
