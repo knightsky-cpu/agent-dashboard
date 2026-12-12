@@ -64,7 +64,7 @@ def mask_email(value):
 
 def account_fingerprint(provider, ident):
     """Keep only a versioned, provider-separated one-way account identifier."""
-    if not isinstance(ident, str) or not 1 <= len(ident) <= 320:
+    if not isinstance(provider, str) or not isinstance(ident, str) or not 1 <= len(ident) <= 320:
         return None
     try:
         payload = b"lab-ops-account-v1\0" + provider.encode("utf-8") + b"\0" + ident.encode("utf-8")
@@ -138,18 +138,19 @@ def parse_claude_account(raw):
     org = data.get("orgName")
     if org is not None and not isinstance(org, str):
         raise _Unsupported()
+    email = data.get("email")
+    if isinstance(email, str):
+        email = email.strip()  # one address for both the mask and the fingerprint
     account = {
-        "email": mask_email(data.get("email")),
+        "email": mask_email(email),
         "logged_in": data["loggedIn"],
         "plan": _text(data.get("subscriptionType"), optional=True),
         "plan_tier": _text(data.get("planTier"), optional=True),
         "has_org": bool(org),
     }
-    email = data.get("email")
     if data["loggedIn"] and isinstance(email, str):
-        email = email.lower().strip()
         if mask_email(email) != "hidden":
-            fingerprint = account_fingerprint("claude", email)
+            fingerprint = account_fingerprint("claude", email.lower())
             if fingerprint is not None:
                 account["fingerprint"] = fingerprint
     return {"status": "ok", "account": account}
@@ -664,6 +665,9 @@ def _registry_key(key):
     return isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,127}", key) is not None
 
 
+_SWEEP_LIMIT = 16
+
+
 class _CheckRegistry:
     """Private, descriptor-relative registry shared by independent runners."""
     def __init__(self, start_key):
@@ -672,6 +676,19 @@ class _CheckRegistry:
         self.lock = threading.Lock()
         self.closed = False
         self.last_sweep = None
+        self.sweep_offset = 0
+        self.reported = False
+
+    def _open_directory(self, create=False):
+        try:
+            return self._directory(create)
+        except OSError as exc:
+            # A missing registry is normal; anything else (a symlinked ancestor, a
+            # folder that is not private) is reported once and without any path.
+            if not isinstance(exc, FileNotFoundError) and not self.reported:
+                self.reported = True
+                sys.stderr.write("account-check registry unavailable %s\n" % type(exc).__name__)
+            raise
 
     @staticmethod
     def _directory(create=False):
@@ -699,6 +716,9 @@ class _CheckRegistry:
                 descriptor = child
                 if create and index >= len(home.parts) - 2:
                     os.fchmod(descriptor, 0o700)
+            info = os.fstat(descriptor)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise PermissionError("registry folder is not private")
             return descriptor
         except BaseException:
             os.close(descriptor)
@@ -710,7 +730,8 @@ class _CheckRegistry:
                              dir_fd=directory)
         with os.fdopen(descriptor, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 128:
+            if (not stat.S_ISREG(info.st_mode) or info.st_size > 128
+                    or info.st_uid != os.geteuid() or info.st_mode & 0o077):
                 return None, info
             raw = stream.read(129)
         try:
@@ -737,7 +758,7 @@ class _CheckRegistry:
             if self.closed:
                 return
             try:
-                directory = self._directory(create=True)
+                directory = self._open_directory(create=True)
                 try:
                     previous, old_info = self._read(directory, str(group))
                 except FileNotFoundError:
@@ -780,7 +801,7 @@ class _CheckRegistry:
 
     def contains(self, pid, now):
         try:
-            directory = self._directory()
+            directory = self._open_directory()
         except OSError:
             return False
         try:
@@ -792,11 +813,27 @@ class _CheckRegistry:
                 if sweep:
                     self.last_sweep = now
             if sweep:
-                for name in names:
+                # At most a few lookups per sweep (one ps each on macOS); later sweeps continue.
+                ordered = sorted(names)
+                with self.lock:
+                    start = self.sweep_offset % len(ordered)
+                    batch = (ordered[start:] + ordered[:start])[:_SWEEP_LIMIT]
+                    self.sweep_offset = start + len(batch)
+                for name in batch:
                     try:
                         key, info = self._read(directory, name)
-                        if key is not None and self.start_key(int(name)) != key:
+                        if key is None:
+                            continue
+                        current = self.start_key(int(name))
+                        if current is None:
+                            # Only a leader that is really gone loses its entry; an
+                            # unreadable key of a live one is not evidence.
+                            os.getpgid(int(name))
+                            continue
+                        if current != key:
                             self._unlink(directory, name, info)
+                    except ProcessLookupError:
+                        self._unlink(directory, name, info)
                     except (OSError, OverflowError):
                         continue
             group = os.getpgid(pid)

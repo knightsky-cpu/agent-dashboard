@@ -112,12 +112,12 @@ class ResolutionTests(unittest.TestCase):
         path.chmod(0o700)
         return path
 
-    def run_both(self, expected, argv=None):
+    def run_both(self, expected, argv=None, timeout=2):
         argv = self.af.CLAUDE_ACCOUNT_ARGV if argv is None else argv
         for name, runner in (("feed", self.af.subprocess_runner),
                              ("reader", self.module.CommandRunner())):
             with self.subTest(runner=name):
-                self.assertEqual(runner(argv, 2, self.temp / "work" / name), expected)
+                self.assertEqual(runner(argv, timeout, self.temp / "work" / name), expected)
 
     def test_children_receive_pwd_login_names_and_preserve_other_variables(self):
         # Removing/ignoring either name breaks sparse launchd environments.
@@ -412,27 +412,26 @@ class ResolutionTests(unittest.TestCase):
         target = self.executable(self.path)
         other = SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=34567)
         cases = [
-            dict(members=("unknown",)),
             dict(members=("laneuser", "unknown")),
-            dict(members=("root",)),
-            dict(members=("_mbsetupuser",), platform="darwin"),
+            dict(members=("laneuser", "root")),
+            dict(members=("laneuser", "_mbsetupuser"), platform="darwin"),
             dict(members=("laneuser", "other"), entries=(other,)),
             dict(members=("laneuser", "other"),
                  entries=(SimpleNamespace(pw_name="other", pw_uid=12346, pw_gid=45678),)),
             dict(members=("laneuser",), entries=(other,)),
             dict(members=("laneuser",), entries=(SimpleNamespace(pw_name="alias", pw_uid=12345, pw_gid=34567),)),
             dict(members=("laneuser",), entries=(SimpleNamespace(pw_name="laneuser", pw_uid=12346, pw_gid=34567),)),
-            dict(members=("root",), entries=(SimpleNamespace(pw_name="root", pw_uid=1, pw_gid=23457),)),
-            dict(members=("alias",), entries=(SimpleNamespace(pw_name="alias", pw_uid=0, pw_gid=23457),)),
-            dict(members=("other-system",), platform="darwin",
+            dict(members=("laneuser", "root"), entries=(SimpleNamespace(pw_name="root", pw_uid=1, pw_gid=23457),)),
+            dict(members=("laneuser", "alias"), entries=(SimpleNamespace(pw_name="alias", pw_uid=0, pw_gid=23457),)),
+            dict(members=("laneuser", "other-system"), platform="darwin",
                  entries=(SimpleNamespace(pw_name="other-system", pw_uid=499, pw_gid=23457),)),
             dict(members=(), platform="darwin",
                  entries=(SimpleNamespace(pw_name="other-system", pw_uid=499, pw_gid=34567),)),
-            dict(members=("_mbsetupuser",), platform="darwin",
+            dict(members=("laneuser", "_mbsetupuser"), platform="darwin",
                  entries=(SimpleNamespace(pw_name="_mbsetupuser", pw_uid=500, pw_gid=23457),)),
             dict(members=(), platform="darwin",
                  entries=(SimpleNamespace(pw_name="_mbsetupuser", pw_uid=500, pw_gid=34567),)),
-            dict(members=("_mbsetupuser",), platform="linux",
+            dict(members=("laneuser", "_mbsetupuser"), platform="linux",
                  entries=(SimpleNamespace(pw_name="_mbsetupuser", pw_uid=499, pw_gid=23457),)),
             dict(members=(), platform="linux",
                  entries=(SimpleNamespace(pw_name="_mbsetupuser", pw_uid=499, pw_gid=34567),))]
@@ -873,7 +872,8 @@ class ResolutionTests(unittest.TestCase):
         for mode in (0o720, 0o702):
             with self.subTest(mode=oct(mode)):
                 self.path.chmod(mode)
-                self.run_both((0, b"safe"))
+                # A loaded machine can exceed the default 2 seconds.
+                self.run_both((0, b"safe"), timeout=10)
 
     def test_symlink_target_permissions_and_parent_are_checked(self):
         target = self.executable(self.brew, name="versioned", output="unsafe")

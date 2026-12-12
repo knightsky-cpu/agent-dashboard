@@ -1948,7 +1948,7 @@ class CommandLifecycleTests(unittest.TestCase):
                     except ProcessLookupError:
                         return True
                     if sys.platform == "darwin":
-                        status = subprocess.run(["ps", "-o", "stat=", "-p", str(helper)],
+                        status = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(helper)],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
                         return not status.stdout.strip() or status.stdout.strip().startswith(b"Z")
                     return False

@@ -239,12 +239,18 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(self.collector.ignored(4102))
 
     def test_leader_must_be_running_with_the_recorded_key(self):
-        for key in (None, "leader-b"):
-            with self.subTest(key=key):
+        # A live leader whose key reads None is kept (HZ SP4e-F7); a dead one is removed.
+        for key, alive, removed in (("leader-b", True, True), (None, True, False), (None, False, True)):
+            with self.subTest(key=key, alive=alive):
                 path = self.entry()
                 self.keys[4100] = key
+                if not alive:
+                    self.groups.pop(4100)
                 self.assertFalse(self.af.CommandRunner(start_key=self.keys.get).ignored(4102))
-                self.assertFalse(path.exists())
+                self.assertEqual(path.exists(), not removed)
+                path.unlink(missing_ok=True)
+                self.groups[4100] = 4100
+                self.clock.return_value += 60
 
     def test_new_check_replaces_stale_entry_for_its_own_reused_group(self):
         path = self.entry(content=b"leader-old")
