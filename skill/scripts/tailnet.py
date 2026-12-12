@@ -370,12 +370,16 @@ class Feed:
             self._prune_labels(now, [])
             return
         self._prune_labels(now, matches)
+        if stop is not None and stop.is_set():
+            return  # tick()'s finally resets the abandoned poll's state
         if now >= self.due["netcheck"]:
             self.due["netcheck"] = now + 300
             try:
                 self.netcheck = self._netcheck()
             except (OSError, subprocess.SubprocessError, ValueError, UnicodeError, RecursionError):
                 self.netcheck = {"udp": None, "nat": "unknown", "relays": []}
+        if stop is not None and stop.is_set():
+            return
         if now >= self.due["serve"]:
             self.due["serve"] = now + 60
             self.funnel_off = self.serve_only = False
@@ -384,6 +388,8 @@ class Feed:
                 self.funnel_off = self.serve_only = _funnel_off(serve)
             except (OSError, subprocess.SubprocessError, ValueError, UnicodeError, RecursionError):
                 pass
+        if stop is not None and stop.is_set():
+            return
         if now >= self.due["ping"]:
             self.due["ping"] = now + 30
             try:

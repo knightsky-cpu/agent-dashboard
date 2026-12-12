@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import selectors
 import subprocess
 import sys
 import threading
@@ -26,6 +27,7 @@ from pathlib import Path
 PROBE = Path(__file__).resolve().parent / "probe.py"
 
 PROBE_INTERVAL = 15.0
+PROBE_MAX_BYTES = 4 * 1024 * 1024  # a reading is a few KB; more than this is refused
 _PROBE_CACHE = {}
 _PROBE_LOCK = threading.Lock()
 
@@ -66,12 +68,56 @@ def probe(host, folder, timeout=40):
     else:
         cmd, stdin = ssh_cmd(host, folder), source
     try:
-        out = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
-        if out.returncode != 0:
+        out = _run_bounded(cmd, stdin, timeout, PROBE_MAX_BYTES)
+        if out is None:
             return {"ok": False}
-        return sane(json.loads(out.stdout.strip().splitlines()[-1]))
+        return sane(json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1]))
     except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
         return {"ok": False}
+
+
+def _run_bounded(cmd, stdin, timeout, max_bytes):
+    """Output of a command that exits 0, or None; at most max_bytes are read, then it is killed."""
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(cmd, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        if stdin is not None:
+            # A writer thread, so a command that never reads cannot hold this past the timeout.
+            def feed():
+                try:
+                    process.stdin.write(stdin.encode())
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass
+            threading.Thread(target=feed, daemon=True).start()
+        output = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                chunk = os.read(process.stdout.fileno(), min(65536, max_bytes + 1 - len(output)))
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if len(output) > max_bytes:
+                    return None
+        if process.wait(timeout=max(0.1, deadline - time.monotonic())) != 0:
+            return None
+        return bytes(output)
+    finally:
+        try:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+        finally:
+            process.stdout.close()
 
 
 def clean_procs(groups):

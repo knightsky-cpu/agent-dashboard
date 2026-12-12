@@ -1481,25 +1481,29 @@ def core_ticks(darwin):
 def net_bytes(darwin, timeout=15):
     """(received, sent) byte totals across physical interfaces, or None."""
     rx = tx = 0
+    seen = False  # a reading with no interface row is a gap, not zero traffic
     if darwin:
         text = _vsh(["/usr/sbin/netstat", "-ibn"], timeout=timeout)
         if not text:
             return None
         for line in text.splitlines()[1:]:
             b = line.split()
-            if len(b) >= 10 and "<Link#" in line and not NET_SKIP.match(b[0]):
-                try:
-                    a, b = _vint(b[-5]), _vint(b[-2])
-                    if a < 0 or b < 0:
+            if len(b) >= 10 and "<Link#" in line:
+                seen = True
+                if not NET_SKIP.match(b[0]):
+                    try:
+                        a, b = _vint(b[-5]), _vint(b[-2])
+                        if a < 0 or b < 0:
+                            return None
+                        rx, tx = rx + a, tx + b
+                    except ValueError:
                         return None
-                    rx, tx = rx + a, tx + b
-                except ValueError:
-                    return None
-        return rx, tx
+        return (rx, tx) if seen else None
     try:
         with open("/proc/net/dev", errors="replace") as f:
             for line in f.readlines()[2:]:
                 name, _, rest = line.partition(":")
+                seen = True
                 if NET_SKIP.match(name.strip()):
                     continue
                 v = rest.split()
@@ -1509,7 +1513,7 @@ def net_bytes(darwin, timeout=15):
                 rx, tx = rx + a, tx + b
     except (OSError, ValueError, IndexError):
         return None
-    return rx, tx
+    return (rx, tx) if seen else None
 
 
 def read_text(path):
@@ -1725,7 +1729,7 @@ def _vint(value, base=10):
 def _vnum(value, integer=False, maximum=None, signed=False):
     """An unreadable sensor stays unknown, including NaN and negative counters."""
     try:
-        if isinstance(value, (str, bytes)) and len(value) > 64:
+        if type(value) is bool or (isinstance(value, (str, bytes)) and len(value) > 64):
             return None
         if integer and isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
             number = _vint(value)
@@ -1735,7 +1739,7 @@ def _vnum(value, integer=False, maximum=None, signed=False):
             return None
         if integer and type(number) is not int and not number.is_integer():
             return None
-        return int(number) if integer else number
+        return int(number) if integer else number + 0  # + 0 turns -0.0 into 0.0
     except (TypeError, ValueError, OverflowError):
         return None
 
@@ -1813,7 +1817,9 @@ def _vlinux_memory():
             if number is not None:
                 info[key] = number * 1024
     def difference(total, free):
-        if total in info and free in info and info[total] >= info[free]:
+        # The byte ceiling first: two equal out-of-range values must not subtract to a plausible 0.
+        if (total in info and free in info and info[total] <= 2**60 and info[free] <= 2**60
+                and info[total] >= info[free]):
             return info[total] - info[free]
         return None
     pressure = {}
@@ -1839,8 +1845,11 @@ def _vdarwin_memory():
     used = (sum(stats[:3]) * stats[3]) if stats else None
     if used is not None and total is not None and used > total:
         used = None
-    mem = {"total": total, "used": used, "swap_total": uint("vm.swapusage"),
-           "swap_used": uint("vm.swapusage", offset=16),
+    swap_total, swap_used = uint("vm.swapusage"), uint("vm.swapusage", offset=16)
+    if swap_total is not None and swap_used is not None and swap_used > swap_total:
+        swap_used = None
+    mem = {"total": total, "used": used, "swap_total": swap_total,
+           "swap_used": swap_used,
            "pressure": {1: "normal", 2: "warn", 4: "critical"}.get(uint("kern.memorystatus_vm_pressure_level", 4))}
     hz = uint("hw.cpufrequency")
     boot = uint("kern.boottime")
@@ -1949,14 +1958,15 @@ def _vgateway(darwin):
     gateway = None
     if darwin:
         text = _vsh([_vpath(True, "route"), "-n", "get", "default"], timeout=1)
-        match = re.search(r"^\s*gateway:\s*(\S+)\s*$", text, re.M)
+        match = re.search(r"^[ \t]*gateway:[ \t]*(\S+)[ \t]*$", text, re.M)
         if match:
             gateway = match[1]
     else:
         for line in (read_text("/proc/net/route") or "").splitlines()[1:]:
             fields = line.split()
             try:
-                if len(fields) >= 4 and fields[1] == "00000000" and _vint(fields[3], 16) & 3 == 3:
+                if (len(fields) >= 4 and fields[1] == "00000000" and re.fullmatch(r"[0-9A-Fa-f]{1,8}", fields[3])
+                        and _vint(fields[3], 16) & 3 == 3):
                     gateway = str(ipaddress.IPv4Address(_vint(fields[2], 16).to_bytes(4, "little")))
                     break
             except (ValueError, OverflowError):
@@ -1966,8 +1976,8 @@ def _vgateway(darwin):
             return None
         address = ipaddress.IPv4Address(gateway)
         # RFC 1918 private IPv4 ranges, expressed as integer network addresses.
-        lan = any(address in ipaddress.IPv4Network(net) for net in
-                  ((0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16)))
+        nets = [ipaddress.IPv4Network(net) for net in ((0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16))]
+        lan = any(address in net and address not in (net.network_address, net.broadcast_address) for net in nets)
         if (not lan or not address.is_private or address.is_unspecified or address.is_multicast
                 or address.is_loopback or address.is_link_local or int(address) == 0xffffffff):
             return None
@@ -2008,7 +2018,11 @@ def _vbounded(result):
         values = result[group].get(key)
         if values is not None:
             values = [_vnum(x, integer=integer, maximum=maximum) for x in values]
-            result[group][key] = values if all(x is not None for x in values) else None
+            if key == "fans_rpm":
+                values = [x for x in values if x is not None]  # one bad fan is a gap, not the whole list
+                result[group][key] = values or None
+            else:
+                result[group][key] = values if all(x is not None for x in values) else None
     result["gw_ms"] = _vnum(result.get("gw_ms"), maximum=60000)
     result["uptime_s"] = _vnum(result.get("uptime_s"), integer=True, maximum=3155760000)
     load = result.get("load")
