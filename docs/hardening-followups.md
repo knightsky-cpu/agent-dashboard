@@ -757,3 +757,26 @@ Left open, minor:
 3. TH2-3 (timing): `TestTH2ZombieOnlyAfterOwnKillLatchesAndStopsSignalling` requires the latching probe within 3 ms of the own KILL; it could flake only under very heavy load.
 4. TH2-4 (accepted limit): a member the gateway user may not signal (setuid), or one that joins the session's group while zombies hold it, can still outlive Close after the own KILL, as since dc6ffc2.
 5. TH1-9 (test gap): the hub's API body decode is also refused at the gate (`gate.go`), so the dispatch check is defence in depth; its test calls `dispatch` directly.
+
+## Consolidated hardening pass, HZ (2026-12-12; lanes A to J and X, plus the Lab Ops app lane I)
+
+The full-bar pass this file promised. Every open item was rechecked against the code first; 175 real items went to eleven lanes and a cross-lane round. Each lane was built test-first, then got an Opus full review (and a security and data-loss review where the risk called for it), with fix rounds until it passed. Closed: about 150 items, most of them test gaps (named mutants now killed) and the rest small defects. Notable fixes: the collector refuses non-object event data; the account-check registry checks owner and mode, caps its sweep and logs an unusable registry once; probe and snapshot commands are byte-capped and always killed at the deadline; the hand-off recorder reads process start times in a fixed C locale; the chat feed skips malformed lines instead of emptying; the hub refuses disk used above total, keeps only known process fields, accepts only observed closers, and keeps open chains for a week; the terminal page no longer reopens a closed Devices panel and the unused btop link is gone; the gateway's asset walk is fully pinned; labterm checks its machine name; the app clears a stale biometric record and shows a failed reset.
+
+Left open, each needs a decision:
+1. SP4-N1: a usage-check grandchild still running after its leader exits normally is neither killed nor remembered.
+2. PB-7: agent tab nonces live in memory, so after an agent restart a captured tab can be replayed once within the 120 s window.
+3. PB-9: a refused terminal tab briefly reads Connected before the hub's 4403 close (needs a ready frame or a grace period).
+4. PB-F11, second half: an Approve with a stale step-up can ask for Touch ID up to three times.
+5. EXT-6: the Network page says Funnel is on when the Serve reading failed (the wire pins failure as false/false).
+6. LOA-N3, second half: resetting the app's key does not revoke the old public key on the gateway.
+7. Page: LG5-F4 planet-name overlaps; SP2-4 gap marker and clock on the activity strip; SP3-1 the hub clock estimator; PG5-F2 the Codex weekly fallback wording; LG4-F7 gold colour closeness; LG3-211-F6 the traceTime fallback; PG6-F3 the page-side 100 percent cap.
+8. FC2-minor (197/199): intermediate folders made by makedirs follow the umask; a `{"tool": null}` key precedence; cross-script lookalikes (out of scope by design).
+
+Left open, minor (review notes):
+1. The registry-guard source scan judges a module, not each class; two hub test classes load the feed unguarded but never touch the registry.
+2. Other `run_both` callers keep the 2 s timeout and can flake under very heavy load; the pid-file poll in one probe test can race under load.
+3. PW4-N1's test does not assert `p.tool`; a canvas inside an unkeyed wrapper is still matched by position; the safe-area cascade model ignores `!important`.
+4. Without `--machine`, labterm now names the hub by its cleaned first host label; the live hub passes `--machine` explicitly.
+5. A dead-register lookup that fails once delays that session's start by up to 60 s.
+6. Real-phone checks: Secure Enclave key creation during a Touch ID lockout, and a real fingerprint change.
+7. TH2-2 flake watch stays; H5-171 two second-order mutants survive (hook moved and stat swapped together).
