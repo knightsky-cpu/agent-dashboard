@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill" / "scripts"))
 import hub_store
 import live
+from tests.registry_isolation import isolated_registry
 
 
 def reading():
@@ -23,6 +24,7 @@ def reading():
             "gw_ms": 1.5, "uptime_s": 200, "load": [0.1, 0.2, 0.3]}
 
 
+@isolated_registry
 class HubVitalsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

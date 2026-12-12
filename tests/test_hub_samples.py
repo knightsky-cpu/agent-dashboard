@@ -20,8 +20,10 @@ import live
 import hub_pull
 import hub_store
 import build
+from tests.registry_isolation import isolated_registry
 
 
+@isolated_registry
 class HubSampleTests(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()

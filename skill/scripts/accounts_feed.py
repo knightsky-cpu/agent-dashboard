@@ -666,6 +666,7 @@ def _registry_key(key):
 
 
 _SWEEP_LIMIT = 16
+_registry_reported = False   # the unusable-registry line is written once per process
 
 
 class _CheckRegistry:
@@ -677,16 +678,16 @@ class _CheckRegistry:
         self.closed = False
         self.last_sweep = None
         self.sweep_offset = 0
-        self.reported = False
 
     def _open_directory(self, create=False):
         try:
             return self._directory(create)
         except OSError as exc:
             # A missing registry is normal; anything else (a symlinked ancestor, a
-            # folder that is not private) is reported once and without any path.
-            if not isinstance(exc, FileNotFoundError) and not self.reported:
-                self.reported = True
+            # folder that is not private) is reported once per process, without any path.
+            global _registry_reported
+            if not isinstance(exc, FileNotFoundError) and not _registry_reported:
+                _registry_reported = True
                 sys.stderr.write("account-check registry unavailable %s\n" % type(exc).__name__)
             raise
 

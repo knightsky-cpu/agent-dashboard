@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skill" / "scripts"))
 import live
 import snapshot
+from tests.registry_isolation import isolated_registry
 
 NOW = 1800009600
 LIMIT = 4 * 1024 * 1024
@@ -33,6 +34,7 @@ PEER = {"DNSName": "pocket-device.example.test.", "HostName": "different",
         "UserID": "canary-user"}
 
 
+@isolated_registry
 class PresenceTests(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()
@@ -409,6 +411,7 @@ class PresenceTests(unittest.TestCase):
             self.assertEqual(output.getvalue(), 'presence failed: json\n')
 
 
+@isolated_registry
 class PresenceRunnerTests(unittest.TestCase):
     """Only invented Python children run here, never a probe or Tailscale binary."""
 

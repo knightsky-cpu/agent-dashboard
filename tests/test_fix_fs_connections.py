@@ -10,8 +10,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skill/scripts'))
 import live
+from tests.registry_isolation import isolated_registry
 
 
+@isolated_registry
 class ConnectionLimitTests(unittest.TestCase):
     def server(self, handler, listen=False):
         try:

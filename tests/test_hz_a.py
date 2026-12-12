@@ -3,6 +3,7 @@
 Every fact is invented. Helpers come from ResolutionTests; the class is held
 by instance so its own tests are not collected twice.
 """
+import ast
 import json
 import os
 from pathlib import Path
@@ -171,6 +172,18 @@ class HzFingerprint(unittest.TestCase):
                 self.assertEqual(account["email"], plain["email"])
                 self.assertEqual(account["fingerprint"], plain["fingerprint"])
 
+    def test_a_logged_out_padded_address_is_masked_and_has_no_fingerprint(self):
+        plain = self.af.parse_claude_account(
+            json.dumps({"loggedIn": False, "email": "a@example.invalid"}).encode())["account"]
+        for email in (" a@example.invalid", "a@example.invalid ", "\ta@example.invalid\n"):
+            with self.subTest(email=email):
+                account = self.af.parse_claude_account(
+                    json.dumps({"loggedIn": False, "email": email}).encode())["account"]
+                self.assertNotEqual(account["email"], "hidden")
+                self.assertNotIn(" ", account["email"])
+                self.assertEqual(account["email"], plain["email"])
+                self.assertIsNone(account.get("fingerprint"))
+
     def test_a_masked_address_still_fingerprints_case_insensitively(self):
         lower = self.claude("a@example.invalid")
         upper = self.claude("A@Example.Invalid")
@@ -308,6 +321,9 @@ class HzRegistry(unittest.TestCase):
 
     def test_relative_or_dotdot_home_makes_the_registry_unavailable(self):
         af = load_unguarded()
+        quiet = patch.object(af.sys, "stderr", io.StringIO())
+        quiet.start()
+        self.addCleanup(quiet.stop)
         outside = self.rt.temp / "escape/run/account-checks"
         outside.mkdir(parents=True, mode=0o700)
         (outside / "4100").write_bytes(b"leader-a")
@@ -353,6 +369,9 @@ class HzRegistry(unittest.TestCase):
         self.assertTrue(self.fresh_runner().ignored(4102))
 
     def test_registry_folder_with_group_or_other_access_or_another_owner_is_refused(self):
+        quiet = patch.object(self.af.sys, "stderr", io.StringIO())
+        quiet.start()
+        self.addCleanup(quiet.stop)
         self.rt.entry()
         for mode in (0o770, 0o750, 0o705):
             with self.subTest(mode=oct(mode)):
@@ -382,6 +401,19 @@ class HzRegistry(unittest.TestCase):
         self.assertIn("account-check registry unavailable", lines[0])
         self.assertNotIn(str(self.rt.temp), lines[0])
         self.assertNotIn("linked", lines[0])
+
+    def test_the_unusable_registry_is_logged_once_per_process_not_per_registry(self):
+        target = self.rt.temp / "target-once"
+        (target / "run/account-checks").mkdir(parents=True, mode=0o700)
+        link = self.rt.temp / "linked-once"
+        link.symlink_to(target, target_is_directory=True)
+        out = io.StringIO()
+        with patch.dict(os.environ, {"LAB_COLLECTOR_HOME": str(link)}), \
+                patch.object(self.af.sys, "stderr", out):
+            for _ in range(3):
+                self.fresh_runner().registry.register(4100, "leader-a")
+                self.assertFalse(self.fresh_runner().ignored(4102))
+        self.assertEqual(len(out.getvalue().splitlines()), 1, out.getvalue())
 
     def test_a_missing_registry_is_normal_and_silent(self):
         out = io.StringIO()
@@ -435,29 +467,101 @@ class HzRegistry(unittest.TestCase):
 
     # ---- SP4e-F8: every test module that loads the feed is guarded
 
-    SAFE = re.compile(r"guard_registry|isolated_registry|from tests\.test_account_info import[^\n]*\bload\b")
-    LOADS = re.compile(r"load\(['\"]accounts_feed['\"]\)|^\s*import accounts_feed\b", re.M)
+    FEED_MODULES = ("accounts_feed", "live", "collector", "account_reader", "hub_store",
+                    "statusline_observer")
+    SPEC_FILE = re.compile(r"(?:^|/)(?:%s)\.py$" % "|".join(FEED_MODULES))
+
+    @classmethod
+    def reaches_feed(cls, tree):
+        """True when the module imports or loads a module that reaches accounts_feed."""
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import) and any(
+                    alias.name.split(".")[-1] in cls.FEED_MODULES for alias in node.names):
+                return True
+            if isinstance(node, ast.ImportFrom) and node.module and (
+                    node.module.split(".")[-1] in cls.FEED_MODULES):
+                return True
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+                constants = [c.value for c in ast.walk(node)
+                             if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+                if name == "load" and any(c in cls.FEED_MODULES for c in constants):
+                    return True
+                if name == "spec_from_file_location" and any(cls.SPEC_FILE.search(c) for c in constants):
+                    return True
+        return False
+
+    @staticmethod
+    def applies_guard(tree):
+        """True only when a guard is used in code: called, decorating, or the guarded loader."""
+        guarded_loader = False
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    imported.add(alias.asname or alias.name)
+                    if node.module == "tests.test_account_info" and alias.name == "load":
+                        guarded_loader = True
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", "")
+                if name == "guard_registry" and "guard_registry" in imported:
+                    return True
+                if name == "load" and guarded_loader:
+                    return True
+            if isinstance(node, ast.ClassDef):
+                names = [getattr(d, "id", "") for d in node.decorator_list]
+                names += [getattr(b, "id", "") for b in node.bases]
+                if ("isolated_registry" in names and "isolated_registry" in imported) or \
+                        ("CollectorCase" in names and "CollectorCase" in imported):
+                    return True
+        return False
 
     @classmethod
     def unguarded(cls, text):
-        return bool(cls.LOADS.search(text)) and not cls.SAFE.search(text)
+        tree = ast.parse(text)
+        return cls.reaches_feed(tree) and not cls.applies_guard(tree)
 
-    def test_the_scan_flags_an_unguarded_loader_and_passes_guarded_ones(self):
-        self.assertTrue(self.unguarded('af = load("accounts_feed")\n'))
-        self.assertTrue(self.unguarded("import accounts_feed\n"))
-        self.assertFalse(self.unguarded("from tests.registry_isolation import isolated_registry\n"
-                                        "import accounts_feed\n"))
-        self.assertFalse(self.unguarded("from tests.test_account_info import load\n"
-                                        "af = load('accounts_feed')\n"))
-        self.assertFalse(self.unguarded("guard_registry(module)\nload('accounts_feed')\n"))
-        self.assertFalse(self.unguarded("no feed here\n"))
+    @classmethod
+    def scan_folder(cls, folder, skip=()):
+        return [path.name for path in sorted(Path(folder).glob("test_*.py"))
+                if path.name not in skip and cls.unguarded(path.read_text(encoding="utf-8"))]
+
+    def test_the_scan_flags_modules_that_reach_the_feed_indirectly(self):
+        folder = self.rt.temp / "planted-indirect"
+        folder.mkdir()
+        for name in ("live", "collector", "account_reader", "hub_store", "statusline_observer"):
+            (folder / ("test_bad_%s.py" % name)).write_text(
+                'from tests.test_account_info import something\nmod = load("%s")\n' % name)
+        (folder / "test_bad_import.py").write_text("import live\n")
+        (folder / "test_bad_spec.py").write_text(
+            'import importlib.util\n'
+            'spec = importlib.util.spec_from_file_location("x", ROOT / "skill/scripts/collector.py")\n')
+        (folder / "test_fine.py").write_text("import json\n")
+        found = self.scan_folder(folder)
+        self.assertEqual(found, ["test_bad_account_reader.py", "test_bad_collector.py",
+                                 "test_bad_hub_store.py", "test_bad_import.py", "test_bad_live.py",
+                                 "test_bad_spec.py", "test_bad_statusline_observer.py"])
+
+    def test_a_guard_named_only_in_a_comment_or_string_does_not_count(self):
+        folder = self.rt.temp / "planted-comment"
+        folder.mkdir()
+        (folder / "test_comment.py").write_text(
+            '# guard_registry isolated_registry\nNOTE = "guard_registry"\naf = load("accounts_feed")\n')
+        (folder / "test_imported_unused.py").write_text(
+            "from tests.registry_isolation import guard_registry, isolated_registry\n"
+            'af = load("accounts_feed")\n')
+        (folder / "test_applied.py").write_text(
+            "from tests.registry_isolation import guard_registry\n"
+            'af = load("accounts_feed")\nguard_registry(af)\n')
+        (folder / "test_decorated.py").write_text(
+            "from tests.registry_isolation import isolated_registry\n"
+            '@isolated_registry\nclass T:\n    def setUp(self):\n        self.af = load("live")\n')
+        self.assertEqual(self.scan_folder(folder), ["test_comment.py", "test_imported_unused.py"])
 
     def test_every_test_module_loading_the_feed_is_guarded(self):
         folder = Path(__file__).resolve().parent
-        found = [path.name for path in sorted(folder.glob("test_*.py"))
-                 if path.name != Path(__file__).name
-                 and self.unguarded(path.read_text(encoding="utf-8"))]
-        self.assertEqual(found, [])
+        self.assertEqual(self.scan_folder(folder, skip=(Path(__file__).name,)), [])
 
 
 if __name__ == "__main__":

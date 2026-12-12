@@ -10,11 +10,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill" / "scripts"))
 import live
+from tests.registry_isolation import isolated_registry
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@isolated_registry
 class QuietServerTests(unittest.TestCase):
     def test_disconnect_errors_are_silent(self):
         QuietServer = getattr(live, "QuietServer", None)
@@ -55,6 +57,7 @@ class QuietServerTests(unittest.TestCase):
         self.assertNotIn("ThreadingHTTPServer", constructors)
 
 
+@isolated_registry
 class LiveImportTests(unittest.TestCase):
     def test_import_is_silent_and_creates_no_access_key(self):
         code = (

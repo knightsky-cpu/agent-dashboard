@@ -20,8 +20,10 @@ import snapshot
 import hub_pull
 import hub_store
 import live
+from tests.registry_isolation import isolated_registry
 
 
+@isolated_registry
 class HubRouteTests(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()

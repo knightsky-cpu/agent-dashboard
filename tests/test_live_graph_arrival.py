@@ -13,8 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skill/scripts"))
 import live
 import snapshot
+from tests.registry_isolation import isolated_registry
 
 
+@isolated_registry
 class ArrivalTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -55,6 +57,7 @@ class ArrivalTests(unittest.TestCase):
         sleep.assert_called_once_with(4.75)
 
 
+@isolated_registry
 class FallbackTests(unittest.TestCase):
     def setUp(self):
         ArrivalTests.setUp(self)

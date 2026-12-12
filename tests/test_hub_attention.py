@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from tests.registry_isolation import isolated_registry
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@isolated_registry
 class AttentionTests(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location('attention_hub', ROOT / 'skill/scripts/hub_store.py')

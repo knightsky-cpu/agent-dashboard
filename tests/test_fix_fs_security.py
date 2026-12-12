@@ -16,6 +16,7 @@ import build
 import hub_store
 import live
 import snapshot
+from tests.registry_isolation import isolated_registry
 
 
 class Tags(HTMLParser):
@@ -28,6 +29,7 @@ class Tags(HTMLParser):
         self.tags.append((tag, dict(attrs)))
 
 
+@isolated_registry
 class ProcessBoundaryTests(unittest.TestCase):
     def sample(self, procs, ok=True):
         return dict(ok=ok, load=[1, 1, 1], cores=4, mem_total=8192, procs=procs)
@@ -79,6 +81,7 @@ class ProcessBoundaryTests(unittest.TestCase):
                 self.assertIsNone(cleaned['procs'])
 
 
+@isolated_registry
 class ClassicPolicyTests(unittest.TestCase):
     def response(self, path):
         handler = live.Handler.__new__(live.Handler)

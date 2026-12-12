@@ -18,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skill" / "scripts"))
 import snapshot
 import hub_store
+from tests.registry_isolation import isolated_registry
 
 
+@isolated_registry
 class PullTests(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()

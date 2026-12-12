@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from tests.test_lab_address import CONTENT, HOSTILE_METADATA
+from tests.registry_isolation import isolated_registry
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
@@ -36,6 +37,7 @@ SHARED_OPTIONAL = {
 }
 
 
+@isolated_registry
 class HubHooksTests(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location("synthetic_hub", ROOT / "skill/scripts/hub_store.py")

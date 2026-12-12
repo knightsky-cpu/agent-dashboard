@@ -14,8 +14,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skill" / "scripts"))
 import live
+from tests.registry_isolation import isolated_registry
 
 
+@isolated_registry
 class IsolatedLiveTests(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()

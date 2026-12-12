@@ -14,8 +14,10 @@ import hub_pull
 import hub_store
 import live
 import tailnet
+from tests.registry_isolation import isolated_registry
 
 
+@isolated_registry
 class HubTailnetTests(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()
