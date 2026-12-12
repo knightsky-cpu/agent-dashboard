@@ -182,8 +182,19 @@ exit 0
 	case closeErr != nil:
 		fail("strict trial Close returned %v", closeErr)
 		return
+	case elapsed < limit/2:
+		fail("Close returned nil at %v, before its own-group KILL step at %v: a HUP- and TERM-ignoring member cannot be gone yet", elapsed, limit/2)
+		return
 	case elapsed > limit+500*time.Millisecond:
 		fail("Close exceeded limit plus slack: %v", elapsed)
+		return
+	}
+	// Liveness probe the /proc listing race cannot hide: every hop rewrites
+	// the ready file, so a hopper alive after Close brings it back.
+	_ = os.Remove(ready)
+	time.Sleep(500 * time.Millisecond)
+	if _, statErr := os.Stat(ready); statErr == nil {
+		fail("a hopper survived Close: it wrote the ready file after Close returned")
 		return
 	}
 	// Accept only a stable absence: ESRCH at once, or the zombie-only sentinel
