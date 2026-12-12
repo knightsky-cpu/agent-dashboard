@@ -381,6 +381,8 @@ def _context_data(data):
 
 
 def _clean_data(kind, data, adapter=None):
+    if not isinstance(data, dict):
+        raise ValueError("invalid event data")
     if kind == "context.reading":
         if adapter != "context-statusline":
             raise ValueError("invalid context source")
