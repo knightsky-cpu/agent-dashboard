@@ -98,7 +98,8 @@ test('MA1 header Accounts link enters Machines Accounts and retains only the key
 // Execute the shipped shared-ctx block, as the scroll-anchor harness does. No generated status.js or network.
 const source = readFileSync(new URL('../../skill/assets/ops/js/main.js', import.meta.url), 'utf8');
 function openContext(p, view) {
-  const sandbox = { doc: p.doc, location: p.win.location, plan: { view }, search: p.win.location.search,
+  const sandbox = { doc: p.doc, location: p.win.location, history: p.win.history, plan: { view }, search: p.win.location.search,
+    Event: class { constructor(type) { this.type = type; } }, dispatchEvent: e => fire(p.doc, e.type),
     esc: v => v, hex: v => v, setUi() {}, select() {}, selected() {}, openInspector() {},
     fetchJSON() {}, addSheet() {}, keepPlace() {}, subscribe() {}, state: fixture(),
     withKey(path, search) { const u = new URL(path, 'https://fixture.invalid'); const key = new URLSearchParams(search).get('k');

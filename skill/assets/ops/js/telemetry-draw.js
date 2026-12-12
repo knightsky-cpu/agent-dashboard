@@ -51,11 +51,11 @@ export function sceneSVG(model, mode = 'both') {
   };
   for (const n of nodes) {
     const x = n.x * 800, y = n.y * 420 - 5;
-    if (mode !== 'tailnet' && n.lan) h += '<path class="tn-lan" data-lan="' + esc(n.id) + '" d="M'
+    if (mode !== 'tailnet' && n.lan) h += '<path class="tn-lan" data-key="lan:' + esc(n.id) + '" data-lan="' + esc(n.id) + '" d="M'
       + edge(400, 210, 48, 20, x, y) + 'L' + edge(x, y, 44, 34, 400, 210) + '"/>';
     if (mode !== 'lan' && n.path !== 'none') {
       const cx = (400 + x) / 2 + 36, cy = Math.min(210, y) - 65;
-      h += '<path class="tn-arc ' + n.path + '" data-anim="stroke-dashoffset" d="M' + edge(400, 210, 48, 20, cx, cy) + 'Q'
+      h += '<path class="tn-arc ' + n.path + '" data-key="arc:' + esc(n.id) + '" data-anim="stroke-dashoffset" d="M' + edge(400, 210, 48, 20, cx, cy) + 'Q'
         + f(cx) + ' ' + f(cy) + ' ' + edge(x, y, 44, 34, cx, cy) + '"/>';
     }
   }

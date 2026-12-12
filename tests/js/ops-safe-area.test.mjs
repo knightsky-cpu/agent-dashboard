@@ -463,6 +463,21 @@ test('SA1: tap targets stay at least 44px and the focused graph keeps its header
   }
 });
 
+// SA1-M2: every dock control a finger can reach is at least 44px each way on a coarse pointer, in every dock state,
+// and the desktop (fine pointer) layout keeps its compact controls.
+const TOUCH = [['Restore/Max', '.dk-btn'], ['Collapse/Hide', '.dk-btn'], ['Holo and Ring switch', '.dk-sw button'], ['Ring chips', '.dock .chip']];
+for (const [w, h] of [[382, 562], [669, 951], [786, 669], [1440, 900]])
+  for (const [name, sel] of TOUCH)
+    test(`SA1-M2 ${name} is a 44px target on a coarse pointer at ${w}x${h}`, () => {
+      for (const state of ['collapsed', 'expanded', 'max']) {
+        const sels = [sel, `.dock[data-state="${state}"] ${sel}`];
+        for (const prop of ['min-height', 'min-width'])
+          assert.ok(px(value(sels, prop, { w, h, coarse: true }, '0px')) >= 44, `${state}: ${prop}`);
+        assert.equal(value(sels, 'box-sizing', { w, h, coarse: true }), 'border-box', 'the 44px box includes padding');
+      }
+      assert.equal(value([sel], 'min-height', { w, h, coarse: false }), undefined, 'a fine pointer keeps compact controls');
+    });
+
 // TR1c: the full-width rows reserve the same physical corner as the header.
 function dockSelectors(state, fill = false, part = '') {
   const child = part ? ' .dk-' + part : '';
@@ -500,7 +515,7 @@ for (const [w, h] of [[560, 786], [669, 786], [786, 669], [1180, 786], [1440, 90
         assert.equal(value(head, 'flex-wrap', size), compact ? 'nowrap' : 'wrap', state + ': pre-TR1c flex layout');
         assert.equal(value(dockSelectors(state, false, 'cts'), 'flex-wrap', size, 'nowrap'), 'nowrap', state + ': counts stay on one line');
         assert.equal(value(dockSelectors(state, false, 'bts'), 'flex-shrink', size, '1'), '1', state + ': original flex shrink');
-        if (w === 669) assert.equal(value(head, 'padding-right', size), compact ? '.5rem' : '.55rem', state + ': ordinary end padding');
+        assert.equal(value(head, 'padding-right', size), w > 1180 ? '.7rem' : compact ? '.5rem' : '.55rem', state + ': ordinary end padding');
       }
     });
 for (const w of [560, 669, 786, 951, 1440])
@@ -531,6 +546,15 @@ for (const [w, h] of [[560, 786], [669, 786], [786, 669], [1180, 786], [1180.01,
         }
       }
     });
+// TR1c-247-2: the header's own top padding sits inside its min-height only under border-box sizing; with
+// content-box it would add on top of safe + 120, so the equality above would be a lower bound, not exact.
+for (const [w, h] of [[560, 786], [669, 786], [1180, 786], [1180.01, 786], [1440, 900]])
+  test(`TR1d maximised header padding is inside its min-height (border-box) at ${w}x${h}`, () => {
+    const size = { w, h, coarse: true }, head = dockSelectors('max', false, 'hd');
+    assert.equal(value(['*', '.dk-hd', ...head], 'box-sizing', size), 'border-box', 'header padding counts inside min-height');
+    const pad = ['padding-top', 'padding-bottom'].reduce((n, prop) => n + px(value(head, prop, size, '0px')), 0);
+    assert.ok(pad > 0 && pad < 120, 'the header does have its own vertical padding, and it fits inside the 120px band: ' + pad);
+  });
 for (const w of [382, 519, 540, 559.99])
   test(`TR1c folded rows keep their existing layout at ${w}px`, () => {
     const size = { w, h: 562, coarse: true };

@@ -1,6 +1,6 @@
 // Patch generated markup while retaining action/row nodes used by focus and pointer presses.
-// Keys are local to siblings; unkeyed layout nodes are matched by position and type.
-const key = n => n.nodeType === 1 ? n.getAttribute('data-act') || n.getAttribute('data-ev') : null;
+// Keys (data-act, data-ev or data-key) are local to siblings; unkeyed layout nodes are matched by position and type.
+const key = n => n.nodeType === 1 ? n.getAttribute('data-act') || n.getAttribute('data-ev') || n.getAttribute('data-key') : null;
 const same = (a, b) => a && a.nodeType === b.nodeType && a.nodeName === b.nodeName;
 function children(parent, next) {
   const before = [...parent.childNodes];

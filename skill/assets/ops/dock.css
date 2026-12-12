@@ -257,3 +257,8 @@ html.rm .dock,html.rm .dk-sw .thumb,html.rm .dk-live{transition:none}
 @media (min-width:560px) and (max-width:1180px){
   .dock[data-state="max"] .dk-hd{min-height:120px}
 }
+/* SA1-M2: touch targets. Restore/Max, Hide, the Holo | Ring switch and the Ring chips are at least 44px each way
+   on a coarse pointer (they are all:unset, so the box is border-box to keep padding inside the 44px). */
+@media (pointer:coarse){
+  .dk-btn,.dk-sw button,.dock .chip{box-sizing:border-box;min-width:44px;min-height:44px;justify-content:center}
+}

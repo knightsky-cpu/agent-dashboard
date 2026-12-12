@@ -105,7 +105,8 @@ test('PG3 empty or unknown fragments mean Overview on load and hashchange, with 
       h.render(fixture()); active(p, 'overview');
       p.hash('#network'); active(p, 'network');
       p.hash(hash); active(p, 'overview');
-      assert.equal(p.calls.length, 0);
+      // HZ PG2-F3: a non-empty unknown fragment is replaced by #overview on load and on hashchange.
+      assert.equal(p.calls.length, hash ? 2 : 0);
       assert.equal(p.el.querySelector('img'), null);
     } finally { h.destroy(); }
   }

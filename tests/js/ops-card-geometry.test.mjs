@@ -281,3 +281,18 @@ for (const kind of ['Inspector', 'Pipeline', 'Holo', 'Inbox'])
     assert.ok(box.top >= 188, 'card still starts below the measured header');
     assert.equal(box.bottom, 786 - (kind === 'Inbox' ? 88 : 72) - 24, 'bottom edge unchanged');
   });
+
+// TR1c-F3: the inspector's 560px lower bound is pinned at 559, 560 and 561, not by one width.
+test('TR1c Inspector top and bottom change exactly at 560px, checked at 559, 560 and 561', () => {
+  for (const safe of [0, 24]) for (const maximised of [false, true]) {
+    const folded = overlayBox('Inspector', 559, 669, safe, maximised);
+    assert.equal(folded.top, Math.max(44, safe) + 8, `559px keeps the folded top (safe ${safe})`);
+    assert.equal(folded.bottom, 669 - 72 - safe, '559px keeps its bottom edge');
+    for (const width of [560, 561]) {
+      const box = overlayBox('Inspector', width, 669, safe, maximised);
+      assert.equal(box.top, 120 + safe, `${width}px clears the unfolded band (safe ${safe})`);
+      assert.equal(box.bottom, 669 - 72 - safe, `${width}px keeps its bottom edge`);
+      assert.equal(box.height, folded.height - (120 + safe - folded.top), `${width}px max-height gives back exactly the displacement`);
+    }
+  }
+});

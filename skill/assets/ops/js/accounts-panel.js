@@ -1,4 +1,5 @@
 import { patchHTML } from './patch-html.js';
+import { hex as paletteHex } from './fmt.js';
 
 // accounts-panel.js: DOM side of the P4b accounts and usage panel (docs/p4b-accounts.md §3).
 // Owns its escaping and delegates clicks on el; the DOM patcher keeps action nodes alive.
@@ -122,7 +123,8 @@ function paintStyles(el) {
 function contextHtml(x, state) {
   if (!x || typeof x !== 'object') return '';
   const session = str(x.session);
-  const machine = Array.isArray(state?.machines) ? state.machines.find(m => m && m.id === x.machine) : null;
+  const at = Array.isArray(state?.machines) ? state.machines.findIndex(m => m && m.id === x.machine) : -1;
+  const machine = at >= 0 ? state.machines[at] : null;
   const name = str(machine?.name) || str(x.machine) || (session ? 'unknown machine' : '');
   const where = [name, session ? session.slice(0, 8) + '…' : ''].filter(Boolean).join(' · ');
   const prov = str(x.provider);
@@ -130,7 +132,7 @@ function contextHtml(x, state) {
   const head = str(x.harness) ? label + ' · ' + str(x.harness) : label;
   if (num(x.percent) !== null) {
     const m = Object.assign({}, x, { approx: x.approx !== false && x.estimate !== false,
-      colour: hex(machine?.color) || x.colour });
+      colour: (machine ? paletteHex(machine.color, at) : '') || x.colour });
     return `<li class="acc-ctx">${meterHtml(m, head)}</li>`;
   }
   return `<li class="acc-ctx acc-ctx-na"><span class="acc-m-l">${esc(head)}</span>`

@@ -39,8 +39,9 @@ export function mount(el, ctx = {}) {
       win.history.replaceState(win.history.state, '', win.location.pathname + win.location.search + '#' + view);
   };
   const hashchange = () => {
-    if (win?.location?.hash === '#telemetry') replaceHash('overview');
-    select(viewOf(win?.location?.hash));
+    const hash = win?.location?.hash;
+    if (hash && viewOf(hash) === 'overview' && hash !== '#overview') replaceHash('overview');
+    select(viewOf(hash));
   };
   const click = e => {
     const button = e.target.closest('[data-machines-view]');
