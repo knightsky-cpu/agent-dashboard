@@ -780,3 +780,28 @@ Left open, minor (review notes):
 5. A dead-register lookup that fails once delays that session's start by up to 60 s.
 6. Real-phone checks: Secure Enclave key creation during a Touch ID lockout, and a real fingerprint change.
 7. TH2-2 flake watch stays; H5-171 two second-order mutants survive (hook moved and stat swapped together).
+
+## Owner decisions on the HZ items, FX (2026-12-13; lanes P, Q, R, T and the Lab Ops app lane S)
+
+The owner decided the eight items above. Each was rechecked against the code first; each fix was built test-first, got an Opus full review (plus a security and data-loss review for P and Q) and fix rounds until it passed.
+
+Fixed:
+1. PB-7: the terminal agent refuses any tab or shell-end statement signed before the agent started, so a statement accepted by the previous process cannot be replayed after a restart. The start is kept wall-clock only and is lowered when the clock steps back below it, so a time-sync correction does not refuse tabs until true time catches up (the first version compared Go monotonic readings and never lowered; the second review caught it). Agent only; no disk state, protocol or page change.
+2. PB-F11, second half: Approve reads the step-up freshness from `/api/me` first and unlocks before endorsing when it is stale, so a stale step-up costs two Touch ID prompts and one sheet instead of three and two. The `stepup_required` retry stays as the fallback; a failed `/api/me` keeps the old order.
+3. EXT-6: `funnel_off` and `serve_tailnet_only` are three-state. A failed or timed-out Serve command, or a shape the strict allow-list does not recognise, gives null, and the Network page shows "Unknown (could not read Serve)" with the warning style kept. A recognised real AllowFunnel true wins wherever it appears, so the page still says Funnel is on; nothing unrecognised can read as off.
+4. LOA-N3, second half (by hand, with a note): the app's reset footer and the page's key-reset message now say to revoke the old row in Devices after pairing again. The gateway is not changed: the old private key lived only in the phone's Secure Enclave and is gone.
+5. PG5-F2: the Codex card says "from the last Codex reading on <machine>" and the reset note "reset · no reading since".
+
+Left by decision (no code change):
+1. SP4-N1: a usage-check grandchild that keeps stdout open is already killed at the deadline; only one that detaches stdout and stays in the group escapes. Revisit only if a phantom session is seen after a usage check.
+2. PB-9: the refused-tab "Connected" flicker. The callback that acted on it was removed in HZ; if it is ever fixed, say Connected on the first output frame (page only), not with a hub ready frame.
+3. Page items LG5-F4 (a moon can briefly cover a planet name; drawing names after the discs is the cheap fix if wanted), SP2-4, SP3-1, the LG4-F7 colours and PG6-F3. LG3-211-F6 is closed on both surfaces; the LG4-F7 label half is closed.
+4. FC2-minor: the empty user name is guarded, the tuple branch is internal only, the null tool has no visible effect after event cleaning, intermediate folders matter only for a custom nested home under umask 0, and lookalikes stay out of scope by design.
+
+Left open, minor (review notes):
+1. A tab refused because it predates an agent restart shows the page's "not approved yet" wording; reopening works.
+2. With the start lowered, a clock stepped back below true time lets the hub replay a statement the previous process accepted in that gap, the same exposure as a restart on a clock that far behind; it needs the hub already compromised.
+3. Pre-existing: the nonce cache ages entries by monotonic time while the tab window uses wall time, so a wall step back of three minutes or more can let one process accept a statement twice; it needs the hub already compromised.
+4. The race test for the start lock asserts only under `-race`.
+5. The key-reset message does not say to confirm the new row by its code first; revoking the new row by mistake is recoverable (it forgets the device and goes back to pairing).
+6. Removing the `funnel_off === false` term from the page's warning condition is not caught by a test, because the hub always sends both fields with the same value.
