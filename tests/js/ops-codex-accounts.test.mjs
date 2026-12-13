@@ -121,7 +121,7 @@ test('CX1 reset windows suppress percentages independently and sort after unexpi
     const cs = codex(s);
     assert.deepEqual(cs.map(c => c.machines), [['Beta display'], ['Alpha display']]);
     assert.deepEqual(cs[1].meters.map(m => [m.percent, m.fill, m.level, m.resets]), [
-      [null, 0, 'none', 'reset · no Codex turn since'], [null, 0, 'none', 'reset · no Codex turn since'],
+      [null, 0, 'none', 'reset · no reading since'], [null, 0, 'none', 'reset · no reading since'],
     ]);
   }
   const c = codex(snap(base(), reading([row(300, 81, T), row(10080, 96)])))[0];
@@ -138,7 +138,7 @@ test('CX1 builder readings survive session expiry and stale boundary is strictly
   assert.deepEqual(s.sessions, {});
   const c = codex(s, NOW + 31 * 60000)[0];
   assert.equal(c.meters[0].percent, 42);
-  assert.equal(c.asOfText, 'from the last Codex turn on Alpha display, 31 min ago');
+  assert.equal(c.asOfText, 'from the last Codex reading on Alpha display, 31 min ago');
   assert.equal(c.stale, true);
 });
 
@@ -165,7 +165,7 @@ test('CX1 shared panels render machine lines, stale/reset states and preserve pa
     for (const root of [el, other]) {
       assert.equal(root.querySelectorAll('.acc-codex').length, 2);
       assert.deepEqual([...root.querySelectorAll('.acc-machines')].map(n => n.textContent), ['Alpha display', 'Beta display']);
-      assert.match(root.textContent, /Five hour.*reset · no Codex turn since/);
+      assert.match(root.textContent, /Five hour.*reset · no reading since/);
       assert.doesNotMatch(root.textContent, /81%|account not identified/);
       assert.ok(root.querySelector('.acc-codex .acc-asof.acc-stale'));
     }

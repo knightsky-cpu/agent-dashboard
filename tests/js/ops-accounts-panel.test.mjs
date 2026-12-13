@@ -67,7 +67,7 @@ const claudeCard = {
 };
 const codexCard = {
   provider: 'codex', title: 'Codex', account: '', plan: 'plan-b', status: 'ok',
-  note: 'from the last Codex turn on alpha, 12 min ago',
+  note: 'from the last Codex reading on alpha, 12 min ago',
   meters: [{ label: 'Primary window', percent: 81, resets: 'resets in 40 min', tone: 'amber' }],
 };
 
@@ -160,7 +160,7 @@ test('panel loads /accounts.json on mount and renders the model cards', async ()
   assert.match(el.innerHTML, /Claude/);
   assert.match(el.innerHTML, /u•••@e•••\.com/);
   assert.match(el.innerHTML, /plan-a/);
-  assert.match(el.innerHTML, /from the last Codex turn on alpha, 12 min ago/);
+  assert.match(el.innerHTML, /from the last Codex reading on alpha, 12 min ago/);
   assert.match(el.innerHTML, /resets in 3 d/);
   const last = h.ctx.model.calls.cards.at(-1);
   assert.deepEqual(last.body, { enabled: true, providers: [{ provider: 'claude' }] });
@@ -606,7 +606,7 @@ test('with the real model and fixtures: chip and panel', { skip: !(await modelRe
   c.destroy();
   const pe = fakeEl(); const ph = mk();
   const p = mountAccountsPanel(pe, ph.ctx); await flush();
-  assert.match(pe.innerHTML, /from the last Codex turn on bravo, 12 min ago/);
+  assert.match(pe.innerHTML, /from the last Codex reading on bravo, 12 min ago/);
   assert.match(pe.innerHTML, /role="meter"/);
   assert.doesNotMatch(pe.innerHTML, /\[object Object\]|undefined|NaN/);
   assert.doesNotMatch(pe.innerHTML, /live/i);

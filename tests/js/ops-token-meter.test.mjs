@@ -53,7 +53,7 @@ test('CX2p keeps newest Codex command attempt, prefers newer good source, and pr
   assert.deepEqual(s.codexAccounts.alpha.command, reading(T - 10));
   assert.equal(codex(s).meters[0].percent, 42);
   assert.match(codex(s).asOfText, /as of/);
-  assert.doesNotMatch(codex(s).asOfText, /last Codex turn/);
+  assert.doesNotMatch(codex(s).asOfText, /last Codex reading/);
   s = event(s, 1, reading(T, { read_at: null, meters: [], error: 'timeout' }));
   assert.equal(codex(s).meters[0].percent, 42);
   assert.match(codex(s).asOfText, / · last check failed$/);
@@ -61,7 +61,7 @@ test('CX2p keeps newest Codex command attempt, prefers newer good source, and pr
   assert.equal(s.codexAccounts.alpha.command.error, 'timeout');
   s = snap(s, undefined, reading(T + 1, { source: 'session' }));
   assert.doesNotMatch(codex(s).asOfText, /last check failed/);
-  assert.match(codex(s).asOfText, /last Codex turn/);
+  assert.match(codex(s).asOfText, /last Codex reading/);
 });
 
 test('CX2p command ties use read_at, history matches SSE, and wire extras stay out', () => {

@@ -163,7 +163,7 @@ test('cards: Codex card from a retained machine reading, labelled from the last 
   const c = byProvider(cards(fx('server-enabled.json'), accountState(), NOW)).codex;
   assert.equal(c.status, 'ok');
   assert.equal(c.asOf, NOW - 12 * MIN);
-  assert.equal(c.asOfText, 'from the last Codex turn on bravo, 12 min ago');
+  assert.equal(c.asOfText, 'from the last Codex reading on bravo, 12 min ago');
   assert.ok(!/live/i.test(JSON.stringify(c)));
   assert.deepEqual(c.account, { email: null, plan: null, org: null });
   assert.deepEqual(c.meters.map((m) => [m.label, m.text, m.level, m.window]), [
@@ -219,7 +219,7 @@ test('CX1 retained reading wins independently of newer or older session windows'
     } };
     const c = cards(null, s, NOW)[0];
     assert.equal(c.asOf, NOW - 2 * MIN);
-    assert.equal(c.asOfText, 'from the last Codex turn on alpha, 2 min ago');
+    assert.equal(c.asOfText, 'from the last Codex reading on alpha, 2 min ago');
     assert.equal(c.status, 'ok');
     assert.equal(c.note, '');
     assert.deepEqual(c.meters.map(m => m.percent), [44]);
@@ -236,12 +236,12 @@ test('CX1 Codex keeps a weekly meter with an unknown percent grey', () => {
 test('cards: ago text in minutes, hours and days', () => {
   const at = (ago) => cards(null, { machines: [{ id: 'z' }], codexAccounts: {
     z: { read_at: SEC(NOW - ago), weekly: { used_percent: 1 } } } }, NOW)[0].asOfText;
-  assert.equal(at(30000), 'from the last Codex turn on z, under 1 min ago');
-  assert.equal(at(-5 * MIN), 'from the last Codex turn on z, under 1 min ago');
-  assert.equal(at(59 * MIN), 'from the last Codex turn on z, 59 min ago');
-  assert.equal(at(90 * MIN), 'from the last Codex turn on z, 1 h 30 min ago');
-  assert.equal(at(60 * MIN), 'from the last Codex turn on z, 1 h ago');
-  assert.equal(at(50 * 60 * MIN), 'from the last Codex turn on z, 2 d ago');
+  assert.equal(at(30000), 'from the last Codex reading on z, under 1 min ago');
+  assert.equal(at(-5 * MIN), 'from the last Codex reading on z, under 1 min ago');
+  assert.equal(at(59 * MIN), 'from the last Codex reading on z, 59 min ago');
+  assert.equal(at(90 * MIN), 'from the last Codex reading on z, 1 h 30 min ago');
+  assert.equal(at(60 * MIN), 'from the last Codex reading on z, 1 h ago');
+  assert.equal(at(50 * 60 * MIN), 'from the last Codex reading on z, 2 d ago');
 });
 
 // ---- slice 2: cards ----

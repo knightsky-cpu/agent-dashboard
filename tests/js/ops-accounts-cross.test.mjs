@@ -48,7 +48,7 @@ const SNAPSHOT = { last_id: 10, store_id: '00112233aabbccdd', hosts: { 'h-alpha'
 function check(state, machine, machineId = machine) {
   const codex = cards(null, state, NOW).find((c) => c.provider === 'codex');
   assert.equal(codex.status, 'ok');
-  assert.equal(codex.asOfText, `from the last Codex turn on ${machine}, 12 min ago`);
+  assert.equal(codex.asOfText, `from the last Codex reading on ${machine}, 12 min ago`);
   assert.deepEqual(codex.account, { email: null, plan: null, org: null });
   assert.deepEqual(codex.meters.map((m) => [m.label, m.text, m.level, m.resets]), [
     ['Five hour', '12%', 'ok', 'resets in 10 min'],

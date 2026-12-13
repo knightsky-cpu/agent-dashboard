@@ -131,7 +131,7 @@ test('CX2p-F2 M24 a window that has reset says what the last reading was, by com
   const turn = reduce(snap(base(), undefined), { type: 'event', id: 1, now: MS, env: { kind: 'token.usage', host_id: 'wire-a', ts: T - 100,
     data: { harness: 'codex', session_id: 's1', observed_at: T - 100,
       rate_limits: { secondary: { window_minutes: 10080, used_percent: 9, resets_at: T - 50 } } } } });
-  assert.equal(row(codex(turn, MS)).resets, 'reset · no Codex turn since');
+  assert.equal(row(codex(turn, MS)).resets, 'reset · no reading since');
 });
 
 // CX3-F2: the Codex identity tie-break at an equal attempt time.

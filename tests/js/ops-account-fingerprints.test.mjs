@@ -45,14 +45,14 @@ test('CX3 passive Codex readings join their machine account and newest group rea
   assert.equal(cs.length, 1);
   assert.deepEqual(cs[0].machines, ['Alpha', 'Beta']);
   assert.equal(cs[0].meters[0].percent, 31);
-  assert.equal(cs[0].asOfText, 'from the last Codex turn on Alpha, 16 min ago · last check failed');
+  assert.equal(cs[0].asOfText, 'from the last Codex reading on Alpha, 16 min ago · last check failed');
   assert.equal(cs[0].stale, true);
   s = event(s, 3, { harness: 'codex', observed_at: T - 5,
     rate_limits: { primary: { window_minutes: 10080, used_percent: 12 } } }, 'wire-b', 'token.usage');
   cs = providerCards(s, 'codex');
   assert.equal(cs.length, 1);
   assert.equal(cs[0].meters[0].percent, 12);
-  assert.equal(cs[0].asOfText, 'from the last Codex turn on Beta, under 1 min ago');
+  assert.equal(cs[0].asOfText, 'from the last Codex reading on Beta, under 1 min ago');
   assert.equal(cs[0].stale, false);
 });
 
@@ -89,7 +89,7 @@ test('CX3b history restores only the account group when newer passive windows an
   assert.deepEqual(cs[0].machines, ['Alpha', 'Beta']);
   assert.equal(cs[0].meters[0].percent, 55);
   assert.equal(cs[0].asOf, (T - 5) * 1000);
-  assert.equal(cs[0].asOfText, 'from the last Codex turn on Alpha, under 1 min ago · last check failed');
+  assert.equal(cs[0].asOfText, 'from the last Codex reading on Alpha, under 1 min ago · last check failed');
   assert.deepEqual(s.codexAccounts.alpha.command, failed);
 });
 
@@ -117,7 +117,7 @@ test('CX3b equal Codex group read_at prefers the newer command attempt for meter
     assert.equal(cs.length, 1);
     assert.equal(cs[0].meters[0].percent, 55);
     assert.equal(cs[0].asOf, (T - 10) * 1000);
-    assert.equal(cs[0].asOfText, 'from the last Codex turn on Beta, under 1 min ago · last check failed');
+    assert.equal(cs[0].asOfText, 'from the last Codex reading on Beta, under 1 min ago · last check failed');
   }
 });
 
