@@ -219,7 +219,7 @@ test('a reset app key asks the owner to pair this phone again', async () => {
   const api = new Api(async () => { const r = replies.shift(); return { ok: true, status: 200, json: async () => r.body }; },
     {}, 'Browser', appBridge(new Error('reset')));
   await assert.rejects(api.unlock(), error => error.code === 'key_reset');
-  assert.equal(friendlyError({ code: 'key_reset' }), "This phone's Touch ID key was reset. Pair it again with a code from another device.");
+  assert.equal(friendlyError({ code: 'key_reset' }), "This phone's Touch ID key was reset. Pair it again with a code from another device, then revoke its old row in Devices.");
 });
 
 // Pass W8: a paired device signs in again with no code.

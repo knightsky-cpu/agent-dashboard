@@ -569,6 +569,12 @@ export class TerminalApp {
   async approve(device) {
     const epoch = this.epoch, gen = this.panelGen;
     const current = () => epoch === this.epoch && gen === this.panelGen && this.mode === 'ready';
+    // FX-q: read the step-up freshness first, so a stale one unlocks once and endorses once. A failed
+    // reading falls back to endorse-then-retry; the retry below also covers a step-up that expires in between.
+    let stale = false;
+    try { stale = !(await this.api.me()).stepUpFresh; } catch { stale = false; }
+    if (!current()) return;
+    if (stale) { await this.api.unlock(); if (!current()) return; }
     try { await this.api.endorse(device.id, device.ownerKeys[0], device.label); } catch (error) {
       if (error?.code !== 'stepup_required') throw error;
       if (!current()) return;

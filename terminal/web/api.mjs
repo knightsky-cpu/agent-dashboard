@@ -18,7 +18,7 @@ const messages = {
   not_found: 'That shell or device is no longer available.',
   limit: 'The limit has been reached. Close a shell or remove a device first.',
   killed: 'The terminal is switched off. Contact the owner.',
-  key_reset: "This phone's Touch ID key was reset. Pair it again with a code from another device.",
+  key_reset: "This phone's Touch ID key was reset. Pair it again with a code from another device, then revoke its old row in Devices.",
   not_paired: 'This device is not paired any more. Pair it again with a code from another device.',
   unavailable: 'That machine is offline. Try again when its agent is running.',
   passkeys_unavailable: 'This browser cannot use passkeys. Open this page in a browser that supports them.',
