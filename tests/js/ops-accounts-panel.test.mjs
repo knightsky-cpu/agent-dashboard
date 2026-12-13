@@ -472,7 +472,7 @@ const shapedModel = () => fakeModel({
         { label: 'session', text: '—', percent: null, fill: 0, level: 'none', colour: '#5d678f', resets: '', window: '5h', active: true },
       ] },
     { provider: 'codex', name: 'Codex', status: 'none', account: { email: null, plan: null, org: null },
-      asOf: null, asOfText: '', note: 'No Codex turn seen yet', meters: [] },
+      asOf: null, asOfText: '', note: 'No Codex reading yet', meters: [] },
     { provider: 'agy', name: 'agy', status: 'pending', account: { email: null, plan: null, org: null },
       asOf: null, asOfText: '', note: 'Waiting for the first reading', meters: [] },
   ],
@@ -492,7 +492,7 @@ test('model shape: name, account object, organisation flag, as-of text and notes
   assert.match(t, /u•••@e•••\.com · plan-a · organisation/);
   assert.doesNotMatch(t, /\[object Object\]/);
   assert.match(t, /as of 4 min ago/);
-  assert.match(t, /No Codex turn seen yet/);
+  assert.match(t, /No Codex reading yet/);
   assert.match(t, /Waiting for the first reading/);
   assert.match(t, /acc-st[^>]*>pending</);
   assert.doesNotMatch(t, /acc-st[^>]*>(ok|none)</, 'no badge for ok or none');

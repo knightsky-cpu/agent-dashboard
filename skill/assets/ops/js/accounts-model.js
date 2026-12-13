@@ -264,7 +264,7 @@ function codexCards(state, now) {
       if (!isObj(w)) continue;
       const reset = num(w.resets_at) !== null && w.resets_at * 1000 <= now;
       const row = meter({ label, percent: reset ? null : w.used_percent, resetsAt: w.resets_at, window }, now);
-      if (reset) row.resets = r.source === 'command' ? 'reset · no reading since' : 'reset · no reading since';
+      if (reset) row.resets = 'reset · no reading since';
       meters.push(row);
     }
     return [{ provider: 'codex', name: NAMES.codex, machines, order,

@@ -159,7 +159,7 @@ test('machine label: the store-mapped session.machine wins over the host id', ()
   }
 });
 
-test('cards: Codex card from a retained machine reading, labelled from the last turn, never live', () => {
+test('cards: Codex card from a retained machine reading, labelled from the last reading, never live', () => {
   const c = byProvider(cards(fx('server-enabled.json'), accountState(), NOW)).codex;
   assert.equal(c.status, 'ok');
   assert.equal(c.asOf, NOW - 12 * MIN);
