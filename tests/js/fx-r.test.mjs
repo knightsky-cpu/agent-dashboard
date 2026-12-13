@@ -37,3 +37,25 @@ test('FX-r true renders yes without pg-warn', () => {
   assert.doesNotMatch(html, /Unknown \(could not read Serve\)|Funnel is on|Not tailnet only/);
   assert.doesNotMatch(health(html), /pg-warn/);
 });
+
+const renderWith = (tailnet) => {
+  const s = fixture();
+  s.network.tailnet = tailnet;
+  return networkHTML(s, 'both', NOW);
+};
+
+test('FX-r a missing tailnet snapshot shows dashes, no Unknown, no pg-warn', () => {
+  const html = renderWith(null);
+  assert.doesNotMatch(html, /Unknown/);
+  assert.match(rowOf(html, 'Funnel off'), /—/);
+  assert.match(rowOf(html, 'Tailnet only'), /—/);
+  assert.doesNotMatch(health(html), /pg-warn/);
+});
+
+test('FX-r absent funnel_off and serve_tailnet_only show dashes, no Unknown, no pg-warn', () => {
+  const html = renderWith({});
+  assert.doesNotMatch(html, /Unknown/);
+  assert.match(rowOf(html, 'Funnel off'), /—/);
+  assert.match(rowOf(html, 'Tailnet only'), /—/);
+  assert.doesNotMatch(health(html), /pg-warn/);
+});

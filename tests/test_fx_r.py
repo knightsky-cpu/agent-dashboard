@@ -53,6 +53,21 @@ class ServeThreeStateTests(unittest.TestCase):
                                      "b": {"AllowFunnel": {"alpha": True}}}}
         self.assertEqual(self.read(), (False, False))
 
+    def test_real_funnel_on_wins_beside_unrecognised_parts(self):
+        for config in ({"AllowFunnel": {"x": True}, "Services": {}},
+                       {"AllowFunnel": {"x": True, "y": "yes"}},
+                       {"Foreground": {"s": {"AllowFunnel": {"x": True}, "Services": {}}}}):
+            with self.subTest(config=config):
+                self.serve = config
+                self.assertEqual(self.read(), (False, False))
+
+    def test_unrecognised_beside_only_off_flags_stays_unknown(self):
+        for config in ({"AllowFunnel": {"x": False}, "Services": {}},
+                       {"AllowFunnel": {"x": False, "y": "yes"}}):
+            with self.subTest(config=config):
+                self.serve = config
+                self.assertEqual(self.read(), (None, None))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,7 +52,25 @@ def _serve_fields(value, fields):
             and all(type(item) is fields[key] for key, item in value.items()))
 
 
-def _funnel_off(config, depth=0):
+def _funnel_known_on(config, depth=0):
+    # A real, recognised AllowFunnel true wins wherever it appears, even beside
+    # parts of the Serve output that are not recognised. Only a real bool True
+    # counts, so nothing unrecognised can read as on or off through this.
+    if not isinstance(config, dict) or depth > 8:
+        return False
+    flags, foreground = config.get("AllowFunnel"), config.get("Foreground")
+    if isinstance(flags, dict) and any(value is True for value in flags.values()):
+        return True
+    return isinstance(foreground, dict) and any(
+        _funnel_known_on(child, depth + 1) for child in foreground.values())
+
+
+def _funnel_off(config):
+    state = _funnel_state(config)
+    return False if state is None and _funnel_known_on(config) else state
+
+
+def _funnel_state(config, depth=0):
     # Three states: True (recognised, Funnel off), False (recognised, Funnel
     # really on) and None (unrecognised shape). Recognise only this schema. A
     # future CLI field requires a fresh audit; in particular Services must
@@ -84,7 +102,7 @@ def _funnel_off(config, depth=0):
         return None
     if not all(isinstance(key, str) for key in foreground):
         return None
-    states = [_funnel_off(child, depth + 1) for child in foreground.values()]
+    states = [_funnel_state(child, depth + 1) for child in foreground.values()]
     if any(flags.values()) or any(state is False for state in states):
         return False
     return None if any(state is None for state in states) else True
