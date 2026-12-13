@@ -68,6 +68,40 @@ class ServeThreeStateTests(unittest.TestCase):
                 self.serve = config
                 self.assertEqual(self.read(), (None, None))
 
+    def read_raw(self, body):
+        def runner(argv, **kwargs):
+            if argv[1] == "serve":
+                return body
+            return self.runner(argv, **kwargs)
+        return self.read(runner)
+
+    def test_non_dict_serve_output_is_unknown_without_error(self):
+        for body in (b"[]", b'"x"', b"3", b"null"):
+            with self.subTest(body=body):
+                self.assertEqual(self.read_raw(body), (None, None))
+
+    def test_string_foreground_child_is_ignored_not_fatal(self):
+        self.serve = {"Foreground": {"a": "x", "b": {"Services": {}}}}
+        self.assertEqual(self.read(), (None, None))
+        self.serve = {"Foreground": {"a": "x", "b": {"AllowFunnel": {"h": True}}}}
+        self.assertEqual(self.read(), (False, False))
+
+    def nested(self, levels):
+        node = {"AllowFunnel": {"h": True}}
+        for _ in range(levels):
+            node = {"Foreground": {"n": node}}
+        node["Services"] = {}
+        return node
+
+    def test_known_funnel_depth_bound_matches_funnel_state(self):
+        # The top object is depth 0; each Foreground step adds one. A true
+        # AllowFunnel eight Foreground steps down (depth 8) is still read; one
+        # step further (depth 9) is past the bound and stays unknown.
+        self.serve = self.nested(8)
+        self.assertEqual(self.read(), (False, False))
+        self.serve = self.nested(9)
+        self.assertEqual(self.read(), (None, None))
+
 
 if __name__ == "__main__":
     unittest.main()
