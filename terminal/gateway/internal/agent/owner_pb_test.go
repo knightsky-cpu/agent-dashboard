@@ -513,6 +513,8 @@ func pinned(t *testing.T, keys ...*ecdsa.PrivateKey) (*Agent, *clock) {
 func TestPBAuthorize(t *testing.T) {
 	owner := newKey(t)
 	a, c := pinned(t, owner)
+	// Past the agent's start, so the 120 s window below is not cut by it (FX PB-7).
+	c.add(5 * time.Minute)
 	now := c.Now()
 	attach := agentproto.Frame{Type: "attach", ID: "1", Name: "lab-term-1"}
 	ok := func(g grant, f agentproto.Frame, purpose, shell string) bool {

@@ -82,6 +82,9 @@ type Agent struct {
 	// nonces are the tab nonces accepted in the last 5 minutes, with when.
 	nonceMu sync.Mutex
 	nonces  map[string]time.Time
+	// started is when this process's agent was created, read once. Nonces are
+	// memory only, so a tab or end statement signed before it is refused.
+	started time.Time
 }
 
 // ParseHub accepts only an https origin: a host and an optional numeric port,
@@ -162,7 +165,7 @@ func New(c Config) (*Agent, error) {
 		c.Now = time.Now
 	}
 	return &Agent{config: c, origin: origin, host: strings.TrimPrefix(origin, "https://"), transport: transport,
-		slots: make(chan struct{}, maxStreams), nonces: make(map[string]time.Time)}, nil
+		slots: make(chan struct{}, maxStreams), nonces: make(map[string]time.Time), started: c.Now()}, nil
 }
 
 // validKey: a P-256 key whose D is in [1, N-1] and whose X, Y are exactly D

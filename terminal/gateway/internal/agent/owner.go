@@ -310,6 +310,11 @@ func (a *Agent) authorize(f agentproto.Frame, purpose, shell string) bool {
 	if d, w := now.UnixMilli()-f.Tab.Ts, agentproto.TabWindow.Milliseconds(); d > w || d < -w {
 		return false
 	}
+	// The nonce cache is lost on restart: a statement signed before this
+	// process started could be a replay of one the last process accepted.
+	if f.Tab.Ts < a.started.UnixMilli() {
+		return false
+	}
 	return a.useNonce(f.Tab.Nonce, now)
 }
 
