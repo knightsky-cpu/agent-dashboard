@@ -84,6 +84,8 @@ type Agent struct {
 	nonces  map[string]time.Time
 	// started is when this process's agent was created, read once. Nonces are
 	// memory only, so a tab or end statement signed before it is refused.
+	// If the clock steps back below it, it is lowered to the corrected time.
+	startMu sync.Mutex
 	started time.Time
 }
 

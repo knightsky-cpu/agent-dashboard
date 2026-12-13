@@ -3,6 +3,7 @@ package agent
 import (
 	"crypto/ecdsa"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,4 +71,54 @@ func TestFXRestartedAgentAcceptsATabSignedAfterItStarted(t *testing.T) {
 			t.Errorf("%s: a tab 1 ms before the start was accepted", tc.typ)
 		}
 	}
+}
+
+// A tab refused for being signed before the start must not use up its nonce.
+func TestFXRefusedPreStartTabDoesNotUseItsNonce(t *testing.T) {
+	owner := newKey(t)
+	t0 := time.Now()
+	nonce := []byte("fixed-nonce-0001")
+	a, _ := agentStartedAt(t, owner, t0)
+	frame := func(ts time.Time) agentproto.Frame {
+		return grant{origin: ownerOrigin, owner: owner, expires: ts.Add(time.Hour), ts: ts, nonce: nonce}.apply(t, agentproto.Frame{Type: "attach", ID: "1", Name: "lab-term-1"})
+	}
+	if a.authorize(frame(t0.Add(-time.Millisecond)), "attach", "lab-term-1") {
+		t.Fatal("a tab 1 ms before the start was accepted")
+	}
+	if !a.authorize(frame(t0), "attach", "lab-term-1") {
+		t.Error("a refused pre-start tab used up its nonce: the same nonce signed at the start was refused")
+	}
+}
+
+// If the wall clock steps back after the start (it started ahead, then time
+// sync corrected it), the recorded start is lowered to the corrected time.
+func TestFXClockStepBackLowersTheRecordedStart(t *testing.T) {
+	owner := newKey(t)
+	t0 := time.Now()
+	a, c := agentStartedAt(t, owner, t0.Add(time.Hour))
+	c.add(-time.Hour)
+	if a.authorize(fxFrame(t, owner, t0.Add(-time.Millisecond), "attach", "lab-term-1"), "attach", "lab-term-1") {
+		t.Error("a tab signed 1 ms before the corrected time was accepted")
+	}
+	if !a.authorize(fxFrame(t, owner, t0.Add(time.Second), "attach", "lab-term-1"), "attach", "lab-term-1") {
+		t.Error("after the clock stepped back, a tab signed after the corrected time was refused")
+	}
+}
+
+// The recorded start is shared state: concurrent authorizations are safe.
+func TestFXStartCapIsRaceFree(t *testing.T) {
+	owner := newKey(t)
+	t0 := time.Now()
+	a, c := agentStartedAt(t, owner, t0.Add(time.Hour))
+	c.add(-time.Hour)
+	frames := make([]agentproto.Frame, 8)
+	for i := range frames {
+		frames[i] = fxFrame(t, owner, t0.Add(time.Second), "attach", "lab-term-1")
+	}
+	var wg sync.WaitGroup
+	for _, f := range frames {
+		wg.Add(1)
+		go func(f agentproto.Frame) { defer wg.Done(); a.authorize(f, "attach", "lab-term-1") }(f)
+	}
+	wg.Wait()
 }
