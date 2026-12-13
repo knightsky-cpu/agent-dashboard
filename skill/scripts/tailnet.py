@@ -53,35 +53,41 @@ def _serve_fields(value, fields):
 
 
 def _funnel_off(config, depth=0):
-    # Recognise only this schema. A future CLI field requires a fresh audit;
-    # in particular Services must never silently bypass the Funnel check.
+    # Three states: True (recognised, Funnel off), False (recognised, Funnel
+    # really on) and None (unrecognised shape). Recognise only this schema. A
+    # future CLI field requires a fresh audit; in particular Services must
+    # never silently bypass the Funnel check, so an unknown shape is never True.
     if (not isinstance(config, dict) or depth > 8
             or set(config) - {"TCP", "Web", "AllowFunnel", "Foreground"}):
-        return False
+        return None
     for key in config:
         if not isinstance(config[key], dict):
-            return False
+            return None
     tcp = config.get("TCP", {})
     for port, handler in tcp.items():
         if (not isinstance(port, str) or not port.isascii() or not port.isdigit()
                 or len(port) > 5 or not 1 <= int(port) <= 65535
                 or not _serve_fields(handler, {"HTTPS": bool, "HTTP": bool,
                                                "TCPForward": str, "TerminateTLS": str})):
-            return False
+            return None
     for endpoint, web in config.get("Web", {}).items():
         if (not isinstance(endpoint, str) or not isinstance(web, dict)
                 or set(web) != {"Handlers"} or not isinstance(web["Handlers"], dict)):
-            return False
+            return None
         for path, handler in web["Handlers"].items():
             if (not isinstance(path, str) or not _serve_fields(handler,
                     {"Proxy": str, "Path": str, "Text": str})):
-                return False
+                return None
     flags = config.get("AllowFunnel", {})
     foreground = config.get("Foreground", {})
-    return (all(isinstance(key, str) and type(value) is bool and not value
-                for key, value in flags.items())
-            and all(isinstance(key, str) and _funnel_off(child, depth + 1)
-                    for key, child in foreground.items()))
+    if not all(isinstance(key, str) and type(value) is bool for key, value in flags.items()):
+        return None
+    if not all(isinstance(key, str) for key in foreground):
+        return None
+    states = [_funnel_off(child, depth + 1) for child in foreground.values()]
+    if any(flags.values()) or any(state is False for state in states):
+        return False
+    return None if any(state is None for state in states) else True
 
 
 def _names(machine):
@@ -382,7 +388,7 @@ class Feed:
             return
         if now >= self.due["serve"]:
             self.due["serve"] = now + 60
-            self.funnel_off = self.serve_only = False
+            self.funnel_off = self.serve_only = None
             try:
                 serve = self._json(["serve", "status", "--json"])
                 self.funnel_off = self.serve_only = _funnel_off(serve)

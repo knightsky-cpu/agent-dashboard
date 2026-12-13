@@ -239,8 +239,8 @@ class HubTailnetTests(unittest.TestCase):
                     self.assertIsNone(feed.snapshot())
                 else:
                     self.assertEqual(feed.snapshot()["at"], 2070)
-                    self.assertFalse(feed.snapshot()["funnel_off"])
-                    self.assertFalse(feed.snapshot()["serve_tailnet_only"])
+                    self.assertIs(feed.snapshot()["funnel_off"], False)
+                    self.assertIs(feed.snapshot()["serve_tailnet_only"], False)
 
     def test_stopped_worker_preserves_snapshot_on_success_and_failure_paths(self):
         for command, failure in (("status", False), ("status", True),

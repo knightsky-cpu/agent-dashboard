@@ -55,13 +55,15 @@ export function networkHTML(state, mode = 'both', now = Date.now()) {
     + panel('Traffic', '<p class="pg-sub">3D columns · current rates · <span class="direct">↓ receive</span> / <span class="tn-tx">↑ transmit</span></p>'
       + trafficSVG(n.nodes), 'tn-traffic-panel');
   const warnings = Array.isArray(t?.health) ? t.health : [];
-  const health = row('Funnel off', t?.funnel_off === false ? 'Funnel is on' : bool(t?.funnel_off))
-    + row('Tailnet only', t?.serve_tailnet_only === false ? 'Not tailnet only' : bool(t?.serve_tailnet_only))
+  // Three states: true, false (really on / not tailnet only), null (Serve could not be read).
+  const serveRow = (label, value, bad) => row(label, value === false ? bad : value === null ? 'Unknown (could not read Serve)' : bool(value));
+  const health = serveRow('Funnel off', t?.funnel_off, 'Funnel is on')
+    + serveRow('Tailnet only', t?.serve_tailnet_only, 'Not tailnet only')
     + row('UDP', bool(t?.netcheck?.udp)) + row('NAT', t?.netcheck?.nat || '—')
     + (Array.isArray(t?.netcheck?.relays) ? t.netcheck.relays : []).filter(r => r && typeof r === 'object').map(r => row(r.label, reading(r.ms, ' ms'))).join('')
     + (warnings.length ? '<ul class="tn-warnings">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '<p class="pg-sub">'
       + (n.available ? 'No reported health warnings' : 'Health unavailable') + '</p>');
-  h += panel('Tailnet health', health, 'tn-health' + (t?.funnel_off === false || t?.serve_tailnet_only === false || warnings.length ? ' pg-warn' : ''));
+  h += panel('Tailnet health', health, 'tn-health' + (t?.funnel_off === false || t?.serve_tailnet_only === false || t?.funnel_off === null || t?.serve_tailnet_only === null || warnings.length ? ' pg-warn' : ''));
   return h + '</div></div>';
 }
 export function mount(el, ctx = {}) {

@@ -110,8 +110,8 @@ class TailnetTests(unittest.TestCase):
         self.serve["AllowFunnel"] = {"alpha.example.test:443": True}
         feed = self.feed()
         feed.tick(NOW)
-        self.assertFalse(feed.snapshot()["funnel_off"])
-        self.assertFalse(feed.snapshot()["serve_tailnet_only"])
+        self.assertIs(feed.snapshot()["funnel_off"], False)
+        self.assertIs(feed.snapshot()["serve_tailnet_only"], False)
         feed.runner = mock.Mock(side_effect=subprocess.TimeoutExpired("tailscale", 5))
         feed.tick(NOW + 5)
         self.assertIsNone(feed.snapshot())
@@ -255,8 +255,8 @@ class TailnetTests(unittest.TestCase):
         feed = self.feed(runner)
         feed.tick(NOW)
         value = feed.snapshot()
-        self.assertFalse(value["funnel_off"])
-        self.assertFalse(value["serve_tailnet_only"])
+        self.assertIsNone(value["funnel_off"])
+        self.assertIsNone(value["serve_tailnet_only"])
         self.assertEqual(value["netcheck"], {"udp": None, "nat": "unknown", "relays": []})
         self.assertIsNone(value["peers"][0]["ms"])
 
@@ -319,15 +319,16 @@ class TailnetTests(unittest.TestCase):
         self.assertIsNone(feed.snapshot())
 
     def test_foreground_funnel_state_is_included_and_malformed_state_is_not_safe(self):
-        for foreground in ({"session-1": {"AllowFunnel": {"alpha.example.test:443": True}}},
-                           {"session-1": {"AllowFunnel": {"alpha.example.test:443": "yes"}}},
-                           ["invalid"]):
+        for foreground, expected in (
+                ({"session-1": {"AllowFunnel": {"alpha.example.test:443": True}}}, False),
+                ({"session-1": {"AllowFunnel": {"alpha.example.test:443": "yes"}}}, None),
+                (["invalid"], None)):
             with self.subTest(foreground=foreground):
                 self.serve["Foreground"] = foreground
                 feed = self.feed()
                 feed.tick(NOW)
-                self.assertFalse(feed.snapshot()["funnel_off"])
-                self.assertFalse(feed.snapshot()["serve_tailnet_only"])
+                self.assertIs(feed.snapshot()["funnel_off"], expected)
+                self.assertIs(feed.snapshot()["serve_tailnet_only"], expected)
 
     def test_invalid_relay_names_never_publish_null_labels(self):
         self.netcheck["DERPLatency"] = {"": 1, "x" * 129: 2, "region-a": 10000000}
@@ -434,7 +435,7 @@ class TailnetTests(unittest.TestCase):
                 feed = self.feed()
                 feed.tick(NOW)
                 self.assertEqual((feed.snapshot()["funnel_off"], feed.snapshot()["serve_tailnet_only"]),
-                                 (False, False))
+                                 (None, None))
         for config in ({}, {"TCP": {"443": {"HTTPS": True}}, "AllowFunnel": {"alpha": False}},
                        {"Foreground": {"task": {"AllowFunnel": {}}}}):
             self.serve = config
@@ -454,7 +455,7 @@ class TailnetTests(unittest.TestCase):
         feed.runner = runner
         feed.tick(NOW + 60)
         self.assertEqual((feed.snapshot()["funnel_off"], feed.snapshot()["serve_tailnet_only"]),
-                         (False, False))
+                         (None, None))
 
     def test_serve_foreground_depth_is_bounded(self):
         for depth, safe in ((8, True), (9, False), (10, False)):
@@ -466,7 +467,7 @@ class TailnetTests(unittest.TestCase):
                 feed = self.feed()
                 feed.tick(NOW)
                 value = feed.snapshot()
-                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (safe, safe))
+                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (True if safe else None,) * 2)
 
     def test_serve_tcp_ports_require_ascii_digits_and_valid_range(self):
         for port in ("0", "70000", "https", "-1", "１", "000001"):
@@ -475,7 +476,7 @@ class TailnetTests(unittest.TestCase):
                 feed = self.feed()
                 feed.tick(NOW)
                 value = feed.snapshot()
-                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (False, False))
+                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (None, None))
         for port in ("1", "443", "65535"):
             self.serve = {"TCP": {port: {"HTTPS": True}}}
             feed = self.feed()
@@ -493,7 +494,8 @@ class TailnetTests(unittest.TestCase):
                 feed = self.feed()
                 feed.tick(NOW)
                 value = feed.snapshot()
-                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (safe, safe))
+                self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]),
+                                 (True if safe else None,) * 2)
 
     def test_json_nonfinite_constants_rejected_for_every_command(self):
         commands = (["status", "--json"], ["netcheck", "--json"], ["serve", "status", "--json"])
@@ -513,7 +515,7 @@ class TailnetTests(unittest.TestCase):
                     elif args[0] == "netcheck":
                         self.assertEqual(value["netcheck"], {"udp": None, "nat": "unknown", "relays": []})
                     else:
-                        self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (False, False))
+                        self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (None, None))
 
     def test_counter_upper_bound_cannot_create_rates_or_poison_next_sample(self):
         self.assertEqual(self.module._counter(2 ** 63 - 1), 2 ** 63 - 1)
@@ -666,7 +668,7 @@ class TailnetTests(unittest.TestCase):
                     feed.tick(NOW)
                     snapshot = feed.snapshot()
                     self.assertEqual((snapshot["funnel_off"], snapshot["serve_tailnet_only"]),
-                                     (safe, safe))
+                                     (True if safe else None,) * 2)
 
     def test_peer_relay_name_length_boundary(self):
         self.netcheck["DERPLatency"] = {}
@@ -763,7 +765,7 @@ class TailnetTests(unittest.TestCase):
                     elif args[0] == "netcheck":
                         self.assertEqual(value["netcheck"], {"udp": None, "nat": "unknown", "relays": []})
                     else:
-                        self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (False, False))
+                        self.assertEqual((value["funnel_off"], value["serve_tailnet_only"]), (None, None))
 
     def test_json_finite_float_literals_keep_their_values(self):
         for token in (b"1.7e308", b"-1.7e308", b"0.0", b"-0.0", b"2.5", b"1e-400"):
