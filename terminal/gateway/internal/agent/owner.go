@@ -315,8 +315,8 @@ func (a *Agent) authorize(f agentproto.Frame, purpose, shell string) bool {
 	// A clock stepped back after the start lowers the start, so a time sync
 	// correction does not refuse every tab until true time catches up.
 	a.startMu.Lock()
-	if now.Before(a.started) {
-		a.started = now
+	if now.UnixMilli() < a.started.UnixMilli() {
+		a.started = now.Round(0)
 	}
 	started := a.started
 	a.startMu.Unlock()

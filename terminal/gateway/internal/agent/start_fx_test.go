@@ -3,6 +3,7 @@ package agent
 import (
 	"crypto/ecdsa"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -121,4 +122,35 @@ func TestFXStartCapIsRaceFree(t *testing.T) {
 		go func(f agentproto.Frame) { defer wg.Done(); a.authorize(f, "attach", "lab-term-1") }(f)
 	}
 	wg.Wait()
+}
+
+// FXP2-1: time.Now carries a monotonic reading, and comparing two readings
+// ignores wall-clock steps. The recorded start must be wall-clock only, so a
+// time sync step back is seen by every comparison with it.
+func TestFXRecordedStartHasNoMonotonicReading(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := PrepareStateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(Config{Hub: ownerOrigin, Machine: "alpha", Key: newKey(t), StateDir: dir, Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := a.started.String(); strings.Contains(s, "m=") {
+		t.Errorf("the recorded start keeps a monotonic reading: %s", s)
+	}
+}
+
+func TestFXLoweredStartHasNoMonotonicReading(t *testing.T) {
+	owner := newKey(t)
+	t0 := time.Now()
+	a, c := agentStartedAt(t, owner, t0.Add(time.Hour))
+	c.add(-time.Hour)
+	a.authorize(fxFrame(t, owner, t0.Add(time.Second), "attach", "lab-term-1"), "attach", "lab-term-1")
+	if s := a.started.String(); strings.Contains(s, "m=") {
+		t.Errorf("the lowered start keeps a monotonic reading: %s", s)
+	}
+	if a.started.UnixMilli() != t0.UnixMilli() {
+		t.Errorf("the start was not lowered to the corrected wall time")
+	}
 }

@@ -85,6 +85,8 @@ type Agent struct {
 	// started is when this process's agent was created, read once. Nonces are
 	// memory only, so a tab or end statement signed before it is refused.
 	// If the clock steps back below it, it is lowered to the corrected time.
+	// It is kept wall-clock only (Round(0) drops the monotonic reading, which
+	// never steps back), so every comparison with it sees a time sync step.
 	startMu sync.Mutex
 	started time.Time
 }
@@ -167,7 +169,7 @@ func New(c Config) (*Agent, error) {
 		c.Now = time.Now
 	}
 	return &Agent{config: c, origin: origin, host: strings.TrimPrefix(origin, "https://"), transport: transport,
-		slots: make(chan struct{}, maxStreams), nonces: make(map[string]time.Time), started: c.Now()}, nil
+		slots: make(chan struct{}, maxStreams), nonces: make(map[string]time.Time), started: c.Now().Round(0)}, nil
 }
 
 // validKey: a P-256 key whose D is in [1, N-1] and whose X, Y are exactly D
