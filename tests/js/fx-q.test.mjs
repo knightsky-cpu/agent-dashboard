@@ -60,12 +60,18 @@ function page({ me = { stepUpFresh: true }, devices, endorseErrors = [], inApp =
   const app = new TerminalApp({ document, window, api, storage, confirm: () => true,
     createPane: () => ({ keys: {}, setActive() {}, dispose() {}, output() {} }),
     makeConnection(options) { const c = { options, start() {}, stop() { this.stopped = true; } }; connections.push(c); return c; } });
-  return { app, nodes, api, calls, connections, store };
+  return { app, nodes, api, calls, connections, store, me };
 }
 
 const KIND = { kind: 'passkey', credentialId: 'Yi1rZXk', publicKey: 'BAFAKE' };
 const PHONE = { id: 'device-b', label: 'Phone', self: false, endorsed: false, ownerKeys: [KIND] };
 const steps = p => p.calls.filter(c => ['me', 'unlock', 'endorse'].includes(c[0])).map(c => c[0]);
+// A stale step-up at start would open the unlock screen, so the page starts fresh and goes stale after.
+async function stalePage(opts) {
+  const p = page({ ...opts, me: { stepUpFresh: true } }); await p.app.start(); p.calls.length = 0;
+  p.me.stepUpFresh = false;
+  return p;
+}
 async function approving(opts) {
   const p = page(opts); await p.app.start(); p.calls.length = 0;
   await p.app.approve(PHONE);
@@ -73,8 +79,7 @@ async function approving(opts) {
 }
 
 test('a stale step-up unlocks first, then endorses exactly once', async () => {
-  const p = page({ me: { stepUpFresh: true }, inApp: true }); await p.app.start(); p.calls.length = 0;
-  p.api.me = async function () { p.calls.push(['me']); return { stepUpFresh: false, machine: 'alpha' }; };
+  const p = await stalePage({ inApp: true });
   await p.app.approve(PHONE);
   assert.deepEqual(steps(p), ['me', 'unlock', 'endorse']);
 });
@@ -97,15 +102,42 @@ test('a failing /api/me falls back to endorse, then the retry', async () => {
 });
 
 test('a panel closed during the freshness check asks for no Touch ID', async () => {
-  const p = page({ me: { stepUpFresh: true }, inApp: true }); await p.app.start(); p.calls.length = 0;
-  p.api.me = async function () { p.calls.push(['me']); p.app.panelGen++; return { stepUpFresh: false, machine: 'alpha' }; };
+  const p = await stalePage({ inApp: true });
+  const me = p.api.me; p.api.me = async function () { p.app.panelGen++; return me.call(this); };
   await p.app.approve(PHONE);
   assert.deepEqual(steps(p), ['me']);
 });
 
+test('a sign-out or re-sign-in (epoch) during the freshness check asks for no Touch ID', async () => {
+  const p = await stalePage({ inApp: true });
+  const me = p.api.me; p.api.me = async function () { p.app.epoch++; return me.call(this); };
+  await p.app.approve(PHONE);
+  assert.deepEqual(steps(p), ['me']);
+});
+
+test('leaving the ready mode during the freshness check asks for no Touch ID', async () => {
+  const p = await stalePage({ inApp: true });
+  const me = p.api.me; p.api.me = async function () { p.app.mode = 'unlock'; return me.call(this); };
+  await p.app.approve(PHONE);
+  assert.deepEqual(steps(p), ['me']);
+});
+
+test('a sign-out (epoch) during the first unlock asks for no endorse', async () => {
+  const p = await stalePage({ inApp: true });
+  p.api.unlock = async function () { p.calls.push(['unlock']); p.app.epoch++; };
+  await p.app.approve(PHONE);
+  assert.deepEqual(steps(p), ['me', 'unlock']);
+});
+
+test('leaving the ready mode during the first unlock asks for no endorse', async () => {
+  const p = await stalePage({ inApp: true });
+  p.api.unlock = async function () { p.calls.push(['unlock']); p.app.mode = 'unlock'; };
+  await p.app.approve(PHONE);
+  assert.deepEqual(steps(p), ['me', 'unlock']);
+});
+
 test('a panel closed during the first unlock asks for no endorse', async () => {
-  const p = page({ me: { stepUpFresh: true }, inApp: true }); await p.app.start(); p.calls.length = 0;
-  p.api.me = async function () { p.calls.push(['me']); return { stepUpFresh: false, machine: 'alpha' }; };
+  const p = await stalePage({ inApp: true });
   p.api.unlock = async function () { p.calls.push(['unlock']); p.app.panelGen++; };
   await p.app.approve(PHONE);
   assert.deepEqual(steps(p), ['me', 'unlock']);
