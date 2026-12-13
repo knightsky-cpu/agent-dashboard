@@ -102,6 +102,23 @@ class ServeThreeStateTests(unittest.TestCase):
         self.serve = self.nested(9)
         self.assertEqual(self.read(), (None, None))
 
+    def test_non_dict_allow_funnel_is_ignored_not_fatal(self):
+        # A non-dict AllowFunnel must neither raise nor hide a real True found
+        # in a Foreground child; with nothing real to find it stays unknown.
+        self.serve = {"AllowFunnel": "x",
+                      "Foreground": {"a": {"AllowFunnel": {"h": True}}}}
+        self.assertEqual(self.read(), (False, False))
+        self.serve = {"AllowFunnel": [True], "Services": {}}
+        self.assertEqual(self.read(), (None, None))
+
+    def test_one_real_foreground_funnel_on_wins_beside_an_off_sibling(self):
+        # Unrecognised top-level Services keeps the state unknown, so only the
+        # known-on scan can answer; one on child must win over an off sibling.
+        self.serve = {"Services": {},
+                      "Foreground": {"a": {"AllowFunnel": {"h": True}},
+                                     "b": {"AllowFunnel": {"h": False}}}}
+        self.assertEqual(self.read(), (False, False))
+
 
 if __name__ == "__main__":
     unittest.main()
