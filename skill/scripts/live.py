@@ -467,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class QuietServer(ThreadingHTTPServer):
-    # Eight event streams leave 24 slots for page/feed reads and slow clients.
+    # At most SSE_MAX_CLIENTS (24) event streams leave 8 slots for page/feed reads and slow clients.
     max_connections = 32
 
     def __init__(self, *args, **kwargs):

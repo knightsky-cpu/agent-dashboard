@@ -570,7 +570,7 @@ class HubRouteTests(unittest.TestCase):
     def test_events_cap_and_recovery_after_twenty_four_abrupt_disconnects(self):
         # Owner, 2026-12-14: 24 streams, so the six-panel Mac wallpaper on two displays fits beside the phone.
         self.hub()
-        handlers, responses = [], []
+        handlers, responses, rejections = [], [], []
         def stream(store, since, write, stopped, sleep):
             if len(handlers) < 24:
                 handler = self.handler("/events")
@@ -581,6 +581,7 @@ class HubRouteTests(unittest.TestCase):
                 rejected = self.handler("/events")
                 rejected.do_GET()
                 self.assert_status(rejected, 503)
+                rejections.append(rejected)
             raise BrokenPipeError("invented disconnect")
         with mock.patch.object(live, "sse_stream", side_effect=stream, create=True):
             first = self.handler("/events")
@@ -589,6 +590,9 @@ class HubRouteTests(unittest.TestCase):
         self.assert_status(first, 200)
         self.assertEqual(len(handlers), 24)
         self.assertEqual(len(responses), 23)
+        for accepted in handlers:              # all 24 streams were accepted, not just the first
+            self.assert_status(accepted, 200)
+        self.assertEqual(len(rejections), 1)   # exactly the 25th was turned away
         with mock.patch.object(live, "sse_stream", return_value=None, create=True):
             recovered = self.handler("/events")
             recovered.do_GET()
