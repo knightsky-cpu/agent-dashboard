@@ -51,6 +51,7 @@ DEFAULT_EVERY = 5.0
 EVERY = [DEFAULT_EVERY]
 SSE_POLL = 0.5
 SSE_PING = 15.0
+SSE_MAX_CLIENTS = 24  # owner, 2026-12-14: room for the six-panel Mac wallpaper on two displays plus the phone
 SSE_LOCK = threading.Lock()
 SSE_CLIENTS = 0
 
@@ -436,7 +437,7 @@ class Handler(BaseHTTPRequestHandler):
     def hub_events(self, store, since):
         global SSE_CLIENTS
         with SSE_LOCK:
-            if SSE_CLIENTS >= 8:
+            if SSE_CLIENTS >= SSE_MAX_CLIENTS:
                 full = True
             else:
                 full = False

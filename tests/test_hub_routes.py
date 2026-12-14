@@ -567,11 +567,12 @@ class HubRouteTests(unittest.TestCase):
                 self.assertIn(mock.call("Content-Type", "text/event-stream"), handler.send_header.call_args_list)
                 self.assertNotIn("Content-Length", [call.args[0] for call in handler.send_header.call_args_list])
 
-    def test_events_cap_and_recovery_after_eight_abrupt_disconnects(self):
+    def test_events_cap_and_recovery_after_twenty_four_abrupt_disconnects(self):
+        # Owner, 2026-12-14: 24 streams, so the six-panel Mac wallpaper on two displays fits beside the phone.
         self.hub()
         handlers, responses = [], []
         def stream(store, since, write, stopped, sleep):
-            if len(handlers) < 8:
+            if len(handlers) < 24:
                 handler = self.handler("/events")
                 handlers.append(handler)
                 handler.do_GET()
@@ -586,8 +587,8 @@ class HubRouteTests(unittest.TestCase):
             handlers.append(first)
             first.do_GET()
         self.assert_status(first, 200)
-        self.assertEqual(len(handlers), 8)
-        self.assertEqual(len(responses), 7)
+        self.assertEqual(len(handlers), 24)
+        self.assertEqual(len(responses), 23)
         with mock.patch.object(live, "sse_stream", return_value=None, create=True):
             recovered = self.handler("/events")
             recovered.do_GET()

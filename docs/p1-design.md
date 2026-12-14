@@ -293,7 +293,7 @@ Masked email and allow-listed plan are permitted in `accounts.reading` only; raw
   - **First message:** `retry: 3000`.
   - **Each event:** `id: <id>`, then `event: <kind>`, then `data: <one-line JSON>` (newlines escaped by the JSON encoding, `allow_nan=False`). The JSON is the stored envelope plus `"id"` and `"ts_ingest"`, and the same object appears in `/history`.
   - **Empty store:** `id_range()` returns `(0, 0)` when there are no events.
-  - **Keep-alive and limits:** a `: ping` every `SSE_PING` (15 s), and at most 8 clients, with HTTP 503 beyond that. The client slot is released in `finally`.
+  - **Keep-alive and limits:** a `: ping` every `SSE_PING` (15 s), and at most `SSE_MAX_CLIENTS` (24; 8 until the owner raised it on 2026-12-14) clients, with HTTP 503 beyond that. The client slot is released in `finally`.
   - **Reset:** `event: reset`, with `id: <max_id>` and `data: {"store_id": <store_id>}` (browsers drop events with no data), is sent and the stream ends when `max_id - since > 10000`, `since < min_id - 1`, or `since > max_id` (the store was recreated).
   - **Store identity:** `store_id` is 16 random hex characters created with the database and kept in a `meta` table. It appears in the reset data and in `/snapshot`, so a long-lived page can tell that ids restarted.
   - **Locking:** the stream never holds `live.LOCK`.
